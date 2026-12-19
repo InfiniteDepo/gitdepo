@@ -317,11 +317,10 @@ func ApplyVisibilityChange(ctx context.Context, repo *repo_model.Repository) (er
 	if err = repo.LoadOwner(ctx); err != nil {
 		return fmt.Errorf("LoadOwner: %w", err)
 	}
-	if repo.Owner.IsOrganization() {
-		// Organization repository need to recalculate access table when visibility is changed.
-		if err = access_model.RecalculateTeamAccesses(ctx, repo, 0); err != nil {
-			return fmt.Errorf("recalculateTeamAccesses: %w", err)
-		}
+	// The access table drops read rows on public repositories, so it must be
+	// recalculated for every owner type when visibility changes.
+	if err = access_model.RecalculateAccesses(ctx, repo); err != nil {
+		return fmt.Errorf("RecalculateAccesses: %w", err)
 	}
 
 	// If repo has become private, we need to set its actions to private.
