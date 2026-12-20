@@ -8,9 +8,9 @@ package validation
 import (
 	"fmt"
 	"net/mail"
-	"regexp"
 	"strings"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 )
@@ -95,8 +95,8 @@ func IsEmailDomainAllowed(email string) (validEmail, ok bool) {
 
 func isEmailDomainAllowedInternal(
 	email string,
-	emailDomainAllowList []*regexp.Regexp,
-	emailDomainBlockList []*regexp.Regexp,
+	emailDomainAllowList []glob.Matcher,
+	emailDomainBlockList []glob.Matcher,
 ) bool {
 	var result bool
 
@@ -110,7 +110,7 @@ func isEmailDomainAllowedInternal(
 
 // isEmailDomainListed checks whether the domain of an email address
 // matches a list of domains
-func isEmailDomainListed(globs []*regexp.Regexp, email string) bool {
+func isEmailDomainListed(globs []glob.Matcher, email string) bool {
 	if len(globs) == 0 {
 		return false
 	}

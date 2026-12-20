@@ -677,22 +677,49 @@ type postedApprovalRules struct {
 	Rules []*api.ApprovalRule
 }
 
-const postedApprovalRulesKey = "posted_approval_rules"
+const (
+	postedApprovalRulesKey = "posted_approval_rules"
+	// maxPostedApprovalRulesBytes bounds what a form that failed validation puts in the session
+	maxPostedApprovalRulesBytes = 64 << 10
+)
 
 // KeepPostedApprovalRules keeps the approval rules of the posted form for the edit page of ruleName, which the
 // handler redirects to after a validation error, so that it shows them again instead of the stored ones.
 func KeepPostedApprovalRules(ctx *context.Context, ruleName string) {
 	rules, _ := approvalRuleRowsFromForm(ctx)
-	if rules == nil {
+	data, ok := postedApprovalRulesData(ctx.Req.URL.Path+"?"+ruleName, rules)
+	if !ok {
 		return
 	}
-	data, err := json.Marshal(postedApprovalRules{Page: ctx.Req.URL.Path + "?" + ruleName, Rules: rules})
-	if err == nil {
-		err = ctx.Session.Set(postedApprovalRulesKey, string(data))
-	}
-	if err != nil {
+	if err := ctx.Session.Set(postedApprovalRulesKey, data); err != nil {
 		log.Error("KeepPostedApprovalRules: %v", err)
 	}
+}
+
+// postedApprovalRulesData returns what KeepPostedApprovalRules keeps for page: at most MaxApprovalRules rows with
+// their fields cut to what a rule can hold, nothing (false) for no rows or if that is still more than
+// maxPostedApprovalRulesBytes.
+func postedApprovalRulesData(page string, rules []*api.ApprovalRule) (string, bool) {
+	if rules == nil {
+		return "", false
+	}
+	cut := func(s string, n int) string {
+		if len(s) <= n {
+			return s
+		}
+		return strings.ToValidUTF8(s[:n], "")
+	}
+	rules = rules[:min(len(rules), git_model.MaxApprovalRules)]
+	for _, r := range rules {
+		r.Name = cut(r.Name, 255)
+		r.PathPatterns = cut(r.PathPatterns, git_model.MaxPathPatternBytes)
+		r.SourceBranchPattern = cut(r.SourceBranchPattern, 255)
+	}
+	data, err := json.Marshal(postedApprovalRules{Page: page, Rules: rules})
+	if err != nil || len(data) > maxPostedApprovalRulesBytes {
+		return "", false
+	}
+	return string(data), true
 }
 
 // PostedApprovalRules returns, once, the rules KeepPostedApprovalRules kept for this edit page and rule name, nil if

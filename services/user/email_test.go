@@ -4,7 +4,6 @@
 package user
 
 import (
-	"regexp"
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
@@ -44,9 +43,9 @@ func TestAdminAddOrSetPrimaryEmailAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, emails, 2)
 
-	setting.Service.EmailDomainAllowList = []*regexp.Regexp{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []*regexp.Regexp{}
+		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()
 
 	require.NoError(t, AdminAddOrSetPrimaryEmailAddress(ownCtx(), user, "new-primary2@example2.com"))

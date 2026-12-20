@@ -107,8 +107,8 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 			return util.NewInvalidArgumentErrorf("approval rule %q: source branch pattern: %v", r.Name, err)
 		}
 		names[r.Name] = true
-		if len(r.PathPatterns) > maxPathPatternBytes || strings.Count(r.PathPatterns, ";") >= maxPathPatterns {
-			return util.NewInvalidArgumentErrorf("approval rule %q: at most %d path patterns and %d bytes are allowed", r.Name, maxPathPatterns, maxPathPatternBytes)
+		if len(r.PathPatterns) > MaxPathPatternBytes || strings.Count(r.PathPatterns, ";") >= maxPathPatterns {
+			return util.NewInvalidArgumentErrorf("approval rule %q: at most %d path patterns and %d bytes are allowed", r.Name, maxPathPatterns, MaxPathPatternBytes)
 		}
 		for expr := range strings.SplitSeq(r.PathPatterns, ";") {
 			if err := ValidateGlobPattern(strings.TrimSpace(expr), '.', '/'); err != nil {
@@ -160,12 +160,12 @@ func (r *ApprovalRule) IsApprover(ctx context.Context, userID int64) (bool, erro
 	return organization.IsUserInTeams(ctx, userID, r.TeamIDs)
 }
 
-// Bounds of approval-rule path matching. A rule holds at most maxPathPatterns patterns of maxPathPatternBytes in
+// Bounds of approval-rule path matching. A rule holds at most maxPathPatterns patterns of MaxPathPatternBytes in
 // total, and one evaluation of a pull request (every rule of every level and the CODEOWNERS lines, see
 // PathMatchBudget) may take at most maxPathMatchWork; beyond it the files are not matched.
 const (
 	maxPathPatterns     = 100
-	maxPathPatternBytes = 8 << 10
+	MaxPathPatternBytes = 8 << 10
 	// MaxPathMatchWork is path bytes times instructions of the compiled patterns (see PathPattern): about 1 s for
 	// ordinary CODEOWNERS lines and glob patterns, about 3 s for the slowest ones per instruction (about 6 ns per byte
 	// and instruction). A pattern with a literal prefix (`docs/…`) is charged only that prefix for a path that doesn't
@@ -291,7 +291,7 @@ func (r *ApprovalRule) pathMatcher() *pathMatcher {
 	}
 	r.paths = &pathMatcher{}
 	// a stored rule beyond the limits is never matched
-	if len(r.PathPatterns) > maxPathPatternBytes || strings.Count(r.PathPatterns, ";") >= maxPathPatterns {
+	if len(r.PathPatterns) > MaxPathPatternBytes || strings.Count(r.PathPatterns, ";") >= maxPathPatterns {
 		r.paths.invalid = true
 		return r.paths
 	}

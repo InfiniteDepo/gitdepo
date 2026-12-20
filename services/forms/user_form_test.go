@@ -4,7 +4,6 @@
 package forms
 
 import (
-	"regexp"
 	"strconv"
 	"testing"
 
@@ -27,7 +26,7 @@ func TestRegisterForm_IsDomainAllowed_Empty(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []*regexp.Regexp{glob.MustCompileExact("gitea.io")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.MustCompileExact("gitea.io")})()
 
 	tt := []struct {
 		email string
@@ -45,7 +44,7 @@ func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []*regexp.Regexp{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.allow")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.allow")})()
 
 	tt := []struct {
 		email string
@@ -69,7 +68,7 @@ func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_BlockedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []*regexp.Regexp{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.block")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []glob.Matcher{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.block")})()
 
 	tt := []struct {
 		email string

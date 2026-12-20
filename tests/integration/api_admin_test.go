@@ -6,7 +6,6 @@ package integration
 import (
 	"fmt"
 	"net/http"
-	"regexp"
 	"testing"
 	"time"
 
@@ -468,9 +467,9 @@ func TestAPICron(t *testing.T) {
 func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []*regexp.Regexp{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []*regexp.Regexp{}
+		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()
 
 	adminUsername := "user1"
@@ -493,9 +492,9 @@ func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 func TestAPIEditUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []*regexp.Regexp{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []*regexp.Regexp{}
+		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()
 
 	adminUsername := "user1"

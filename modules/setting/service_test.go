@@ -5,11 +5,11 @@ package setting
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 	"testing"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 
@@ -18,7 +18,7 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-func match(globs []*regexp.Regexp, s string) bool {
+func match(globs []glob.Matcher, s string) bool {
 	for _, g := range globs {
 		if g.MatchString(s) {
 			return true
