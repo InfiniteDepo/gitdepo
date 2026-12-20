@@ -63,12 +63,21 @@ func ReviewCutoff() timeutil.TimeStamp {
 	return timeutil.TimeStampNow().Add(-int64(setting.Actions.DeploymentApprovalTimeout.Seconds()))
 }
 
-// reviewEnvironment is an environment of the run with its reviewers and whether the doer is one of them.
+// reviewEnvironment is an environment of the run (as it applies to the run's repository, WithRepoAddition) with its
+// reviewers, those the repository adds, and the lists of reviewers the doer is on.
 type reviewEnvironment struct {
-	env       *actions_model.ActionEnvironment // nil if the environment is deleted
-	reviewers []*actions_model.ActionEnvironmentReviewer
-	listed    *bool
+	env          *actions_model.ActionEnvironment // nil if the environment is deleted
+	reviewers    []*actions_model.ActionEnvironmentReviewer
+	addReviewers []*actions_model.ActionEnvironmentReviewer
+	listed       *int
 }
+
+// The lists of reviewers a deployment may need an approval from (ActionEnvironment.RequiredReviewLists): when both
+// require reviews, a deployment needs one approval from each, which one reviewer on both lists gives at once.
+const (
+	reviewListOwn  = 1 << iota // the environment's own reviewers
+	reviewListRepo             // the reviewers the repository adds to an organization environment
+)
 
 // ReviewChecker is the one decision of who may review the deployments of one run: ReviewDeployments and the list of
 // deployments (can_review) use it, and it loads what it needs once per run, doer and environment.
@@ -92,13 +101,14 @@ func NewReviewChecker(ctx context.Context, doer *user_model.User, run *actions_m
 	return &ReviewChecker{run: run, doer: doer, envs: map[int64]*reviewEnvironment{}}, nil
 }
 
-// Environment returns the environment with its reviewers; the environment is nil if it is deleted.
+// Environment returns the environment as it applies to the run's repository with its reviewers, those the repository
+// adds included; the environment is nil if it is deleted.
 func (c *ReviewChecker) Environment(ctx context.Context, id int64) (*actions_model.ActionEnvironment, []*actions_model.ActionEnvironmentReviewer, error) {
 	e, err := c.environment(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	return e.env, e.reviewers, nil
+	return e.env, append(slices.Clone(e.reviewers), e.addReviewers...), nil
 }
 
 func (c *ReviewChecker) environment(ctx context.Context, id int64) (*reviewEnvironment, error) {
@@ -110,9 +120,17 @@ func (c *ReviewChecker) environment(ctx context.Context, id int64) (*reviewEnvir
 	if err != nil && !errors.Is(err, actions_model.ErrEnvironmentNotFound) {
 		return nil, err
 	}
+	if env, err = actions_model.WithRepoAddition(ctx, env, c.run.RepoID); err != nil {
+		return nil, err
+	}
 	if e.env = env; env != nil {
 		if e.reviewers, err = actions_model.FindEnvironmentReviewers(ctx, env.ID); err != nil {
 			return nil, err
+		}
+		if env.Addition != nil {
+			if e.addReviewers, err = actions_model.FindAdditionReviewers(ctx, env.Addition.ID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	c.envs[id] = e
@@ -454,38 +472,99 @@ func approverReason(row *accessreport.Row, missing container.Set[int64]) string 
 	return ""
 }
 
-// May decides if the doer may review the deployment d at this moment (its status is not looked at): a listed user, or a
-// member of a listed team (read now; only a team of the organization that owns the repository counts), who can read
-// the repository's Actions. With the environment's PreventSelfReview, the run's trigger user and the user who started
-// this attempt (a rerun) can't review.
-func (c *ReviewChecker) May(ctx context.Context, d *actions_model.ActionDeployment) (bool, error) {
-	if ok, err := c.doerMayAct(ctx); err != nil || !ok {
-		return false, err
-	}
+// lists returns the lists of reviewers the doer may approve d for at this moment (its status is not looked at), and
+// those d needs: the doer is a listed user, or a member of a listed team (read now; only a team of the organization
+// that owns the repository counts), who can read the repository's Actions. With the environment's PreventSelfReview,
+// the run's trigger user and the user who started this attempt (a rerun) can't review.
+func (c *ReviewChecker) lists(ctx context.Context, d *actions_model.ActionDeployment) (have, need int, err error) {
 	e, err := c.environment(ctx, d.EnvironmentID)
 	if err != nil || e.env == nil {
-		return false, err
+		return 0, 0, err
+	}
+	own, repo := e.env.RequiredReviewLists()
+	if own || !repo { // without any rule the environment's own list decides, as ever
+		need |= reviewListOwn
+	}
+	if repo {
+		need |= reviewListRepo
+	}
+	if ok, err := c.doerMayAct(ctx); err != nil || !ok {
+		return 0, need, err
 	}
 	if e.env.PreventSelfReview && (c.doer.ID == c.run.TriggerUserID || c.doer.ID == d.TriggerUserID) {
-		return false, nil
+		return 0, need, nil
 	}
 	if e.listed == nil {
-		listed := false
-		for _, r := range e.reviewers {
-			if r.UserID == c.doer.ID {
-				listed = true
-			} else if r.TeamID > 0 {
-				if listed, err = org_model.IsTeamMember(ctx, c.run.Repo.OwnerID, r.TeamID, c.doer.ID); err != nil {
-					return false, err
-				}
-			}
-			if listed {
-				break
+		listed := 0
+		for bit, rs := range map[int][]*actions_model.ActionEnvironmentReviewer{reviewListOwn: e.reviewers, reviewListRepo: e.addReviewers} {
+			if on, err := c.listedIn(ctx, rs); err != nil {
+				return 0, need, err
+			} else if on {
+				listed |= bit
 			}
 		}
 		e.listed = &listed
 	}
-	return *e.listed, nil
+	return *e.listed & need, need, nil
+}
+
+// listedIn tells if the doer is one of the reviewers, by name or as a member of a listed team.
+func (c *ReviewChecker) listedIn(ctx context.Context, reviewers []*actions_model.ActionEnvironmentReviewer) (bool, error) {
+	for _, r := range reviewers {
+		if r.UserID == c.doer.ID {
+			return true, nil
+		} else if r.TeamID > 0 {
+			if listed, err := org_model.IsTeamMember(ctx, c.run.Repo.OwnerID, r.TeamID, c.doer.ID); err != nil || listed {
+				return listed, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// approverLists returns the lists of reviewers of d the user id may approve it for now (lists), none for a user that
+// is gone.
+func approverLists(ctx context.Context, run *actions_model.ActionRun, d *actions_model.ActionDeployment, id int64) (int, error) {
+	if id == 0 {
+		return 0, nil
+	}
+	u, err := user_model.GetUserByID(ctx, id)
+	if user_model.IsErrUserNotExist(err) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	checker, err := NewReviewChecker(ctx, u, run)
+	if err != nil {
+		return 0, err
+	}
+	have, _, err := checker.lists(ctx, d)
+	return have, err
+}
+
+// May decides if the doer may review the deployment d at this moment (its status is not looked at): the doer is on a
+// list of reviewers d needs (lists), and, after a partial approval (PartialReviewedBy), adds a list that approval
+// doesn't cover, or completes them.
+func (c *ReviewChecker) May(ctx context.Context, d *actions_model.ActionDeployment) (bool, error) {
+	have, need, err := c.lists(ctx, d)
+	if err != nil || have == 0 || d.PartialReviewedBy == 0 {
+		return have != 0, err
+	}
+	if d.PartialReviewedBy == c.doer.ID { // only if the lists changed so that their approval covers them all
+		return have == need, nil
+	}
+	partial, err := approverLists(ctx, c.run, d, d.PartialReviewedBy)
+	return have&^partial != 0 || (have|partial) == need, err
+}
+
+// completes tells if the doer's approval of d, with its partial approval, covers every list of reviewers d needs.
+func (c *ReviewChecker) completes(ctx context.Context, d *actions_model.ActionDeployment) (bool, error) {
+	have, need, err := c.lists(ctx, d)
+	if err != nil {
+		return false, err
+	}
+	partial, err := approverLists(ctx, c.run, d, d.PartialReviewedBy)
+	return (have|partial)&need == need, err
 }
 
 // notWaiting lets the gate look at the run (it expires a review that waited too long) and answers that the
@@ -563,8 +642,21 @@ func ReviewDeployments(ctx context.Context, doer *user_model.User, run *actions_
 	}
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		for _, d := range selected {
-			d.Status, d.ReviewedBy, d.ReviewedUnix, d.ReviewComment = to, doer.ID, now, comment
-			if moved, err := actions_model.ReviewDeployment(ctx, d, cutoff); err != nil {
+			prior := d.PartialReviewedBy
+			complete := true
+			if approve {
+				var err error
+				if complete, err = checker.completes(ctx, d); err != nil {
+					return err
+				}
+			}
+			if complete {
+				d.Status, d.ReviewedBy, d.ReviewedUnix, d.ReviewComment = to, doer.ID, now, comment
+			} else {
+				// one list of reviewers approved: the deployment waits for the other
+				d.PartialReviewedBy = doer.ID
+			}
+			if moved, err := actions_model.ReviewDeployment(ctx, d, cutoff, prior); err != nil {
 				return err
 			} else if !moved {
 				return ErrReviewNotWaiting
@@ -572,6 +664,9 @@ func ReviewDeployments(ctx context.Context, doer *user_model.User, run *actions_
 			// every change is recorded in its transaction; the comment is not (its length only)
 			ev := audit_model.Event{Result: audit_model.ResultSuccess}
 			ev.Action = action
+			if !complete {
+				ev.Data = map[string]any{"partial": true}
+			}
 			env, _, err := checker.Environment(ctx, d.EnvironmentID)
 			if err != nil {
 				return err
@@ -658,6 +753,9 @@ func expireDeployment(ctx context.Context, d *actions_model.ActionDeployment) er
 	}
 	env, err := actions_model.GetEnvironmentOfRepo(ctx, d.RepoID, d.EnvironmentID)
 	if err != nil && !errors.Is(err, util.ErrNotExist) {
+		return err
+	}
+	if env, err = actions_model.WithRepoAddition(ctx, env, d.RepoID); err != nil {
 		return err
 	}
 	if env != nil && !env.ReviewsRequired {

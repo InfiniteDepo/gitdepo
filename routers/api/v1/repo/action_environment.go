@@ -583,7 +583,7 @@ func ListActionEnvironmentSecrets(ctx *context.APIContext) {
 	//     "$ref": "#/responses/SecretList"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		listRepoSecrets(ctx, env.ID)
 	}
 }
@@ -638,7 +638,7 @@ func CreateOrUpdateActionEnvironmentSecret(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 	//   "423":
 	//     "$ref": "#/responses/repoArchivedError"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, true); env != nil {
 		putRepoSecret(ctx, env.ID)
 	}
 }
@@ -685,7 +685,7 @@ func DeleteActionEnvironmentSecret(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 	//   "423":
 	//     "$ref": "#/responses/repoArchivedError"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		deleteRepoSecret(ctx, env.ID)
 	}
 }
@@ -728,7 +728,7 @@ func ListActionEnvironmentVariables(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		listRepoVariables(ctx, env.ID)
 	}
 }
@@ -768,7 +768,7 @@ func GetActionEnvironmentVariable(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		getRepoVariable(ctx, env.ID)
 	}
 }
@@ -821,7 +821,7 @@ func CreateActionEnvironmentVariable(ctx *context.APIContext) {
 	//     "$ref": "#/responses/repoArchivedError"
 	//   "409":
 	//     description: a variable of that name exists
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, true); env != nil {
 		createRepoVariable(ctx, env.ID)
 	}
 }
@@ -874,7 +874,7 @@ func UpdateActionEnvironmentVariable(ctx *context.APIContext) {
 	//     "$ref": "#/responses/repoArchivedError"
 	//   "409":
 	//     description: a variable of the new name exists
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		updateRepoVariable(ctx, env.ID)
 	}
 }
@@ -921,7 +921,7 @@ func DeleteActionEnvironmentVariable(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 	//   "423":
 	//     "$ref": "#/responses/repoArchivedError"
-	if env := environmentOfRepo(ctx); env != nil {
+	if env := valuesEnvironment(ctx, false); env != nil {
 		deleteRepoVariable(ctx, env.ID)
 	}
 }

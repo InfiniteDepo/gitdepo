@@ -18,6 +18,7 @@
 			{{end}}
 			<span>{{ctx.Locale.TrN .Row.Secrets "actions.environments.secrets_count_1" "actions.environments.secrets_count_n" .Row.Secrets}} · {{ctx.Locale.TrN .Row.Variables "actions.environments.variables_count_1" "actions.environments.variables_count_n" .Row.Variables}}</span>
 			{{if .Row.Repos}}<div class="environment-repos">{{svg "octicon-repo"}} {{.Row.Repos}}</div>{{end}}
+			{{if .Inherited}}<div class="environment-addition">{{svg "octicon-shield-lock"}} {{if .Row.Addition}}{{ctx.Locale.Tr "actions.environments.addition.summary" .Row.Addition}}{{else}}{{ctx.Locale.Tr "actions.environments.addition.none"}}{{end}}</div>{{end}}
 		</div>
 		{{if .Row.NoReviewer}}
 			<div class="ui warning message tw-mt-2 tw-mb-0 environment-no-reviewer">{{svg "octicon-alert"}} {{ctx.Locale.Tr "actions.environments.no_eligible_reviewer"}}</div>
@@ -26,6 +27,7 @@
 	<div class="flex-item-trailing">
 		{{template "repo/settings/environment_deployment" .Row.Last}}
 		{{if .Inherited}}
+			<a class="ui small basic button tw-whitespace-nowrap" href="{{.Row.AdditionLink}}">{{ctx.Locale.Tr "actions.environments.addition.edit"}}</a>
 			<a class="ui small basic button tw-whitespace-nowrap" href="{{$link}}">{{ctx.Locale.Tr "actions.environments.edit_in" .ctxData.EnvironmentOwner.Name}}</a>
 		{{else}}
 			<a class="btn interact-bg tw-p-2" href="{{$link}}" data-tooltip-content="{{ctx.Locale.Tr "actions.environments.edit"}}" aria-label="{{ctx.Locale.Tr "actions.environments.edit"}}">{{svg "octicon-pencil"}}</a>

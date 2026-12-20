@@ -1,0 +1,162 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package actions
+
+import (
+	"context"
+	"testing"
+
+	secret_model "forgejo.org/models/secret"
+	"forgejo.org/models/unittest"
+	"forgejo.org/modules/util"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"xorm.io/builder"
+)
+
+// Organization 3 owns repositories 3, 5 and 32; user 2 owns repository 1; user 4 is a member of team 2 of organization 3.
+
+func TestEnvironmentAdditionMerge(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	prod := &ActionEnvironment{
+		OwnerID: 3, Name: "prod", AllRepos: true, WaitTimerMinutes: 10, RunnerLabels: []string{"secure"},
+		RefPolicy: EnvironmentRefPatterns, RefPatterns: []EnvironmentRefPattern{{Type: EnvironmentPatternBranch, Pattern: "release/*"}},
+	}
+	require.NoError(t, CreateEnvironment(ctx, prod, []ActionEnvironmentReviewer{{UserID: 2}}))
+	since := auditMax(t)
+
+	// nothing added: the environment as it is
+	env, err := WithRepoAddition(ctx, prod, 3)
+	require.NoError(t, err)
+	assert.Same(t, prod, env)
+	own, repo := env.RequiredReviewLists()
+	assert.True(t, own)
+	assert.False(t, repo)
+
+	a := &ActionEnvironmentAddition{
+		WaitTimerMinutes: 5, RunnerLabels: []string{"secure", "eu"},
+		RefPatterns: []EnvironmentRefPattern{{Type: EnvironmentPatternBranch, Pattern: "release/2*"}},
+	}
+	require.NoError(t, SaveEnvironmentAddition(ctx, prod, 3, a, []ActionEnvironmentReviewer{{UserID: 4}, {UserID: 5}}))
+	require.NotZero(t, a.ID)
+	env, err = WithRepoAddition(ctx, prod, 3)
+	require.NoError(t, err)
+	assert.Equal(t, 10, env.WaitTimerMinutes, "the longer timer counts")
+	assert.Equal(t, []string{"secure", "eu"}, env.RunnerLabels, "the union of the labels")
+	assert.Equal(t, []string{"secure"}, prod.RunnerLabels, "the environment itself is not changed")
+	own, repo = env.RequiredReviewLists()
+	assert.True(t, own)
+	assert.True(t, repo)
+	assert.True(t, env.AllowsRef("refs/heads/release/2.4"))
+	assert.True(t, env.Addition.AllowsRef("refs/heads/release/2.4"))
+	assert.False(t, env.Addition.AllowsRef("refs/heads/release/1.0"), "narrower than the organization's patterns")
+	assert.False(t, env.Addition.AllowsRef("refs/tags/release/2.4"))
+
+	// another repository of the organization is not touched
+	other, err := WithRepoAddition(ctx, prod, 5)
+	require.NoError(t, err)
+	assert.Nil(t, other.Addition)
+	assert.Equal(t, 10, other.WaitTimerMinutes)
+
+	// a longer timer of the repository counts; the environment's reviewers stay off the repository's
+	a.WaitTimerMinutes = 30
+	require.NoError(t, SaveEnvironmentAddition(ctx, prod, 3, a, []ActionEnvironmentReviewer{{UserID: 4}}))
+	env, err = WithRepoAddition(ctx, prod, 3)
+	require.NoError(t, err)
+	assert.Equal(t, 30, env.WaitTimerMinutes)
+	reviewers, err := FindEnvironmentReviewers(ctx, prod.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:2"}, reviewerKeys(reviewers), "the repository's reviewers are not the organization's")
+	byEnv, err := FindReviewersOfEnvironments(ctx, []int64{prod.ID})
+	require.NoError(t, err)
+	assert.Len(t, byEnv[prod.ID], 1)
+	added, err := FindAdditionReviewers(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user:4"}, reviewerKeys(added))
+
+	// a repository environment is never merged
+	repoEnv := &ActionEnvironment{RepoID: 1, Name: "staging"}
+	require.NoError(t, CreateEnvironment(ctx, repoEnv, nil))
+	merged, err := WithRepoAddition(ctx, repoEnv, 1)
+	require.NoError(t, err)
+	assert.Same(t, repoEnv, merged)
+
+	// invalid rules are refused as an environment's
+	require.ErrorIs(t, SaveEnvironmentAddition(ctx, prod, 3, &ActionEnvironmentAddition{WaitTimerMinutes: -1}, nil), util.ErrInvalidArgument)
+	require.ErrorIs(t, SaveEnvironmentAddition(ctx, prod, 3, &ActionEnvironmentAddition{RefPatterns: []EnvironmentRefPattern{{Type: "x", Pattern: "a"}}}, nil), util.ErrInvalidArgument)
+	// only to an organization environment that applies to the repository
+	require.ErrorIs(t, SaveEnvironmentAddition(ctx, prod, 1, &ActionEnvironmentAddition{}, nil), ErrEnvironmentNotFound)
+	require.ErrorIs(t, SaveEnvironmentAddition(ctx, repoEnv, 1, &ActionEnvironmentAddition{}, nil), ErrEnvironmentNotFound)
+
+	var actions []string
+	for _, e := range auditEntries(t, since) {
+		actions = append(actions, e.Action)
+		if e.Action == "repo.actions_env.updated" {
+			assert.EqualValues(t, 3, e.RepoID, "recorded under the repository")
+			assert.Equal(t, true, entryData(t, e)["addition"])
+		}
+	}
+	assert.Equal(t, []string{"repo.actions_env.updated", "repo.actions_env.updated", "repo.actions_env.created"}, actions)
+}
+
+func TestEnvironmentAdditionValues(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	prod := &ActionEnvironment{OwnerID: 3, Name: "prod"}
+	require.NoError(t, CreateEnvironment(ctx, prod, nil))
+	require.NoError(t, UpdateEnvironment(ctx, &ActionEnvironment{ID: prod.ID, OwnerID: 3, Name: "prod", RepoIDs: []int64{3, 5}}, nil))
+
+	// the repository's own values of the environment need its addition
+	_, err := secret_model.InsertEncryptedEnvironmentSecret(ctx, 0, 3, prod.ID, "token", "repo-value")
+	require.ErrorIs(t, err, ErrEnvironmentNotFound)
+	require.ErrorIs(t, EnsureEnvironmentAddition(ctx, prod, 1), ErrEnvironmentNotFound, "not a repository the environment applies to")
+	require.NoError(t, EnsureEnvironmentAddition(ctx, prod, 3))
+	require.NoError(t, EnsureEnvironmentAddition(ctx, prod, 3), "once")
+	unittest.AssertCount(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID}, 1)
+	_, err = secret_model.InsertEncryptedEnvironmentSecret(ctx, 0, 3, prod.ID, "token", "repo-value")
+	require.NoError(t, err)
+	_, err = InsertEnvironmentVariable(ctx, 0, 3, prod.ID, "color", "blue")
+	require.NoError(t, err)
+	fetched, err := secret_model.FetchEnvironmentSecrets(ctx, 0, 3, prod.ID)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"TOKEN": "repo-value"}, fetched)
+	fetched, err = secret_model.FetchEnvironmentSecrets(ctx, 3, 0, prod.ID)
+	require.NoError(t, err)
+	assert.Empty(t, fetched, "not the organization's")
+
+	// removing the addition removes the values; so does deleting the environment, for the other repository
+	require.NoError(t, DeleteEnvironmentAddition(ctx, prod, 3))
+	unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 3, EnvironmentID: prod.ID})
+	unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
+	unittest.AssertNotExistsBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID})
+
+	a := &ActionEnvironmentAddition{WaitTimerMinutes: 1}
+	require.NoError(t, SaveEnvironmentAddition(ctx, prod, 5, a, []ActionEnvironmentReviewer{{UserID: 4}}))
+	_, err = secret_model.InsertEncryptedEnvironmentSecret(ctx, 0, 5, prod.ID, "token", "repo-value")
+	require.NoError(t, err)
+	require.NoError(t, DeleteEnvironment(ctx, prod, func(context.Context) error { return nil }))
+	unittest.AssertNotExistsBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID})
+	unittest.AssertNotExistsBean(t, &ActionEnvironmentReviewer{AdditionID: a.ID})
+	unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 5, EnvironmentID: prod.ID})
+}
+
+func TestDeleteEnvironmentAdditionsOfRepo(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	prod := &ActionEnvironment{OwnerID: 3, Name: "prod", AllRepos: true}
+	require.NoError(t, CreateEnvironment(ctx, prod, []ActionEnvironmentReviewer{{UserID: 2}}))
+	for _, repoID := range []int64{3, 5} {
+		require.NoError(t, SaveEnvironmentAddition(ctx, prod, repoID, &ActionEnvironmentAddition{}, []ActionEnvironmentReviewer{{UserID: 4}}))
+		_, err := InsertEnvironmentVariable(ctx, 0, repoID, prod.ID, "color", "blue")
+		require.NoError(t, err)
+	}
+	require.NoError(t, DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": 3}))
+	unittest.AssertCount(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID}, 1)
+	unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
+	unittest.AssertExistsAndLoadBean(t, &ActionVariable{RepoID: 5, EnvironmentID: prod.ID})
+	unittest.AssertCount(t, &ActionEnvironmentReviewer{UserID: 4}, 1)
+	unittest.AssertCount(t, &ActionEnvironmentReviewer{UserID: 2, EnvironmentID: prod.ID}, 1) // the environment's own stay
+}

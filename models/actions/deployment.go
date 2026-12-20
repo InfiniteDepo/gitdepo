@@ -94,8 +94,12 @@ type ActionDeployment struct {
 	ReviewedBy    int64              `xorm:"NOT NULL DEFAULT 0"`
 	ReviewedUnix  timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	ReviewComment string             `xorm:"TEXT"` // plain text, never rendered as HTML
-	Created       timeutil.TimeStamp `xorm:"created"`
-	Updated       timeutil.TimeStamp `xorm:"updated"`
+	// PartialReviewedBy is an approval that covered only some of the lists of reviewers the deployment needs (an
+	// organization environment's and the repository's additions, ActionEnvironment.RequiredReviewLists): the
+	// deployment waits for a review from the other list
+	PartialReviewedBy int64              `xorm:"NOT NULL DEFAULT 0"`
+	Created           timeutil.TimeStamp `xorm:"created"`
+	Updated           timeutil.TimeStamp `xorm:"updated"`
 	// the last time the due-deployments task queued, or failed to queue, a pass of the gate for it (0: never)
 	CheckedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	// the status whose mail was sent for it (ClaimDeploymentMail); a revoked approval clears it
@@ -136,9 +140,10 @@ func SetDeploymentStatus(ctx context.Context, d *ActionDeployment, from ...Deplo
 // ReviewDeployment moves d from DeploymentWaitingReview to its Status with the review it carries, and reports if it
 // was waiting (another reviewer, or the expiry, may have decided first). A deployment created at or before cutoff has
 // waited too long: it can't be reviewed any more, whether or not the expiry ran yet.
-func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.TimeStamp) (bool, error) {
-	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND created > ?", d.ID, DeploymentWaitingReview, cutoff).
-		Cols("status", "reviewed_by", "reviewed_unix", "review_comment").Update(d)
+// priorPartial is the PartialReviewedBy the reviewer saw: a review that another one changed meanwhile doesn't move it.
+func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.TimeStamp, priorPartial int64) (bool, error) {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND created > ? AND partial_reviewed_by = ?", d.ID, DeploymentWaitingReview, cutoff, priorPartial).
+		Cols("status", "reviewed_by", "reviewed_unix", "review_comment", "partial_reviewed_by").Update(d)
 	return n == 1, err
 }
 
@@ -147,7 +152,7 @@ func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.
 // pass may have moved it).
 func RevokeDeploymentApproval(ctx context.Context, d *ActionDeployment) (bool, error) {
 	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND reviewed_by = ?", d.ID, DeploymentWaitingTimer, d.ReviewedBy).
-		Cols("status", "release_after_unix", "reviewed_by", "reviewed_unix", "review_comment", "mailed_status").
+		Cols("status", "release_after_unix", "reviewed_by", "reviewed_unix", "review_comment", "mailed_status", "partial_reviewed_by").
 		Update(&ActionDeployment{Status: DeploymentWaitingReview, ReleaseAfterUnix: d.ReleaseAfterUnix})
 	return n == 1, err
 }

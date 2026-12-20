@@ -39,6 +39,11 @@ func withoutSelfReview(ids []int64, env *actions_model.ActionEnvironment, run *a
 // check of its environment (whose NoReviewer says, for the settings pages' doer, that nobody can approve).
 func DeploymentApprovers(ctx context.Context, doer *user_model.User, run *actions_model.ActionRun, env *actions_model.ActionEnvironment, d *actions_model.ActionDeployment) ([]int64, *EnvironmentReviewerCheck, error) {
 	reviewers, err := actions_model.FindEnvironmentReviewers(ctx, env.ID)
+	if err == nil && env.Addition != nil { // the repository's reviewers of an organization environment (WithRepoAddition)
+		var added []*actions_model.ActionEnvironmentReviewer
+		added, err = actions_model.FindAdditionReviewers(ctx, env.Addition.ID)
+		reviewers = append(reviewers, added...)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

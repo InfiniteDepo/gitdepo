@@ -135,17 +135,31 @@ var ErrEnvironmentNotFound = util.NewNotExistErrorf("environment does not exist"
 // LockEnvironment takes the row lock of the environment (a no-op UPDATE: a write lock on SQLite, a row lock elsewhere)
 // and returns ErrEnvironmentNotFound if it is gone. It is the one lock of an environment: every write of
 // its secrets, variables, reviewers and rules and its delete take it first, so none can leave rows behind or merge
-// with another. Call it inside a transaction.
+// with another. Call it inside a transaction. For a repository (ownerID 0) and an organization environment it inherits,
+// it locks what the repository adds to it (action_environment_addition), which holds the repository's own values of the
+// environment and is deleted with them.
 func LockEnvironment(ctx context.Context, ownerID, repoID, id int64) error {
-	if _, err := db.Exec(ctx, "UPDATE `action_environment` SET repo_id = repo_id WHERE owner_id = ? AND repo_id = ? AND id = ?", ownerID, repoID, id); err != nil {
+	if ok, err := lockRow(ctx, "action_environment", builder.Eq{"owner_id": ownerID, "repo_id": repoID, "id": id}); err != nil || ok {
 		return err
 	}
-	if ok, err := db.GetEngine(ctx).Table("action_environment").Where("owner_id = ? AND repo_id = ? AND id = ?", ownerID, repoID, id).Exist(); err != nil {
-		return err
-	} else if !ok {
-		return ErrEnvironmentNotFound
+	if ownerID == 0 && repoID != 0 {
+		if ok, err := lockRow(ctx, "action_environment_addition", builder.Eq{"repo_id": repoID, "environment_id": id}); err != nil || ok {
+			return err
+		}
 	}
-	return nil
+	return ErrEnvironmentNotFound
+}
+
+// lockRow takes the row lock of the row of table that cond selects with a no-op UPDATE and reports if it exists.
+func lockRow(ctx context.Context, table string, cond builder.Eq) (bool, error) {
+	where, args, err := builder.ToSQL(cond)
+	if err != nil {
+		return false, err
+	}
+	if _, err := db.Exec(ctx, append([]any{"UPDATE `" + table + "` SET repo_id = repo_id WHERE " + where}, args...)...); err != nil {
+		return false, err
+	}
+	return db.GetEngine(ctx).Table(table).Where(cond).Exist()
 }
 
 // recordSecret records the action of actions for the secret's level, with its name only, never its value.

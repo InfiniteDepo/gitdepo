@@ -368,6 +368,36 @@ type ActionEnvironment struct {
 	Updated time.Time `json:"updated_at"`
 }
 
+// ActionEnvironmentAddition is what a repository adds to an organization environment it inherits. It only makes the
+// environment stricter for the repository's jobs: a deployment needs one approval from the organization's reviewers
+// and one from these, the longer wait timer counts, a ref must pass the organization's rule and match one of these
+// patterns (none: no narrowing), and these runner labels are added.
+// swagger:model
+type ActionEnvironmentAddition struct {
+	Reviewers []*ActionEnvironmentReviewer `json:"reviewers"`
+	// whether a deployment needs an approval from these reviewers too
+	ReviewsRequired bool                           `json:"reviews_required"`
+	WaitTimer       int                            `json:"wait_timer"`
+	RefPatterns     []*ActionEnvironmentRefPattern `json:"ref_patterns"`
+	RunnerLabels    []string                       `json:"runner_labels"`
+}
+
+// EnvironmentAdditionOption is the whole set of what a repository adds to an organization environment it inherits.
+// Every field is required: an empty list or 0 adds nothing.
+// swagger:model
+type EnvironmentAdditionOption struct {
+	// at most 6 users with access to the repository and teams of its organization, each named by type and id
+	// required: true
+	Reviewers []*ActionEnvironmentReviewer `json:"reviewers"`
+	// minutes, at most 43200
+	// required: true
+	WaitTimer *int `json:"wait_timer"`
+	// required: true
+	RefPatterns []*ActionEnvironmentRefPattern `json:"ref_patterns"`
+	// required: true
+	RunnerLabels []string `json:"runner_labels"`
+}
+
 // CreateOrUpdateEnvironmentOption is the whole set of rules of an environment. Every field is required, so a client
 // that doesn't know a rule can't remove it by leaving it out: an empty list, 0 or false sets no rule explicitly.
 // swagger:model

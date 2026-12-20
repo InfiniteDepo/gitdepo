@@ -287,6 +287,8 @@ type swaggerParameterBodies struct {
 
 	// in:body
 	CreateOrUpdateEnvironmentOption api.CreateOrUpdateEnvironmentOption
+	// in:body
+	EnvironmentAdditionOption api.EnvironmentAdditionOption
 
 	// in:body
 	CreateQuotaGroupOptions api.CreateQuotaGroupOptions

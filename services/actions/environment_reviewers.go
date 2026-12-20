@@ -60,7 +60,7 @@ func SaveEnvironment(ctx context.Context, doer *user_model.User, e *actions_mode
 	if err := actions_model.UpdateEnvironment(ctx, e, reviewers); err != nil {
 		return false, err
 	}
-	emitEnvironmentRuns(ctx, e)
+	emitEnvironmentRuns(ctx, e.RepoID, e.ID)
 	return false, nil
 }
 
@@ -73,6 +73,52 @@ func CreateEnvironment(ctx context.Context, doer *user_model.User, e *actions_mo
 		return err
 	}
 	return actions_model.CreateEnvironment(ctx, e, reviewers)
+}
+
+// SaveEnvironmentAddition saves what the repository adds to the organization environment env it inherits (see
+// actions_model.SaveEnvironmentAddition), with the users and teams as its reviewers by the rules of a repository
+// environment's (users with a membership path to the repository, teams of its organization), and decides the
+// repository's waiting jobs of the environment again.
+func SaveEnvironmentAddition(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, env *actions_model.ActionEnvironment, a *actions_model.ActionEnvironmentAddition, userIDs, teamIDs []int64) error {
+	if len(userIDs)+len(teamIDs) > actions_model.MaxEnvironmentReviewers {
+		return ErrTooManyReviewers
+	}
+	for _, ids := range [][]int64{userIDs, teamIDs} {
+		if len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+			return ErrReviewerTwice
+		}
+	}
+	stored := map[string]bool{}
+	if old, err := actions_model.GetEnvironmentAddition(ctx, env.ID, repo.ID); err != nil {
+		return err
+	} else if old != nil {
+		rs, err := actions_model.FindAdditionReviewers(ctx, old.ID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rs {
+			stored[r.Key()] = true
+		}
+	}
+	reviewers, err := checkReviewerList(ctx, doer, repo, repo.OwnerID, stored, userIDs, teamIDs)
+	if err != nil {
+		return err
+	}
+	if err := actions_model.SaveEnvironmentAddition(ctx, env, repo.ID, a, reviewers); err != nil {
+		return err
+	}
+	emitEnvironmentRuns(ctx, repo.ID, env.ID)
+	return nil
+}
+
+// DeleteEnvironmentAddition removes what the repository adds to the organization environment env (see
+// actions_model.DeleteEnvironmentAddition) and decides the repository's waiting jobs of the environment again.
+func DeleteEnvironmentAddition(ctx context.Context, repo *repo_model.Repository, env *actions_model.ActionEnvironment) error {
+	if err := actions_model.DeleteEnvironmentAddition(ctx, env, repo.ID); err != nil {
+		return err
+	}
+	emitEnvironmentRuns(ctx, repo.ID, env.ID)
+	return nil
 }
 
 // environmentReviewers checks the list and turns the IDs into the reviewers of e (the model writers check that the
@@ -119,6 +165,12 @@ func environmentReviewers(ctx context.Context, doer *user_model.User, e *actions
 			stored[r.Key()] = true
 		}
 	}
+	return checkReviewerList(ctx, doer, repo, orgID, stored, userIDs, teamIDs)
+}
+
+// checkReviewerList turns the IDs into reviewers by the rules of environmentReviewers for the repository (nil for an
+// organization environment) of the organization orgID; stored are the keys listed already.
+func checkReviewerList(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, orgID int64, stored map[string]bool, userIDs, teamIDs []int64) ([]actions_model.ActionEnvironmentReviewer, error) {
 	reviewers := make([]actions_model.ActionEnvironmentReviewer, 0, len(userIDs)+len(teamIDs))
 	var newUserIDs []int64
 	for _, id := range userIDs {
@@ -209,10 +261,11 @@ func checkReviewerTeams(ctx context.Context, orgID int64, stored map[string]bool
 // them, a new one holds them) and don't wait for another event. It runs outside any transaction, after the change
 // committed, so a failure here is logged and doesn't fail the change: the jobs are then decided by the next tick of
 // StartDueDeployments, which finds the deployments that wait under rules changed since.
-func emitEnvironmentRuns(ctx context.Context, e *actions_model.ActionEnvironment) {
-	jobs, err := actions_model.FindUnpickedEnvironmentJobs(ctx, e.RepoID, e.ID)
+// With repoID, only the runs of that repository (its own environment, or what it adds to an organization's).
+func emitEnvironmentRuns(ctx context.Context, repoID, envID int64) {
+	jobs, err := actions_model.FindUnpickedEnvironmentJobs(ctx, repoID, envID)
 	if err != nil {
-		log.Error("FindUnpickedEnvironmentJobs after a change of environment %d: %v", e.ID, err)
+		log.Error("FindUnpickedEnvironmentJobs after a change of environment %d: %v", envID, err)
 		return
 	}
 	runs := map[int64]bool{}
@@ -222,7 +275,7 @@ func emitEnvironmentRuns(ctx context.Context, e *actions_model.ActionEnvironment
 		}
 		runs[job.RunID] = true
 		if err := EmitJobsIfReady(job.RunID); err != nil {
-			log.Error("EmitJobsIfReady for run %d after a change of environment %d: %v", job.RunID, e.ID, err)
+			log.Error("EmitJobsIfReady for run %d after a change of environment %d: %v", job.RunID, envID, err)
 		}
 	}
 }

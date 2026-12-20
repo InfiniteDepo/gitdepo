@@ -576,6 +576,13 @@ type swaggerSyncForkInfo struct {
 	Body api.SyncForkInfo `json:"body"`
 }
 
+// ActionEnvironmentAddition
+// swagger:response ActionEnvironmentAddition
+type swaggerActionEnvironmentAddition struct {
+	// in:body
+	Body api.ActionEnvironmentAddition `json:"body"`
+}
+
 // ActionEnvironment
 // swagger:response ActionEnvironment
 type swaggerActionEnvironment struct {

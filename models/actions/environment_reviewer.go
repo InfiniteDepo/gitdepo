@@ -20,13 +20,16 @@ import (
 const MaxEnvironmentReviewers = 6
 
 // ActionEnvironmentReviewer is one required reviewer of an environment: a user, or a team of the organization that
-// owns the environment or its repository. Exactly one of UserID and TeamID is set. Who may review is decided when somebody reviews, not
+// owns the environment or its repository. Exactly one of UserID and TeamID is set. A reviewer that a repository adds
+// to an organization environment (ActionEnvironmentAddition) has AdditionID set and EnvironmentID 0, so no reader of
+// the environment's own list sees it. Who may review is decided when somebody reviews, not
 // here: a team member is read at that time.
 type ActionEnvironmentReviewer struct {
 	ID            int64
 	EnvironmentID int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 	UserID        int64 `xorm:"UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 	TeamID        int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
+	AdditionID    int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 }
 
 func init() {
@@ -81,7 +84,8 @@ func reviewerListKeys(reviewers []ActionEnvironmentReviewer) ([]string, error) {
 // which the deletion of a user or team and a transfer take to remove their rows: a user or team that is gone by now,
 // or a team of another organization than the environment's (or its repository's owner), is an invalid argument, so
 // no row is left that nobody can be.
-func insertReviewers(ctx context.Context, env *ActionEnvironment, reviewers []ActionEnvironmentReviewer) error {
+// With additionID they are the reviewers of that addition of a repository to the organization environment env.
+func insertReviewers(ctx context.Context, env *ActionEnvironment, additionID int64, reviewers []ActionEnvironmentReviewer) error {
 	var userIDs, teamIDs []int64
 	for _, r := range reviewers {
 		if r.TeamID > 0 {
@@ -110,7 +114,11 @@ func insertReviewers(ctx context.Context, env *ActionEnvironment, reviewers []Ac
 		return util.NewInvalidArgumentErrorf("unknown reviewer")
 	}
 	for _, r := range reviewers {
-		if err := db.Insert(ctx, &ActionEnvironmentReviewer{EnvironmentID: env.ID, UserID: r.UserID, TeamID: r.TeamID}); err != nil {
+		row := &ActionEnvironmentReviewer{EnvironmentID: env.ID, UserID: r.UserID, TeamID: r.TeamID}
+		if additionID != 0 {
+			row.EnvironmentID, row.AdditionID = 0, additionID
+		}
+		if err := db.Insert(ctx, row); err != nil {
 			return err
 		}
 	}

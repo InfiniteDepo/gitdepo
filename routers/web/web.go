@@ -636,6 +636,19 @@ func registerRoutes(m *web.Route) {
 
 	// the environments of a repository and of an organization share the handlers (repo_setting.RequireEnvironmentManager)
 	addSettingsEnvironmentsRoutes := func(notArchived func(*context.Context)) {
+		// the secrets and variables of an environment, or a repository's own of an organization environment it inherits
+		values := func() {
+			m.Group("/secrets", func() {
+				m.Post("", web.Bind(forms.CreateSecretForm{}), repo_setting.EnvironmentSecretCreate)
+				m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), repo_setting.EnvironmentSecretEdit)
+				m.Post("/{secret_id}/delete", repo_setting.EnvironmentSecretDelete)
+			}, notArchived)
+			m.Group("/variables", func() {
+				m.Post("/new", web.Bind(forms.EditVariableForm{}), repo_setting.EnvironmentVariableCreate)
+				m.Post("/{variable_id}/edit", web.Bind(forms.EditVariableForm{}), repo_setting.EnvironmentVariableUpdate)
+				m.Post("/{variable_id}/delete", repo_setting.EnvironmentVariableDelete)
+			}, notArchived)
+		}
 		m.Group("/environments", func() {
 			m.Get("", repo_setting.Environments)
 			m.Combo("/new").Get(repo_setting.EnvironmentNew).
@@ -644,17 +657,15 @@ func registerRoutes(m *web.Route) {
 				m.Combo("").Get(repo_setting.EnvironmentEdit).
 					Post(notArchived, web.Bind(forms.EnvironmentForm{}), repo_setting.EnvironmentEditPost)
 				m.Post("/delete", notArchived, repo_setting.EnvironmentDeletePost)
-				m.Group("/secrets", func() {
-					m.Post("", web.Bind(forms.CreateSecretForm{}), repo_setting.EnvironmentSecretCreate)
-					m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), repo_setting.EnvironmentSecretEdit)
-					m.Post("/{secret_id}/delete", repo_setting.EnvironmentSecretDelete)
-				}, notArchived)
-				m.Group("/variables", func() {
-					m.Post("/new", web.Bind(forms.EditVariableForm{}), repo_setting.EnvironmentVariableCreate)
-					m.Post("/{variable_id}/edit", web.Bind(forms.EditVariableForm{}), repo_setting.EnvironmentVariableUpdate)
-					m.Post("/{variable_id}/delete", repo_setting.EnvironmentVariableDelete)
-				}, notArchived)
+				values()
 			}, repo_setting.EnvironmentAssignment)
+			// what a repository adds to an organization environment it inherits
+			m.Group("/{environment_id}/additions", func() {
+				m.Combo("").Get(repo_setting.EnvironmentAdditionEdit).
+					Post(notArchived, web.Bind(forms.EnvironmentForm{}), repo_setting.EnvironmentAdditionPost)
+				m.Post("/delete", notArchived, repo_setting.EnvironmentAdditionDeletePost)
+				values()
+			}, repo_setting.EnvironmentAdditionAssignment)
 		}, repo_setting.RequireEnvironmentManager)
 	}
 
