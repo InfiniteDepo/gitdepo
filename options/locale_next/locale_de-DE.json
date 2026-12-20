@@ -1049,8 +1049,8 @@
 		"other": "%[1]d Issues migriert"
 	},
 	"migrate.in_progress.pulls.progress": {
-		"one": "%[1] Pull-Request migriert",
-		"other": "%[1] Pull-Requests migriert"
+		"one": "%[1]d Pull-Request migriert",
+		"other": "%[1]d Pull-Requests migriert"
 	},
 	"repo.settings.units.more_units_disable_hint": "Der „Mehr-aktivieren“-Hinweis kann unter <a href=\"%s\">Benutzereinstellungen > Erscheinung</a> deaktiviert werden.",
 	"actions.jobs.not_started": "nicht gestartet",
@@ -1074,8 +1074,8 @@
 	"repo.watch.releases": "Releases",
 	"repo.watch.releases.hint": "(nur E-Mail)",
 	"relativetime.duration.secs": {
-		"one": "%s Sekunde",
-		"other": "%s Sekunden"
+		"one": "%d Sekunde",
+		"other": "%d Sekunden"
 	},
 	"relativetime.duration.mins": {
 		"one": "%d Minute",

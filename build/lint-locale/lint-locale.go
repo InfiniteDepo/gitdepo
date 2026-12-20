@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"forgejo.org/modules/translation/localeiter"
@@ -129,29 +130,53 @@ func checkLocaleNextContent(localeContent []byte) []string {
 	return errors
 }
 
-// formatVerb matches a fmt verb of a message, such as %d, %s or %[2]s (never %%).
-var formatVerb = regexp.MustCompile(`%(?:\[\d+\])?[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]`)
+// formatVerb matches a fmt verb of a message, such as %d, %s or %[2]s (never %%), with its argument index if any.
+var formatVerb = regexp.MustCompile(`%(?:\[(\d+)\])?([-+# 0]*\d*(?:\.\d+)?[a-zA-Z])`)
 
-// checkPluralVerbs reports every plural form whose fmt verbs differ from those of its "other" form: the caller passes
-// the same arguments whatever form is chosen, so a form without one gets "%!(EXTRA ...)" appended.
-func checkPluralVerbs(localeContent []byte) []string {
-	verbs := map[string]map[string]string{}
+// pluralVerbs returns the fmt verbs of every translated form, by key and form (untranslated forms are left out), each
+// written with its argument index ("%s %s" gives "%[1]s %[2]s").
+func pluralVerbs(localeContent []byte) map[string]map[string][]string {
+	verbs := map[string]map[string][]string{}
 	if err := localeiter.IterateMessagesNextContent(localeContent, func(trKey, pluralForm, trValue string) error {
-		found := formatVerb.FindAllString(strings.ReplaceAll(trValue, "%%", ""), -1)
-		slices.Sort(found)
-		if verbs[trKey] == nil {
-			verbs[trKey] = map[string]string{}
+		if trValue == "" {
+			return nil
 		}
-		verbs[trKey][cmp.Or(pluralForm, "other")] = strings.Join(found, " ") // the iterator gives "other" as ""
+		if verbs[trKey] == nil {
+			verbs[trKey] = map[string][]string{}
+		}
+		found := []string{}
+		arg := 0
+		for _, m := range formatVerb.FindAllStringSubmatch(strings.ReplaceAll(trValue, "%%", ""), -1) {
+			if m[1] != "" {
+				arg, _ = strconv.Atoi(m[1])
+			} else {
+				arg++
+			}
+			found = append(found, fmt.Sprintf("%%[%d]%s", arg, m[2]))
+		}
+		verbs[trKey][cmp.Or(pluralForm, "other")] = found // the iterator gives "other" as ""
 		return nil
 	}); err != nil {
 		panic(err)
 	}
+	return verbs
+}
+
+// checkPluralVerbs reports every plural form that uses an argument the "other" form of the source (en-US) locale
+// doesn't: the caller passes the arguments of that form whatever form is chosen, and a form gets only those it uses
+// (the formatter drops unused ones at the end), so a form may leave out arguments but not take others.
+func checkPluralVerbs(localeContent, sourceContent []byte) []string {
+	source := pluralVerbs(sourceContent)
+	verbs := pluralVerbs(localeContent)
 	errors := []string{}
 	for _, key := range slices.Sorted(maps.Keys(verbs)) {
+		other := source[key]["other"]
+		if len(source[key]) < 2 {
+			continue // not a plural message in the source locale
+		}
 		for _, form := range slices.Sorted(maps.Keys(verbs[key])) {
-			if verbs[key][form] != verbs[key]["other"] {
-				errors = append(errors, fmt.Sprintf("%s.%s: placeholders %q differ from those of the other form %q", key, form, verbs[key][form], verbs[key]["other"]))
+			if slices.ContainsFunc(verbs[key][form], func(v string) bool { return !slices.Contains(other, v) }) {
+				errors = append(errors, fmt.Sprintf("%s.%s: placeholders %q don't fit those of the other form %q", key, form, strings.Join(verbs[key][form], " "), strings.Join(other, " ")))
 			}
 		}
 	}
@@ -207,6 +232,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	sourceContent, err := os.ReadFile(filepath.Join(localeDir, "locale_en-US.json"))
+	if err != nil {
+		panic(err)
+	}
 	for _, localeFile := range localeFiles {
 		localeContent, err := os.ReadFile(filepath.Join(localeDir, localeFile.Name()))
 		if err != nil {
@@ -215,10 +244,8 @@ func main() {
 		}
 
 		errs := checkLocaleNextContent(localeContent)
-		// en-US only for now: Sprintf appends "%!(EXTRA ...)" to a translated form that drops an argument too, but some
-		// translations do (e.g. a "one" form without the number); fixing them is pending
-		if localeFile.Name() == "locale_en-US.json" {
-			errs = append(errs, checkPluralVerbs(localeContent)...)
+		if strings.HasSuffix(localeFile.Name(), ".json") {
+			errs = append(errs, checkPluralVerbs(localeContent, sourceContent)...)
 		}
 		if err := errs; len(err) > 0 {
 			fmt.Println(localeFile.Name())

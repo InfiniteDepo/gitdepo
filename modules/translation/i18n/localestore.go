@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"slices"
+	"strings"
 
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
@@ -284,7 +285,16 @@ func (l *locale) TrPluralString(count any, trKey string, trArgs ...any) template
 		}
 	}
 
-	message, err := Format(message, PrepareArgsForHTML(trArgs...)...)
+	// A form may leave out the arguments at the end, e.g. the number in a "one" form ("yesterday"), so it gets only those
+	// it uses instead of "%!(EXTRA ...)".
+	args := PrepareArgsForHTML(trArgs...)
+	if n := argsUsed(message); n >= 0 && n < len(args) {
+		args = args[:n]
+		if n == 0 {
+			message = strings.ReplaceAll(message, "%%", "%") // Format leaves a message without arguments as it is
+		}
+	}
+	message, err := Format(message, args...)
 	if err != nil {
 		log.Error("Error whilst formatting %q in %s: %v", trKey, l.langName, err)
 	}

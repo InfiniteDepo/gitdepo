@@ -121,6 +121,20 @@ func TestLocaleStoreJSON(t *testing.T) {
 
 	result2 = lang2.TrPluralString(7, "section.incomplete", 7)
 	assert.EqualValues(t, "[untranslated] some 7 objects", result2)
+
+	// A form may drop the number (#641).
+	require.NoError(t, ls.AddToLocaleFromJSON("lang2", []byte(`{"section.days": {"one": "yesterday, 100%% sure", "few": "%d days ago in %s", "other": "%d days ago"}}`)))
+	assert.EqualValues(t, "yesterday, 100% sure", lang2.TrPluralString(1, "section.days", 1, "x"))
+	assert.EqualValues(t, "3 days ago in x", lang2.TrPluralString(3, "section.days", 3, "x"))
+	assert.EqualValues(t, "8 days ago", lang2.TrPluralString(8, "section.days", 8, "x"))
+}
+
+func TestArgsUsed(t *testing.T) {
+	assert.Equal(t, 0, argsUsed("yesterday, 100%% sure"))
+	assert.Equal(t, 1, argsUsed("%d days"))
+	assert.Equal(t, 2, argsUsed("%-5d of %s"))
+	assert.Equal(t, 3, argsUsed("%*d %s"))
+	assert.Equal(t, -1, argsUsed("%[2]s %[1]d"))
 }
 
 func TestMissingTranslationHandling(t *testing.T) {

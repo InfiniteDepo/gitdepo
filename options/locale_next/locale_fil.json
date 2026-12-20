@@ -924,7 +924,7 @@
 	"repo.files.last_commit_date": "Petsa ng pinakabagong commit",
 	"repo.packages.visibility_warning": "Pribado ang repositoryong ito, pero publiko ang mga naka-link na package (publiko ang %s).",
 	"migrate.in_progress.issues.progress": {
-		"one": "Na-migrate ang %[1] isyu",
-		"other": "Na-migrate ang %[1] (na) isyu"
+		"one": "Na-migrate ang %[1]d isyu",
+		"other": "Na-migrate ang %[1]d (na) isyu"
 	}
 }

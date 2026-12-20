@@ -6,6 +6,7 @@ package i18n
 import (
 	"fmt"
 	"reflect"
+	"strings"
 )
 
 // Format formats provided arguments for a given translated message
@@ -38,4 +39,27 @@ func Format(format string, args ...any) (msg string, err error) {
 		}
 	}
 	return fmt.Sprintf(format, fmtArgs...), err
+}
+
+// argsUsed returns how many arguments format consumes in order, or -1 when it picks them by index ("%[1]d"), where
+// fmt never reports unused ones.
+func argsUsed(format string) int {
+	n := 0
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		for i++; i < len(format) && strings.IndexByte("+-# 0123456789.*[", format[i]) >= 0; i++ {
+			switch format[i] {
+			case '*':
+				n++
+			case '[':
+				return -1
+			}
+		}
+		if i < len(format) && format[i] != '%' {
+			n++
+		}
+	}
+	return n
 }
