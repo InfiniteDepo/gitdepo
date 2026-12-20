@@ -467,7 +467,7 @@ func TestAPICron(t *testing.T) {
 func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.Literal("example.org")}
 	defer func() {
 		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()
@@ -492,7 +492,7 @@ func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 func TestAPIEditUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.Literal("example.org")}
 	defer func() {
 		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()

@@ -144,6 +144,7 @@ func SettingsProtectedBranch(ctx *context.Context) {
 // SettingsProtectedBranchPost creates or updates an organization or project rule.
 func SettingsProtectedBranchPost(ctx *context.Context) {
 	f := web.GetForm(ctx).(*forms.ProtectBranchForm)
+	repo_setting.ForgetPostedApprovalRules(ctx)
 	org := ctx.Org.Organization
 	groupID, listLink := ruleScope(ctx)
 	editLink := ctx.Org.OrgLink + "/settings/branches/edit"

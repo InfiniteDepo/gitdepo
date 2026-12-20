@@ -164,6 +164,7 @@ func SettingsProtectedBranch(c *context.Context) {
 // SettingsProtectedBranchPost updates the protected branch settings
 func SettingsProtectedBranchPost(ctx *context.Context) {
 	f := web.GetForm(ctx).(*forms.ProtectBranchForm)
+	ForgetPostedApprovalRules(ctx)
 	var protectBranch *git_model.ProtectedBranch
 	if f.RuleName == "" {
 		ctx.Flash.Error(ctx.Tr("repo.settings.protected_branch_required_rule_name"))
@@ -720,6 +721,12 @@ func postedApprovalRulesData(page string, rules []*api.ApprovalRule) (string, bo
 		return "", false
 	}
 	return string(data), true
+}
+
+// ForgetPostedApprovalRules drops the rules KeepPostedApprovalRules kept: a new submit of the form, saved or not,
+// replaces them, so that the edit page never shows an older submit over the saved rules.
+func ForgetPostedApprovalRules(ctx *context.Context) {
+	_ = ctx.Session.Delete(postedApprovalRulesKey)
 }
 
 // PostedApprovalRules returns, once, the rules KeepPostedApprovalRules kept for this edit page and rule name, nil if

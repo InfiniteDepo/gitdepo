@@ -48,7 +48,7 @@ func initChangedFiles() {
 	}
 	fullRunPatterns := []*regexp.Regexp{}
 	for _, expr := range globalPatterns {
-		fullRunPatterns = append(fullRunPatterns, glob.MustCompileExact(expr, '.', '/'))
+		fullRunPatterns = append(fullRunPatterns, mustGlob(expr, '.', '/'))
 	}
 
 	for _, changedFile := range changesetFiles {
@@ -119,7 +119,15 @@ func getWatchPatterns(filename string) []*regexp.Regexp {
 	}
 	// if no watch block in file
 	if !watchSection {
-		patterns = append(patterns, glob.MustCompileExact("*"))
+		patterns = append(patterns, mustGlob("*"))
 	}
 	return patterns
+}
+
+func mustGlob(pattern string, separators ...rune) *regexp.Regexp {
+	g, err := glob.CompileExact(pattern, separators...)
+	if err != nil {
+		panic(err)
+	}
+	return g
 }

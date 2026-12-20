@@ -13,6 +13,7 @@ import (
 	"forgejo.org/modules/test"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRegisterForm_IsDomainAllowed_Empty(t *testing.T) {
@@ -26,7 +27,7 @@ func TestRegisterForm_IsDomainAllowed_Empty(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.MustCompileExact("gitea.io")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.Literal("gitea.io")})()
 
 	tt := []struct {
 		email string
@@ -44,7 +45,7 @@ func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.allow")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Matcher{glob.Literal("gitea.io"), mustMatcher(t, "*.allow")})()
 
 	tt := []struct {
 		email string
@@ -68,7 +69,7 @@ func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_BlockedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []glob.Matcher{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.block")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []glob.Matcher{glob.Literal("gitea.io"), mustMatcher(t, "*.block")})()
 
 	tt := []struct {
 		email string
@@ -112,4 +113,10 @@ func TestNewAccessTokenForm_GetScope(t *testing.T) {
 			assert.Equal(t, test.scope, scope)
 		})
 	}
+}
+
+func mustMatcher(t *testing.T, pattern string) glob.Matcher {
+	m, err := glob.CompileMatcher(pattern)
+	require.NoError(t, err)
+	return m
 }

@@ -18,7 +18,7 @@ import (
 func TestEmailBlocklist(t *testing.T) {
 	defer test.MockVariableValue(
 		&setting.Service.EmailDomainBlockList,
-		[]glob.Matcher{glob.MustCompileExact("evil")},
+		[]glob.Matcher{glob.Literal("evil")},
 	)()
 
 	defer tests.PrepareTestEnv(t)()
@@ -43,7 +43,7 @@ func TestEmailBlocklist(t *testing.T) {
 func TestEmailAllowlist(t *testing.T) {
 	defer test.MockVariableValue(
 		&setting.Service.EmailDomainAllowList,
-		[]glob.Matcher{glob.MustCompileExact("pond")},
+		[]glob.Matcher{glob.Literal("pond")},
 	)()
 
 	defer tests.PrepareTestEnv(t)()

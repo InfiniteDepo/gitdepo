@@ -43,7 +43,7 @@ func TestAdminAddOrSetPrimaryEmailAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, emails, 2)
 
-	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.MustCompileExact("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.Literal("example.org")}
 	defer func() {
 		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()

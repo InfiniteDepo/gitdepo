@@ -227,7 +227,8 @@ func TestCompileMatcher(t *testing.T) {
 		require.NoError(t, err)
 		_, literal := m.(glob.Literal)
 		assert.Equal(t, !strings.ContainsAny(pattern, "*{\\"), literal, pattern)
-		exact := glob.MustCompileExact(pattern, ',')
+		exact, err := glob.CompileExact(pattern, ',')
+		require.NoError(t, err)
 		for _, name := range names {
 			assert.Equal(t, exact.MatchString(name), m.MatchString(name), "%q against %q", pattern, name)
 		}
