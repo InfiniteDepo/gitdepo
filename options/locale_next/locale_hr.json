@@ -203,9 +203,9 @@
 		"other": "%s grana"
 	},
 	"release.n_downloads": {
-		"one": "%d preuzimanje",
-		"few": "%d preuzimanja",
-		"other": "%d preuzimanje"
+		"one": "%s preuzimanje",
+		"few": "%s preuzimanja",
+		"other": "%s preuzimanje"
 	},
 	"counters.n_releases": {
 		"one": "%s objava",
@@ -213,14 +213,14 @@
 		"other": "%s objavi"
 	},
 	"counters.n_tags": {
-		"one": "%d tag",
-		"few": "%d tagove",
-		"other": "%d tagovi"
+		"one": "%s tag",
+		"few": "%s tagove",
+		"other": "%s tagovi"
 	},
 	"watch.n_watchers": {
 		"one": "%s promatrač",
-		"few": "%d promatrače",
-		"other": "%d promatrači"
+		"few": "%s promatrače",
+		"other": "%s promatrači"
 	},
 	"admin.users.2fa": "2FA",
 	"admin.users.list_status_filter.not_2fa_enabled": "2FA onemogućeno",

@@ -57,8 +57,8 @@
 		"other": "%d kuud tagasi"
 	},
 	"relativetime.weeks": {
-		"one": "% nädal tagasi",
-		"other": "% nädalat tagasi"
+		"one": "%d nädal tagasi",
+		"other": "%d nädalat tagasi"
 	},
 	"relativetime.years": {
 		"one": "%d aasta tagasi",
@@ -73,8 +73,8 @@
 		"other": "%d tundi tagasi"
 	},
 	"relativetime.days": {
-		"one": "% päev tagasi",
-		"other": "% päeva tagasi"
+		"one": "%d päev tagasi",
+		"other": "%d päeva tagasi"
 	},
 	"relativetime.1day": "eile",
 	"relativetime.1year": "eelmisel aastal",

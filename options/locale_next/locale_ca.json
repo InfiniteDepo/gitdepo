@@ -1006,8 +1006,8 @@
 	},
 	"relativetime.duration.years": {
 		"one": "%d any",
-		"many": "% anys",
-		"other": "% anys"
+		"many": "%d anys",
+		"other": "%d anys"
 	},
 	"repo.empty_commit_message": "Missatge de commit buit",
 	"repo.issues.context.copy_markdown": "Copia el Markdown",
