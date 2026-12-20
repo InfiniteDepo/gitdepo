@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/log"
-
-	"github.com/gobwas/glob"
 )
 
 // Indexer settings
@@ -58,12 +58,12 @@ var Indexer = struct {
 }
 
 type Glob struct {
-	glob    glob.Glob
+	glob    *regexp.Regexp
 	pattern string
 }
 
 func (g *Glob) Match(s string) bool {
-	return g.glob.Match(s)
+	return g.glob.MatchString(s)
 }
 
 func (g *Glob) Pattern() string {
@@ -180,7 +180,7 @@ func IndexerGlobFromString(globstr string) []Glob {
 	for expr := range strings.SplitSeq(strings.ToLower(globstr), ",") {
 		expr = strings.TrimSpace(expr)
 		if expr != "" {
-			if g, err := glob.Compile(expr, '.', '/'); err != nil {
+			if g, err := glob.CompileExact(expr, '.', '/'); err != nil {
 				log.Warn("Invalid glob expression '%s' (skipped): %v", expr, err)
 			} else {
 				extarr = append(extarr, Glob{glob: g, pattern: expr})

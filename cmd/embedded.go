@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"forgejo.org/modules/assetfs"
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/options"
 	"forgejo.org/modules/public"
@@ -19,7 +21,6 @@ import (
 	"forgejo.org/modules/templates"
 	"forgejo.org/modules/util"
 
-	"github.com/gobwas/glob"
 	"github.com/urfave/cli/v3"
 )
 
@@ -278,7 +279,7 @@ func extractAsset(d string, a assetFile, overwrite, rename bool) error {
 	return nil
 }
 
-func collectAssetFilesByPattern(c *cli.Command, globs []glob.Glob, path string, layer *assetfs.Layer) {
+func collectAssetFilesByPattern(c *cli.Command, globs []*regexp.Regexp, path string, layer *assetfs.Layer) {
 	fs := assetfs.Layered(layer)
 	files, err := fs.ListAllFiles(".", true)
 	if err != nil {
@@ -293,7 +294,7 @@ func collectAssetFilesByPattern(c *cli.Command, globs []glob.Glob, path string, 
 		}
 		matchName := path + "/" + name
 		for _, g := range globs {
-			if g.Match(matchName) {
+			if g.MatchString(matchName) {
 				matchedAssetFiles = append(matchedAssetFiles, assetFile{fs: fs, name: name, path: path + "/" + name})
 				break
 			}
@@ -301,13 +302,13 @@ func collectAssetFilesByPattern(c *cli.Command, globs []glob.Glob, path string, 
 	}
 }
 
-func compileCollectPatterns(args []string) ([]glob.Glob, error) {
+func compileCollectPatterns(args []string) ([]*regexp.Regexp, error) {
 	if len(args) == 0 {
 		args = []string{"**"}
 	}
-	pat := make([]glob.Glob, len(args))
+	pat := make([]*regexp.Regexp, len(args))
 	for i := range args {
-		if g, err := glob.Compile(args[i], '/'); err != nil {
+		if g, err := glob.CompileExact(args[i], '/'); err != nil {
 			return nil, fmt.Errorf("'%s': Invalid glob pattern: %w", args[i], err)
 		} else { //nolint:revive
 			pat[i] = g

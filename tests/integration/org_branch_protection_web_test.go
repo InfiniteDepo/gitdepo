@@ -93,6 +93,19 @@ func TestOrgBranchProtectionWeb(t *testing.T) {
 		}
 	})
 
+	t.Run("InvalidKeepsApprovalRules", func(t *testing.T) {
+		post(owner, editURL, map[string]string{"rule_name": "obp-bad", "approval_rule_name": "Typed", "approval_rule_count": "1", "approval_rule_users": "user5"}, http.StatusSeeOther)
+		assert.Nil(t, rule("obp-bad"))
+		edit := func() *HTMLDoc {
+			resp := owner.MakeRequest(t, NewRequest(t, "GET", editURL+"?rule_name=obp-bad"), http.StatusOK)
+			return NewHTMLParser(t, resp.Body)
+		}
+		page := edit()
+		assert.Equal(t, "Typed", page.Find(`.approval-rule-cards input[name="approval_rule_name"]`).AttrOr("value", ""))
+		assert.Equal(t, "user5", page.Find(`.approval-rule-cards input[name="approval_rule_users"]`).AttrOr("value", ""))
+		assert.Zero(t, edit().Find(`.approval-rule-cards input[name="approval_rule_name"]`).Length(), "shown once")
+	})
+
 	t.Run("OnlyOwners", func(t *testing.T) {
 		id := strconv.FormatInt(rule("obp-web-*").ID, 10)
 		for _, user := range []string{"user4", "user5"} {

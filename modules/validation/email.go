@@ -10,10 +10,9 @@ import (
 	"net/mail"
 	"strings"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
-
-	"github.com/gobwas/glob"
 )
 
 // ErrEmailNotActivated e-mail address has not been activated error
@@ -96,8 +95,8 @@ func IsEmailDomainAllowed(email string) (validEmail, ok bool) {
 
 func isEmailDomainAllowedInternal(
 	email string,
-	emailDomainAllowList []glob.Glob,
-	emailDomainBlockList []glob.Glob,
+	emailDomainAllowList []glob.Matcher,
+	emailDomainBlockList []glob.Matcher,
 ) bool {
 	var result bool
 
@@ -111,7 +110,7 @@ func isEmailDomainAllowedInternal(
 
 // isEmailDomainListed checks whether the domain of an email address
 // matches a list of domains
-func isEmailDomainListed(globs []glob.Glob, email string) bool {
+func isEmailDomainListed(globs []glob.Matcher, email string) bool {
 	if len(globs) == 0 {
 		return false
 	}
@@ -124,7 +123,7 @@ func isEmailDomainListed(globs []glob.Glob, email string) bool {
 	domain := strings.ToLower(email[n+1:])
 
 	for _, g := range globs {
-		if g.Match(domain) {
+		if g.MatchString(domain) {
 			return true
 		}
 	}

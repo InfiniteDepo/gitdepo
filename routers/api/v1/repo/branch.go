@@ -7,6 +7,7 @@ package repo
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"forgejo.org/models"
 	"forgejo.org/models/db"
@@ -325,7 +326,7 @@ func CreateBranch(ctx *context.APIContext) {
 	//   "201":
 	//     "$ref": "#/responses/Branch"
 	//   "403":
-	//     description: The branch is archived or a mirror.
+	//     description: The repository is a mirror, or the push of the branch was rejected (a protected branch rule).
 	//   "404":
 	//     description: The old branch does not exist.
 	//   "409":
@@ -389,6 +390,8 @@ func CreateBranch(ctx *context.APIContext) {
 			ctx.Error(http.StatusUnprocessableEntity, "", "The branch name is reserved.")
 		} else if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "", refused.Text(ctx.Locale))
+		} else if message := protectedBranchRefusal(err); message != "" {
+			ctx.Error(http.StatusForbidden, "", message)
 		} else {
 			ctx.Error(http.StatusInternalServerError, "CreateNewBranchFromCommit", err)
 		}
@@ -1225,4 +1228,18 @@ func approvalRulesFromAPI(ctx *context.APIContext, owner *user_model.User, rules
 		ctx.Error(http.StatusInternalServerError, "ApprovalRulesFromAPI", err)
 	}
 	return resolved, err == nil
+}
+
+// protectedBranchRefusal returns the hook's message if err is a push that a protected branch rule refused, else "".
+// Other rejected pushes (hook errors, a ref that can't be updated) are no refusal.
+func protectedBranchRefusal(err error) string {
+	rejected, ok := err.(*git.ErrPushRejected)
+	if !ok {
+		return ""
+	}
+	rejected.GenerateMessage()
+	if !strings.Contains(rejected.Message, "Not allowed to push to protected branch ") {
+		return ""
+	}
+	return rejected.Message
 }

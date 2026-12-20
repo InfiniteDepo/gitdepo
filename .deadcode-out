@@ -45,7 +45,6 @@ forgejo.org/models/issues
 
 forgejo.org/models/perm/access
 	AccessLevel
-	GetRepoWriters
 
 forgejo.org/models/repo
 	ReplaceRepoDependencies

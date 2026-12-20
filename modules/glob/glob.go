@@ -42,6 +42,32 @@ func CompileExact(pattern string, separators ...rune) (*regexp.Regexp, error) {
 	return compile(pattern, true, separators)
 }
 
+// Matcher matches a whole name: a compiled pattern or a Literal (see CompileMatcher).
+type Matcher interface {
+	MatchString(name string) bool
+}
+
+// Literal is a pattern without special characters, which matches only itself.
+type Literal string
+
+// MatchString returns true if name is the literal.
+func (l Literal) MatchString(name string) bool {
+	return string(l) == name
+}
+
+// CompileMatcher is CompileExact, but returns a Literal for a pattern without special characters, which needs no
+// regular expression: long lists of plain names (such as domains) stay small and fast to check.
+func CompileMatcher(pattern string, separators ...rune) (Matcher, error) {
+	if !strings.ContainsAny(pattern, `*?[]{}\`) {
+		return Literal(pattern), nil
+	}
+	g, err := CompileExact(pattern, separators...)
+	if err != nil {
+		return nil, err
+	}
+	return g, nil
+}
+
 func compile(pattern string, exact bool, separators []rune) (*regexp.Regexp, error) {
 	tree, err := syntax.Parse(pattern)
 	if err != nil {

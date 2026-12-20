@@ -11,9 +11,9 @@ import (
 	org_model "forgejo.org/models/organization"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/setting"
 
-	"github.com/gobwas/glob"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,9 +43,9 @@ func TestAdminAddOrSetPrimaryEmailAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, emails, 2)
 
-	setting.Service.EmailDomainAllowList = []glob.Glob{glob.MustCompile("example.org")}
+	setting.Service.EmailDomainAllowList = []glob.Matcher{glob.Literal("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []glob.Glob{}
+		setting.Service.EmailDomainAllowList = []glob.Matcher{}
 	}()
 
 	require.NoError(t, AdminAddOrSetPrimaryEmailAddress(ownCtx(), user, "new-primary2@example2.com"))

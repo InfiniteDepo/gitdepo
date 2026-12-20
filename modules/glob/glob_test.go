@@ -213,3 +213,26 @@ func mustCompile(t *testing.T, pattern string) *regexp.Regexp {
 	require.NoError(t, err)
 	return g
 }
+
+// A pattern without special characters is a Literal, which matches as CompileExact does; others are compiled.
+func TestCompileMatcher(t *testing.T) {
+	for pattern, names := range map[string][]string{
+		"example.org":   {"example.org", "exampleXorg", "example.org.", "sub.example.org", ""},
+		"a-b_c!,d":      {"a-b_c!,d", "a-b_c"},
+		"*.example.org": {"a.example.org", "example.org", "a.b.example.org"},
+		"{a,b}.org":     {"a.org", "b.org", "c.org"},
+		"x\\*":          {"x*", "xx"},
+	} {
+		m, err := glob.CompileMatcher(pattern, ',')
+		require.NoError(t, err)
+		_, literal := m.(glob.Literal)
+		assert.Equal(t, !strings.ContainsAny(pattern, "*{\\"), literal, pattern)
+		exact, err := glob.CompileExact(pattern, ',')
+		require.NoError(t, err)
+		for _, name := range names {
+			assert.Equal(t, exact.MatchString(name), m.MatchString(name), "%q against %q", pattern, name)
+		}
+	}
+	_, err := glob.CompileMatcher("[a")
+	require.Error(t, err)
+}
