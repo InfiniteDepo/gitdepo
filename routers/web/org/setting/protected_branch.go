@@ -132,6 +132,9 @@ func SettingsProtectedBranch(ctx *context.Context) {
 	ctx.Data["delete_allowlist_teams"] = ids(rule.DeleteAllowlistTeamIDs)
 	ctx.Data["force_push_allowlist_teams"] = ids(rule.ForcePushAllowlistTeamIDs)
 	ctx.Data["status_check_contexts"] = strings.Join(rule.StatusCheckContexts, "\n")
+	if posted := repo_setting.PostedApprovalRules(ctx, ctx.FormString("rule_name")); posted != nil {
+		rows = posted
+	}
 	ctx.Data["ApprovalRules"] = rows
 	ctx.Data["MaxApprovalRules"] = git_model.MaxApprovalRules
 	ctx.Data["Rule"] = rule
@@ -149,6 +152,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	}
 	if f.RuleName == "" {
 		ctx.Flash.Error(ctx.Tr("repo.settings.protected_branch_required_rule_name"))
+		repo_setting.KeepPostedApprovalRules(ctx, "")
 		ctx.Redirect(editLink)
 		return
 	}
@@ -183,6 +187,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	opts, errMsg := repo_setting.ProtectBranchFromForm(ctx, f, rule, org.AsUser())
 	if errMsg != "" {
 		ctx.Flash.Error(errMsg)
+		repo_setting.KeepPostedApprovalRules(ctx, f.RuleName)
 		ctx.Redirect(editLink + "?rule_name=" + url.QueryEscape(f.RuleName))
 		return
 	}
@@ -192,6 +197,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 		var err error
 		if repoIDs, err = base.StringsToInt64s(strings.Split(f.SelectedRepoIDs, ",")); err != nil {
 			ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
+			repo_setting.KeepPostedApprovalRules(ctx, f.RuleName)
 			ctx.Redirect(editLink + "?rule_name=" + url.QueryEscape(f.RuleName))
 			return
 		}
@@ -200,6 +206,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	err := git_model.UpdateOrgProtectBranch(ctx, org.ID, groupID, rule, opts, repoIDs)
 	if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
+		repo_setting.KeepPostedApprovalRules(ctx, f.RuleName)
 		ctx.Redirect(editLink + "?rule_name=" + url.QueryEscape(f.RuleName))
 		return
 	} else if errors.Is(err, util.ErrNotExist) { // the project or the rule was deleted meanwhile

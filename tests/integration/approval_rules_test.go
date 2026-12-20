@@ -348,6 +348,11 @@ func TestApprovalRulesMerge(t *testing.T) {
 			require.Len(t, get(), 1)
 			patch(e.owner, []*api.ApprovalRule{ruleOf("Zero", 0, "user4")}, http.StatusUnprocessableEntity)
 			patch(e.owner, []*api.ApprovalRule{{Name: "Bad glob", RequiredCount: 1, Usernames: []string{"user4"}, PathPatterns: "[a"}}, http.StatusUnprocessableEntity)
+			patch(e.owner, []*api.ApprovalRule{nil}, http.StatusUnprocessableEntity) // {"approval_rules":[null]}
+			req := NewRequestWithBody(t, "POST", "/api/v1/repos/user2/repo1/branch_protections", strings.NewReader(`{"rule_name":"ar-null","approval_rules":[null]}`)).
+				SetHeader("Content-Type", "application/json").AddTokenAuth(e.owner.Token)
+			e.owner.Session.MakeRequest(t, req, http.StatusUnprocessableEntity)
+			patch(e.owner, []*api.ApprovalRule{ruleOf("Org", 1, "org3")}, http.StatusUnprocessableEntity) // an organization is no user
 			require.Len(t, get(), 1)
 			patch(e.owner, nil, http.StatusOK) // nil keeps the rules
 			require.Len(t, get(), 1)
@@ -378,6 +383,20 @@ func TestApprovalRulesMerge(t *testing.T) {
 			rules = get("ar-edit-web")
 			require.Len(t, rules, 1)
 			assert.Equal(t, "Web2", rules[0].Name)
+			// a validation error shows the typed rules again, once; the stored ones are kept
+			values = url.Values{"rule_id": {ruleID}, "rule_name": {"ar-edit-web"}, "approval_rule_name": {"Typed", "Bad", ""}, "approval_rule_count": {"3", "x"}, "approval_rule_users": {"user4", "user5"}, "approval_rule_paths": {"docs/**", "[a"}}
+			e.owner.Session.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/user2/repo1/settings/branches/edit", values), http.StatusSeeOther)
+			page = edit()
+			cards := page.Find(`.approval-rule-cards input[name="approval_rule_name"]`)
+			require.Equal(t, 2, cards.Length())
+			assert.Equal(t, "Typed", cards.First().AttrOr("value", ""))
+			assert.Equal(t, "Bad", cards.Last().AttrOr("value", ""))
+			assert.Equal(t, "[a", page.Find(`.approval-rule-cards input[name="approval_rule_paths"]`).Last().AttrOr("value", ""))
+			assert.Equal(t, "3", page.Find(`.approval-rule-cards input[name="approval_rule_count"]`).First().AttrOr("value", ""))
+			cards = edit().Find(`.approval-rule-cards input[name="approval_rule_name"]`)
+			require.Equal(t, 1, cards.Length())
+			assert.Equal(t, "Web2", cards.AttrOr("value", ""))
+			assert.Equal(t, "Web2", get("ar-edit-web")[0].Name)
 			// only the trailing empty field: the rules are cleared and the editor shows no card
 			e.owner.Session.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/user2/repo1/settings/branches/edit", url.Values{"rule_id": {ruleID}, "rule_name": {"ar-edit-web"}, "approval_rule_name": {""}}), http.StatusSeeOther)
 			assert.Empty(t, get("ar-edit-web"))

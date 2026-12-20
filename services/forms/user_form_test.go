@@ -4,14 +4,15 @@
 package forms
 
 import (
+	"regexp"
 	"strconv"
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 
-	"github.com/gobwas/glob"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -26,7 +27,7 @@ func TestRegisterForm_IsDomainAllowed_Empty(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Glob{glob.MustCompile("gitea.io")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []*regexp.Regexp{glob.MustCompileExact("gitea.io")})()
 
 	tt := []struct {
 		email string
@@ -44,7 +45,7 @@ func TestRegisterForm_IsDomainAllowed_InvalidEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []glob.Glob{glob.MustCompile("gitea.io"), glob.MustCompile("*.allow")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainAllowList, []*regexp.Regexp{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.allow")})()
 
 	tt := []struct {
 		email string
@@ -68,7 +69,7 @@ func TestRegisterForm_IsDomainAllowed_AllowedEmail(t *testing.T) {
 }
 
 func TestRegisterForm_IsDomainAllowed_BlockedEmail(t *testing.T) {
-	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []glob.Glob{glob.MustCompile("gitea.io"), glob.MustCompile("*.block")})()
+	defer test.MockVariableValue(&setting.Service.EmailDomainBlockList, []*regexp.Regexp{glob.MustCompileExact("gitea.io"), glob.MustCompileExact("*.block")})()
 
 	tt := []struct {
 		email string

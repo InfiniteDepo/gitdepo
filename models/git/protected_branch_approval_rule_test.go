@@ -101,6 +101,13 @@ func TestSetApprovalRules(t *testing.T) {
 		err := git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{bad})
 		require.ErrorIs(t, err, util.ErrInvalidArgument, name)
 	}
+	// an organization is no user, also the one owning the repository (which has write access to it)
+	for _, r := range []int64{1, 3} {
+		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: r})
+		err := git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Org", RequiredCount: 1, UserIDs: []int64{user2.ID, 3}}})
+		require.ErrorIs(t, err, util.ErrInvalidArgument)
+		require.ErrorContains(t, err, "org3 is an organization, not a user")
+	}
 	// 100 path patterns and 8 KiB of them are allowed
 	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a;", 99) + "a"}}))
 	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a", 200) + strings.Repeat(";"+strings.Repeat("a", 200), 39)}}))

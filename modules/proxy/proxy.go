@@ -7,18 +7,18 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
-
-	"github.com/gobwas/glob"
 )
 
 var (
 	once         sync.Once
-	hostMatchers []glob.Glob
+	hostMatchers []*regexp.Regexp
 )
 
 // GetProxyURL returns proxy url
@@ -46,7 +46,7 @@ func Match(u string) bool {
 	Proxy()
 
 	for _, v := range hostMatchers {
-		if v.Match(u) {
+		if v.MatchString(u) {
 			return true
 		}
 	}
@@ -66,17 +66,17 @@ func Proxy() func(req *http.Request) (*url.URL, error) {
 
 	once.Do(func() {
 		for _, h := range setting.Proxy.ProxyHosts {
-			if g, err := glob.Compile(h); err == nil {
+			if g, err := glob.CompileExact(h); err == nil {
 				hostMatchers = append(hostMatchers, g)
 			} else {
-				log.Error("glob.Compile %s failed: %v", h, err)
+				log.Error("glob.CompileExact %s failed: %v", h, err)
 			}
 		}
 	})
 
 	return func(req *http.Request) (*url.URL, error) {
 		for _, v := range hostMatchers {
-			if v.Match(req.URL.Host) {
+			if v.MatchString(req.URL.Host) {
 				return http.ProxyURL(setting.Proxy.ProxyURLFixed)(req)
 			}
 		}

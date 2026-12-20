@@ -6,6 +6,7 @@ package integration
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
@@ -20,7 +22,6 @@ import (
 	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
 
-	"github.com/gobwas/glob"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -467,9 +468,9 @@ func TestAPICron(t *testing.T) {
 func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []glob.Glob{glob.MustCompile("example.org")}
+	setting.Service.EmailDomainAllowList = []*regexp.Regexp{glob.MustCompileExact("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []glob.Glob{}
+		setting.Service.EmailDomainAllowList = []*regexp.Regexp{}
 	}()
 
 	adminUsername := "user1"
@@ -492,9 +493,9 @@ func TestAPICreateUser_NotAllowedEmailDomain(t *testing.T) {
 func TestAPIEditUser_NotAllowedEmailDomain(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 
-	setting.Service.EmailDomainAllowList = []glob.Glob{glob.MustCompile("example.org")}
+	setting.Service.EmailDomainAllowList = []*regexp.Regexp{glob.MustCompileExact("example.org")}
 	defer func() {
-		setting.Service.EmailDomainAllowList = []glob.Glob{}
+		setting.Service.EmailDomainAllowList = []*regexp.Regexp{}
 	}()
 
 	adminUsername := "user1"

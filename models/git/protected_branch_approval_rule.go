@@ -16,6 +16,7 @@ import (
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/glob"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -112,6 +113,17 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 		for expr := range strings.SplitSeq(r.PathPatterns, ";") {
 			if err := ValidateGlobPattern(strings.TrimSpace(expr), '.', '/'); err != nil {
 				return util.NewInvalidArgumentErrorf("approval rule %q: invalid path pattern %q: %v", r.Name, expr, err)
+			}
+		}
+		// an organization never approves; the owner of the repository would even pass the write access check
+		if len(r.UserIDs) > 0 {
+			var orgs []string
+			if err := db.GetEngine(ctx).Table("user").In("id", r.UserIDs).And("type = ?", user_model.UserTypeOrganization).
+				Cols("name").Find(&orgs); err != nil {
+				return err
+			}
+			if len(orgs) > 0 {
+				return util.NewInvalidArgumentErrorf("approval rule %q: %s is an organization, not a user", r.Name, orgs[0])
 			}
 		}
 		if err := checkApprovers(r); err != nil {

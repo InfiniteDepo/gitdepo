@@ -606,13 +606,29 @@ func checkForkDestination() func(*context.APIContext) {
 func bind[T any](_ T) any {
 	return func(ctx *context.APIContext) {
 		theObj := new(T) // create a new form obj for every request but not use obj directly
-		errs := binding.Bind(ctx.Req, theObj)
+		errs, ok := tryBind(ctx.Req, theObj)
+		if !ok {
+			ctx.Error(http.StatusUnprocessableEntity, "validationError", "the request body can't be read, a list may hold null where an object is expected")
+			return
+		}
 		if len(errs) > 0 {
 			ctx.Error(http.StatusUnprocessableEntity, "validationError", fmt.Sprintf("%s: %s", errs[0].FieldNames, errs[0].Error()))
 			return
 		}
 		web.SetForm(ctx, theObj)
 	}
+}
+
+// tryBind is binding.Bind with ok false where it panics, which it does on a null element of a list of objects (it
+// validates the nil pointer).
+func tryBind(req *http.Request, obj any) (errs binding.Errors, ok bool) {
+	defer func() {
+		if err := recover(); err != nil {
+			log.Warn("binding %T: %v", obj, err)
+			ok = false
+		}
+	}()
+	return binding.Bind(req, obj), true
 }
 
 func individualPermsChecker() func(ctx *context.APIContext) {

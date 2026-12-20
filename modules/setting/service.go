@@ -11,10 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/structs"
-
-	"github.com/gobwas/glob"
 )
 
 // enumerates all the types of captchas
@@ -38,8 +37,8 @@ var Service = struct {
 	ResetPwdCodeLives                       int
 	RegisterEmailConfirm                    bool
 	RegisterManualConfirm                   bool
-	EmailDomainAllowList                    []glob.Glob
-	EmailDomainBlockList                    []glob.Glob
+	EmailDomainAllowList                    []*regexp.Regexp
+	EmailDomainBlockList                    []*regexp.Regexp
 	EmailDomainBlockDisposable              bool
 	DisableRegistration                     bool
 	AllowOnlyInternalRegistration           bool
@@ -131,11 +130,11 @@ func (a AllowedVisibility) ToVisibleTypeSlice() (result []structs.VisibleType) {
 	return result
 }
 
-func CompileEmailGlobList(sec ConfigSection, keys ...string) (globs []glob.Glob) {
+func CompileEmailGlobList(sec ConfigSection, keys ...string) (globs []*regexp.Regexp) {
 	for _, key := range keys {
 		list := sec.Key(key).Strings(",")
 		for _, s := range list {
-			if g, err := glob.Compile(s); err == nil {
+			if g, err := glob.CompileExact(s); err == nil {
 				globs = append(globs, g)
 			} else {
 				log.Error("Skip invalid email allow/block list expression %q: %v", s, err)
@@ -150,13 +149,13 @@ func LoadServiceSetting() {
 	loadServiceFrom(CfgProvider)
 }
 
-func appURLAsGlob(fqdn string) (glob.Glob, error) {
+func appURLAsGlob(fqdn string) (*regexp.Regexp, error) {
 	localFqdn, err := url.ParseRequestURI(fqdn)
 	if err != nil {
 		log.Error("Error in EmailDomainAllowList: %v", err)
 		return nil, err
 	}
-	appFqdn, err := glob.Compile(localFqdn.Hostname(), ',')
+	appFqdn, err := glob.CompileExact(localFqdn.Hostname(), ',')
 	if err != nil {
 		log.Error("Error in EmailDomainAllowList: %v", err)
 		return nil, err
@@ -195,12 +194,12 @@ func loadServiceFrom(rootCfg ConfigProvider) {
 	Service.EmailDomainBlockList = CompileEmailGlobList(sec, "EMAIL_DOMAIN_BLOCKLIST")
 	Service.EmailDomainBlockDisposable = sec.Key("EMAIL_DOMAIN_BLOCK_DISPOSABLE").MustBool(false)
 	if Service.EmailDomainBlockDisposable {
-		toAdd := make([]glob.Glob, 0, len(DisposableEmailDomains()))
+		toAdd := make([]*regexp.Regexp, 0, len(DisposableEmailDomains()))
 		for _, domain := range DisposableEmailDomains() {
 			domain = strings.ToLower(domain)
 			// Only add domains that aren't blocked yet.
-			if !slices.ContainsFunc(Service.EmailDomainBlockList, func(g glob.Glob) bool { return g.Match(domain) }) {
-				if g, err := glob.Compile(domain); err != nil {
+			if !slices.ContainsFunc(Service.EmailDomainBlockList, func(g *regexp.Regexp) bool { return g.MatchString(domain) }) {
+				if g, err := glob.CompileExact(domain); err != nil {
 					log.Error("Error in disposable domain %s: %v", domain, err)
 				} else {
 					toAdd = append(toAdd, g)

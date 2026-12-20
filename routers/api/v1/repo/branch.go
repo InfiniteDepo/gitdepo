@@ -325,7 +325,7 @@ func CreateBranch(ctx *context.APIContext) {
 	//   "201":
 	//     "$ref": "#/responses/Branch"
 	//   "403":
-	//     description: The branch is archived or a mirror.
+	//     description: The repository is a mirror, or the push of the branch was rejected (a protected branch rule).
 	//   "404":
 	//     description: The old branch does not exist.
 	//   "409":
@@ -389,6 +389,12 @@ func CreateBranch(ctx *context.APIContext) {
 			ctx.Error(http.StatusUnprocessableEntity, "", "The branch name is reserved.")
 		} else if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "", refused.Text(ctx.Locale))
+		} else if rejected, ok := err.(*git.ErrPushRejected); ok {
+			if rejected.GenerateMessage(); rejected.Message != "" {
+				ctx.Error(http.StatusForbidden, "", "The push was rejected: "+rejected.Message)
+			} else {
+				ctx.Error(http.StatusForbidden, "", "The push was rejected.")
+			}
 		} else {
 			ctx.Error(http.StatusInternalServerError, "CreateNewBranchFromCommit", err)
 		}

@@ -6,11 +6,11 @@ package e2e
 import (
 	"bufio"
 	"os"
+	"regexp"
 	"strings"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/log"
-
-	"github.com/gobwas/glob"
 )
 
 var (
@@ -46,14 +46,14 @@ func initChangedFiles() {
 		"templates/base/**",
 		"modules/templates/**",
 	}
-	fullRunPatterns := []glob.Glob{}
+	fullRunPatterns := []*regexp.Regexp{}
 	for _, expr := range globalPatterns {
-		fullRunPatterns = append(fullRunPatterns, glob.MustCompile(expr, '.', '/'))
+		fullRunPatterns = append(fullRunPatterns, glob.MustCompileExact(expr, '.', '/'))
 	}
 
 	for _, changedFile := range changesetFiles {
 		for _, pattern := range fullRunPatterns {
-			if pattern.Match(changedFile) {
+			if pattern.MatchString(changedFile) {
 				globalFullRun = true
 				log.Info("Changed files match global test pattern, running all tests")
 				return
@@ -77,7 +77,7 @@ func canSkipTest(testFile string) bool {
 			return false
 		}
 		for _, pattern := range getWatchPatterns(testFile) {
-			if pattern.Match(changedFile) {
+			if pattern.MatchString(changedFile) {
 				return false
 			}
 		}
@@ -85,7 +85,7 @@ func canSkipTest(testFile string) bool {
 	return true
 }
 
-func getWatchPatterns(filename string) []glob.Glob {
+func getWatchPatterns(filename string) []*regexp.Regexp {
 	file, err := os.Open(filename)
 	if err != nil {
 		log.Fatal(err.Error())
@@ -94,7 +94,7 @@ func getWatchPatterns(filename string) []glob.Glob {
 	scanner := bufio.NewScanner(file)
 
 	watchSection := false
-	patterns := []glob.Glob{}
+	patterns := []*regexp.Regexp{}
 	for scanner.Scan() {
 		line := scanner.Text()
 		// check for watch block
@@ -110,7 +110,7 @@ func getWatchPatterns(filename string) []glob.Glob {
 
 		line = strings.TrimPrefix(line, "// ")
 		if line != "" {
-			globPattern, err := glob.Compile(line, '.', '/')
+			globPattern, err := glob.CompileExact(line, '.', '/')
 			if err != nil {
 				log.Fatal("Invalid glob pattern '%s' (skipped): %v", line, err)
 			}
@@ -119,7 +119,7 @@ func getWatchPatterns(filename string) []glob.Glob {
 	}
 	// if no watch block in file
 	if !watchSection {
-		patterns = append(patterns, glob.MustCompile("*"))
+		patterns = append(patterns, glob.MustCompileExact("*"))
 	}
 	return patterns
 }

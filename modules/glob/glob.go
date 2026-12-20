@@ -42,6 +42,15 @@ func CompileExact(pattern string, separators ...rune) (*regexp.Regexp, error) {
 	return compile(pattern, true, separators)
 }
 
+// MustCompileExact is CompileExact that panics on an invalid pattern.
+func MustCompileExact(pattern string, separators ...rune) *regexp.Regexp {
+	g, err := CompileExact(pattern, separators...)
+	if err != nil {
+		panic(err)
+	}
+	return g
+}
+
 func compile(pattern string, exact bool, separators []rune) (*regexp.Regexp, error) {
 	tree, err := syntax.Parse(pattern)
 	if err != nil {

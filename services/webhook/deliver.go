@@ -11,11 +11,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	webhook_model "forgejo.org/models/webhook"
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/hostmatcher"
 	"forgejo.org/modules/log"
@@ -25,8 +27,6 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	webhook_module "forgejo.org/modules/webhook"
-
-	"github.com/gobwas/glob"
 )
 
 // Deliver creates the [http.Request] (depending on the webhook type), sends it
@@ -181,7 +181,7 @@ func Deliver(ctx context.Context, t *webhook_model.HookTask) error {
 var (
 	webhookHTTPClient *http.Client
 	once              sync.Once
-	hostMatchers      []glob.Glob
+	hostMatchers      []*regexp.Regexp
 )
 
 func webhookProxy(allowList *hostmatcher.HostMatchList) func(req *http.Request) (*url.URL, error) {
@@ -191,17 +191,17 @@ func webhookProxy(allowList *hostmatcher.HostMatchList) func(req *http.Request) 
 
 	once.Do(func() {
 		for _, h := range setting.Webhook.ProxyHosts {
-			if g, err := glob.Compile(h); err == nil {
+			if g, err := glob.CompileExact(h); err == nil {
 				hostMatchers = append(hostMatchers, g)
 			} else {
-				log.Error("glob.Compile %s failed: %v", h, err)
+				log.Error("glob.CompileExact %s failed: %v", h, err)
 			}
 		}
 	})
 
 	return func(req *http.Request) (*url.URL, error) {
 		for _, v := range hostMatchers {
-			if v.Match(req.URL.Host) {
+			if v.MatchString(req.URL.Host) {
 				if !allowList.MatchHostName(req.URL.Host) {
 					return nil, fmt.Errorf("webhook can only call allowed HTTP servers (check your %s setting), deny '%s'", allowList.SettingKeyHint, req.URL.Host)
 				}

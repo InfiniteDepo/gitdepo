@@ -4,21 +4,22 @@
 package integration
 
 import (
+	"regexp"
 	"testing"
 
+	"forgejo.org/modules/glob"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/validation"
 	"forgejo.org/tests"
 
-	"github.com/gobwas/glob"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestEmailBlocklist(t *testing.T) {
 	defer test.MockVariableValue(
 		&setting.Service.EmailDomainBlockList,
-		[]glob.Glob{glob.MustCompile("evil")},
+		[]*regexp.Regexp{glob.MustCompileExact("evil")},
 	)()
 
 	defer tests.PrepareTestEnv(t)()
@@ -43,7 +44,7 @@ func TestEmailBlocklist(t *testing.T) {
 func TestEmailAllowlist(t *testing.T) {
 	defer test.MockVariableValue(
 		&setting.Service.EmailDomainAllowList,
-		[]glob.Glob{glob.MustCompile("pond")},
+		[]*regexp.Regexp{glob.MustCompileExact("pond")},
 	)()
 
 	defer tests.PrepareTestEnv(t)()

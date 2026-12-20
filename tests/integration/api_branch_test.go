@@ -117,6 +117,9 @@ func testAPICreateBranches(t *testing.T, giteaURL *url.URL) {
 		giteaURL.Path = ctx.GitPath()
 
 		t.Run("CreateRepo", doAPICreateRepository(ctx, nil, objectFormat))
+		// a protected glob that disables push refuses the new branch
+		req := NewRequestWithJSON(t, "POST", "/api/v1/repos/"+ctx.Username+"/"+ctx.Reponame+"/branch_protections", &api.CreateBranchProtectionOption{RuleName: "protected-*"}).AddTokenAuth(ctx.Token)
+		ctx.Session.MakeRequest(t, req, http.StatusCreated)
 		testCases := []struct {
 			OldBranch          string
 			NewBranch          string
@@ -153,6 +156,12 @@ func testAPICreateBranches(t *testing.T, giteaURL *url.URL) {
 				OldBranch:          "does_not_exist",
 				NewBranch:          "new_branch_from_non_existent",
 				ExpectedHTTPStatus: http.StatusNotFound,
+			},
+			// Trying to create a branch that a protected branch rule refuses
+			{
+				OldBranch:          "master",
+				NewBranch:          "protected-1",
+				ExpectedHTTPStatus: http.StatusForbidden,
 			},
 			// Trying to create a branch with UTF8
 			{

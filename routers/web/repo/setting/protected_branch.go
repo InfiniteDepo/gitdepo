@@ -27,6 +27,8 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	linearglob "forgejo.org/modules/glob"
+	"forgejo.org/modules/json"
+	"forgejo.org/modules/log"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
@@ -148,6 +150,9 @@ func SettingsProtectedBranch(c *context.Context) {
 		}
 		c.Data["RuleReport"] = report
 	}
+	if posted := PostedApprovalRules(c, ruleName); posted != nil {
+		rows = posted
+	}
 	c.Data["ApprovalRules"] = rows
 	c.Data["MaxApprovalRules"] = git_model.MaxApprovalRules
 
@@ -162,6 +167,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	var protectBranch *git_model.ProtectedBranch
 	if f.RuleName == "" {
 		ctx.Flash.Error(ctx.Tr("repo.settings.protected_branch_required_rule_name"))
+		KeepPostedApprovalRules(ctx, "")
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit", ctx.Repo.RepoLink))
 		return
 	}
@@ -212,12 +218,14 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	opts, errMsg := ProtectBranchFromForm(ctx, f, protectBranch, ctx.Repo.Owner)
 	if errMsg != "" {
 		ctx.Flash.Error(errMsg)
+		KeepPostedApprovalRules(ctx, f.RuleName)
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(f.RuleName)))
 		return
 	}
 	err = git_model.UpdateProtectBranch(ctx, ctx.Repo.Repository, protectBranch, opts)
 	if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
+		KeepPostedApprovalRules(ctx, protectBranch.RuleName)
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(protectBranch.RuleName)))
 		return
 	} else if err != nil {
@@ -611,6 +619,16 @@ func parseIDList(s string) []int64 {
 // approvalRulesFromForm reads the rows approval_rule_* of the form, one value per row. A row without a name is
 // dropped. nil keeps the rules, for a form that has no rows at all.
 func approvalRulesFromForm(ctx *context.Context, owner *user_model.User) ([]*git_model.ApprovalRule, error) {
+	rules, err := approvalRuleRowsFromForm(ctx)
+	if rules == nil || err != nil {
+		return nil, err
+	}
+	return pull_service.ApprovalRulesFromAPI(ctx, owner, rules)
+}
+
+// approvalRuleRowsFromForm returns the named rows of the form as typed (a count that is no number as 0, with an
+// error), nil for a form that has no rows at all.
+func approvalRuleRowsFromForm(ctx *context.Context) (rules []*api.ApprovalRule, err error) {
 	form := ctx.Req.PostForm
 	names, sent := form["approval_rule_name"]
 	if !sent {
@@ -630,14 +648,14 @@ func approvalRulesFromForm(ctx *context.Context, owner *user_model.User) ([]*git
 		}
 		return items
 	}
-	rules := []*api.ApprovalRule{}
+	rules = []*api.ApprovalRule{}
 	for i, name := range names {
 		if strings.TrimSpace(name) == "" {
 			continue
 		}
-		count, err := strconv.ParseInt(field("approval_rule_count", i), 10, 64)
-		if err != nil {
-			return nil, util.NewInvalidArgumentErrorf("approval rule %q needs a number of approvals", name)
+		count, parseErr := strconv.ParseInt(field("approval_rule_count", i), 10, 64)
+		if parseErr != nil && err == nil {
+			err = util.NewInvalidArgumentErrorf("approval rule %q needs a number of approvals", name)
 		}
 		rules = append(rules, &api.ApprovalRule{
 			Name: name, RequiredCount: count,
@@ -649,5 +667,45 @@ func approvalRulesFromForm(ctx *context.Context, owner *user_model.User) ([]*git
 			SourceBranchPattern: field("approval_rule_source_branch", i),
 		})
 	}
-	return pull_service.ApprovalRulesFromAPI(ctx, owner, rules)
+	return rules, err
+}
+
+// postedApprovalRules are the approval rules of a form that failed validation, for the edit page the handler
+// redirects to (Page: its path and rule name).
+type postedApprovalRules struct {
+	Page  string
+	Rules []*api.ApprovalRule
+}
+
+const postedApprovalRulesKey = "posted_approval_rules"
+
+// KeepPostedApprovalRules keeps the approval rules of the posted form for the edit page of ruleName, which the
+// handler redirects to after a validation error, so that it shows them again instead of the stored ones.
+func KeepPostedApprovalRules(ctx *context.Context, ruleName string) {
+	rules, _ := approvalRuleRowsFromForm(ctx)
+	if rules == nil {
+		return
+	}
+	data, err := json.Marshal(postedApprovalRules{Page: ctx.Req.URL.Path + "?" + ruleName, Rules: rules})
+	if err == nil {
+		err = ctx.Session.Set(postedApprovalRulesKey, string(data))
+	}
+	if err != nil {
+		log.Error("KeepPostedApprovalRules: %v", err)
+	}
+}
+
+// PostedApprovalRules returns, once, the rules KeepPostedApprovalRules kept for this edit page and rule name, nil if
+// there are none.
+func PostedApprovalRules(ctx *context.Context, ruleName string) []*api.ApprovalRule {
+	data, _ := ctx.Session.Get(postedApprovalRulesKey).(string)
+	if data == "" {
+		return nil
+	}
+	_ = ctx.Session.Delete(postedApprovalRulesKey)
+	var posted postedApprovalRules
+	if json.Unmarshal([]byte(data), &posted) != nil || posted.Page != ctx.Req.URL.Path+"?"+ruleName {
+		return nil
+	}
+	return posted.Rules
 }
