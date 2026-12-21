@@ -104,7 +104,26 @@ func httpBase(ctx *context.Context) *serviceHandler {
 	isWiki := false
 	unitType := unit.TypeCode
 
-	if strings.HasSuffix(reponame, ".wiki") {
+	// a Bitbucket clone path /scm/<key>/<slug>.git: the slug is the whole name, it has no wiki
+	bitbucketKey := ctx.Params(":bitbucketkey")
+	var bitbucketRepo *repo_model.Repository
+	if bitbucketKey != "" {
+		r, err := repo_model.GetRepositoryByBitbucketPath(ctx, bitbucketKey, reponame)
+		if repo_model.IsErrRepoNotExist(err) {
+			if !ctx.IsSigned { // what a hidden repository answers
+				ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo"`)
+				ctx.Error(http.StatusUnauthorized)
+			} else {
+				ctx.PlainText(http.StatusNotFound, "Repository not found")
+			}
+			return nil
+		} else if err != nil {
+			ctx.ServerError("GetRepositoryByBitbucketPath", err)
+			return nil
+		}
+		bitbucketRepo, ctx.ContextUser = r, r.Owner
+		username, reponame = r.OwnerName, r.Name
+	} else if strings.HasSuffix(reponame, ".wiki") {
 		isWiki = true
 		unitType = unit.TypeWiki
 		reponame = reponame[:len(reponame)-5]
@@ -120,7 +139,9 @@ func httpBase(ctx *context.Context) *serviceHandler {
 	var repo *repo_model.Repository
 	var err error
 	groupName := ctx.Params(":groupname")
-	if groupName != "" {
+	if bitbucketRepo != nil {
+		repo, err = visibleRepository(ctx, bitbucketRepo, isPull)
+	} else if groupName != "" {
 		repo, err = visibleGroupRepository(ctx, owner, groupName, reponame, isPull)
 	} else {
 		repo, err = repo_model.GetRepositoryByName(ctx, owner.ID, reponame)
@@ -131,14 +152,18 @@ func httpBase(ctx *context.Context) *serviceHandler {
 			return nil
 		}
 
-		if groupName == "" {
+		switch {
+		case bitbucketRepo != nil: // no redirects for Bitbucket paths
+		case groupName == "":
 			if redirectRepoID, err := redirect_service.LookupRepoRedirect(ctx, ctx.Doer, owner.ID, reponame); err == nil {
 				context.RedirectToRepo(ctx.Base, redirectRepoID)
 				return nil
 			}
-		} else if redirectRepo, err := redirect_service.LookupGroupRepoRedirect(ctx, ctx.Doer, ctx.Authentication.Reducer(), owner, groupName, reponame); err == nil {
-			context.RedirectToRepo(ctx.Base, redirectRepo.ID)
-			return nil
+		default:
+			if redirectRepo, err := redirect_service.LookupGroupRepoRedirect(ctx, ctx.Doer, ctx.Authentication.Reducer(), owner, groupName, reponame); err == nil {
+				context.RedirectToRepo(ctx.Base, redirectRepo.ID)
+				return nil
+			}
 		}
 		repoExist = false
 	}
@@ -280,7 +305,8 @@ func httpBase(ctx *context.Context) *serviceHandler {
 			return nil
 		}
 
-		if isWiki || groupName != "" { // you cannot send wiki operation before create the repository, nor create one in a project
+		// you cannot send wiki operation before create the repository, nor create one in a project or by a Bitbucket path
+		if isWiki || groupName != "" || bitbucketRepo != nil {
 			ctx.PlainText(http.StatusNotFound, "Repository not found")
 			return nil
 		}
@@ -369,12 +395,17 @@ func visibleGroupRepository(ctx *context.Context, owner *user_model.User, groupN
 		return nil, err
 	}
 	repo.Owner = owner
+	return visibleRepository(ctx, repo, isPull)
+}
+
+// visibleRepository returns the repository if the request may see it, else ErrRepoNotExist.
+func visibleRepository(ctx *context.Context, repo *repo_model.Repository, isPull bool) (*repo_model.Repository, error) {
 	p, _, err := gitRepoPermission(ctx, repo, isPull)
 	if err != nil {
 		return nil, err
 	}
 	if !p.HasAccess() {
-		return nil, repo_model.ErrRepoNotExist{OwnerName: owner.Name, Name: repoName}
+		return nil, repo_model.ErrRepoNotExist{OwnerName: repo.OwnerName, Name: repo.Name}
 	}
 	return repo, nil
 }

@@ -107,3 +107,43 @@ func TestIsValidBitbucketName(t *testing.T) {
 		assert.Equal(t, ok, repo_model.IsValidBitbucketName(name), name)
 	}
 }
+
+func TestGetRepositoryByBitbucketPath(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := db.DefaultContext
+	require.NoError(t, db.Insert(ctx, &repo_model.BitbucketOrigin{RepoID: 3, ProjectKey: "PAY", Slug: "api", Server: "https://bb.example.com"}))
+
+	for _, path := range [][2]string{{"PAY", "api"}, {"pay", "api"}, {"Pay", "API"}} {
+		repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, path[0], path[1])
+		require.NoError(t, err, path)
+		assert.EqualValues(t, 3, repo.ID)
+		assert.NotNil(t, repo.Owner)
+	}
+	for _, path := range [][2]string{{"PAY", "web"}, {"OPS", "api"}, {"..", "api"}, {"PAY", ""}, {"PAY%", "api"}} {
+		_, err := repo_model.GetRepositoryByBitbucketPath(ctx, path[0], path[1])
+		assert.True(t, repo_model.IsErrRepoNotExist(err), path)
+	}
+
+	t.Run("project rows are no repositories", func(t *testing.T) {
+		require.NoError(t, db.Insert(ctx, &repo_model.BitbucketOrigin{OwnerID: 3, GroupID: 1, ProjectKey: "OPS", Slug: "", Server: "https://bb.example.com"}))
+		_, err := repo_model.GetRepositoryByBitbucketPath(ctx, "OPS", "")
+		assert.True(t, repo_model.IsErrRepoNotExist(err))
+	})
+
+	t.Run("trashed repository", func(t *testing.T) {
+		_, err := db.Exec(ctx, "UPDATE repository SET trashed_unix = 1 WHERE id = 3")
+		require.NoError(t, err)
+		defer func() {
+			_, err := db.Exec(ctx, "UPDATE repository SET trashed_unix = 0 WHERE id = 3")
+			require.NoError(t, err)
+		}()
+		_, err = repo_model.GetRepositoryByBitbucketPath(ctx, "PAY", "api")
+		assert.True(t, repo_model.IsErrRepoNotExist(err))
+	})
+
+	t.Run("same path from two servers", func(t *testing.T) {
+		require.NoError(t, db.Insert(ctx, &repo_model.BitbucketOrigin{RepoID: 4, ProjectKey: "PAY", Slug: "api", Server: "https://bb2.example.com"}))
+		_, err := repo_model.GetRepositoryByBitbucketPath(ctx, "PAY", "api")
+		assert.True(t, repo_model.IsErrRepoNotExist(err), "ambiguous paths map to nothing")
+	})
+}

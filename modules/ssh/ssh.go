@@ -81,6 +81,15 @@ func servEnv(command, gitProtocol string, remote, local net.Addr) []string {
 }
 
 func sessionHandler(session ssh.Session) {
+	serveSession(session, false)
+}
+
+// bitbucketSessionHandler serves the Bitbucket listener, where the path is a Bitbucket path key/slug.
+func bitbucketSessionHandler(session ssh.Session) {
+	serveSession(session, true)
+}
+
+func serveSession(session ssh.Session, bitbucket bool) {
 	refundAuth(session.Context())
 	keyID := session.ConnPermissions().Extensions["forgejo-key-id"]
 
@@ -89,6 +98,9 @@ func sessionHandler(session ssh.Session) {
 	logger.Trace("SSH: Payload: %v", command)
 
 	args := []string{"--config=" + setting.CustomConf, "serv", "key-" + keyID}
+	if bitbucket {
+		args = []string{"--config=" + setting.CustomConf, "serv", "--bitbucket", "key-" + keyID}
+	}
 	logger.Trace("SSH: Arguments: %v", args)
 
 	// Previously we would use `session.Context()` here, which would cause the context to cancel when the SSH session is
@@ -273,6 +285,12 @@ func authenticateKey(ctx ssh.Context, key ssh.PublicKey) bool {
 		logger.Debug("Handle Public Key: Fingerprint: %s from %s", gossh.FingerprintSHA256(key), ctx.RemoteAddr())
 	}
 
+	if err := CheckRSAKeySize(key); err != nil {
+		logger.Warn("Key %s from %s refused: %v", gossh.FingerprintSHA256(key), ctx.RemoteAddr(), err)
+		logger.Warn("Failed authentication attempt from %s", ctx.RemoteAddr())
+		return false
+	}
+
 	if ctx.User() != setting.SSH.BuiltinServerUser {
 		logger.Warn("Invalid SSH username %s - must use %s for all git operations via ssh", ctx.User(), setting.SSH.BuiltinServerUser)
 		logger.Warn("Failed authentication attempt from %s", ctx.RemoteAddr())
@@ -391,17 +409,54 @@ func sshConnectionFailed(conn net.Conn, err error) {
 	logger.Warn("Failed authentication attempt from %s", conn.RemoteAddr())
 }
 
-// Listen starts a SSH server listens on given port.
+// Listen starts a SSH server listens on given port, and the Bitbucket listener if it is enabled.
 func Listen(host string, port int, ciphers, keyExchanges, macs []string) {
-	srv := ssh.Server{
+	signers := loadHostKeys()
+	go func() {
+		ctx, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().HammerContext(), "Service: SSH refusal audit", process.SystemProcessType, true)
+		defer finished()
+		recordRefusals(ctx)
+	}()
+	startServer("Built-in SSH server", newServer(host, port, ciphers, keyExchanges, macs, sessionHandler, signers))
+
+	if !setting.SSHBitbucket.Enabled {
+		bitbucketUnused()
+		return
+	}
+	srv, err := NewBitbucketServer(ciphers, keyExchanges, macs, signers)
+	if err != nil {
+		log.Fatal("Failed to load the Bitbucket SSH host keys: %v", err)
+	}
+	startServer("Bitbucket SSH listener", srv)
+	logger.Info("Bitbucket SSH listener started on %s", srv.Addr)
+}
+
+// NewBitbucketServer returns the server of the Bitbucket listener ([ssh.bitbucket]), with the imported Bitbucket host
+// keys, or with fallback if none were imported.
+func NewBitbucketServer(ciphers, keyExchanges, macs []string, fallback []gossh.Signer) (*ssh.Server, error) {
+	signers, err := LoadHostKeyDir(setting.SSHBitbucket.HostKeysPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(signers) == 0 {
+		logger.Warn("No Bitbucket SSH host keys in %s (gitdepo admin bitbucket-host-keys imports them): the Bitbucket listener uses the server's host keys", setting.SSHBitbucket.HostKeysPath)
+		signers = fallback
+	}
+	return newServer(setting.SSHBitbucket.ListenHost, setting.SSHBitbucket.ListenPort, ciphers, keyExchanges, macs, bitbucketSessionHandler, signers), nil
+}
+
+func newServer(host string, port int, ciphers, keyExchanges, macs []string, handler ssh.Handler, signers []gossh.Signer) *ssh.Server {
+	srv := &ssh.Server{
 		Addr:             net.JoinHostPort(host, strconv.Itoa(port)),
 		PublicKeyHandler: publicKeyHandler,
-		Handler:          sessionHandler,
+		Handler:          handler,
 		ServerConfigCallback: func(ctx ssh.Context) *gossh.ServerConfig {
 			config := &gossh.ServerConfig{}
 			config.KeyExchanges = keyExchanges
 			config.MACs = macs
 			config.Ciphers = ciphers
+			// hardening: no SHA-1 signatures (ssh-rsa) and no DSA keys
+			config.PublicKeyAuthAlgorithms = gossh.SupportedAlgorithms().PublicKeyAuths
 			return config
 		},
 		ConnCallback:             connRateLimit,
@@ -412,7 +467,22 @@ func Listen(host string, port int, ciphers, keyExchanges, macs []string) {
 			return false
 		},
 	}
+	for _, signer := range signers {
+		srv.AddHostKey(signer)
+	}
+	return srv
+}
 
+func startServer(name string, srv *ssh.Server) {
+	go func() {
+		_, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().HammerContext(), "Service: "+name, process.SystemProcessType, true)
+		defer finished()
+		listen(srv, name)
+	}()
+}
+
+// loadHostKeys loads SSH_SERVER_HOST_KEYS, and generates the first one if none exists.
+func loadHostKeys() []gossh.Signer {
 	keys := make([]string, 0, len(setting.SSH.ServerHostKeys))
 	for _, key := range setting.SSH.ServerHostKeys {
 		isExist, err := util.IsExist(key)
@@ -439,24 +509,20 @@ func Listen(host string, port int, ciphers, keyExchanges, macs []string) {
 		keys = append(keys, setting.SSH.ServerHostKeys[0])
 	}
 
+	signers := make([]gossh.Signer, 0, len(keys))
 	for _, key := range keys {
 		logger.Info("Adding SSH host key: %s", key)
-		err := srv.SetOption(ssh.HostKeyFile(key))
+		signer, err := loadHostKey(key)
 		if err != nil {
 			logger.Error("Failed to set Host Key. %s", err)
+			continue
 		}
+		signers = append(signers, signer)
 	}
-
-	go func() {
-		ctx, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().HammerContext(), "Service: SSH refusal audit", process.SystemProcessType, true)
-		defer finished()
-		recordRefusals(ctx)
-	}()
-	go func() {
-		_, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().HammerContext(), "Service: Built-in SSH server", process.SystemProcessType, true)
-		defer finished()
-		listen(&srv)
-	}()
+	if len(signers) == 0 {
+		log.Fatal("No usable SSH host key in %v", keys)
+	}
+	return signers
 }
 
 // GenKeyPair make a pair of public and private keys for SSH access.

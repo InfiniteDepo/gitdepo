@@ -734,6 +734,7 @@ var (
 		"llms.txt",      // overview for AI assistants
 		"manifest.json", // web app manifests
 		"robots.txt",    // search engine robots
+		"scm",           // Bitbucket clone paths /scm/<key>/<slug>.git
 		"sitemap.xml",   // search engine sitemap
 		"ssh_info",      // agit info
 		"swagger.v1.json",

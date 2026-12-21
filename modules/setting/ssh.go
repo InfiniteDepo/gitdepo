@@ -51,6 +51,7 @@ var SSH = struct {
 	TrustedUserCAKeysParsed               []gossh.PublicKey  `ini:"-"`
 	PerWriteTimeout                       time.Duration      `ini:"SSH_PER_WRITE_TIMEOUT"`
 	PerWritePerKbTimeout                  time.Duration      `ini:"SSH_PER_WRITE_PER_KB_TIMEOUT"`
+	MinimumRSAKeySize                     int                `ini:"SSH_SERVER_MINIMUM_RSA_KEY_SIZE"`
 }{
 	Disabled:                      false,
 	StartBuiltinServer:            false,
@@ -66,7 +67,23 @@ var SSH = struct {
 	AuthorizedKeysCommandTemplate: "{{.AppPath}} --config={{.CustomConf}} serv key-{{.Key.ID}}",
 	PerWriteTimeout:               PerWriteTimeout,
 	PerWritePerKbTimeout:          PerWritePerKbTimeout,
+	MinimumRSAKeySize:             2048,
 }
+
+// SSHBitbucket is the second listener of the built-in SSH server, on Bitbucket Data Center's port, where
+// ssh://git@host:7999/<key>/<slug>.git reaches the repository imported from there ([ssh.bitbucket]).
+var SSHBitbucket = struct {
+	Enabled      bool
+	ListenHost   string
+	ListenPort   int
+	HostKeysPath string // the imported Bitbucket host keys, ssh_host_<type>_key
+}{
+	ListenPort:   7999,
+	HostKeysPath: "ssh/bitbucket",
+}
+
+// minimumRSAKeySizeFloor is the smallest SSH_SERVER_MINIMUM_RSA_KEY_SIZE accepted.
+const minimumRSAKeySizeFloor = 1024
 
 func parseAuthorizedPrincipalsAllow(values []string) ([]string, bool) {
 	anything := false
@@ -196,6 +213,26 @@ func loadSSHFrom(rootCfg ConfigProvider) {
 	SSH.PerWritePerKbTimeout, err = sec.Key("SSH_PER_WRITE_PER_KB_TIMEOUT").MustDuration(PerWritePerKbTimeout)
 	if err != nil {
 		log.Fatal("Failed to parse duration for [ssh].SSH_PER_WRITE_PER_KB_TIMEOUT: %v", err)
+	}
+
+	SSH.MinimumRSAKeySize = sec.Key("SSH_SERVER_MINIMUM_RSA_KEY_SIZE").MustInt(2048)
+	if SSH.MinimumRSAKeySize < minimumRSAKeySizeFloor {
+		log.Fatal("[server].SSH_SERVER_MINIMUM_RSA_KEY_SIZE must be at least %d", minimumRSAKeySizeFloor)
+	}
+
+	bb := rootCfg.Section("ssh.bitbucket")
+	SSHBitbucket.Enabled = bb.Key("ENABLED").MustBool(false)
+	SSHBitbucket.ListenHost = bb.Key("LISTEN_HOST").MustString(SSH.ListenHost)
+	SSHBitbucket.ListenPort = bb.Key("LISTEN_PORT").MustInt(7999)
+	SSHBitbucket.HostKeysPath = bb.Key("HOST_KEYS_PATH").MustString("ssh/bitbucket")
+	if !filepath.IsAbs(SSHBitbucket.HostKeysPath) {
+		SSHBitbucket.HostKeysPath = filepath.Join(AppDataPath, SSHBitbucket.HostKeysPath)
+	}
+	if SSHBitbucket.Enabled && !SSH.StartBuiltinServer {
+		log.Fatal("[ssh.bitbucket] ENABLED needs the built-in SSH server ([server] START_SSH_SERVER = true)")
+	}
+	if SSHBitbucket.Enabled && SSHBitbucket.ListenPort == SSH.ListenPort {
+		log.Fatal("[ssh.bitbucket] LISTEN_PORT must differ from [server] SSH_LISTEN_PORT")
 	}
 
 	// ensure parseRunModeSetting has been executed before this

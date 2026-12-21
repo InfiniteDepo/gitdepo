@@ -78,7 +78,20 @@ When a repository is renamed, moved into, out of or between projects, or a proje
 - shows a banner on its home page, "This repository moved here from Bitbucket", with a `git remote set-url origin <url>` command for each enabled clone protocol and a copy button. Dismissing it is remembered in that browser for 90 days;
 - is found by repository search for `KEY/slug` or the old clone or browse URL.
 
-Run the command from the banner in each existing clone.
+Run the command from the banner in each existing clone, or keep the old URLs working:
+
+### Keeping Bitbucket's clone URLs
+
+When the Bitbucket host name points at gitdepo, existing remotes, CI jobs and `known_hosts` entries keep working:
+
+- **HTTPS:** `https://<host>/scm/<KEY>/<slug>.git` reaches the imported repository (git and LFS; the project key in any case). It needs no setting. The name `scm` is reserved for it. A repository the requester can't see answers like a missing one, and a push never creates a repository there.
+- **SSH:** turn on the Bitbucket listener of the built-in SSH server in `[ssh.bitbucket]` (`ENABLED = true`, port `7999` by default). There, `ssh://git@<host>:7999/<key>/<slug>.git` reaches the imported repository; gitdepo paths stay on the normal SSH port. The listener works with the built-in SSH server only, not with OpenSSH.
+- **Host keys:** copy Bitbucket's private host keys (`$BITBUCKET_HOME/shared/config/ssh-server-keys.pem`) and import them with `admin bitbucket-host-keys --file ssh-server-keys.pem`. They are written to `[ssh.bitbucket] HOST_KEYS_PATH` under the data path, which every pod of an installation with several pods shares (see [#651](https://github.com/InfiniteDepo/gitdepo/issues/651)), and the listener serves them after a restart. The command prints the `known_hosts` lines of the keys and records the import in the audit log; `--replace` replaces keys imported before.
+- **Load balancers:** `[server] SSH_SERVER_USE_PROXY_PROTOCOL = true` reads the client address from the PROXY protocol header on both SSH listeners, so the audit log, rate limits and IP allowlist see it. Connections get TCP keepalives.
+
+A Bitbucket path maps to a repository only if exactly one imported repository has it: two servers imported with the same `KEY/slug` map to neither. Bitbucket's personal repositories (`~user/slug`) and a Bitbucket context path (`/bitbucket/scm/...`) are not mapped.
+
+The built-in SSH server never signs with SHA-1 (`ssh-rsa`), refuses DSA keys and refuses RSA keys below `[server] SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (2048 bits by default), for host keys and for the keys users sign in with. Clients older than OpenSSH 7.2 can't sign in with an RSA key or check an RSA host key.
 
 ### Tools that link to repositories
 

@@ -195,6 +195,7 @@ var Fields = map[string][]string{
 	"runner_token":       {"level"},
 	"signin":             {"method", "reason"},
 	"ssh_key":            {"expires", "name", "fingerprint", "key_type", "login_source_id"},
+	"ssh_host_key":       {"listener", "fingerprints", "replaced"},
 	"webhook": {
 		"origin", "type", "http_method", "content_type", "is_active", "events", "branch_filter", "kind", "secret_set",
 		"authorization_set", "secret_changed", "authorization_changed", "url_changed",

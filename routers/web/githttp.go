@@ -25,7 +25,9 @@ func requireSignIn(ctx *context.Context) {
 	}
 }
 
-func gitHTTPRouters(m *web.Route) {
+// gitHTTPRouters registers the git HTTP routes of a repository; assign finds its owner (nothing for Bitbucket paths,
+// where httpBase finds the repository).
+func gitHTTPRouters(m *web.Route, assign ...any) {
 	m.Group("", func() {
 		m.Methods("POST,OPTIONS", "/git-upload-pack", repo.ServiceUploadPack)
 		m.Methods("POST,OPTIONS", "/git-receive-pack", repo.ServiceReceivePack)
@@ -38,5 +40,5 @@ func gitHTTPRouters(m *web.Route) {
 		m.Methods("GET,OPTIONS", "/objects/{head:[0-9a-f]{2}}/{hash:[0-9a-f]{38,62}}", repo.GetLooseObject)
 		m.Methods("GET,OPTIONS", "/objects/pack/pack-{file:[0-9a-f]{40,64}}.pack", repo.GetPackFile)
 		m.Methods("GET,OPTIONS", "/objects/pack/pack-{file:[0-9a-f]{40,64}}.idx", repo.GetIdxFile)
-	}, ignoreCSRF, requireSignIn, repo.HTTPGitEnabledHandler, repo.CorsHandler(), context.UserAssignmentWeb())
+	}, append([]any{ignoreCSRF, requireSignIn, repo.HTTPGitEnabledHandler, repo.CorsHandler()}, assign...)...)
 }
