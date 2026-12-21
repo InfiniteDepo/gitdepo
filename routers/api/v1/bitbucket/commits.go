@@ -4,8 +4,10 @@
 package bitbucket
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"forgejo.org/modules/git"
@@ -96,7 +98,7 @@ func ListCommits(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	cmd := git.NewCommand(ctx, "rev-list").
+	cmd := git.NewCommand(ctx, "log", "-z", "--no-color", "--format="+logFormat).
 		AddOptionFormat("--skip=%d", start).
 		AddOptionFormat("--max-count=%d", limit+1)
 	switch strings.ToLower(ctx.FormString("merges")) {
@@ -121,16 +123,50 @@ func ListCommits(ctx *context.APIContext) {
 		serverError(ctx, "ListCommits", err)
 		return
 	}
-	commits := make([]*Commit, 0, limit+1)
-	for id := range strings.FieldsSeq(stdout) {
-		c, err := ctx.Repo().GitRepo.GetCommit(id)
-		if err != nil {
-			serverError(ctx, "GetCommit", err)
-			return
-		}
-		commits = append(commits, toCommit(c))
+	commits, parseErr := parseLog(stdout)
+	if parseErr != nil {
+		serverError(ctx, "ListCommits", parseErr)
+		return
 	}
 	ctx.JSON(http.StatusOK, newPage(commits, start, limit))
+}
+
+// logFormat prints a commit as one field per line, the message last, so a newline in it can't shift the others (git
+// keeps newlines out of names and addresses); -z ends each commit with a NUL, which a message can't hold.
+const logFormat = "%H%n%P%n%an%n%ae%n%at%n%cn%n%ce%n%ct%n%B"
+
+// parseLog reads the commits git log printed with logFormat.
+func parseLog(out string) ([]*Commit, error) {
+	commits := []*Commit{}
+	for record := range strings.SplitSeq(out, "\x00") {
+		if record == "" {
+			continue
+		}
+		f := strings.SplitN(record, "\n", 9)
+		if len(f) != 9 {
+			return nil, fmt.Errorf("unexpected git log record %q", record)
+		}
+		authorTime, err1 := strconv.ParseInt(f[4], 10, 64)
+		committerTime, err2 := strconv.ParseInt(f[7], 10, 64)
+		if err := errors.Join(err1, err2); err != nil {
+			return nil, err
+		}
+		c := &Commit{
+			ID:                 f[0],
+			DisplayID:          displayID(f[0]),
+			Author:             Person{Name: f[2], EmailAddress: f[3]},
+			AuthorTimestamp:    authorTime * 1000,
+			Committer:          Person{Name: f[5], EmailAddress: f[6]},
+			CommitterTimestamp: committerTime * 1000,
+			Message:            strings.TrimRight(f[8], "\n"),
+			Parents:            []MinimalCommit{},
+		}
+		for p := range strings.FieldsSeq(f[1]) {
+			c.Parents = append(c.Parents, MinimalCommit{ID: p, DisplayID: displayID(p)})
+		}
+		commits = append(commits, c)
+	}
+	return commits, nil
 }
 
 // GetCommit answers one commit.

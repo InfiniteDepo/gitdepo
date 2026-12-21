@@ -14,7 +14,7 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 
 | Endpoint | Answers |
 | --- | --- |
-| `GET /rest/api/1.0/application-properties` | `version` `10.2.11`, `displayName` `gitdepo`. No sign-in needed. |
+| `GET /rest/api/1.0/application-properties` | `version` `10.2.11`, `displayName` `gitdepo`. Anonymous callers get it unless the site requires sign-in to view (`[service] REQUIRE_SIGNIN_VIEW`), as for the rest of the API. |
 | `GET /rest/api/1.0/projects` | The projects you can see, by name. `name` narrows them by name. |
 | `GET {P}` | One project. |
 | `GET {P}/repos` | The repositories of the project you can see, by slug. |
@@ -40,12 +40,27 @@ organization is not reachable through this API.
 - **Project key:** the key the project was imported with by `admin bitbucket-import`. A project without one (made in
   gitdepo, or whose key two imported servers share) has the key `ORG~PROJECT`, upper case, for example
   `ACME~PLATFORM`. Keys are matched without regard to case; a key a project was imported with wins over a name.
-- **Repository slug:** the repository's name in lower case. The `KEY/slug` a repository was imported with still finds
-  it, also after a rename or a move to another project; the answer then shows its current project and slug.
+- **Repository slug:** the repository's name in lower case.
+- **Finding `KEY/slug`,** in this order:
+  1. the repository imported from Bitbucket as `KEY/slug`, also after a rename or a move to another project (the
+     answer then shows its current project and slug). This is the repository `/scm/KEY/slug.git` clones, so both
+     always name the same one. If you can't see it, the answer is `404`, never another repository of that name;
+  2. otherwise the repository named `slug` in the project the key names.
+
+  A repository that took the name of a renamed imported one is reached through the project's `ORG~PROJECT` key.
+  Two servers imported with the same `KEY/slug` map to neither, as for `/scm`.
 - **IDs:** a project's `id` is the gitdepo project ID, a repository's `id` the repository ID.
 - `public` of a project is always `false`: gitdepo has no anonymous access for a whole project, each repository
   decides. `public` of a repository is true for a public repository of a public organization.
 - `links.self` points at the gitdepo page, `links.clone` at gitdepo's clone URLs.
+
+## Known differences from Bitbucket
+
+- `hierarchyId` is derived from the repository ID (or, for a fork, its parent's ID), not Bitbucket's random value.
+- `public` of a project is always `false`; `public` of a repository follows gitdepo's visibility, not a per-repository
+  anonymous-access flag.
+- A tag's `hash` is left out for a lightweight tag instead of being `null`.
+- Commit `author` and `committer` carry `name` and `emailAddress` only, never a linked user.
 
 ## Paging
 

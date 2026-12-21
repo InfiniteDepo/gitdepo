@@ -97,6 +97,10 @@ func TestBitbucketREST(t *testing.T) {
 	user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "site", GroupID: plat.ID})
 	require.NoError(t, err)
+	// repo5 was imported as PLAT/web, then renamed and moved; a new public repository took the name "web" in PLAT
+	require.NoError(t, db.Insert(ctx, &repo_model.BitbucketOrigin{RepoID: 5, ProjectKey: "PLAT", Slug: "web", Server: "https://bitbucket.example.org"}))
+	_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "web", GroupID: plat.ID})
+	require.NoError(t, err)
 
 	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
 	// two commits on a new branch "feature", made the default branch (a push to master would re-check fixture PRs)
@@ -220,8 +224,8 @@ func TestBitbucketREST(t *testing.T) {
 		slugs := func(token, key string) []any {
 			return field(page(t, get(t, token, "/rest/api/1.0/projects/"+key+"/repos", http.StatusOK), "repository", "description"), "slug")
 		}
-		assert.Equal(t, []any{"repo3", "site"}, slugs(owner, "PLAT"))
-		assert.Equal(t, []any{"site"}, slugs(other, "PLAT"))
+		assert.Equal(t, []any{"repo3", "site", "web"}, slugs(owner, "PLAT"))
+		assert.Equal(t, []any{"site", "web"}, slugs(other, "PLAT"))
 		assert.Equal(t, []any{"repo5"}, slugs(owner, "ORG3~HIDDEN"))
 		get(t, other, "/rest/api/1.0/projects/ORG3~HIDDEN/repos", http.StatusNotFound)
 
@@ -252,6 +256,24 @@ func TestBitbucketREST(t *testing.T) {
 		}
 		get(t, other, "/rest/api/1.0/projects/ORG3~HIDDEN/repos/repo5", http.StatusNotFound)
 		get(t, owner, "/rest/api/1.0/projects/ORG3~HIDDEN/repos/repo5", http.StatusOK)
+	})
+
+	t.Run("an imported path wins over a name, as for /scm", func(t *testing.T) {
+		scm, err := repo_model.GetRepositoryByBitbucketPath(ctx, "PLAT", "web")
+		require.NoError(t, err)
+		assert.EqualValues(t, 5, scm.ID)
+		v := get(t, owner, "/rest/api/1.0/projects/PLAT/repos/web", http.StatusOK)
+		assert.EqualValues(t, 5, v["id"])
+		assert.Equal(t, "repo5", v["slug"])
+		assert.Equal(t, "ORG3~HIDDEN", v["project"].(map[string]any)["key"])
+		// someone who can't see repo5 gets the 404, never the public repository named "web"
+		message, _ := errorOf(t, get(t, other, "/rest/api/1.0/projects/PLAT/repos/web", http.StatusNotFound))
+		assert.Equal(t, "Repository PLAT/web does not exist.", message)
+		MakeRequest(t, NewRequest(t, "GET", "/scm/PLAT/web.git/info/refs?service=git-upload-pack").AddTokenAuth(owner), http.StatusOK)
+		// the new "web" is reached by the project's ORG~PROJECT key, which no import holds
+		v = get(t, other, "/rest/api/1.0/projects/ORG3~PLATFORM/repos/web", http.StatusOK)
+		assert.Equal(t, "web", v["slug"])
+		assert.NotEqualValues(t, 5, v["id"])
 	})
 
 	t.Run("branches", func(t *testing.T) {
@@ -353,7 +375,7 @@ func TestBitbucketREST(t *testing.T) {
 		MakeRequest(t, NewRequest(t, "GET", "/rest/api/1.0/projects").AddTokenAuth(repoOnly), http.StatusForbidden)
 		// a token limited to public repositories sees only those
 		public := getUserToken(t, "user2", append(slices.Clone(readScopes), auth_model.AccessTokenScopePublicOnly)...)
-		assert.Equal(t, []any{"site"}, field(page(t, get(t, public, "/rest/api/1.0/projects/PLAT/repos", http.StatusOK), "repository", "description"), "slug"))
+		assert.Equal(t, []any{"site", "web"}, field(page(t, get(t, public, "/rest/api/1.0/projects/PLAT/repos", http.StatusOK), "repository", "description"), "slug"))
 	})
 
 	t.Run("not supported", func(t *testing.T) {

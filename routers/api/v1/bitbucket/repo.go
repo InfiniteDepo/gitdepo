@@ -175,29 +175,30 @@ func ListProjectRepos(ctx *context.APIContext) {
 	ctx.JSON(http.StatusOK, newPage(values, start, limit))
 }
 
-// RepoAssignment loads the repository of `{projectKey}/repos/{repositorySlug}`: by name in the project the key
-// names, else the repository imported from that Bitbucket path. Every miss is one 404, and the native permission
-// check that follows (RepoAccess) answers it too, so a hidden repository answers like a missing one.
+// RepoAssignment loads the repository of `{projectKey}/repos/{repositorySlug}`: first the repository imported from
+// that Bitbucket path, as /scm/KEY/slug finds it, so both always name the same repository; then the repository of
+// that name in the project the key names. Every miss is one 404, and the native permission check that follows
+// (RepoAccess) answers it too, so a hidden repository answers like a missing one.
 func RepoAssignment(ctx *context.APIContext) {
 	key, slug := ctx.Params("projectKey"), ctx.Params("repositorySlug")
 	setNotFound(ctx.Req.Context(), exNoSuchRepo, fmt.Sprintf("Repository %s/%s does not exist.", key, slug))
 
-	var repo *repo_model.Repository
-	owner, group, err := resolveProject(ctx, key)
+	var owner *user_model.User
+	var group *repo_model.RepoGroup
+	repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, key, slug)
 	if err == nil {
-		repo, err = repo_model.GetRepositoryByPath(ctx, owner.ID, group.Name, slug)
-		if err == nil {
-			repo.Owner = owner
-		}
-	}
-	if isNotFound(err) {
-		repo, err = repo_model.GetRepositoryByBitbucketPath(ctx, key, slug)
-		if err == nil && repo.GroupID == 0 {
+		// an imported repository moved to the root of its organization is not reachable here; never another one
+		if repo.GroupID == 0 {
 			err = repo_model.ErrRepoNotExist{Name: slug}
-		}
-		if err == nil {
+		} else {
 			owner = repo.Owner
 			group, err = repo_model.GetRepoGroupByID(ctx, repo.OwnerID, repo.GroupID)
+		}
+	} else if repo_model.IsErrRepoNotExist(err) {
+		if owner, group, err = resolveProject(ctx, key); err == nil {
+			if repo, err = repo_model.GetRepositoryByPath(ctx, owner.ID, group.Name, slug); err == nil {
+				repo.Owner = owner
+			}
 		}
 	}
 	if isNotFound(err) {
