@@ -41,6 +41,7 @@ import (
 type requestContext struct {
 	User          string
 	Group         string // the project of a repository in one
+	BitbucketKey  string // the project key of a Bitbucket clone path (Repo is the slug)
 	Repo          string
 	Authorization string
 }
@@ -440,6 +441,7 @@ func getRequestContext(ctx *context.Context) *requestContext {
 	return &requestContext{
 		User:          ctx.Params("username"),
 		Group:         ctx.Params("groupname"),
+		BitbucketKey:  ctx.Params("bitbucketkey"),
 		Repo:          strings.TrimSuffix(ctx.Params("reponame"), ".git"),
 		Authorization: ctx.Req.Header.Get("Authorization"),
 	}
@@ -470,6 +472,18 @@ func getAuthenticatedMeta(ctx *context.Context, rc *requestContext, p lfs_module
 // lookupRepository returns the repository of the request. A repository in a project that the request can't read is
 // not found, so that it answers like a missing one.
 func lookupRepository(ctx *context.Context, rc *requestContext) (*repo_model.Repository, error) {
+	if rc.BitbucketKey != "" {
+		// a Bitbucket clone path: hidden like a repository in a project, and the links point at the repository itself
+		repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, rc.BitbucketKey, rc.Repo)
+		if err != nil {
+			return nil, err
+		}
+		if !authenticate(ctx, repo, false, false) {
+			return nil, repo_model.ErrRepoNotExist{OwnerName: rc.BitbucketKey, Name: rc.Repo}
+		}
+		rc.User, rc.Group, rc.Repo = repo.OwnerName, repo.GroupName, repo.Name
+		return repo, nil
+	}
 	if rc.Group == "" {
 		return repo_model.GetRepositoryByOwnerAndName(ctx, rc.User, rc.Repo)
 	}
@@ -496,7 +510,7 @@ func getAuthenticatedRepository(ctx *context.Context, rc *requestContext, requir
 		if !repo_model.IsErrRepoNotExist(err) {
 			log.Error("Unable to get repository: %s/%s Error: %v", rc.User, rc.Repo, err)
 		}
-		if rc.Group != "" && repo_model.IsErrRepoNotExist(err) {
+		if (rc.Group != "" || rc.BitbucketKey != "") && repo_model.IsErrRepoNotExist(err) {
 			requireAuth(ctx) // what a hidden repository answers
 		} else {
 			writeStatus(ctx, http.StatusNotFound)

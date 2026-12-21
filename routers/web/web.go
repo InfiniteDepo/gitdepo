@@ -2295,14 +2295,19 @@ func registerGitLFSRoutes(m *web.Route) {
 	}
 	m.Group("/{username}/{reponame}/info/lfs", lfsRoutes, ignoreCSRF, lfsServerEnabled)
 	m.Group("/{username}/{groupname}/{reponame}/info/lfs", lfsRoutes, ignoreCSRF, lfsServerEnabled) // a repository in a project
+	m.Group("/scm/{bitbucketkey}/{reponame}/info/lfs", lfsRoutes, ignoreCSRF, lfsServerEnabled)     // a Bitbucket clone path
 }
 
 func registerGitRoutes(m *web.Route) {
 	m.Group("/{username}/{reponame}", func() {
-		gitHTTPRouters(m)
+		gitHTTPRouters(m, context.UserAssignmentWeb())
 	})
 	// a repository in a project
 	m.Group("/{username}/{groupname}/{reponame}", func() {
+		gitHTTPRouters(m, context.UserAssignmentWeb())
+	})
+	// a repository imported from Bitbucket, at its Bitbucket clone path
+	m.Group("/scm/{bitbucketkey}/{reponame}", func() {
 		gitHTTPRouters(m)
 	})
 }

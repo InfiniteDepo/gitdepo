@@ -78,7 +78,34 @@ When a repository is renamed, moved into, out of or between projects, or a proje
 - shows a banner on its home page, "This repository moved here from Bitbucket", with a `git remote set-url origin <url>` command for each enabled clone protocol and a copy button. Dismissing it is remembered in that browser for 90 days;
 - is found by repository search for `KEY/slug` or the old clone or browse URL.
 
-Run the command from the banner in each existing clone.
+Run the command from the banner in each existing clone, or keep the old URLs working:
+
+### Keeping Bitbucket's clone URLs
+
+When the Bitbucket host name points at gitdepo, existing remotes, CI jobs and `known_hosts` entries keep working:
+
+- **HTTPS:** `https://<host>/scm/<KEY>/<slug>.git` reaches the imported repository (git and LFS; the project key in any case). It needs no setting. The name `scm` is reserved for it. A repository the requester can't see answers like a missing one, and a push never creates a repository there.
+- **SSH:** turn on the Bitbucket listener of the built-in SSH server in `[ssh.bitbucket]` (`ENABLED = true`, port `7999` by default). There, `ssh://git@<host>:7999/<key>/<slug>.git` reaches the imported repository; gitdepo paths stay on the normal SSH port. The listener works with the built-in SSH server only, not with OpenSSH.
+- **Host keys:** copy Bitbucket's private host keys (`$BITBUCKET_HOME/shared/config/ssh-server-keys.pem`) and import them with `admin bitbucket-host-keys --file ssh-server-keys.pem`. They are written to `[ssh.bitbucket] HOST_KEYS_PATH` under the data path, which every pod of an installation with several pods shares (see [#651](https://github.com/InfiniteDepo/gitdepo/issues/651)), and the listener serves them after a restart. The command prints the `known_hosts` lines of the keys and records the import in the audit log; `--replace` replaces keys imported before.
+- **Load balancers:** `[server] SSH_SERVER_USE_PROXY_PROTOCOL = true` reads the client address from the PROXY protocol header on both SSH listeners, so the audit log, rate limits and IP allowlist see it. Connections get TCP keepalives.
+
+A Bitbucket path maps to a repository only if exactly one imported repository has it: two servers imported with the same `KEY/slug` map to neither. Bitbucket's personal repositories (`~user/slug`) and a Bitbucket context path (`/bitbucket/scm/...`) are not mapped.
+
+#### SSH hardening
+
+The built-in SSH server, on both listeners:
+
+- signs with RSA host keys and accepts RSA user signatures only as `rsa-sha2-256`/`rsa-sha2-512`, never as SHA-1 (`ssh-rsa`); this includes certificates, which must also be signed that way;
+- refuses DSA (`ssh-dss`) host keys and user keys;
+- refuses RSA keys below `[server] SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (2048 bits by default): host keys, the keys users sign in with and the keys of certificate authorities. A refused user key is logged as a warning on the server; the client sees only a failed sign-in.
+
+Clients that can only sign with SHA-1 can't connect: libssh2 before 1.11 (libgit2 and cargo on Ubuntu 22.04, for example), older JGit (Eclipse, some Jenkins plugins), paramiko before 2.9 and OpenSSH before 7.2. Each refusal is logged with the algorithm (`ssh: algorithm "ssh-rsa" not accepted`). `[server] SSH_SERVER_ALLOW_SHA1_RSA = true` lets them in again (SHA-1 signatures for user keys, certificates and RSA host keys) until they are updated; leave it off otherwise.
+
+### Upgrade notes
+
+- **SHA-1 RSA signatures and DSA keys** are refused by the built-in SSH server (see above). Check the server log for `not accepted` after the upgrade, and update the clients it names or turn on `SSH_SERVER_ALLOW_SHA1_RSA` for the time being.
+- **Small RSA host keys:** if every host key in `SSH_SERVER_HOST_KEYS` is an RSA key below `SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (an old 1024-bit key, for example), the server refuses to start and says so. Delete the key files to have a new key generated (clients then see a new host key), or lower `SSH_SERVER_MINIMUM_RSA_KEY_SIZE`. Users whose own RSA key is below the minimum can't sign in until they add a larger key; the server logs a warning for each refusal.
+- **The name `scm` is reserved:** an existing user or organization named `scm` keeps its account, but git and LFS over HTTP of its repositories in projects (`/scm/<project>/<repo>.git`) now reach Bitbucket paths instead. The server logs a warning naming such an account at startup; rename it.
 
 ### Tools that link to repositories
 

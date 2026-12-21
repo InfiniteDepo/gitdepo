@@ -734,6 +734,7 @@ var (
 		"llms.txt",      // overview for AI assistants
 		"manifest.json", // web app manifests
 		"robots.txt",    // search engine robots
+		"scm",           // Bitbucket clone paths /scm/<key>/<slug>.git
 		"sitemap.xml",   // search engine sitemap
 		"ssh_info",      // agit info
 		"swagger.v1.json",
@@ -748,6 +749,13 @@ var (
 	// DO NOT add any new stuff! The paths with these names are processed by `/{username}` handler (UsernameSubRoute) manually.
 	reservedUserPatterns = []string{"*.keys", "*.gpg", "*.rss", "*.atom", "*.png"}
 )
+
+// ReservedNamesInUse returns the names of users and organizations that have a reserved top-level name, reserved
+// after they were created.
+func ReservedNamesInUse(ctx context.Context) ([]string, error) {
+	names := []string{}
+	return names, db.GetEngine(ctx).Table(new(User)).In("lower_name", reservedUsernames).Cols("name").OrderBy("lower_name").Find(&names)
+}
 
 // IsReservedUsername reports whether name is a reserved top-level name, which no user or organization can have.
 func IsReservedUsername(name string) bool {

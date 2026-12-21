@@ -1260,3 +1260,16 @@ func TestCreatePrivilegedUserOwnAct(t *testing.T) {
 	require.NoError(t, user_model.AdminCreateUser(audit_model.WithCLI(db.DefaultContext), &user_model.User{Name: "new-admin", Email: "new-admin@example.com", Passwd: ";p['////..-++']", IsAdmin: true}))
 	require.NoError(t, user_model.AdminCreateUser(grant, &user_model.User{Name: "new-plain", Email: "new-plain@example.com", Passwd: ";p['////..-++']"}), "a plain user takes no privilege")
 }
+
+func TestReservedNamesInUse(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	names, err := user_model.ReservedNamesInUse(db.DefaultContext)
+	require.NoError(t, err)
+	assert.Empty(t, names)
+
+	// an account created before "scm" was reserved
+	require.NoError(t, db.Insert(db.DefaultContext, &user_model.User{Name: "SCM", LowerName: "scm", Email: "scm@example.com"}))
+	names, err = user_model.ReservedNamesInUse(db.DefaultContext)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"SCM"}, names)
+}

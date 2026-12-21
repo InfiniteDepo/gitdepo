@@ -138,6 +138,7 @@ var Actions = map[string]string{
 	"admin.quota_rule.updated":                      CategoryAdmin,
 	"admin.secret_alerts.exported":                  CategoryAdmin,
 	"admin.setting.changed":                         CategoryAdmin,
+	"admin.ssh_host_keys.imported":                  CategoryAdmin,
 	"admin.user_group.created":                      CategoryAdmin,
 	"admin.user_group.deleted":                      CategoryAdmin,
 	"admin.user_group.member_added":                 CategoryAdmin,

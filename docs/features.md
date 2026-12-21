@@ -93,6 +93,8 @@ Projects group repositories under an organization (`org/project/repo`).
 |---|---|
 | **`admin bitbucket-import`** ([#488](https://github.com/InfiniteDepo/gitdepo/pull/488), [#489](https://github.com/InfiniteDepo/gitdepo/pull/489), [#490](https://github.com/InfiniteDepo/gitdepo/pull/490)) | Imports projects and repositories into an organization, with pull requests, team and collaborator permissions, access keys, branch rules and webhooks. Reports what it cannot map. `admin bitbucket-import --server <url> --org <org>`, token from `--token-file` or `BITBUCKET_TOKEN`; `--skip-unmapped`, `--key-expiry` and a dry run. |
 | **Origin on the repository** ([#487](https://github.com/InfiniteDepo/gitdepo/pull/487)) | The repository page shows the Bitbucket origin, and search finds `KEY/slug`. |
+| **Bitbucket clone URLs** ([#659](https://github.com/InfiniteDepo/gitdepo/issues/659)) | `/scm/<KEY>/<slug>.git` over HTTPS and `ssh://git@<host>:7999/<key>/<slug>.git` on an optional second SSH listener reach the imported repository. `admin bitbucket-host-keys` imports Bitbucket's SSH host keys, so `known_hosts` entries keep working. PROXY protocol and keepalives on both SSH listeners. |
+| **SSH key algorithm hardening** ([#659](https://github.com/InfiniteDepo/gitdepo/issues/659)) | The built-in SSH server signs and accepts RSA only with `rsa-sha2-*`, refuses DSA, and refuses RSA keys below `SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (2048); `SSH_SERVER_ALLOW_SHA1_RSA` lets old clients in, and refusals are logged. |
 
 ## Organization controls
 

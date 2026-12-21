@@ -237,6 +237,30 @@ func ServCommand(ctx *context.PrivateContext) {
 		return
 	}
 
+	// a repository in a project: owner/project/repo
+	groupName := ctx.Params(":group")
+
+	// key/slug from the Bitbucket SSH listener: the repository imported from there, if the key may see it
+	bitbucket := ctx.FormBool("bitbucket")
+	if bitbucket {
+		typed := ownerName + "/" + repoName
+		repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, ownerName, repoName)
+		if err == nil {
+			repo, err = visibleRepository(ctx, keyID, repo, repo_model.ErrRepoNotExist{OwnerName: ownerName, Name: repoName})
+		}
+		if repo_model.IsErrRepoNotExist(err) {
+			sshLogger.Warn("Failed authentication attempt (cannot find Bitbucket repository: %s) from %s", typed, ctx.RemoteAddr())
+			ctx.JSON(http.StatusNotFound, private.Response{UserMsg: "Cannot find repository: " + typed})
+			return
+		} else if err != nil {
+			sshLogger.Error("Unable to get Bitbucket repository %s: %v", typed, err)
+			ctx.JSON(http.StatusInternalServerError, private.Response{Err: fmt.Sprintf("Unable to get repository: %s %v", typed, err)})
+			return
+		}
+		ownerName, groupName, repoName = repo.OwnerName, repo.GroupName, repo.Name
+		results.OwnerName, results.RepoName = ownerName, repoName
+	}
+
 	// The default unit we're trying to look at is code
 	unitType := unit.TypeCode
 
@@ -249,8 +273,6 @@ func ServCommand(ctx *context.PrivateContext) {
 		results.RepoName = repoName[:len(repoName)-5]
 	}
 
-	// a repository in a project: owner/project/repo
-	groupName := ctx.Params(":group")
 	fullName := results.OwnerName + "/" + results.RepoName
 	if groupName != "" {
 		fullName = results.OwnerName + "/" + groupName + "/" + results.RepoName
@@ -290,8 +312,9 @@ func ServCommand(ctx *context.PrivateContext) {
 	if err != nil {
 		if repo_model.IsErrRepoNotExist(err) {
 			repoExist = false
-			// a repository in a project is never created by a push, and a hidden one is missing
-			if groupName != "" || slices.Contains(ctx.FormStrings("verb"), "git-upload-pack") {
+			// a repository in a project or by a Bitbucket path (renamed or deleted since the mapping) is never created
+			// by a push, and a hidden one is missing
+			if groupName != "" || bitbucket || slices.Contains(ctx.FormStrings("verb"), "git-upload-pack") {
 				recordTwoFactorBlockedKey(ctx, keyID, owner)
 				// User is fetching/cloning a non-existent repository
 				sshLogger.Warn("Failed authentication attempt (cannot find repository: %s) from %s", fullName, ctx.RemoteAddr())
@@ -664,6 +687,11 @@ func visibleGroupRepository(ctx *context.PrivateContext, keyID int64, owner *use
 		return nil, err
 	}
 	repo.Owner = owner
+	return visibleRepository(ctx, keyID, repo, notExist)
+}
+
+// visibleRepository returns the repository if the key may see it, else notExist.
+func visibleRepository(ctx *context.PrivateContext, keyID int64, repo *repo_model.Repository, notExist error) (*repo_model.Repository, error) {
 	key, err := asymkey_model.GetPublicKeyByID(ctx, keyID)
 	if asymkey_model.IsErrKeyNotExist(err) {
 		return nil, notExist

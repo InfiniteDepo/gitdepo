@@ -57,6 +57,16 @@ type ServCommandResults struct {
 // repoName is `repo` or, for a repository in a project, `project/repo`.
 // clientIP is the SSH client address, for the IP allowlist.
 func ServCommand(ctx context.Context, keyID int64, ownerName, repoName string, mode perm.AccessMode, clientIP string, verbs ...string) (*ServCommandResults, ResponseExtra) {
+	return servCommand(ctx, keyID, ownerName, repoName, mode, clientIP, false, verbs)
+}
+
+// ServBitbucketCommand is ServCommand for a Bitbucket path key/slug, which the server maps to the repository imported
+// from it.
+func ServBitbucketCommand(ctx context.Context, keyID int64, key, slug string, mode perm.AccessMode, clientIP string, verbs ...string) (*ServCommandResults, ResponseExtra) {
+	return servCommand(ctx, keyID, key, slug, mode, clientIP, true, verbs)
+}
+
+func servCommand(ctx context.Context, keyID int64, ownerName, repoName string, mode perm.AccessMode, clientIP string, bitbucket bool, verbs []string) (*ServCommandResults, ResponseExtra) {
 	var reqURL strings.Builder
 	group, repoName, _ := strings.Cut(repoName, "/")
 	if repoName == "" {
@@ -75,6 +85,9 @@ func ServCommand(ctx context.Context, keyID int64, ownerName, repoName string, m
 		if verb != "" {
 			fmt.Fprintf(&reqURL, "&verb=%s", url.QueryEscape(verb))
 		}
+	}
+	if bitbucket {
+		reqURL.WriteString("&bitbucket=true")
 	}
 	req := newInternalRequest(ctx, reqURL.String(), "GET")
 	return requestJSONResp(req, &ServCommandResults{})

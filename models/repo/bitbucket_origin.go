@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"forgejo.org/models/db"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/timeutil"
 
 	"xorm.io/builder"
@@ -165,4 +166,33 @@ func GetBitbucketOriginByPath(ctx context.Context, server, key, slug string) (*B
 // unique key.
 func InsertBitbucketOrigin(ctx context.Context, o *BitbucketOrigin) error {
 	return db.Insert(ctx, o)
+}
+
+// GetRepositoryByBitbucketPath returns the repository imported from the Bitbucket repository key/slug, matched
+// without regard to case, for Bitbucket's clone URLs. It is not found if no live repository, or more than one (from
+// several Bitbucket servers), has that origin. The caller checks that the request may see it.
+func GetRepositoryByBitbucketPath(ctx context.Context, key, slug string) (*Repository, error) {
+	notFound := ErrRepoNotExist{OwnerName: key, Name: slug}
+	if !IsValidBitbucketName(key) || !IsValidBitbucketName(slug) {
+		return nil, notFound
+	}
+	var ids []int64
+	if err := db.GetEngine(ctx).Table("bitbucket_origin").Where("project_key = ? AND slug = ? AND repo_id <> 0", strings.ToUpper(key), strings.ToLower(slug)).
+		Cols("repo_id").Limit(2).Find(&ids); err != nil {
+		return nil, err
+	}
+	if len(ids) != 1 {
+		return nil, notFound
+	}
+	repo, err := GetRepositoryByID(ctx, ids[0])
+	if err != nil {
+		return nil, err
+	}
+	if err := repo.LoadOwner(ctx); err != nil {
+		if user_model.IsErrUserNotExist(err) { // an owner in the trash
+			return nil, notFound
+		}
+		return nil, err
+	}
+	return repo, nil
 }

@@ -60,6 +60,10 @@ func cmdServ() *cli.Command {
 			&cli.BoolFlag{
 				Name: "debug",
 			},
+			&cli.BoolFlag{
+				Name:  "bitbucket",
+				Usage: "The path is a Bitbucket path key/slug (the built-in Bitbucket SSH listener)",
+			},
 		},
 	}
 }
@@ -326,6 +330,9 @@ func runServ(ctx context.Context, c *cli.Command) error {
 	}
 
 	username, reponame, err := splitServRepoPath(repoPath)
+	if err == nil && c.Bool("bitbucket") && strings.Contains(reponame, "/") {
+		err = errors.New("Invalid repository path")
+	}
 	if err != nil {
 		return fail(ctx, err.Error(), "%v: %s", err, repoPath)
 	}
@@ -364,7 +371,11 @@ func runServ(ctx context.Context, c *cli.Command) error {
 		}
 	}
 
-	results, extra := private.ServCommand(ctx, keyID, username, reponame, requestedMode, sshClientIP(os.Getenv("SSH_CONNECTION")), verb, lfsVerb)
+	servCommand := private.ServCommand
+	if c.Bool("bitbucket") {
+		servCommand = private.ServBitbucketCommand
+	}
+	results, extra := servCommand(ctx, keyID, username, reponame, requestedMode, sshClientIP(os.Getenv("SSH_CONNECTION")), verb, lfsVerb)
 	if extra.HasError() {
 		return fail(ctx, extra.UserMsg, "ServCommand failed: %s", extra.Error)
 	}
