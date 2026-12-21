@@ -4,6 +4,9 @@
 package integration
 
 import (
+	"bytes"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -55,7 +58,7 @@ func TestDefaultBranchProtection(t *testing.T) {
 		bumpSettingsRevision(t) // no cached value of an earlier run
 		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
 		defer func() {
-			require.NoError(t, git_model.SetOrgDefaultBranchProtection(audit_model.WithCLI(db.DefaultContext), org3, ""))
+			require.NoError(t, git_model.SetOrgDefaultBranchProtection(audit_model.WithCLI(db.DefaultContext), nil, org3, ""))
 		}()
 
 		session := loginUser(t, "user2")
@@ -117,10 +120,33 @@ func TestDefaultBranchProtection(t *testing.T) {
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/dbp-new/settings/branches/", map[string]string{
 				"action": "default_branch", "branch": "feature",
 			}), http.StatusSeeOther)
-			repo, pb := defaultProtection(t, "user2", "dbp-new")
+			repo, err := repo_model.GetRepositoryByOwnerAndName(db.DefaultContext, "user2", "dbp-new")
+			require.NoError(t, err)
 			assert.Equal(t, "feature", repo.DefaultBranch)
-			require.NotNil(t, pb)
-			assert.Equal(t, "feature", pb.RuleName)
+			for _, name := range []string{"feature", "trunk"} {
+				pb, err := git_model.GetProtectedBranchRuleByName(db.DefaultContext, repo.ID, name)
+				require.NoError(t, err)
+				require.NotNil(t, pb, "the new default branch is protected and the old one stays protected: %s", name)
+				assert.True(t, pb.DefaultBranchProtection, name)
+			}
+
+			// so moving the default branch away doesn't open the old one
+			dir := t.TempDir()
+			doGitClone(dir, gitURL("user2/dbp-new.git"))(t)
+			stderr, err := gitPush(t, dir, "origin", ":trunk")
+			require.Error(t, err, "the old default branch can't be deleted")
+			assert.Contains(t, stderr, "protected")
+			_, _, err = git.NewCommand(git.DefaultContext, "commit", "--amend", "-m", "Rewritten").RunStdString(&git.RunOpts{Dir: dir})
+			require.NoError(t, err)
+			stderr, err = gitPush(t, dir, "--force", "origin", "HEAD:trunk")
+			require.Error(t, err, "nor force-pushed")
+			assert.Contains(t, stderr, "protected branch trunk")
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/dbp-new/settings/branches/", map[string]string{
+				"action": "default_branch", "branch": "trunk",
+			}), http.StatusSeeOther)
+			pb, err := git_model.GetProtectedBranchRuleByName(db.DefaultContext, repo.ID, "trunk")
+			require.NoError(t, err)
+			assert.False(t, pb.CanPush, "and back again it is still protected")
 		})
 
 		t.Run("empty repository", func(t *testing.T) {
@@ -147,6 +173,66 @@ func TestDefaultBranchProtection(t *testing.T) {
 			stderr, err = gitPush(t, dir, "--force", "origin", "master:"+repo.DefaultBranch)
 			require.Error(t, err, "and can't be force-pushed")
 			assert.Contains(t, stderr, "force push")
+		})
+
+		t.Run("the web editor and upload create the default branch of an empty repository", func(t *testing.T) {
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-editor"})
+			repo, _ := defaultProtection(t, "user2", "dbp-editor")
+			resp := session.MakeRequest(t, NewRequest(t, "GET", "/user2/dbp-editor/_new/"+repo.DefaultBranch), http.StatusOK)
+			NewHTMLParser(t, resp.Body).AssertElement(t, `.ui.radio.checkbox.disabled input[name="commit_choice"][value="direct"]`, false) // a direct commit is offered
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/dbp-editor/_new/"+repo.DefaultBranch, map[string]string{
+				"commit_choice": "direct", "tree_path": "new-file.md", "content": "first", "commit_mail_id": "3",
+			}), http.StatusSeeOther)
+			repo, pb := defaultProtection(t, "user2", "dbp-editor")
+			assert.False(t, repo.IsEmpty)
+			require.NotNil(t, pb)
+			assert.Equal(t, repo.DefaultBranch, pb.RuleName)
+
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-upload"})
+			repo, _ = defaultProtection(t, "user2", "dbp-upload")
+			body := &bytes.Buffer{}
+			mpForm := multipart.NewWriter(body)
+			file, err := mpForm.CreateFormFile("file", "uploaded-file.txt")
+			require.NoError(t, err)
+			_, err = io.Copy(file, bytes.NewBufferString("first"))
+			require.NoError(t, err)
+			require.NoError(t, mpForm.Close())
+			req := NewRequestWithBody(t, "POST", "/user2/dbp-upload/upload-file", body)
+			req.Header.Add("Content-Type", mpForm.FormDataContentType())
+			resp = session.MakeRequest(t, req, http.StatusOK)
+			respMap := map[string]string{}
+			DecodeJSON(t, resp, &respMap)
+			resp = session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/dbp-upload/_upload/"+repo.DefaultBranch, map[string]string{
+				"commit_choice": "direct", "files": respMap["uuid"], "files_fullpath[" + respMap["uuid"] + "]": "uploaded-file.txt",
+				"tree_path": "", "commit_mail_id": "-1",
+			}), http.StatusSeeOther)
+			assert.Equal(t, "/user2/dbp-upload/src/branch/"+repo.DefaultBranch+"/", test.RedirectURL(resp))
+			repo, pb = defaultProtection(t, "user2", "dbp-upload")
+			assert.False(t, repo.IsEmpty)
+			require.NotNil(t, pb)
+			assert.Equal(t, repo.DefaultBranch, pb.RuleName, "the rule stays on the real default branch")
+			assert.False(t, pb.CanPush)
+		})
+
+		t.Run("generated from a template with its protected branches", func(t *testing.T) {
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-template", AutoInit: true, Readme: "Default"})
+			isTemplate := true
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/dbp-template", &api.EditRepoOption{Template: &isTemplate}).AddTokenAuth(token), http.StatusOK)
+			template, pb := defaultProtection(t, "user2", "dbp-template")
+			require.NotNil(t, pb)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/dbp-template/branch_protections", &api.CreateBranchProtectionOption{RuleName: "release/*"}).AddTokenAuth(token), http.StatusCreated)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/dbp-template/generate", &api.GenerateRepoOption{
+				Owner: "user2", Name: "dbp-generated", GitContent: true, ProtectedBranch: true,
+			}).AddTokenAuth(token), http.StatusCreated)
+			repo, pb := defaultProtection(t, "user2", "dbp-generated")
+			require.NotNil(t, pb)
+			assert.Equal(t, template.DefaultBranch, pb.RuleName)
+			rules, err := git_model.FindRepoProtectedBranchRules(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			assert.Len(t, rules, 2, "the template's other rules are copied")
+			marked, err := db.GetEngine(db.DefaultContext).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).Count(new(git_model.ProtectedBranch))
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, marked, "one default branch protection")
 		})
 
 		t.Run("a first push to another branch takes the protection along", func(t *testing.T) {
@@ -199,6 +285,8 @@ func TestDefaultBranchProtection(t *testing.T) {
 			approvals := int64(1)
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, &api.EditBranchProtectionOption{RequiredApprovals: &approvals}).AddTokenAuth(token), http.StatusOK)
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, relax).AddTokenAuth(token), http.StatusForbidden)
+			unprotected := "**"
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, &api.EditBranchProtectionOption{UnprotectedFilePatterns: &unprotected}).AddTokenAuth(token), http.StatusForbidden)
 			MakeRequest(t, NewRequest(t, "DELETE", link).AddTokenAuth(token), http.StatusForbidden)
 			session.MakeRequest(t, NewRequest(t, "POST", "/org3/dbp-org/settings/branches/"+strconv.FormatInt(pb.ID, 10)+"/delete"), http.StatusOK)
 			_, pb = defaultProtection(t, "org3", "dbp-org")
@@ -210,6 +298,7 @@ func TestDefaultBranchProtection(t *testing.T) {
 			_, pb = defaultProtection(t, "org3", "dbp-org")
 			assert.False(t, pb.CanPush, "nor relax it")
 			assert.NotEqual(t, "renamed", pb.RuleName)
+			assert.Empty(t, pb.UnprotectedFilePatterns)
 
 			// until the site lets organization owners relax it
 			admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/default-branch-protection", map[string]string{
@@ -238,8 +327,16 @@ func TestDefaultBranchProtection(t *testing.T) {
 		})
 
 		t.Run("organization setting", func(t *testing.T) {
-			since := auditMaxID(t)
+			// an owner can't turn it off unless the site lets organization owners relax it
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/branches/default_protection", map[string]string{"mode": "off"}), http.StatusSeeOther)
+			mode, err := git_model.GetOrgDefaultBranchProtection(db.DefaultContext, org3.ID)
+			require.NoError(t, err)
+			assert.Empty(t, mode)
+			resp := session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/branches"), http.StatusOK)
+			assert.Contains(t, NewHTMLParser(t, resp.Body).Find(".flash-error").Text(), "Only a site administrator")
+
+			since := auditMaxID(t)
+			admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/branches/default_protection", map[string]string{"mode": "off"}), http.StatusSeeOther)
 			data := auditData(t, auditOne(t, since, "org.default_branch_protection.changed"))
 			assert.Equal(t, map[string]any{"mode": "off"}, data["after"])
 			createRepo(t, "orgs/org3/repos", api.CreateRepoOption{Name: "dbp-org-off", AutoInit: true, Readme: "Default"})

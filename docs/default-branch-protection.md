@@ -16,31 +16,45 @@ to it, and the organization-wide rules still apply on top of it.
   repositories until a site administrator turns it on: the migration that added it stored "off" for it. The stored
   setting wins over app.ini, so change it on the page.
 - The organization setting overrides the site setting in both directions, for the organization's new repositories
-  only. Repositories of individual users follow the site setting.
+  only. Repositories of individual users follow the site setting. Unless the site lets organization owners relax the
+  protection, only a site administrator can choose a setting that leaves the organization's new repositories
+  unprotected ("off", or the site setting while that is off).
 - Changing a setting never touches existing repositories.
 
 ## Which repositories
 
 The rule is created with the repository: created on the web or through the API, generated from a template,
 migrated or imported (the rule follows the source's default branch), push-to-create and adopted from disk. Forks and
-mirrors are copies of another repository and get no rule.
+mirrors are copies of another repository and get no rule. A repository generated from a template with its protected
+branches keeps its own default branch protection; the template's rule of the same name is not copied, and copied
+rules are ordinary rules.
 
 The first push to an empty repository may still create its default branch (GitLab's "fully protected after initial
-push"); from then on the rule applies.
+push"), on the command line or with the web editor and upload; from then on the rule applies.
 
 ## The rule follows the default branch
 
-Renaming the default branch renames the rule, and choosing another default branch (in the settings, through the API,
-or by the first push to an empty repository) moves the rule to it. When the new default branch already has a rule of
-its own, that rule protects it and the default branch protection stays where it was.
+Renaming the default branch renames the rule. When the default branch changes to a branch that has no rule yet:
+
+- if the branch of the default branch protection doesn't exist (an empty repository's first push to another branch,
+  a migration), the rule moves to the new default branch;
+- otherwise the rule stays on its branch, still a default branch protection, and the new default branch gets a new
+  one. Choosing another default branch and back therefore never leaves a branch unprotected. A repository can so have
+  several of them; each is relaxed or removed like the first.
+
+When the new default branch already has a rule of its own, that rule protects it and nothing is added.
 
 ## Relaxing it
 
 Repository admins can change the rule's other settings (approvals, status checks, protected files, …). Who may push,
-delete or force-push, the branch the rule protects and deleting the rule are reserved for site administrators, and for
-the organization's owners when the site allows it. Anyone else gets "Only a site administrator, or an organization
+delete or force-push, the unprotected files (a push that only changes them is let through), the branch the rule
+protects and deleting the rule are reserved for site administrators, and for the organization's owners when the site
+allows it. Anyone else gets "Only a site administrator, or an organization
 owner where the site allows it, can relax the default branch protection" (403 in the API). The API shows the rule with
 `default_branch_protection: true`.
+
+When the site lets organization owners relax the protection, a user who may create organizations can transfer a
+personal repository into an organization of their own and relax it there. Leave the switch off where that matters.
 
 ## Audit log
 

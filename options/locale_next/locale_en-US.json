@@ -86,6 +86,7 @@
 	"org.settings.default_branch_protection.on": "Protect the default branch",
 	"org.settings.default_branch_protection.off": "Don't protect the default branch",
 	"org.settings.default_branch_protection.saved": "The default branch protection of new repositories has been saved.",
+	"org.settings.default_branch_protection.off_refused": "Only a site administrator can turn the default branch protection off for this organization.",
 	"repo.settings.default_branch_protection.label": "Default branch protection",
 	"repo.settings.default_branch_protection.desc": "This rule protects the default branch and follows it when it is renamed or changed. Repository admins can change its other settings.",
 	"repo.settings.default_branch_protection.relax_admins": "Only a site administrator, or an organization owner where the site allows it, can change who may push, delete or force-push, rename the rule or delete it.",

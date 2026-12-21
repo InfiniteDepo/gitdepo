@@ -74,36 +74,49 @@ func ProtectDefaultBranch(ctx context.Context, repo *repo_model.Repository) erro
 	}, WhitelistOptions{})
 }
 
-// FollowDefaultBranch moves the default branch protection of repo to its current default branch. When a rule of
-// that name exists already, the branch is protected by it and the protection stays where it is.
+// FollowDefaultBranch gives the current default branch of repo the default branch protection when the repository
+// has one and no rule of that name exists. A default branch protection whose branch doesn't exist (an empty
+// repository, a first push to another branch, a migration) moves there; one whose branch exists stays where it is,
+// still marked, and the new default branch gets a new one. So moving the default branch away and back never leaves
+// the old branch unprotected.
 func FollowDefaultBranch(ctx context.Context, repo *repo_model.Repository) error {
 	if repo.DefaultBranch == "" {
 		return nil
 	}
-	pb, has, err := db.Get[ProtectedBranch](ctx, builder.Eq{"repo_id": repo.ID, "default_branch_protection": true})
-	if err != nil || !has || pb.RuleName == repo.DefaultBranch {
-		return err
-	}
 	if other, err := GetProtectedBranchRuleByName(ctx, repo.ID, repo.DefaultBranch); err != nil || other != nil {
 		return err
 	}
-	return db.WithTx(ctx, func(ctx context.Context) error {
-		before, err := storedBranchRule(ctx, pb.ID)
-		if err != nil {
+	var marked []*ProtectedBranch
+	if err := db.GetEngine(ctx).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).OrderBy("id").Find(&marked); err != nil || len(marked) == 0 {
+		return err
+	}
+	for _, pb := range marked {
+		branch, err := GetBranch(ctx, repo.ID, pb.RuleName)
+		if err != nil && !IsErrBranchNotExist(err) {
 			return err
 		}
-		pb.RuleName = repo.DefaultBranch
-		if _, err := db.GetEngine(ctx).ID(pb.ID).Cols("branch_name").Update(pb); err != nil {
-			return err
+		if err == nil && !branch.IsDeleted {
+			continue
 		}
-		return recordBranchRule(ctx, repo, pb, before)
-	})
+		return db.WithTx(ctx, func(ctx context.Context) error {
+			before, err := storedBranchRule(ctx, pb.ID)
+			if err != nil {
+				return err
+			}
+			pb.RuleName = repo.DefaultBranch
+			if _, err := db.GetEngine(ctx).ID(pb.ID).Cols("branch_name").Update(pb); err != nil {
+				return err
+			}
+			return recordBranchRule(ctx, repo, pb, before)
+		})
+	}
+	return ProtectDefaultBranch(ctx, repo)
 }
 
 // changesDefaultProtection reports whether the saved rule pb changes the settings of the default branch protection
-// old: the branch it protects, who may push, delete or force-push.
+// old: the branch it protects, who may push, delete or force-push, and the files a push may change without that.
 func changesDefaultProtection(old, pb *ProtectedBranch) bool {
-	return old.RuleName != pb.RuleName || old.CanPush != pb.CanPush || old.EnableWhitelist != pb.EnableWhitelist ||
+	return old.RuleName != pb.RuleName || old.CanPush != pb.CanPush || old.UnprotectedFilePatterns != pb.UnprotectedFilePatterns || old.EnableWhitelist != pb.EnableWhitelist ||
 		old.WhitelistDeployKeys != pb.WhitelistDeployKeys ||
 		!slices.Equal(old.WhitelistUserIDs, pb.WhitelistUserIDs) || !slices.Equal(old.WhitelistTeamIDs, pb.WhitelistTeamIDs) ||
 		!slices.Equal(old.WhitelistDeployKeyIDs, pb.WhitelistDeployKeyIDs) ||
@@ -122,8 +135,9 @@ func GetOrgDefaultBranchProtection(ctx context.Context, orgID int64) (string, er
 }
 
 // SetOrgDefaultBranchProtection stores the organization's own setting (mode "" goes back to the site setting) and
-// records a change in the audit log.
-func SetOrgDefaultBranchProtection(ctx context.Context, org *user_model.User, mode string) error {
+// records a change in the audit log. A change that leaves new repositories unprotected needs a site admin as doer
+// unless the site lets organization owners relax the protection; a nil doer is a system change.
+func SetOrgDefaultBranchProtection(ctx context.Context, doer, org *user_model.User, mode string) error {
 	switch mode {
 	case "", setting.DefaultBranchProtectionOn, setting.DefaultBranchProtectionOff:
 	default:
@@ -133,6 +147,11 @@ func SetOrgDefaultBranchProtection(ctx context.Context, org *user_model.User, mo
 		old, err := GetOrgDefaultBranchProtection(ctx, org.ID)
 		if err != nil || old == mode {
 			return err
+		}
+		site := setting.Config().DefaultBranchProtection.Value(ctx)
+		if doer != nil && !doer.IsAdmin && !site.OrgOwnersCanRelax &&
+			(mode == setting.DefaultBranchProtectionOff || mode == "" && !site.Enabled()) {
+			return ErrRelaxDefaultBranchProtection
 		}
 		if mode == "" {
 			err = user_model.DeleteUserSetting(ctx, org.ID, OrgDefaultBranchProtectionKey)

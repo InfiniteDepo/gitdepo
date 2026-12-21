@@ -62,8 +62,12 @@ func ProtectedBranchRules(ctx *context.Context) {
 // DefaultBranchProtectionPost stores whether the default branch of the organization's new repositories is
 // protected: "on", "off", or "" for the site setting.
 func DefaultBranchProtectionPost(ctx *context.Context) {
-	err := git_model.SetOrgDefaultBranchProtection(ctx, ctx.Org.Organization.AsUser(), ctx.FormString("mode"))
-	if errors.Is(err, util.ErrInvalidArgument) {
+	err := git_model.SetOrgDefaultBranchProtection(ctx, ctx.Doer, ctx.Org.Organization.AsUser(), ctx.FormString("mode"))
+	if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Flash.Error(ctx.Tr("org.settings.default_branch_protection.off_refused"))
+		ctx.Redirect(ctx.Org.OrgLink + "/settings/branches")
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Error(http.StatusBadRequest, err.Error())
 		return
 	} else if err != nil {

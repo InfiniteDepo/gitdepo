@@ -44,7 +44,7 @@ func TestDefaultBranchProtectionEnabled(t *testing.T) {
 			{setting.DefaultBranchProtectionOn, site, true, "the organization turns it on"},
 			{setting.DefaultBranchProtectionOff, site, false, "the organization turns it off"},
 		} {
-			require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), org, c.mode))
+			require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), nil, org, c.mode))
 			on, err := git_model.DefaultBranchProtectionEnabled(t.Context(), user)
 			require.NoError(t, err)
 			assert.Equal(t, c.userOn, on, "a user follows the site: %s", c.comment)
@@ -53,7 +53,29 @@ func TestDefaultBranchProtectionEnabled(t *testing.T) {
 			assert.Equal(t, c.orgOn, on, c.comment)
 		}
 	}
-	require.ErrorContains(t, git_model.SetOrgDefaultBranchProtection(t.Context(), org, "maybe"), "unknown default branch protection")
+	require.ErrorContains(t, git_model.SetOrgDefaultBranchProtection(t.Context(), nil, org, "maybe"), "unknown default branch protection")
+}
+
+func TestOrgDefaultBranchProtectionOff(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, true)()
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	org := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+
+	require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), owner, org, setting.DefaultBranchProtectionOn), "an owner may turn it on")
+	require.ErrorIs(t, git_model.SetOrgDefaultBranchProtection(t.Context(), owner, org, setting.DefaultBranchProtectionOff), git_model.ErrRelaxDefaultBranchProtection,
+		"but not off, unless the site lets organization owners relax it")
+	mode, err := git_model.GetOrgDefaultBranchProtection(t.Context(), org.ID)
+	require.NoError(t, err)
+	assert.Equal(t, setting.DefaultBranchProtectionOn, mode)
+	require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), owner, org, ""), "the site setting protects too")
+	require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), admin, org, setting.DefaultBranchProtectionOff), "a site admin may")
+
+	defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, false)()
+	require.NoError(t, git_model.SetOrgDefaultBranchProtection(t.Context(), admin, org, setting.DefaultBranchProtectionOn))
+	require.ErrorIs(t, git_model.SetOrgDefaultBranchProtection(t.Context(), owner, org, ""), git_model.ErrRelaxDefaultBranchProtection,
+		"the site setting is off, so going back to it relaxes the protection")
 }
 
 func TestDefaultBranchProtectionRelax(t *testing.T) {
@@ -91,6 +113,8 @@ func TestDefaultBranchProtectionRelax(t *testing.T) {
 		"rename":     func(pb *git_model.ProtectedBranch, _ *git_model.WhitelistOptions) { pb.RuleName = "other" },
 		"delete":     func(_ *git_model.ProtectedBranch, o *git_model.WhitelistOptions) { o.DeleteUserIDs = []int64{2} },
 		"force push": func(_ *git_model.ProtectedBranch, o *git_model.WhitelistOptions) { o.ForcePushUserIDs = []int64{2} },
+		// a push that changes only unprotected files is let through
+		"unprotected files": func(pb *git_model.ProtectedBranch, _ *git_model.WhitelistOptions) { pb.UnprotectedFilePatterns = "**" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			pb := defaultRule(t, repo.ID)
@@ -102,6 +126,7 @@ func TestDefaultBranchProtectionRelax(t *testing.T) {
 			assert.Equal(t, repo.DefaultBranch, stored.RuleName)
 			assert.Empty(t, stored.DeleteAllowlistUserIDs)
 			assert.Empty(t, stored.ForcePushAllowlistUserIDs)
+			assert.Empty(t, stored.UnprotectedFilePatterns)
 		})
 	}
 
@@ -135,22 +160,37 @@ func TestDefaultBranchProtectionRelax(t *testing.T) {
 
 func TestFollowDefaultBranch(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
-	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}) // branches master, branch2, foo, bar
 
+	// the protection of a branch that doesn't exist (an empty repository, a migration) moves
+	repo.DefaultBranch = "missing"
 	require.NoError(t, git_model.ProtectDefaultBranch(t.Context(), repo))
-	repo.DefaultBranch = "develop"
+	repo.DefaultBranch = "master"
 	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	assert.Equal(t, "develop", defaultRule(t, repo.ID).RuleName)
+	assert.Equal(t, "master", defaultRule(t, repo.ID).RuleName)
+	unittest.AssertNotExistsBean(t, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "missing"})
 
-	// a branch that has a rule of its own keeps it, and the protection stays where it is
-	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "next", CanPush: true}, git_model.WhitelistOptions{}))
-	repo.DefaultBranch = "next"
+	// the protection of an existing branch stays, so moving the default branch away and back never unprotects it
+	repo.DefaultBranch = "branch2"
 	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	assert.Equal(t, "develop", defaultRule(t, repo.ID).RuleName)
-	next, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, "next")
+	repo.DefaultBranch = "master"
+	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
+	for _, name := range []string{"master", "branch2"} {
+		pb, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, name)
+		require.NoError(t, err)
+		require.NotNil(t, pb, name)
+		assert.True(t, pb.DefaultBranchProtection, name)
+		assert.False(t, pb.CanPush, name)
+	}
+
+	// a branch that has a rule of its own keeps it
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "foo", CanPush: true}, git_model.WhitelistOptions{}))
+	repo.DefaultBranch = "foo"
+	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
+	foo, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, "foo")
 	require.NoError(t, err)
-	assert.True(t, next.CanPush)
-	assert.False(t, next.DefaultBranchProtection)
+	assert.True(t, foo.CanPush)
+	assert.False(t, foo.DefaultBranchProtection)
 
 	// a repository without the protection gets none
 	other := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 4})

@@ -475,6 +475,9 @@ func VerifyBranchProtection(ctx context.Context, repo *repo_model.Repository, do
 		return err
 	}
 	for _, protectedBranch := range rules {
+		if protectedBranch.DefaultBranchProtection && repo.IsEmpty {
+			continue // the first commit creates the default branch, as a first push may (pre-receive)
+		}
 		protectedBranch.Repo = repo
 		globUnprotected := protectedBranch.GetUnprotectedFilePatterns()
 		globProtected := protectedBranch.GetProtectedFilePatterns()
