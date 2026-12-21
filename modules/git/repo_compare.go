@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -343,6 +344,53 @@ func (repo *Repository) GetFilesChangedBetween(base, head string) ([]string, err
 	}
 
 	return split, err
+}
+
+// GetFilesChangedByMerge returns the files that merging head into base changes on base: the files that differ
+// between base and the tree of the merge, and every conflicted file. Without merge-tree --write-tree
+// (Git before 2.38) it is the union of the files head changes over each of its merge bases with base, so a
+// criss-cross history with several merge bases leaves none out.
+func (repo *Repository) GetFilesChangedByMerge(base, head string) ([]string, error) {
+	if !SupportGitMergeTree {
+		stdout, _, err := NewCommand(repo.Ctx, "merge-base", "--all").AddDashesAndList(base, head).RunStdString(&RunOpts{Dir: repo.Path})
+		if err != nil {
+			return nil, err
+		}
+		var files []string
+		for mergeBase := range strings.FieldsSeq(stdout) {
+			changed, err := repo.GetFilesChangedBetween(mergeBase, head)
+			if err != nil {
+				return nil, err
+			}
+			files = append(files, changed...)
+		}
+		slices.Sort(files)
+		return slices.Compact(files), nil
+	}
+	stdout := &bytes.Buffer{}
+	err := NewCommand(repo.Ctx, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z").AddDynamicArguments(base, head).Run(&RunOpts{Dir: repo.Path, Stdout: stdout})
+	if err != nil && !IsErrorExitCode(err, 1) { // 1 is a conflict, the tree is still written
+		return nil, err
+	}
+	// the tree, then the conflicted paths, each ended by NUL; some conflicts (modify/delete, a binary file changed on
+	// both sides) keep base's version in the tree, so the conflicted paths are added to the diff
+	fields := strings.Split(stdout.String(), "\x00")
+	tree := fields[0]
+	if tree == "" {
+		return nil, fmt.Errorf("merge-tree of %s and %s wrote no tree", base, head)
+	}
+	files, err := repo.GetFilesChangedBetween(base, tree)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range fields[1:] {
+		if name == "" {
+			break
+		}
+		files = append(files, name)
+	}
+	slices.Sort(files)
+	return slices.Compact(files), nil
 }
 
 // GetDiffFromMergeBase generates and return patch data from merge base to head

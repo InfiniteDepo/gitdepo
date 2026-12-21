@@ -56,7 +56,7 @@ func TestMergeForward(t *testing.T) {
 			req := NewRequestWithJSON(t, "PUT", "/api/v1/repos/org3/"+name+"/branching-model", opts).AddTokenAuth(ctx.Token)
 			ctx.Session.MakeRequest(t, req, http.StatusOK)
 		}
-		neverBypass := func(o *api.EditRepoBranchingModelOption) { o.MergeForwardNeverBypass = true }
+		allowBypass := func(o *api.EditRepoBranchingModelOption) { o.MergeForwardAllowBypass = true }
 		// pull opens a pull request into base from a new branch with one new file and returns it
 		pull := func(t *testing.T, base, branch, file, content string) api.PullRequest {
 			t.Helper()
@@ -219,7 +219,24 @@ func TestMergeForward(t *testing.T) {
 			}
 		})
 
+		t.Run("by default a step into a branch with stricter protection opens a pull request", func(t *testing.T) {
+			setModel(t, true)
+			// release/2.0 has no protection; develop takes no pushes and needs an approval and a status check, and
+			// the merger is on its merge allow list
+			bwProtect(t, ctx, name, "develop", parameterProtectBranch{"required_approvals": "1", "enable_status_check": "true", "status_check_contexts": "ci", "enable_merge_whitelist": "true", "merge_whitelist_users": "2"})
+			pr := pull(t, "release/2.0", "fix-strict", "strict.txt", "fix")
+			merge(t, pr)
+			assert.False(t, has(t, "develop", "strict.txt"))
+			stopped := comments(pr, issues_model.CommentTypePRMergeForwardStopped)
+			require.Len(t, stopped, 1)
+			assert.Equal(t, issues_model.MergeForwardInfo{Branch: "develop", Reason: mergeforward.ReasonRefused}, stopped[0].MergeForwardInfo())
+			follow := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, HeadBranch: fmt.Sprintf("automerge/pr-%d/develop", pr.Index), BaseBranch: "develop"})
+			assert.False(t, follow.HasMerged)
+		})
+
 		t.Run("a step is an extension of the approved pull request", func(t *testing.T) {
+			setModel(t, true, allowBypass)
+			defer setModel(t, true)
 			// develop takes no pushes and needs an approval and a status check: the merger may merge into it
 			bwProtect(t, ctx, name, "develop", parameterProtectBranch{"required_approvals": "1", "enable_status_check": "true", "status_check_contexts": "ci"})
 			pr := pull(t, "release/2.0", "fix-ext", "ext.txt", "fix")
@@ -257,6 +274,8 @@ func TestMergeForward(t *testing.T) {
 		})
 
 		t.Run("the merge allow list still applies", func(t *testing.T) {
+			setModel(t, true, allowBypass)
+			defer setModel(t, true)
 			bwProtect(t, ctx, name, "develop", parameterProtectBranch{"enable_merge_whitelist": "true", "merge_whitelist_users": "4"})
 			pr := pull(t, "release/2.0", "fix-mwl", "mwl.txt", "fix")
 			merge(t, pr)
@@ -267,6 +286,8 @@ func TestMergeForward(t *testing.T) {
 		})
 
 		t.Run("protected files are never bypassed", func(t *testing.T) {
+			setModel(t, true, allowBypass)
+			defer setModel(t, true)
 			bwProtect(t, ctx, name, "develop", parameterProtectBranch{"protected_file_patterns": "*.lock"})
 			pr := pull(t, "release/2.0", "fix-lock", "deps.lock", "fix")
 			merge(t, pr)
@@ -274,8 +295,8 @@ func TestMergeForward(t *testing.T) {
 			require.Len(t, comments(pr, issues_model.CommentTypePRMergeForwardStopped), 1)
 		})
 
-		t.Run("a branch rule refuses a step when it never bypasses", func(t *testing.T) {
-			setModel(t, true, neverBypass)
+		t.Run("a branch rule refuses a step by default", func(t *testing.T) {
+			setModel(t, true)
 			bwProtect(t, ctx, name, "develop", parameterProtectBranch{})
 			pr := pull(t, "release/2.0", "fix-4", "fix4.txt", "fix")
 			merge(t, pr)
@@ -287,7 +308,10 @@ func TestMergeForward(t *testing.T) {
 		})
 
 		t.Run("a pull request title rule refuses the follow-up pull request", func(t *testing.T) {
-			setModel(t, true, neverBypass)
+			setModel(t, true)
+			// develop still has the branch rule of the subtest before; the later subtests merge forward into it
+			// without one
+			defer ctx.Session.MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/repos/org3/"+name+"/branch_protections/develop").AddTokenAuth(ctx.Token), http.StatusNoContent)
 			setPRTitleRule(t, repo.ID, git_model.PushRule{PRTitleRegex: `^ABC-\d+ `, PRTitleBranches: "develop"})
 			defer setPRTitleRule(t, repo.ID, git_model.PushRule{})
 			since := auditMaxID(t)

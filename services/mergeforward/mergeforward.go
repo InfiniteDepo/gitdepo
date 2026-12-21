@@ -152,7 +152,7 @@ func Run(ctx context.Context, prID int64) (bool, error) {
 		return true, err
 	}
 
-	c := &cascade{pr: pr, repo: repo, neverBypass: eff.Model.MergeForwardNeverBypass}
+	c := &cascade{pr: pr, repo: repo, allowBypass: eff.Model.MergeForwardAllowBypass}
 	if c.merger, err = user_model.GetUserByID(ctx, pr.MergerID); err != nil && !user_model.IsErrUserNotExist(err) {
 		return true, err
 	}
@@ -201,7 +201,7 @@ func AllowsStep(ctx context.Context, repo *repo_model.Repository, prID int64, pu
 	}
 	eff, targets, err := Targets(ctx, repo, pr.BaseBranch)
 	i := slices.Index(targets, branch)
-	if err != nil || eff.Model.MergeForwardNeverBypass || i < 0 {
+	if err != nil || !eff.Model.MergeForwardAllowBypass || i < 0 {
 		return false, err
 	}
 	source := pr.BaseBranch
@@ -290,7 +290,7 @@ type cascade struct {
 	merger *user_model.User
 	tmp    string
 
-	neverBypass bool // a step is a plain push of the merger, not an extension of the pull request
+	allowBypass bool // a step is an extension of the pull request, not a plain push of the merger
 }
 
 func (c *cascade) run(ctx context.Context, targets []string) error {
@@ -401,7 +401,7 @@ func (c *cascade) step(ctx context.Context, source, target string) (sha, sourceS
 
 func (c *cascade) pushEnv(ctx context.Context) []string {
 	env := repo_module.PushingEnvironment(ctx, c.merger, c.repo)
-	if !c.neverBypass {
+	if c.allowBypass {
 		// the hook checks it again, see AllowsStep
 		env = append(env, repo_module.EnvMergeForwardPRID+"="+strconv.FormatInt(c.pr.ID, 10))
 	}

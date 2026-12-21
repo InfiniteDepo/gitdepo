@@ -35,7 +35,7 @@ type BranchingModelForm struct {
 	ProductionBranch          string
 	ReleasePrefixes           string // separated by commas
 	MergeForward              bool
-	MergeForwardNeverBypass   bool
+	MergeForwardAllowBypass   bool
 	MergeForwardAnyoneMaySkip bool
 	DefaultPRTarget           string
 	// the branch types besides Release, one entry per table row; TypeOn holds the indexes of the rows that are on
@@ -62,7 +62,7 @@ func (f *BranchingModelForm) Naming() api.BranchNaming {
 
 // Model builds the branching model the form describes; branchworkflow.NormalizeBranchingModel checks it.
 func (f *BranchingModelForm) Model() *repo_model.BranchingModel {
-	m := &repo_model.BranchingModel{DevelopmentBranch: f.DevelopmentBranch, ProductionBranch: f.ProductionBranch, ReleasePrefixes: strings.Split(f.ReleasePrefixes, ","), DefaultPRTarget: f.DefaultPRTarget, MergeForward: f.MergeForward, MergeForwardNeverBypass: f.MergeForwardNeverBypass, MergeForwardAnyoneMaySkip: f.MergeForwardAnyoneMaySkip}
+	m := &repo_model.BranchingModel{DevelopmentBranch: f.DevelopmentBranch, ProductionBranch: f.ProductionBranch, ReleasePrefixes: strings.Split(f.ReleasePrefixes, ","), DefaultPRTarget: f.DefaultPRTarget, MergeForward: f.MergeForward, MergeForwardAllowBypass: f.MergeForwardAllowBypass, MergeForwardAnyoneMaySkip: f.MergeForwardAnyoneMaySkip}
 	at := func(l []string, i int) string {
 		if i < len(l) {
 			return l[i]

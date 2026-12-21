@@ -6,9 +6,14 @@ package git
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"forgejo.org/modules/test"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -359,5 +364,86 @@ func TestGetMergeBaseSimple(t *testing.T) {
 		mergebase, err := repo.GetMergeBaseSimple("main", "br1")
 		require.NoError(t, err)
 		assert.Equal(t, "9d36f18c8ca14ad28c4751afd14f3e3146a785dc", mergebase)
+	})
+}
+
+func TestGetFilesChangedByMerge(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(t.Context(), tmpDir, false, Sha1ObjectFormat.Name()))
+	repo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer repo.Close()
+
+	run := func(args ...string) string {
+		t.Helper()
+		stdout, _, err := NewCommand(t.Context(), ToTrustedCmdArgs(args)...).RunStdString(&RunOpts{Dir: tmpDir})
+		require.NoError(t, err, args)
+		return strings.TrimSpace(stdout)
+	}
+	commit := func(files map[string]string, msg string) {
+		t.Helper()
+		for name, content := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600))
+			run("add", name)
+		}
+		run("commit", "-m", msg)
+	}
+
+	// A criss-cross history with two merge bases: base-1 changes z, head-1 changes y, and each side merges the
+	// other's first commit. Head's merge keeps neither change (y and z go back to their root contents), so the merge
+	// of head into base changes both y and z on base, while head differs from only one of the merge bases in each.
+	run("switch", "-c", "base")
+	commit(map[string]string{"y": "0", "z": "0", "other": "0"}, "root")
+	run("switch", "-c", "head")
+	commit(map[string]string{"y": "1"}, "head-1")
+	head1 := run("rev-parse", "HEAD")
+	run("switch", "base")
+	commit(map[string]string{"z": "1"}, "base-1")
+	base1 := run("rev-parse", "HEAD")
+	run("merge", "--no-ff", "-m", "base-2", head1)
+	run("switch", "head")
+	run("merge", "--no-ff", "--no-commit", base1)
+	commit(map[string]string{"y": "0", "z": "0"}, "head-2")
+
+	require.Len(t, strings.Fields(run("merge-base", "--all", "base", "head")), 2)
+	mergeBase, err := repo.GetMergeBaseSimple("base", "head")
+	require.NoError(t, err)
+	sinceOneBase, err := repo.GetFilesChangedBetween(mergeBase, "head")
+	require.NoError(t, err)
+	assert.Len(t, sinceOneBase, 1, "a single merge base leaves out one of the files")
+
+	for _, mergeTree := range []bool{true, false} {
+		t.Run(fmt.Sprintf("merge-tree %v", mergeTree), func(t *testing.T) {
+			if mergeTree && !SupportGitMergeTree {
+				t.Skip("git has no merge-tree --write-tree")
+			}
+			defer test.MockVariableValue(&SupportGitMergeTree, mergeTree)()
+			files, err := repo.GetFilesChangedByMerge("base", "head")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"y", "z"}, files)
+		})
+	}
+
+	t.Run("conflict", func(t *testing.T) {
+		run("switch", "-c", "conflict-root", "base")
+		commit(map[string]string{"md": "0", "bin": "\x00bin0"}, "conflict root")
+		run("switch", "-c", "conflict-base")
+		commit(map[string]string{"other": "base", "md": "base", "bin": "\x00bin-base"}, "base side")
+		run("switch", "-c", "conflict-head", "conflict-root")
+		run("rm", "-q", "md")
+		commit(map[string]string{"other": "head", "bin": "\x00bin-head"}, "head side")
+
+		// a modify/delete conflict and a binary file changed on both sides keep base's version in the merged tree
+		for _, mergeTree := range []bool{true, false} {
+			t.Run(fmt.Sprintf("merge-tree %v", mergeTree), func(t *testing.T) {
+				if mergeTree && !SupportGitMergeTree {
+					t.Skip("git has no merge-tree --write-tree")
+				}
+				defer test.MockVariableValue(&SupportGitMergeTree, mergeTree)()
+				files, err := repo.GetFilesChangedByMerge("conflict-base", "conflict-head")
+				require.NoError(t, err)
+				assert.Equal(t, []string{"bin", "md", "other"}, files)
+			})
+		}
 	})
 }

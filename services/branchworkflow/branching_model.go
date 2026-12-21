@@ -212,7 +212,7 @@ func normalizeTypes(in []repo_model.BranchType, release []string, production str
 
 // NormalizeBranchingModel trims the values, drops empty and repeated prefixes and checks the rest.
 func NormalizeBranchingModel(m *repo_model.BranchingModel) (*repo_model.BranchingModel, error) {
-	out := &repo_model.BranchingModel{DevelopmentBranch: strings.TrimSpace(m.DevelopmentBranch), ProductionBranch: strings.TrimSpace(m.ProductionBranch), DefaultPRTarget: strings.TrimSpace(m.DefaultPRTarget), MergeForward: m.MergeForward, MergeForwardNeverBypass: m.MergeForwardNeverBypass, MergeForwardAnyoneMaySkip: m.MergeForwardAnyoneMaySkip}
+	out := &repo_model.BranchingModel{DevelopmentBranch: strings.TrimSpace(m.DevelopmentBranch), ProductionBranch: strings.TrimSpace(m.ProductionBranch), DefaultPRTarget: strings.TrimSpace(m.DefaultPRTarget), MergeForward: m.MergeForward, MergeForwardAllowBypass: m.MergeForwardAllowBypass, MergeForwardAnyoneMaySkip: m.MergeForwardAnyoneMaySkip}
 	for _, b := range []string{out.DevelopmentBranch, out.ProductionBranch, out.DefaultPRTarget} {
 		if b == "" {
 			continue
@@ -442,7 +442,7 @@ func auditModel(m *repo_model.BranchingModel, locked bool) map[string]any {
 		"production_branch":             m.ProductionBranch,
 		"release_prefixes":              append([]string{}, m.ReleasePrefixes...),
 		"merge_forward":                 m.MergeForward,
-		"merge_forward_never_bypass":    m.MergeForwardNeverBypass,
+		"merge_forward_allow_bypass":    m.MergeForwardAllowBypass,
 		"merge_forward_anyone_may_skip": m.MergeForwardAnyoneMaySkip,
 		"default_pr_target":             m.DefaultPRTarget,
 		"require_branch_type":           m.RequireBranchType,
