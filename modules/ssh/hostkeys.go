@@ -51,8 +51,11 @@ func CheckRSAKeySize(key gossh.PublicKey) error {
 }
 
 // hardenSigner makes an RSA host key sign with rsa-sha2-512 and rsa-sha2-256 only, never SHA-1 (ssh-rsa), and refuses
-// one below the minimum size.
+// one below the minimum size, and any type but RSA, ECDSA and Ed25519.
 func hardenSigner(signer gossh.Signer) (gossh.Signer, error) {
+	if _, ok := hostKeyTypes[signer.PublicKey().Type()]; !ok { // DSA (ssh-dss) above all
+		return nil, fmt.Errorf("%s host keys are refused", signer.PublicKey().Type())
+	}
 	if err := CheckRSAKeySize(signer.PublicKey()); err != nil {
 		return nil, err
 	}
@@ -63,7 +66,11 @@ func hardenSigner(signer gossh.Signer) (gossh.Signer, error) {
 	if !ok {
 		return nil, errors.New("the RSA key can't choose its signature algorithm")
 	}
-	return gossh.NewSignerWithAlgorithms(as, []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256})
+	algos := []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256}
+	if setting.SSH.AllowSHA1RSA {
+		algos = append(algos, gossh.KeyAlgoRSA) // old clients can't check an rsa-sha2 host key signature either
+	}
+	return gossh.NewSignerWithAlgorithms(as, algos)
 }
 
 // loadHostKey reads a private host key file.
@@ -141,8 +148,8 @@ func ParseHostKeys(data []byte) (map[string]any, error) {
 }
 
 // WriteHostKeys writes the keys of ParseHostKeys to dir as ssh_host_<type>_key (with a .pub file), and returns their
-// public keys. With replace false it refuses a directory that already holds host keys; with replace true those are
-// removed first, so the directory holds exactly the new set.
+// public keys. With replace false it refuses a directory that already holds host keys; with replace true the new keys
+// replace them, and old keys of other types are removed after, so the directory holds exactly the new set.
 func WriteHostKeys(dir string, keys map[string]any, replace bool) ([]gossh.PublicKey, error) {
 	existing, err := filepath.Glob(filepath.Join(dir, hostKeyPattern))
 	if err != nil {
@@ -153,14 +160,6 @@ func WriteHostKeys(dir string, keys map[string]any, replace bool) ([]gossh.Publi
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
-	}
-	for _, file := range existing {
-		if err := util.Remove(file); err != nil {
-			return nil, err
-		}
-		if err := util.Remove(file + ".pub"); err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
 	}
 
 	names := make([]string, 0, len(keys))
@@ -186,6 +185,20 @@ func WriteHostKeys(dir string, keys map[string]any, replace bool) ([]gossh.Publi
 			return nil, err
 		}
 		pubs = append(pubs, signer.PublicKey())
+	}
+
+	// the old keys of types the new set lacks go only once the new ones are written, so that a failure never leaves
+	// the directory without keys
+	for _, file := range existing {
+		if slices.ContainsFunc(names, func(name string) bool { return filepath.Base(file) == "ssh_host_"+name+"_key" }) {
+			continue
+		}
+		if err := util.Remove(file); err != nil {
+			return nil, err
+		}
+		if err := util.Remove(file + ".pub"); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
 	return pubs, nil
 }

@@ -52,6 +52,7 @@ var SSH = struct {
 	PerWriteTimeout                       time.Duration      `ini:"SSH_PER_WRITE_TIMEOUT"`
 	PerWritePerKbTimeout                  time.Duration      `ini:"SSH_PER_WRITE_PER_KB_TIMEOUT"`
 	MinimumRSAKeySize                     int                `ini:"SSH_SERVER_MINIMUM_RSA_KEY_SIZE"`
+	AllowSHA1RSA                          bool               `ini:"SSH_SERVER_ALLOW_SHA1_RSA"`
 }{
 	Disabled:                      false,
 	StartBuiltinServer:            false,
@@ -216,6 +217,7 @@ func loadSSHFrom(rootCfg ConfigProvider) {
 	}
 
 	SSH.MinimumRSAKeySize = sec.Key("SSH_SERVER_MINIMUM_RSA_KEY_SIZE").MustInt(2048)
+	SSH.AllowSHA1RSA = sec.Key("SSH_SERVER_ALLOW_SHA1_RSA").MustBool(false)
 	if SSH.MinimumRSAKeySize < minimumRSAKeySizeFloor {
 		log.Fatal("[server].SSH_SERVER_MINIMUM_RSA_KEY_SIZE must be at least %d", minimumRSAKeySizeFloor)
 	}

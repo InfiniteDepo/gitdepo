@@ -108,7 +108,11 @@ func httpBase(ctx *context.Context) *serviceHandler {
 	bitbucketKey := ctx.Params(":bitbucketkey")
 	var bitbucketRepo *repo_model.Repository
 	if bitbucketKey != "" {
+		// visible before anything else is said about it, e.g. that its owner is inactive
 		r, err := repo_model.GetRepositoryByBitbucketPath(ctx, bitbucketKey, reponame)
+		if err == nil {
+			r, err = visibleRepository(ctx, r, isPull)
+		}
 		if repo_model.IsErrRepoNotExist(err) {
 			if !ctx.IsSigned { // what a hidden repository answers
 				ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo"`)
@@ -140,7 +144,7 @@ func httpBase(ctx *context.Context) *serviceHandler {
 	var err error
 	groupName := ctx.Params(":groupname")
 	if bitbucketRepo != nil {
-		repo, err = visibleRepository(ctx, bitbucketRepo, isPull)
+		repo = bitbucketRepo
 	} else if groupName != "" {
 		repo, err = visibleGroupRepository(ctx, owner, groupName, reponame, isPull)
 	} else {

@@ -241,7 +241,8 @@ func ServCommand(ctx *context.PrivateContext) {
 	groupName := ctx.Params(":group")
 
 	// key/slug from the Bitbucket SSH listener: the repository imported from there, if the key may see it
-	if ctx.FormBool("bitbucket") {
+	bitbucket := ctx.FormBool("bitbucket")
+	if bitbucket {
 		typed := ownerName + "/" + repoName
 		repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, ownerName, repoName)
 		if err == nil {
@@ -311,8 +312,9 @@ func ServCommand(ctx *context.PrivateContext) {
 	if err != nil {
 		if repo_model.IsErrRepoNotExist(err) {
 			repoExist = false
-			// a repository in a project is never created by a push, and a hidden one is missing
-			if groupName != "" || slices.Contains(ctx.FormStrings("verb"), "git-upload-pack") {
+			// a repository in a project or by a Bitbucket path (renamed or deleted since the mapping) is never created
+			// by a push, and a hidden one is missing
+			if groupName != "" || bitbucket || slices.Contains(ctx.FormStrings("verb"), "git-upload-pack") {
 				recordTwoFactorBlockedKey(ctx, keyID, owner)
 				// User is fetching/cloning a non-existent repository
 				sshLogger.Warn("Failed authentication attempt (cannot find repository: %s) from %s", fullName, ctx.RemoteAddr())

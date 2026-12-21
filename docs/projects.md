@@ -91,7 +91,21 @@ When the Bitbucket host name points at gitdepo, existing remotes, CI jobs and `k
 
 A Bitbucket path maps to a repository only if exactly one imported repository has it: two servers imported with the same `KEY/slug` map to neither. Bitbucket's personal repositories (`~user/slug`) and a Bitbucket context path (`/bitbucket/scm/...`) are not mapped.
 
-The built-in SSH server never signs with SHA-1 (`ssh-rsa`), refuses DSA keys and refuses RSA keys below `[server] SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (2048 bits by default), for host keys and for the keys users sign in with. Clients older than OpenSSH 7.2 can't sign in with an RSA key or check an RSA host key.
+#### SSH hardening
+
+The built-in SSH server, on both listeners:
+
+- signs with RSA host keys and accepts RSA user signatures only as `rsa-sha2-256`/`rsa-sha2-512`, never as SHA-1 (`ssh-rsa`); this includes certificates, which must also be signed that way;
+- refuses DSA (`ssh-dss`) host keys and user keys;
+- refuses RSA keys below `[server] SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (2048 bits by default): host keys, the keys users sign in with and the keys of certificate authorities. A refused user key is logged as a warning on the server; the client sees only a failed sign-in.
+
+Clients that can only sign with SHA-1 can't connect: libssh2 before 1.11 (libgit2 and cargo on Ubuntu 22.04, for example), older JGit (Eclipse, some Jenkins plugins), paramiko before 2.9 and OpenSSH before 7.2. Each refusal is logged with the algorithm (`ssh: algorithm "ssh-rsa" not accepted`). `[server] SSH_SERVER_ALLOW_SHA1_RSA = true` lets them in again (SHA-1 signatures for user keys, certificates and RSA host keys) until they are updated; leave it off otherwise.
+
+### Upgrade notes
+
+- **SHA-1 RSA signatures and DSA keys** are refused by the built-in SSH server (see above). Check the server log for `not accepted` after the upgrade, and update the clients it names or turn on `SSH_SERVER_ALLOW_SHA1_RSA` for the time being.
+- **Small RSA host keys:** if every host key in `SSH_SERVER_HOST_KEYS` is an RSA key below `SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (an old 1024-bit key, for example), the server refuses to start and says so. Delete the key files to have a new key generated (clients then see a new host key), or lower `SSH_SERVER_MINIMUM_RSA_KEY_SIZE`. Users whose own RSA key is below the minimum can't sign in until they add a larger key; the server logs a warning for each refusal.
+- **The name `scm` is reserved:** an existing user or organization named `scm` keeps its account, but git and LFS over HTTP of its repositories in projects (`/scm/<project>/<repo>.git`) now reach Bitbucket paths instead. The server logs a warning naming such an account at startup; rename it.
 
 ### Tools that link to repositories
 

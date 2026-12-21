@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/eventsource"
 	"forgejo.org/modules/git"
@@ -153,6 +154,7 @@ func InitWebInstalled(ctx context.Context) {
 	mustInit(release_service.Init)
 
 	mustInitCtx(ctx, models.Init)
+	mustInitCtx(ctx, warnReservedNamesInUse)
 	mustInitCtx(ctx, auth_model.Init)
 	mustInit(authz.CheckScopePolicy)
 	mustInitCtx(ctx, repo_service.Init)
@@ -253,4 +255,17 @@ func InternalRoutes() *web.Route {
 	r.Use(common.ProtocolMiddlewares()...)
 	r.Mount("/api/internal/", private.Routes())
 	return r
+}
+
+// warnReservedNamesInUse warns about accounts whose name has become a reserved top-level path since they were created
+// (e.g. "scm", now Bitbucket's clone paths), so their web, git and LFS paths are served by something else.
+func warnReservedNamesInUse(ctx context.Context) error {
+	names, err := user_model.ReservedNamesInUse(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		log.Warn("The account %q has a reserved name: some of its paths, e.g. git and LFS over HTTP of its repositories in projects, are served by something else. Rename it.", name)
+	}
+	return nil
 }

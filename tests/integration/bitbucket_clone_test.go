@@ -73,6 +73,13 @@ func TestBitbucketClonePaths(t *testing.T) {
 			}
 			req := NewRequest(t, "GET", "/scm/PAY/api.git/info/refs?service=git-upload-pack").AddTokenAuth(token)
 			MakeRequest(t, req, http.StatusOK)
+			// an inactive owner is not told before the repository is known to be visible
+			_, err := db.Exec(ctx, "UPDATE `user` SET is_active = ? WHERE id = 2", false)
+			require.NoError(t, err)
+			MakeRequest(t, NewRequest(t, "GET", "/scm/PAY/api.git/info/refs?service=git-upload-pack"), http.StatusUnauthorized)
+			_, err = db.Exec(ctx, "UPDATE `user` SET is_active = ? WHERE id = 2", true)
+			require.NoError(t, err)
+
 			// never a push that creates a repository
 			req = NewRequest(t, "GET", "/scm/PAY/new.git/info/refs?service=git-receive-pack").AddTokenAuth(token)
 			MakeRequest(t, req, http.StatusNotFound)

@@ -4,6 +4,7 @@
 package ssh
 
 import (
+	"crypto/dsa"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -15,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 
@@ -174,4 +177,93 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+func TestHardenSignerRefusesDSA(t *testing.T) {
+	var params dsa.Parameters
+	require.NoError(t, dsa.GenerateParameters(&params, rand.Reader, dsa.L1024N160))
+	key := &dsa.PrivateKey{PublicKey: dsa.PublicKey{Parameters: params}}
+	require.NoError(t, dsa.GenerateKey(key, rand.Reader))
+	signer, err := gossh.NewSignerFromKey(key)
+	require.NoError(t, err)
+	_, err = hardenSigner(signer)
+	require.ErrorContains(t, err, "ssh-dss host keys are refused")
+}
+
+// SSH_SERVER_ALLOW_SHA1_RSA lets old clients sign in and check the host key with SHA-1, and refusals are logged
+func TestLoopbackAllowSHA1RSA(t *testing.T) {
+	t.Cleanup(test.MockVariableValue(&setting.AppPath, "/bin/true"))
+	clientKey := must(gossh.NewSignerFromKey(rsaKey(t, 2048)))
+	sha1Client, err := gossh.NewSignerWithAlgorithms(clientKey.(gossh.AlgorithmSigner), []string{gossh.KeyAlgoRSA})
+	require.NoError(t, err)
+	hostKey := must(gossh.NewSignerFromKey(rsaKey(t, 2048)))
+
+	serve := func(t *testing.T) string {
+		hostSigner, err := hardenSigner(hostKey)
+		require.NoError(t, err)
+		srv := newServer("127.0.0.1", 0, setting.SSH.ServerCiphers, setting.SSH.ServerKeyExchanges, setting.SSH.ServerMACs, sessionHandler, []gossh.Signer{hostSigner})
+		srv.PublicKeyHandler = func(ctx ssh.Context, key ssh.PublicKey) bool { return ssh.KeysEqual(key, clientKey.PublicKey()) }
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		go srv.Serve(l)
+		t.Cleanup(func() { srv.Close() })
+		return l.Addr().String()
+	}
+	connect := func(addr string, hostAlgos []string) error {
+		c, err := gossh.Dial("tcp", addr, &gossh.ClientConfig{
+			User:              "git",
+			Auth:              []gossh.AuthMethod{gossh.PublicKeys(sha1Client)},
+			HostKeyCallback:   gossh.FixedHostKey(hostKey.PublicKey()),
+			HostKeyAlgorithms: hostAlgos,
+		})
+		if err == nil {
+			c.Close()
+		}
+		return err
+	}
+
+	t.Run("off", func(t *testing.T) {
+		lc, cleanup := test.NewLogChecker("ssh", log.WARN)
+		defer cleanup()
+		lc.Filter(`refused: ssh: algorithm "ssh-rsa" not accepted`)
+		require.Error(t, connect(serve(t), nil))
+		filtered, _ := lc.Check(time.Second)
+		assert.True(t, filtered[0], "the refused algorithm is logged")
+	})
+	t.Run("on", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.SSH.AllowSHA1RSA, true)()
+		addr := serve(t)
+		require.NoError(t, connect(addr, nil))
+		require.NoError(t, connect(addr, []string{gossh.KeyAlgoRSA}), "the host key signs with SHA-1 too")
+	})
+}
+
+// certContext is the connection of a user signing in with a certificate.
+type certContext struct{ *stubContext }
+
+func (certContext) User() string { return setting.SSH.BuiltinServerUser }
+
+func TestAuthenticateCertificateHardening(t *testing.T) {
+	ca := must(gossh.NewSignerFromKey(rsaKey(t, 2048)))
+	defer test.MockVariableValue(&setting.SSH.TrustedUserCAKeys, []string{string(gossh.MarshalAuthorizedKey(ca.PublicKey()))})()
+	defer test.MockVariableValue(&setting.SSH.TrustedUserCAKeysParsed, []gossh.PublicKey{ca.PublicKey()})()
+
+	cert := func(t *testing.T, signer gossh.Signer) *gossh.Certificate {
+		c := &gossh.Certificate{Key: newSigner(t).PublicKey(), CertType: gossh.UserCert, ValidPrincipals: []string{"user2"}, ValidBefore: gossh.CertTimeInfinity}
+		require.NoError(t, c.SignCert(rand.Reader, signer))
+		return c
+	}
+	check := func(t *testing.T, c *gossh.Certificate, message string) {
+		lc, cleanup := test.NewLogChecker("ssh", log.WARN)
+		defer cleanup()
+		lc.Filter(message)
+		assert.False(t, authenticateKey(certContext{newStubContext("198.51.100.9")}, c))
+		filtered, _ := lc.Check(time.Second)
+		assert.True(t, filtered[0], message)
+	}
+
+	sha1CA, err := gossh.NewSignerWithAlgorithms(ca.(gossh.AlgorithmSigner), []string{gossh.KeyAlgoRSA})
+	require.NoError(t, err)
+	check(t, cert(t, sha1CA), "Certificate Rejected: signed with SHA-1")
+	check(t, cert(t, must(gossh.NewSignerFromKey(rsaKey(t, 1024)))), "Certificate Rejected: its authority's key: RSA key of 1024 bits")
 }

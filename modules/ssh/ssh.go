@@ -309,6 +309,17 @@ func authenticateKey(ctx ssh.Context, key ssh.PublicKey) bool {
 			return false
 		}
 
+		if cert.Signature == nil || (cert.Signature.Format == gossh.KeyAlgoRSA && !setting.SSH.AllowSHA1RSA) {
+			logger.Warn("Certificate Rejected: signed with SHA-1 (ssh-rsa); SSH_SERVER_ALLOW_SHA1_RSA allows it")
+			logger.Warn("Failed authentication attempt from %s", ctx.RemoteAddr())
+			return false
+		}
+		if err := CheckRSAKeySize(cert.SignatureKey); err != nil {
+			logger.Warn("Certificate Rejected: its authority's key: %v", err)
+			logger.Warn("Failed authentication attempt from %s", ctx.RemoteAddr())
+			return false
+		}
+
 		if cert.CertType != gossh.UserCert {
 			logger.Warn("Certificate Rejected: Not a user certificate")
 			logger.Warn("Failed authentication attempt from %s", ctx.RemoteAddr())
@@ -455,8 +466,8 @@ func newServer(host string, port int, ciphers, keyExchanges, macs []string, hand
 			config.KeyExchanges = keyExchanges
 			config.MACs = macs
 			config.Ciphers = ciphers
-			// hardening: no SHA-1 signatures (ssh-rsa) and no DSA keys
-			config.PublicKeyAuthAlgorithms = gossh.SupportedAlgorithms().PublicKeyAuths
+			config.PublicKeyAuthAlgorithms = publicKeyAuthAlgorithms()
+			config.AuthLogCallback = logRefusedAlgorithm
 			return config
 		},
 		ConnCallback:             connRateLimit,
@@ -471,6 +482,25 @@ func newServer(host string, port int, ciphers, keyExchanges, macs []string, hand
 		srv.AddHostKey(signer)
 	}
 	return srv
+}
+
+// publicKeyAuthAlgorithms are the signature algorithms users may sign in with. Hardening: no DSA, and no SHA-1
+// (ssh-rsa) unless SSH_SERVER_ALLOW_SHA1_RSA is on for old clients.
+func publicKeyAuthAlgorithms() []string {
+	algos := gossh.SupportedAlgorithms().PublicKeyAuths
+	if setting.SSH.AllowSHA1RSA {
+		algos = append(algos, gossh.KeyAlgoRSA)
+	}
+	return algos
+}
+
+// logRefusedAlgorithm logs a signature algorithm the server refused, which the protocol layer refuses before any
+// handler runs: an old client that only signs with SHA-1 (ssh-rsa) or a DSA key.
+func logRefusedAlgorithm(conn gossh.ConnMetadata, method string, err error) {
+	if err != nil && strings.Contains(err.Error(), "not accepted") {
+		logger.Warn("SSH %s authentication from %s refused: %v (SSH_SERVER_ALLOW_SHA1_RSA allows SHA-1 RSA signatures of old clients)", method, conn.RemoteAddr(), err)
+		logger.Warn("Failed authentication attempt from %s", conn.RemoteAddr())
+	}
 }
 
 func startServer(name string, srv *ssh.Server) {
@@ -520,7 +550,8 @@ func loadHostKeys() []gossh.Signer {
 		signers = append(signers, signer)
 	}
 	if len(signers) == 0 {
-		log.Fatal("No usable SSH host key in %v", keys)
+		log.Fatal("No usable SSH host key in %v (see the errors above). Delete the key files to have a new key generated "+
+			"(clients then see a new host key), or lower [server] SSH_SERVER_MINIMUM_RSA_KEY_SIZE for an old RSA key", keys)
 	}
 	return signers
 }
