@@ -138,7 +138,7 @@ func TestActionsEnvironmentAdditions(t *testing.T) {
 
 		t.Run("deleted reviewer", func(t *testing.T) {
 			reviewer := &user_model.User{Name: "addenv-reviewer", Email: "addenv-reviewer@example.com", Passwd: userPassword, IsActive: true}
-			require.NoError(t, user_model.CreateUser(ctx, reviewer))
+			require.NoError(t, user_model.CreateUser(audit_model.WithSystem(ctx, "test"), reviewer))
 			MakeRequest(t, NewRequestWithJSON(t, "PUT", "/api/v1/repos/org3/addenv/collaborators/"+reviewer.Name, &api.AddCollaboratorOption{Permission: new("read")}).AddTokenAuth(token), http.StatusNoContent)
 			putAddition(t, reviewer.ID)
 			since := auditMaxID(t)

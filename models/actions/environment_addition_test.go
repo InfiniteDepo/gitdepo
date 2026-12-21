@@ -10,6 +10,7 @@ import (
 	"forgejo.org/models/db"
 	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 
 	"github.com/stretchr/testify/assert"
@@ -250,6 +251,26 @@ func TestEnvironmentAdditionCleanup(t *testing.T) {
 		data := entryData(t, entries[0])
 		assert.Equal(t, true, data["addition"])
 		assert.Equal(t, []any{"user:4"}, data["reviewers_removed"])
+	})
+
+	t.Run("deleted addition decides its deployments again", func(t *testing.T) {
+		require.NoError(t, SaveEnvironmentAddition(ctx, prod, 3, &ActionEnvironmentAddition{WaitTimerMinutes: 9}, nil))
+		// the environment, the addition and the deployment of repository 3 all changed in the past, in that order
+		now := timeutil.TimeStampNow()
+		_, err := db.GetEngine(ctx).Exec("UPDATE action_environment SET updated = ? WHERE id = ?", now-1000, prod.ID)
+		require.NoError(t, err)
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_environment_addition SET updated = ? WHERE environment_id = ?", now-1000, prod.ID)
+		require.NoError(t, err)
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = ?", now-500)
+		require.NoError(t, err)
+		stale := func() int64 {
+			n, err := db.GetEngine(ctx).Table("action_deployment").Where(builder.Expr(staleDeployment, DeploymentWaitingTimer, DeploymentWaitingReview)).And("repo_id = 3").Count()
+			require.NoError(t, err)
+			return n
+		}
+		require.Zero(t, stale())
+		require.NoError(t, DeleteEnvironmentAddition(ctx, prod, 3))
+		assert.EqualValues(t, 1, stale(), "the due-deployments task decides it again if the pass after the commit fails")
 	})
 
 	t.Run("deleted environment counts the repositories' values", func(t *testing.T) {

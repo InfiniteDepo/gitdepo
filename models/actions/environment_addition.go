@@ -282,7 +282,14 @@ func DeleteEnvironmentAddition(ctx context.Context, env *ActionEnvironment, repo
 		if err != nil || stored == nil {
 			return err
 		}
-		return removeAddition(ctx, env, stored)
+		if err := removeAddition(ctx, env, stored); err != nil {
+			return err
+		}
+		// no addition row is left whose update time could mark the repository's waiting deployments stale, so move
+		// the environment's (every repository's are decided again, as after an edit of the environment): a failed
+		// pass after the commit is then caught by StartDueDeployments
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_environment SET updated = ? WHERE id = ?", timeutil.TimeStampNow(), env.ID)
+		return err
 	})
 }
 
@@ -344,6 +351,12 @@ func deleteAdditions(ctx context.Context, cond builder.Cond) (secrets, variables
 	for i, a := range rows {
 		ids[i] = a.ID
 	}
+	// the addition rows first: a writer of the repository's secrets and variables locks its row
+	// (secret_model.LockEnvironment), so one that came first has committed by now and its value is deleted below, and
+	// one that comes later finds no row
+	if _, err := e.In("id", ids).Delete(new(ActionEnvironmentAddition)); err != nil {
+		return 0, 0, err
+	}
 	if _, err := e.In("addition_id", ids).Delete(new(ActionEnvironmentReviewer)); err != nil {
 		return 0, 0, err
 	}
@@ -359,6 +372,5 @@ func deleteAdditions(ctx context.Context, cond builder.Cond) (secrets, variables
 		}
 		secrets, variables = secrets+n, variables+m
 	}
-	_, err = e.In("id", ids).Delete(new(ActionEnvironmentAddition))
-	return secrets, variables, err
+	return secrets, variables, nil
 }

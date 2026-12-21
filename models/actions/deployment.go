@@ -251,8 +251,8 @@ func TouchStaleDeployments(ctx context.Context, runID int64) error {
 		runID, DeploymentWaitingTimer, DeploymentWaitingReview); err != nil {
 		return err
 	}
-	// then up to the addition's time where that is later (the first statement can't take the later of the two
-	// portably)
+	// then up to the addition's time where that is later: two steps, because the later of two columns has no
+	// portable SQL (GREATEST on MySQL/PostgreSQL, MAX on SQLite)
 	_, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment_addition.updated FROM action_environment_addition "+
 		"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id) "+
 		"WHERE action_deployment.run_id = ? AND action_deployment.status IN (?, ?) AND EXISTS (SELECT 1 FROM action_environment_addition "+
