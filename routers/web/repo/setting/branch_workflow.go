@@ -160,7 +160,7 @@ func prepareBranchWorkflow(ctx *context.Context) bool {
 	ctx.Data["DevelopmentBranch"] = shownModel.DevelopmentBranch
 	ctx.Data["ReleasePrefixes"] = strings.Join(shownModel.ReleasePrefixes, ", ")
 	ctx.Data["MergeForward"] = shownModel.MergeForward
-	ctx.Data["MergeForwardNeverBypass"] = shownModel.MergeForwardNeverBypass
+	ctx.Data["MergeForwardAllowBypass"] = shownModel.MergeForwardAllowBypass
 	ctx.Data["MergeForwardAnyoneMaySkip"] = shownModel.MergeForwardAnyoneMaySkip
 	ctx.Data["ProductionBranch"] = shownModel.ProductionBranch
 	ctx.Data["ModelTypes"] = shownModel.Types

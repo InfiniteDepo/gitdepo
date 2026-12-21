@@ -293,8 +293,8 @@ func filesInScope(rule *git_model.ApprovalRule, budget *git_model.PathMatchBudge
 	return scoped, len(scoped) > 0
 }
 
-// pullGitInfo is what an evaluation of the approval rules reads from git: the files the pull request changes since
-// the merge base and, if wanted, the CODEOWNERS rules of the target branch, with the lines matching each file.
+// pullGitInfo is what an evaluation of the approval rules reads from git: the files merging the pull request changes
+// on the target branch and, if wanted, the CODEOWNERS rules of the target branch, with the lines matching each file.
 type pullGitInfo struct {
 	files  []string
 	owners *issues_model.CodeOwners
@@ -313,12 +313,8 @@ func loadPullGitInfo(ctx context.Context, pr *issues_model.PullRequest, withOwne
 	}
 	defer gitRepo.Close()
 
-	mergeBase, err := gitRepo.GetMergeBaseSimple(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName())
-	if err != nil {
-		return nil, err
-	}
 	info := &pullGitInfo{}
-	if info.files, err = gitRepo.GetFilesChangedBetween(mergeBase, pr.GetGitRefName()); err != nil || !withOwners {
+	if info.files, err = gitRepo.GetFilesChangedByMerge(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName()); err != nil || !withOwners {
 		return info, err
 	}
 

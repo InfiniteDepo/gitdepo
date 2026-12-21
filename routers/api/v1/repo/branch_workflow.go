@@ -151,7 +151,7 @@ func renderBranchingModel(ctx *context.APIContext) {
 			DefaultPRTarget:           eff.Model.DefaultPRTarget,
 			BranchNaming:              naming,
 			MergeForward:              eff.Model.MergeForward,
-			MergeForwardNeverBypass:   eff.Model.MergeForwardNeverBypass,
+			MergeForwardAllowBypass:   eff.Model.MergeForwardAllowBypass,
 			MergeForwardAnyoneMaySkip: eff.Model.MergeForwardAnyoneMaySkip,
 		},
 		Source:          eff.Source,
@@ -165,7 +165,7 @@ func renderBranchingModel(ctx *context.APIContext) {
 			ctx.ServerError("NamingToAPI", err)
 			return
 		}
-		res.Own = &api.BranchingModel{BranchNaming: ownNaming, DevelopmentBranch: eff.Configured.DevelopmentBranch, ReleasePrefixes: append([]string{}, eff.Configured.ReleasePrefixes...), ProductionBranch: eff.Configured.ProductionBranch, Types: branchworkflow.TypesToAPI(eff.Configured.Types), DefaultPRTarget: eff.Configured.DefaultPRTarget, MergeForward: eff.Configured.MergeForward, MergeForwardNeverBypass: eff.Configured.MergeForwardNeverBypass, MergeForwardAnyoneMaySkip: eff.Configured.MergeForwardAnyoneMaySkip}
+		res.Own = &api.BranchingModel{BranchNaming: ownNaming, DevelopmentBranch: eff.Configured.DevelopmentBranch, ReleasePrefixes: append([]string{}, eff.Configured.ReleasePrefixes...), ProductionBranch: eff.Configured.ProductionBranch, Types: branchworkflow.TypesToAPI(eff.Configured.Types), DefaultPRTarget: eff.Configured.DefaultPRTarget, MergeForward: eff.Configured.MergeForward, MergeForwardAllowBypass: eff.Configured.MergeForwardAllowBypass, MergeForwardAnyoneMaySkip: eff.Configured.MergeForwardAnyoneMaySkip}
 	}
 	if eff.Locked {
 		res.LockedBy = eff.SetBy
@@ -238,7 +238,7 @@ func EditBranchingModel(ctx *context.APIContext) {
 	form := web.GetForm(ctx).(*api.EditRepoBranchingModelOption)
 	var model *repo_model.BranchingModel
 	if !form.Inherit {
-		model = &repo_model.BranchingModel{DevelopmentBranch: form.DevelopmentBranch, ReleasePrefixes: form.ReleasePrefixes, ProductionBranch: form.ProductionBranch, Types: branchworkflow.TypesFromAPI(form.Types), DefaultPRTarget: form.DefaultPRTarget, MergeForward: form.MergeForward, MergeForwardNeverBypass: form.MergeForwardNeverBypass, MergeForwardAnyoneMaySkip: form.MergeForwardAnyoneMaySkip}
+		model = &repo_model.BranchingModel{DevelopmentBranch: form.DevelopmentBranch, ReleasePrefixes: form.ReleasePrefixes, ProductionBranch: form.ProductionBranch, Types: branchworkflow.TypesFromAPI(form.Types), DefaultPRTarget: form.DefaultPRTarget, MergeForward: form.MergeForward, MergeForwardAllowBypass: form.MergeForwardAllowBypass, MergeForwardAnyoneMaySkip: form.MergeForwardAnyoneMaySkip}
 	}
 	var err error
 	if model != nil {

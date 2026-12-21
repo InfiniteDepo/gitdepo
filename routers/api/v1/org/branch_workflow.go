@@ -110,7 +110,7 @@ func renderBranchingModel(ctx *context.APIContext) {
 		res.DevelopmentBranch = model.DevelopmentBranch
 		res.ReleasePrefixes = append(res.ReleasePrefixes, model.ReleasePrefixes...)
 		res.MergeForward = model.MergeForward
-		res.MergeForwardNeverBypass = model.MergeForwardNeverBypass
+		res.MergeForwardAllowBypass = model.MergeForwardAllowBypass
 		res.MergeForwardAnyoneMaySkip = model.MergeForwardAnyoneMaySkip
 		res.ProductionBranch = model.ProductionBranch
 		res.Types = branchworkflow.TypesToAPI(model.Types)
@@ -186,7 +186,7 @@ func EditBranchingModel(ctx *context.APIContext) {
 	}
 
 	form := web.GetForm(ctx).(*api.OrgBranchingModel)
-	model := &repo_model.BranchingModel{DevelopmentBranch: form.DevelopmentBranch, ReleasePrefixes: form.ReleasePrefixes, ProductionBranch: form.ProductionBranch, Types: branchworkflow.TypesFromAPI(form.Types), DefaultPRTarget: form.DefaultPRTarget, MergeForward: form.MergeForward, MergeForwardNeverBypass: form.MergeForwardNeverBypass, MergeForwardAnyoneMaySkip: form.MergeForwardAnyoneMaySkip}
+	model := &repo_model.BranchingModel{DevelopmentBranch: form.DevelopmentBranch, ReleasePrefixes: form.ReleasePrefixes, ProductionBranch: form.ProductionBranch, Types: branchworkflow.TypesFromAPI(form.Types), DefaultPRTarget: form.DefaultPRTarget, MergeForward: form.MergeForward, MergeForwardAllowBypass: form.MergeForwardAllowBypass, MergeForwardAnyoneMaySkip: form.MergeForwardAnyoneMaySkip}
 	err := branchworkflow.ApplyNaming(ctx, ctx.Doer(), ctx.Org().Organization.AsUser(), model, form.BranchNaming)
 	if err == nil {
 		err = branchworkflow.SetOrgModel(ctx, ctx.Org().Organization.AsUser(), model, form.Enforce)

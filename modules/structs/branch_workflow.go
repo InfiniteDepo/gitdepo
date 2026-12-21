@@ -74,8 +74,8 @@ type BranchingModel struct {
 	BranchNaming BranchNaming `json:"branch_naming"`
 	// MergeForward merges a pull request merged into a release branch into every later release branch and the development branch, and one merged into the production branch into the development branch
 	MergeForward bool `json:"merge_forward"`
-	// MergeForwardNeverBypass makes a step that branch protection refuses open a pull request; otherwise a step counts as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped
-	MergeForwardNeverBypass bool `json:"merge_forward_never_bypass"`
+	// MergeForwardAllowBypass makes a step count as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped; otherwise (the default) a step that branch protection refuses opens a pull request
+	MergeForwardAllowBypass bool `json:"merge_forward_allow_bypass"`
 	// MergeForwardAnyoneMaySkip lets everyone who merges choose not to merge forward; otherwise only those who may change the branching model
 	MergeForwardAnyoneMaySkip bool `json:"merge_forward_anyone_may_skip"`
 }
@@ -96,8 +96,8 @@ type OrgBranchingModel struct {
 	BranchNaming BranchNaming `json:"branch_naming"`
 	// MergeForward merges a pull request merged into a release branch into every later release branch and the development branch, and one merged into the production branch into the development branch
 	MergeForward bool `json:"merge_forward"`
-	// MergeForwardNeverBypass makes a step that branch protection refuses open a pull request; otherwise a step counts as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped
-	MergeForwardNeverBypass bool `json:"merge_forward_never_bypass"`
+	// MergeForwardAllowBypass makes a step count as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped; otherwise (the default) a step that branch protection refuses opens a pull request
+	MergeForwardAllowBypass bool `json:"merge_forward_allow_bypass"`
 	// MergeForwardAnyoneMaySkip lets everyone who merges choose not to merge forward; otherwise only those who may change the branching model
 	MergeForwardAnyoneMaySkip bool `json:"merge_forward_anyone_may_skip"`
 	// Enforce locks the branching model for all repositories of the organization; it needs a release prefix
@@ -138,8 +138,8 @@ type EditRepoBranchingModelOption struct {
 	// BranchNaming holds the require-a-branch-type setting, its exception patterns and the exempt users and teams
 	BranchNaming BranchNaming `json:"branch_naming"`
 	MergeForward bool         `json:"merge_forward"`
-	// MergeForwardNeverBypass makes a step that branch protection refuses open a pull request; otherwise a step counts as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped
-	MergeForwardNeverBypass bool `json:"merge_forward_never_bypass"`
+	// MergeForwardAllowBypass makes a step count as an extension of the approved pull request: whoever merged it must be allowed to merge into the target, whose required approvals and status checks are skipped; otherwise (the default) a step that branch protection refuses opens a pull request
+	MergeForwardAllowBypass bool `json:"merge_forward_allow_bypass"`
 	// MergeForwardAnyoneMaySkip lets everyone who merges choose not to merge forward; otherwise only those who may change the branching model
 	MergeForwardAnyoneMaySkip bool `json:"merge_forward_anyone_may_skip"`
 }

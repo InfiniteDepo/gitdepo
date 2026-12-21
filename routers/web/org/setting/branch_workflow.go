@@ -58,7 +58,7 @@ func renderBranchWorkflow(ctx *context.Context, preview bool) {
 		ctx.Data["DevelopmentBranch"] = model.DevelopmentBranch
 		ctx.Data["ReleasePrefixes"] = strings.Join(model.ReleasePrefixes, ", ")
 		ctx.Data["MergeForward"] = model.MergeForward
-		ctx.Data["MergeForwardNeverBypass"] = model.MergeForwardNeverBypass
+		ctx.Data["MergeForwardAllowBypass"] = model.MergeForwardAllowBypass
 		ctx.Data["MergeForwardAnyoneMaySkip"] = model.MergeForwardAnyoneMaySkip
 		ctx.Data["ProductionBranch"] = model.ProductionBranch
 		ctx.Data["ModelTypes"] = model.Types

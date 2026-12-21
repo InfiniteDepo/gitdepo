@@ -93,9 +93,9 @@
 				</div>
 				<div class="field">
 					<div class="ui checkbox">
-						<input id="merge_forward_never_bypass" name="merge_forward_never_bypass" type="checkbox" {{if .MergeForwardNeverBypass}}checked{{end}} {{if .ModelLocked}}disabled{{end}}>
-						<label for="merge_forward_never_bypass">{{ctx.Locale.Tr "repo.settings.branching_model.never_bypass"}}</label>
-						<p class="help">{{ctx.Locale.Tr "repo.settings.branching_model.never_bypass_desc"}}</p>
+						<input id="merge_forward_allow_bypass" name="merge_forward_allow_bypass" type="checkbox" {{if .MergeForwardAllowBypass}}checked{{end}} {{if .ModelLocked}}disabled{{end}}>
+						<label for="merge_forward_allow_bypass">{{ctx.Locale.Tr "repo.settings.branching_model.allow_bypass"}}</label>
+						<p class="help">{{ctx.Locale.Tr "repo.settings.branching_model.allow_bypass_desc"}}</p>
 					</div>
 				</div>
 				<div class="field">
