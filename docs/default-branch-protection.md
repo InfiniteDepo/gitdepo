@@ -42,7 +42,12 @@ push to an empty repository):
   a migration) and the new default branch has no rule, the rule moves there;
 - otherwise the old branch keeps its rule as an ordinary rule, with the same settings: its repository admins may
   relax or delete it once the branch is no longer the default branch. The new default branch gets the protection:
-  its own rule becomes the default branch protection with the settings it has, or a new rule is created.
+  its own rule becomes the default branch protection, with the protection's settings (who may push, delete or
+  force-push, the unprotected files) replacing the rule's, or a new rule is created. A rule prepared on a branch
+  therefore can't relax the protection when the branch becomes the default branch. The same applies when an empty
+  repository's first push goes to a branch that already has a rule.
+- When a site administrator has deleted the default branch protection, changing the default branch doesn't bring it
+  back.
 
 Only a change of the default branch moves the protection: other repository changes leave the rules alone, so a
 deleted default branch protection stays deleted.

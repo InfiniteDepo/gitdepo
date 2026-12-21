@@ -270,6 +270,48 @@ func TestDefaultBranchProtection(t *testing.T) {
 			assert.Len(t, rules, 1, "no leftover rule on the site's default branch name")
 		})
 
+		t.Run("a weaker rule can't take over the protection", func(t *testing.T) {
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-weak", AutoInit: true, Readme: "Default"})
+			repo, _ := defaultProtection(t, "user2", "dbp-weak")
+			master := repo.DefaultBranch
+			link := "/api/v1/repos/user2/dbp-weak"
+			MakeRequest(t, NewRequestWithJSON(t, "POST", link+"/branches", &api.CreateBranchRepoOption{BranchName: "foo"}).AddTokenAuth(token), http.StatusCreated)
+			setDefault := func(t *testing.T, branch string) {
+				t.Helper()
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, &api.EditRepoOption{DefaultBranch: &branch}).AddTokenAuth(token), http.StatusOK)
+				_, pb := defaultProtection(t, "user2", "dbp-weak")
+				require.NotNil(t, pb)
+				assert.Equal(t, branch, pb.RuleName)
+				assert.False(t, pb.CanPush, "the protection's settings, not the weaker rule's")
+			}
+
+			// (2) a weaker rule prepared on another branch
+			MakeRequest(t, NewRequestWithJSON(t, "POST", link+"/branch_protections", &api.CreateBranchProtectionOption{RuleName: "foo", EnablePush: true}).AddTokenAuth(token), http.StatusCreated)
+			setDefault(t, "foo")
+
+			// (1) the old default branch's rule loosened while it isn't the default
+			enablePush := true
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", link+"/branch_protections/"+master, &api.EditBranchProtectionOption{EnablePush: &enablePush}).AddTokenAuth(token), http.StatusOK)
+			setDefault(t, master)
+
+			// (3) an empty repository whose first push goes to a branch with a weaker rule
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-weak-empty"})
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/dbp-weak-empty/branch_protections", &api.CreateBranchProtectionOption{RuleName: "other", EnablePush: true}).AddTokenAuth(token), http.StatusCreated)
+			dir := t.TempDir()
+			doGitInitTestRepository(dir, git.Sha1ObjectFormat)(t)
+			doGitAddRemote(dir, "origin", gitURL("user2/dbp-weak-empty.git"))(t)
+			_, err := gitPush(t, dir, "origin", "master:other")
+			require.NoError(t, err)
+			repo, pb := defaultProtection(t, "user2", "dbp-weak-empty")
+			assert.Equal(t, "other", repo.DefaultBranch)
+			require.NotNil(t, pb)
+			assert.Equal(t, "other", pb.RuleName)
+			assert.False(t, pb.CanPush)
+			doGitAddSomeCommits(dir, "master")(t)
+			_, err = gitPush(t, dir, "origin", "master:other")
+			require.Error(t, err, "the weaker rule no longer lets pushes through")
+		})
+
 		t.Run("a first push to another branch takes the protection along", func(t *testing.T) {
 			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-empty-master", DefaultBranch: "main"})
 			dir := t.TempDir()

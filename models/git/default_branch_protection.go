@@ -95,9 +95,13 @@ func FollowDefaultBranch(ctx context.Context, repo *repo_model.Repository) error
 		if err != nil {
 			return err
 		}
+		var prev *ProtectedBranch // the protection the default branch had
 		for _, pb := range marked {
 			if pb.RuleName == repo.DefaultBranch {
 				continue
+			}
+			if prev == nil {
+				prev = pb
 			}
 			if target == nil {
 				branch, err := GetBranch(ctx, repo.ID, pb.RuleName)
@@ -119,21 +123,44 @@ func FollowDefaultBranch(ctx context.Context, repo *repo_model.Repository) error
 		if target == nil {
 			return ProtectDefaultBranch(ctx, repo)
 		}
-		if target.DefaultBranchProtection {
+		if target.DefaultBranchProtection || prev == nil {
 			return nil
 		}
-		return updateDefaultRule(ctx, repo, target, func() { target.DefaultBranchProtection = true }, "default_branch_protection")
+		// the branch's own rule becomes the protection with the protection's settings, so a weaker rule prepared on
+		// the branch can't relax it
+		return updateDefaultRule(ctx, repo, target, func() {
+			target.DefaultBranchProtection = true
+			copyDefaultProtection(target, prev)
+		})
 	})
 }
 
-// updateDefaultRule changes the columns of pb that change sets and records the change.
+// copyDefaultProtection copies the settings changesDefaultProtection compares, except the name, from src to dst.
+func copyDefaultProtection(dst, src *ProtectedBranch) {
+	dst.CanPush, dst.EnableWhitelist, dst.WhitelistDeployKeys = src.CanPush, src.EnableWhitelist, src.WhitelistDeployKeys
+	dst.UnprotectedFilePatterns = src.UnprotectedFilePatterns
+	dst.WhitelistUserIDs, dst.WhitelistTeamIDs = slices.Clone(src.WhitelistUserIDs), slices.Clone(src.WhitelistTeamIDs)
+	dst.WhitelistDeployKeyIDs = slices.Clone(src.WhitelistDeployKeyIDs)
+	dst.DeleteAllowlistUserIDs, dst.DeleteAllowlistTeamIDs = slices.Clone(src.DeleteAllowlistUserIDs), slices.Clone(src.DeleteAllowlistTeamIDs)
+	dst.DeleteAllowlistDeployKeyIDs = slices.Clone(src.DeleteAllowlistDeployKeyIDs)
+	dst.ForcePushAllowlistUserIDs, dst.ForcePushAllowlistTeamIDs = slices.Clone(src.ForcePushAllowlistUserIDs), slices.Clone(src.ForcePushAllowlistTeamIDs)
+	dst.ForcePushAllowlistDeployKeyIDs = slices.Clone(src.ForcePushAllowlistDeployKeyIDs)
+}
+
+// updateDefaultRule changes the columns of pb that change sets (every column without cols) and records the change.
 func updateDefaultRule(ctx context.Context, repo *repo_model.Repository, pb *ProtectedBranch, change func(), cols ...string) error {
 	before, err := storedBranchRule(ctx, pb.ID)
 	if err != nil {
 		return err
 	}
 	change()
-	if _, err := db.GetEngine(ctx).ID(pb.ID).Cols(cols...).Update(pb); err != nil {
+	sess := db.GetEngine(ctx).ID(pb.ID)
+	if len(cols) == 0 {
+		sess = sess.AllCols()
+	} else {
+		sess = sess.Cols(cols...)
+	}
+	if _, err := sess.Update(pb); err != nil {
 		return err
 	}
 	return recordBranchRule(ctx, repo, pb, before)

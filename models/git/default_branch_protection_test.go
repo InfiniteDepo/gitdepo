@@ -194,10 +194,38 @@ func TestFollowDefaultBranch(t *testing.T) {
 	follow("master")
 	assert.False(t, rule("branch2").DefaultBranchProtection)
 
-	// a branch that has a rule of its own: that rule becomes the protection, with its settings
-	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "foo", CanPush: true}, git_model.WhitelistOptions{}))
+	// (1) an admin who may not relax it can loosen the rule of a branch that is no longer the default, but switching
+	// back gives it the protection's settings again
+	follow("branch2")
+	weak := rule("master")
+	weak.CanPush = true
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, weak, git_model.WhitelistOptions{DeleteUserIDs: []int64{2}}))
+	follow("master")
+	assert.False(t, rule("master").CanPush)
+	assert.Empty(t, rule("master").DeleteAllowlistUserIDs)
+
+	// (2) a branch that has a weaker rule of its own: that rule becomes the protection, with the protection's settings
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "foo", CanPush: true, RequiredApprovals: 1}, git_model.WhitelistOptions{}))
 	follow("foo")
-	assert.True(t, rule("foo").CanPush)
+	assert.False(t, rule("foo").CanPush)
+	assert.EqualValues(t, 1, rule("foo").RequiredApprovals, "its other settings stay")
+	assert.False(t, rule("master").DefaultBranchProtection)
+
+	// (3) an empty repository: the protection's branch doesn't exist, and the new default branch has a weaker rule
+	empty := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 2})
+	empty.DefaultBranch = "missing"
+	require.NoError(t, git_model.ProtectDefaultBranch(t.Context(), empty))
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), empty, &git_model.ProtectedBranch{RepoID: empty.ID, RuleName: "master", CanPush: true}, git_model.WhitelistOptions{}))
+	empty.DefaultBranch = "master"
+	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), empty))
+	pb := defaultRule(t, empty.ID)
+	assert.Equal(t, "master", pb.RuleName)
+	assert.False(t, pb.CanPush)
+
+	// a deleted protection isn't brought back
+	require.NoError(t, git_model.DeleteProtectedBranch(t.Context(), repo, rule("foo").ID, true))
+	repo.DefaultBranch = "master"
+	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
 	assert.False(t, rule("master").DefaultBranchProtection)
 
 	// a repository without the protection gets none
