@@ -46,7 +46,7 @@ The binary is still called `gitea`. Settings go in `app.ini`; [`custom/conf/app.
 
 ### Install on Kubernetes
 
-The [Helm chart](helm/gitdepo/README.md) installs the published image `ghcr.io/infinitedepo/gitdepo` on any cluster (AKS, EKS, GKE, on-prem) with an external PostgreSQL database; it has example values for each cloud.
+The [Helm chart](helm/gitdepo/README.md) installs the published image `ghcr.io/infinitedepo/gitdepo` (a [release](docs/releases.md) for every merge to `develop`, tagged `vYYYY.M.N`) on any cluster (AKS, EKS, GKE, on-prem) with an external PostgreSQL database; it has example values for each cloud.
 
 ## Why a separate project
 
