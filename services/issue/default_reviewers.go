@@ -213,21 +213,19 @@ func mayRequestReview(ctx context.Context, issue *issues_model.Issue, pr *issues
 	return false, err
 }
 
-// changedFiles returns the files the pull request changes since the merge base and, if oldHead is set, the files it changed at oldHead.
+// changedFiles returns the files merging the pull request changes on its base branch and, if oldHead is set, the files
+// merging oldHead would change.
 func changedFiles(ctx context.Context, pr *issues_model.PullRequest, oldHead string) (files, oldFiles []string, err error) {
 	repo, err := gitrepo.OpenRepository(ctx, pr.BaseRepo)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer repo.Close()
-	mergeBase, err := repo.GetMergeBaseSimple(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName())
-	if err != nil {
-		return nil, nil, err
-	}
-	if files, err = repo.GetFilesChangedBetween(mergeBase, pr.GetGitRefName()); err != nil || oldHead == "" {
+	base := git.BranchPrefix + pr.BaseBranch
+	if files, err = repo.GetFilesChangedByMerge(base, pr.GetGitRefName()); err != nil || oldHead == "" {
 		return files, nil, err
 	}
-	if oldFiles, err = repo.GetFilesChangedBetween(mergeBase, oldHead); err != nil {
+	if oldFiles, err = repo.GetFilesChangedByMerge(base, oldHead); err != nil {
 		return nil, nil, fmt.Errorf("files at %s: %w", oldHead, err)
 	}
 	return files, oldFiles, nil

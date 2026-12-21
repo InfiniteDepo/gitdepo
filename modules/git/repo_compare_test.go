@@ -425,12 +425,25 @@ func TestGetFilesChangedByMerge(t *testing.T) {
 	}
 
 	t.Run("conflict", func(t *testing.T) {
-		run("switch", "-c", "conflict-base", "base")
-		commit(map[string]string{"other": "base"}, "base side")
-		run("switch", "-c", "conflict-head", "base~1")
-		commit(map[string]string{"other": "head"}, "head side")
-		files, err := repo.GetFilesChangedByMerge("conflict-base", "conflict-head")
-		require.NoError(t, err)
-		assert.Contains(t, files, "other")
+		run("switch", "-c", "conflict-root", "base")
+		commit(map[string]string{"md": "0", "bin": "\x00bin0"}, "conflict root")
+		run("switch", "-c", "conflict-base")
+		commit(map[string]string{"other": "base", "md": "base", "bin": "\x00bin-base"}, "base side")
+		run("switch", "-c", "conflict-head", "conflict-root")
+		run("rm", "-q", "md")
+		commit(map[string]string{"other": "head", "bin": "\x00bin-head"}, "head side")
+
+		// a modify/delete conflict and a binary file changed on both sides keep base's version in the merged tree
+		for _, mergeTree := range []bool{true, false} {
+			t.Run(fmt.Sprintf("merge-tree %v", mergeTree), func(t *testing.T) {
+				if mergeTree && !SupportGitMergeTree {
+					t.Skip("git has no merge-tree --write-tree")
+				}
+				defer test.MockVariableValue(&SupportGitMergeTree, mergeTree)()
+				files, err := repo.GetFilesChangedByMerge("conflict-base", "conflict-head")
+				require.NoError(t, err)
+				assert.Equal(t, []string{"bin", "md", "other"}, files)
+			})
+		}
 	})
 }
