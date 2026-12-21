@@ -962,6 +962,9 @@ func Routes() *web.Route {
 						m.Combo("").Get(repo.GetActionEnvironment).
 							Put(mustNotBeArchived(), bind(api.CreateOrUpdateEnvironmentOption{}), repo.CreateOrUpdateActionEnvironment).
 							Delete(mustNotBeArchived(), repo.DeleteActionEnvironment)
+						m.Combo("/additions").Get(repo.GetActionEnvironmentAddition).
+							Put(mustNotBeArchived(), bind(api.EnvironmentAdditionOption{}), repo.PutActionEnvironmentAddition).
+							Delete(mustNotBeArchived(), repo.DeleteActionEnvironmentAddition)
 						m.Get("/secrets", repo.ListActionEnvironmentSecrets)
 						m.Combo("/secrets/{secretname}").
 							Put(mustNotBeArchived(), bind(api.CreateOrUpdateSecretOption{}), repo.CreateOrUpdateActionEnvironmentSecret).

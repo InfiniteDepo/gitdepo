@@ -487,6 +487,9 @@ func DeleteOrganization(ctx context.Context, org *Organization) error {
 	// the organization's environments with their reviewers and selections; their secrets and variables go with the
 	// owner's below
 	orgEnvs := builder.Eq{"owner_id": org.ID, "repo_id": 0}
+	if _, _, err := actions_model.DeleteEnvironmentAdditions(ctx, builder.In("environment_id", builder.Select("id").From("action_environment").Where(orgEnvs))); err != nil {
+		return fmt.Errorf("delete the additions to the environments: %w", err)
+	}
 	for _, bean := range []any{new(actions_model.ActionEnvironmentReviewer), new(actions_model.ActionEnvironmentRepo)} {
 		if _, err := db.GetEngine(ctx).In("environment_id", builder.Select("id").From("action_environment").Where(orgEnvs)).Delete(bean); err != nil {
 			return fmt.Errorf("delete the reviewers and selections of the environments: %w", err)

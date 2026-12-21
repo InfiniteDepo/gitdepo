@@ -282,10 +282,16 @@ func TestActionsOrgEnvironments(t *testing.T) {
 			repoAPI := "/api/v1/repos/org3/oenv-a/actions/environments"
 			MakeRequest(t, NewRequestWithJSON(t, "PUT", repoAPI+"/canary", envRules(api.CreateOrUpdateEnvironmentOption{})).AddTokenAuth(ownerToken), http.StatusUnprocessableEntity)
 			MakeRequest(t, NewRequest(t, "DELETE", repoAPI+"/canary").AddTokenAuth(ownerToken), http.StatusNotFound)
-			MakeRequest(t, NewRequestWithJSON(t, "PUT", repoAPI+"/canary/secrets/X", api.CreateOrUpdateSecretOption{Data: "x"}).AddTokenAuth(ownerToken), http.StatusNotFound)
-			MakeRequest(t, NewRequestWithJSON(t, "POST", repoAPI+"/canary/variables/X", api.CreateVariableOption{Value: "x"}).AddTokenAuth(ownerToken), http.StatusNotFound)
+			// values set there are the repository's own, never the organization's
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", repoAPI+"/canary/secrets/X", api.CreateOrUpdateSecretOption{Data: "x"}).AddTokenAuth(ownerToken), http.StatusCreated)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repoAPI+"/canary/variables/X", api.CreateVariableOption{Value: "x"}).AddTokenAuth(ownerToken), http.StatusNoContent)
+			canaryEnv := orgEnv("canary")
+			unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{OwnerID: 0, RepoID: repoA.ID, EnvironmentID: canaryEnv.ID, Name: "X"})
+			unittest.AssertExistsAndLoadBean(t, &actions_model.ActionVariable{OwnerID: 0, RepoID: repoA.ID, EnvironmentID: canaryEnv.ID, Name: "X"})
 
 			MakeRequest(t, NewRequest(t, "DELETE", apiBase+"/canary").AddTokenAuth(ownerToken), http.StatusNoContent)
+			unittest.AssertNotExistsBean(t, &secret_model.Secret{EnvironmentID: canaryEnv.ID})
+			unittest.AssertNotExistsBean(t, &actions_model.ActionVariable{EnvironmentID: canaryEnv.ID})
 			MakeRequest(t, NewRequest(t, "GET", apiBase+"/canary").AddTokenAuth(ownerToken), http.StatusNotFound)
 			assert.Equal(t, []string{
 				"org.actions_env.created",

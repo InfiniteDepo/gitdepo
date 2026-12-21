@@ -94,8 +94,12 @@ type ActionDeployment struct {
 	ReviewedBy    int64              `xorm:"NOT NULL DEFAULT 0"`
 	ReviewedUnix  timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	ReviewComment string             `xorm:"TEXT"` // plain text, never rendered as HTML
-	Created       timeutil.TimeStamp `xorm:"created"`
-	Updated       timeutil.TimeStamp `xorm:"updated"`
+	// PartialReviewedBy is an approval that covered only some of the lists of reviewers the deployment needs (an
+	// organization environment's and the repository's additions, ActionEnvironment.RequiredReviewLists): the
+	// deployment waits for a review from the other list
+	PartialReviewedBy int64              `xorm:"NOT NULL DEFAULT 0"`
+	Created           timeutil.TimeStamp `xorm:"created"`
+	Updated           timeutil.TimeStamp `xorm:"updated"`
 	// the last time the due-deployments task queued, or failed to queue, a pass of the gate for it (0: never)
 	CheckedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	// the status whose mail was sent for it (ClaimDeploymentMail); a revoked approval clears it
@@ -136,9 +140,10 @@ func SetDeploymentStatus(ctx context.Context, d *ActionDeployment, from ...Deplo
 // ReviewDeployment moves d from DeploymentWaitingReview to its Status with the review it carries, and reports if it
 // was waiting (another reviewer, or the expiry, may have decided first). A deployment created at or before cutoff has
 // waited too long: it can't be reviewed any more, whether or not the expiry ran yet.
-func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.TimeStamp) (bool, error) {
-	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND created > ?", d.ID, DeploymentWaitingReview, cutoff).
-		Cols("status", "reviewed_by", "reviewed_unix", "review_comment").Update(d)
+// priorPartial is the PartialReviewedBy the reviewer saw: a review that another one changed meanwhile doesn't move it.
+func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.TimeStamp, priorPartial int64) (bool, error) {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND created > ? AND partial_reviewed_by = ?", d.ID, DeploymentWaitingReview, cutoff, priorPartial).
+		Cols("status", "reviewed_by", "reviewed_unix", "review_comment", "partial_reviewed_by").Update(d)
 	return n == 1, err
 }
 
@@ -147,7 +152,7 @@ func ReviewDeployment(ctx context.Context, d *ActionDeployment, cutoff timeutil.
 // pass may have moved it).
 func RevokeDeploymentApproval(ctx context.Context, d *ActionDeployment) (bool, error) {
 	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND reviewed_by = ?", d.ID, DeploymentWaitingTimer, d.ReviewedBy).
-		Cols("status", "release_after_unix", "reviewed_by", "reviewed_unix", "review_comment", "mailed_status").
+		Cols("status", "release_after_unix", "reviewed_by", "reviewed_unix", "review_comment", "mailed_status", "partial_reviewed_by").
 		Update(&ActionDeployment{Status: DeploymentWaitingReview, ReleaseAfterUnix: d.ReleaseAfterUnix})
 	return n == 1, err
 }
@@ -190,13 +195,15 @@ func TouchDeployment(ctx context.Context, id int64, now timeutil.TimeStamp) erro
 	return err
 }
 
-// staleDeployment is true for a deployment that waits (for its timer or a review) whose environment changed after the
-// deployment last did: an edit of the rules whose own pass of the gate (emitEnvironmentRuns) failed, or didn't decide
-// it yet. Times have second resolution, so an edit in the same second as the deployment's last change isn't seen here;
-// that edit's own pass decides it.
-const staleDeployment = "(action_deployment.status IN (?, ?) AND EXISTS (SELECT 1 FROM action_environment " +
+// staleDeployment is true for a deployment that waits (for its timer or a review) whose environment, or what its
+// repository adds to it (ActionEnvironmentAddition), changed after the deployment last did: an edit of the rules whose
+// own pass of the gate (emitEnvironmentRuns) failed, or didn't decide it yet. Times have second resolution, so an edit
+// in the same second as the deployment's last change isn't seen here; that edit's own pass decides it.
+const staleDeployment = "(action_deployment.status IN (?, ?) AND (EXISTS (SELECT 1 FROM action_environment " +
 	"WHERE action_environment.id = action_deployment.environment_id AND action_environment.repo_id IN (0, action_deployment.repo_id) " +
-	"AND action_environment.updated > action_deployment.updated))"
+	"AND action_environment.updated > action_deployment.updated) OR EXISTS (SELECT 1 FROM action_environment_addition " +
+	"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id " +
+	"AND action_environment_addition.updated > action_deployment.updated)))"
 
 // MaxDueRunsPerRepo is how many runs of one repository one tick of the due-deployments task takes, so that one
 // repository with many runs (an edit of its rules makes every waiting one stale) can't hold back the others.
@@ -236,11 +243,21 @@ func TouchDueDeployments(ctx context.Context, runID int64, now timeutil.TimeStam
 }
 
 // TouchStaleDeployments marks the run's stale deployments (staleDeployment) as seen once the gate was queued for the
-// run: their update time becomes their environment's, so they are no longer stale until the rules change again.
+// run: their update time becomes the later of their environment's and their repository's addition's, so they are no
+// longer stale until the rules change again.
 func TouchStaleDeployments(ctx context.Context, runID int64) error {
-	_, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment.updated FROM action_environment "+
+	if _, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment.updated FROM action_environment "+
 		"WHERE action_environment.id = action_deployment.environment_id) WHERE action_deployment.run_id = ? AND "+staleDeployment,
-		runID, DeploymentWaitingTimer, DeploymentWaitingReview)
+		runID, DeploymentWaitingTimer, DeploymentWaitingReview); err != nil {
+		return err
+	}
+	// then up to the addition's time where that is later: two steps, because the later of two columns has no
+	// portable SQL (GREATEST on MySQL/PostgreSQL, MAX on SQLite)
+	_, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment_addition.updated FROM action_environment_addition "+
+		"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id) "+
+		"WHERE action_deployment.run_id = ? AND action_deployment.status IN (?, ?) AND EXISTS (SELECT 1 FROM action_environment_addition "+
+		"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id "+
+		"AND action_environment_addition.updated > action_deployment.updated)", runID, DeploymentWaitingTimer, DeploymentWaitingReview)
 	return err
 }
 

@@ -11500,6 +11500,157 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/actions/environments/{environment}/additions": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get what the repository adds to an organization environment it inherits (empty lists and 0 if nothing)",
+        "operationId": "repoGetActionEnvironmentAddition",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the organization environment, matched ignoring case",
+            "name": "environment",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionEnvironmentAddition"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "put": {
+        "description": "The additions only make the environment stricter for the repository's jobs: a deployment needs one approval from the organization's reviewers and one from these (a reviewer on both lists gives both), the longer wait timer counts, a ref must pass the organization's rule and match one of these patterns, and these runner labels are added. The repository's own secrets and variables of the environment are under its secrets and variables routes; the organization's win on a name. Every field is required. Only a person's own credential changes them: a request under sudo, with an OAuth2 grant or with an authorized integration is a 403.\n",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Replace what the repository adds to an organization environment it inherits",
+        "operationId": "repoPutActionEnvironmentAddition",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the organization environment, matched ignoring case",
+            "name": "environment",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EnvironmentAdditionOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionEnvironmentAddition"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          }
+        }
+      },
+      "delete": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Remove what the repository adds to an organization environment it inherits, with its own secrets and variables of it",
+        "operationId": "repoDeleteActionEnvironmentAddition",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the organization environment, matched ignoring case",
+            "name": "environment",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/actions/environments/{environment}/secrets": {
       "get": {
         "produces": [
@@ -32920,6 +33071,44 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionEnvironmentAddition": {
+      "description": "ActionEnvironmentAddition is what a repository adds to an organization environment it inherits. It only makes the\nenvironment stricter for the repository's jobs: a deployment needs one approval from the organization's reviewers\nand one from these, the longer wait timer counts, a ref must pass the organization's rule and match one of these\npatterns (none: no narrowing), and these runner labels are added.",
+      "type": "object",
+      "properties": {
+        "ref_patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ActionEnvironmentRefPattern"
+          },
+          "x-go-name": "RefPatterns"
+        },
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ActionEnvironmentReviewer"
+          },
+          "x-go-name": "Reviewers"
+        },
+        "reviews_required": {
+          "description": "whether a deployment needs an approval from these reviewers too",
+          "type": "boolean",
+          "x-go-name": "ReviewsRequired"
+        },
+        "runner_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RunnerLabels"
+        },
+        "wait_timer": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "WaitTimer"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionEnvironmentRefPattern": {
       "description": "ActionEnvironmentRefPattern is a pattern of the refs that may deploy to an environment",
       "type": "object",
@@ -39337,6 +39526,48 @@
         "verified": {
           "type": "boolean",
           "x-go-name": "Verified"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EnvironmentAdditionOption": {
+      "description": "Every field is required: an empty list or 0 adds nothing.",
+      "type": "object",
+      "title": "EnvironmentAdditionOption is the whole set of what a repository adds to an organization environment it inherits.",
+      "required": [
+        "reviewers",
+        "wait_timer",
+        "ref_patterns",
+        "runner_labels"
+      ],
+      "properties": {
+        "ref_patterns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ActionEnvironmentRefPattern"
+          },
+          "x-go-name": "RefPatterns"
+        },
+        "reviewers": {
+          "description": "at most 6 users with access to the repository and teams of its organization, each named by type and id",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ActionEnvironmentReviewer"
+          },
+          "x-go-name": "Reviewers"
+        },
+        "runner_labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RunnerLabels"
+        },
+        "wait_timer": {
+          "description": "minutes, at most 43200",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "WaitTimer"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -46413,6 +46644,12 @@
       "description": "ActionEnvironment",
       "schema": {
         "$ref": "#/definitions/ActionEnvironment"
+      }
+    },
+    "ActionEnvironmentAddition": {
+      "description": "ActionEnvironmentAddition",
+      "schema": {
+        "$ref": "#/definitions/ActionEnvironmentAddition"
       }
     },
     "ActionEnvironmentList": {

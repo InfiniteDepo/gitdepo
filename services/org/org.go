@@ -107,6 +107,8 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 }
 
 // deleteCounts counts the rows deleting the organization orgID removes with it, for its audit entry.
+// Additions of repositories to the organization's environments are not counted: an organization is deleted only once
+// it owns no repository, and each repository's deletion removed (and recorded) its own.
 func deleteCounts(ctx context.Context, orgID int64) (map[string]int64, error) {
 	keys := builder.Select("id").From("org_deploy_key").Where(builder.Eq{"org_id": orgID})
 	counts := map[string]int64{}

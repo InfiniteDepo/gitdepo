@@ -170,6 +170,9 @@ type environmentRow struct {
 	NoReviewer bool
 	Summary    template.HTML
 	Repos      template.HTML // of an organization environment: the repositories it applies to and that deployed
+	// Addition is what the repository adds to an inherited environment (its rules in one line), "" if nothing
+	Addition     template.HTML
+	AdditionLink string // the page of the additions, on a repository's page of an inherited environment
 }
 
 // HasRules tells if the environment protects anything.
@@ -249,7 +252,35 @@ func Environments(ctx *context.Context) {
 		ctx.ServerError("FindReviewersOfEnvironments", err)
 		return
 	}
-	check, err := checkReviewers(ctx, l, envs, reviewers, false)
+	var additions map[int64]*actions_model.ActionEnvironmentAddition
+	additionReviewers := map[int64][]*actions_model.ActionEnvironmentReviewer{}
+	// the check decides an inherited environment as it applies here, with what the repository adds to it
+	checkEnvs, checkRevs := envs, reviewers
+	if l.Repo != nil {
+		if additions, err = actions_model.FindEnvironmentAdditions(ctx, l.Repo.ID, ids); err != nil {
+			ctx.ServerError("FindEnvironmentAdditions", err)
+			return
+		}
+		additionIDs := make([]int64, 0, len(additions))
+		for _, a := range additions {
+			additionIDs = append(additionIDs, a.ID)
+		}
+		byAddition, err := actions_model.FindReviewersOfAdditions(ctx, additionIDs)
+		if err != nil {
+			ctx.ServerError("FindReviewersOfAdditions", err)
+			return
+		}
+		checkEnvs, checkRevs = make([]*actions_model.ActionEnvironment, len(envs)), maps.Clone(reviewers)
+		for i, e := range envs {
+			checkEnvs[i] = e
+			if a := additions[e.ID]; a != nil {
+				additionReviewers[e.ID] = byAddition[a.ID]
+				checkEnvs[i] = e.WithAddition(a)
+				checkRevs[e.ID] = append(slices.Clone(reviewers[e.ID]), byAddition[a.ID]...)
+			}
+		}
+	}
+	check, err := checkReviewers(ctx, l, checkEnvs, checkRevs, false)
 	if err != nil {
 		ctx.ServerError("CheckEnvironmentReviewers", err)
 		return
@@ -285,6 +316,13 @@ func Environments(ctx *context.Context) {
 			row.Repos += " · " + ctx.TrN(deployed[e.ID], "actions.environments.org.used_by_1", "actions.environments.org.used_by_n", deployed[e.ID])
 		}
 		if e.RepoID != repoID {
+			row.AdditionLink = l.Link + "/" + strconv.FormatInt(e.ID, 10) + "/additions"
+			if a := additions[e.ID]; a.HasRules() {
+				row.Addition = environmentSummary(ctx, &actions_model.ActionEnvironment{
+					ReviewsRequired: a.ReviewsRequired, RefPolicy: util.Iif(len(a.RefPatterns) > 0, actions_model.EnvironmentRefPatterns, actions_model.EnvironmentRefAny),
+					RefPatterns: a.RefPatterns, WaitTimerMinutes: a.WaitTimerMinutes, RunnerLabels: a.RunnerLabels,
+				}, len(additionReviewers[e.ID]))
+			}
 			inheritedRows = append(inheritedRows, row)
 		} else {
 			rows = append(rows, row)
@@ -729,54 +767,214 @@ func EnvironmentDeletePost(ctx *context.Context) {
 	ctx.Redirect(levelOf(ctx).Link)
 }
 
+// valueScope returns the owner and repository of the secrets and variables of the page's environment, and its link: a
+// repository's own values of an inherited organization environment on its additions page. With create, it makes sure
+// the repository has an addition to hold them (actions_model.EnsureEnvironmentAddition).
+func valueScope(ctx *context.Context, create bool) (env *actions_model.ActionEnvironment, ownerID, repoID int64, link string, ok bool) {
+	env, link = assignedEnvironment(ctx)
+	if ctx.Data["EnvironmentAddition"] == nil {
+		return env, env.OwnerID, env.RepoID, link, true
+	}
+	if create {
+		if err := actions_model.EnsureEnvironmentAddition(ctx, env, ctx.Repo.Repository.ID); errors.Is(err, util.ErrNotExist) {
+			ctx.NotFound("EnsureEnvironmentAddition", err)
+			return nil, 0, 0, "", false
+		} else if err != nil {
+			ctx.ServerError("EnsureEnvironmentAddition", err)
+			return nil, 0, 0, "", false
+		}
+	}
+	return env, 0, ctx.Repo.Repository.ID, link, true
+}
+
 // EnvironmentSecretCreate adds a secret to the environment.
 func EnvironmentSecretCreate(ctx *context.Context) {
-	env, link := assignedEnvironment(ctx)
 	if ctx.HasError() {
 		ctx.JSONError(ctx.GetErrMsg())
 		return
 	}
-	shared_secrets.CreateSecretPost(ctx, env.OwnerID, 0, env.RepoID, env.ID, link)
+	if env, ownerID, repoID, link, ok := valueScope(ctx, true); ok {
+		shared_secrets.CreateSecretPost(ctx, ownerID, 0, repoID, env.ID, link)
+	}
 }
 
 // EnvironmentSecretEdit changes a secret of the environment.
 func EnvironmentSecretEdit(ctx *context.Context) {
-	env, link := assignedEnvironment(ctx)
 	if ctx.HasError() {
 		ctx.JSONError(ctx.GetErrMsg())
 		return
 	}
-	shared_secrets.EditSecretPost(ctx, env.OwnerID, 0, env.RepoID, env.ID, ctx.ParamsInt64(":secret_id"), link)
+	if env, ownerID, repoID, link, ok := valueScope(ctx, false); ok {
+		shared_secrets.EditSecretPost(ctx, ownerID, 0, repoID, env.ID, ctx.ParamsInt64(":secret_id"), link)
+	}
 }
 
 // EnvironmentSecretDelete deletes a secret of the environment.
 func EnvironmentSecretDelete(ctx *context.Context) {
-	env, link := assignedEnvironment(ctx)
-	shared_secrets.DeleteSecretPost(ctx, env.OwnerID, 0, env.RepoID, env.ID, ctx.ParamsInt64(":secret_id"), link)
+	if env, ownerID, repoID, link, ok := valueScope(ctx, false); ok {
+		shared_secrets.DeleteSecretPost(ctx, ownerID, 0, repoID, env.ID, ctx.ParamsInt64(":secret_id"), link)
+	}
 }
 
 // EnvironmentVariableCreate adds a variable to the environment.
 func EnvironmentVariableCreate(ctx *context.Context) {
-	env, link := assignedEnvironment(ctx)
 	if ctx.HasError() {
 		ctx.JSONError(ctx.GetErrMsg())
 		return
 	}
-	shared_actions.CreateVariable(ctx, env.OwnerID, 0, env.RepoID, env.ID, link)
+	if env, ownerID, repoID, link, ok := valueScope(ctx, true); ok {
+		shared_actions.CreateVariable(ctx, ownerID, 0, repoID, env.ID, link)
+	}
 }
 
 // EnvironmentVariableUpdate changes a variable of the environment.
 func EnvironmentVariableUpdate(ctx *context.Context) {
-	env, link := assignedEnvironment(ctx)
 	if ctx.HasError() {
 		ctx.JSONError(ctx.GetErrMsg())
 		return
 	}
-	shared_actions.UpdateVariable(ctx, env.OwnerID, 0, env.RepoID, env.ID, link)
+	if env, ownerID, repoID, link, ok := valueScope(ctx, false); ok {
+		shared_actions.UpdateVariable(ctx, ownerID, 0, repoID, env.ID, link)
+	}
 }
 
 // EnvironmentVariableDelete deletes a variable of the environment.
 func EnvironmentVariableDelete(ctx *context.Context) {
+	if env, ownerID, repoID, link, ok := valueScope(ctx, false); ok {
+		shared_actions.DeleteVariable(ctx, ownerID, 0, repoID, env.ID, link)
+	}
+}
+
+// EnvironmentAdditionAssignment finds the organization environment of the URL that the repository of the page
+// inherits; anything else (a repository's own environment, one that doesn't apply to it, an organization's page) is not
+// found.
+func EnvironmentAdditionAssignment(ctx *context.Context) {
+	repo := ctx.Repo.Repository
+	if repo == nil {
+		ctx.NotFound("EnvironmentAdditionAssignment", nil)
+		return
+	}
+	env, err := actions_model.GetEnvironmentOfRepo(ctx, repo.ID, ctx.ParamsInt64(":environment_id"))
+	if errors.Is(err, actions_model.ErrEnvironmentNotFound) || err == nil && env.RepoID != 0 {
+		ctx.NotFound("GetEnvironmentOfRepo", err)
+		return
+	} else if err != nil {
+		ctx.ServerError("GetEnvironmentOfRepo", err)
+		return
+	}
+	ctx.Data["Environment"] = env
+	ctx.Data["EnvironmentAddition"] = true
+	ctx.Data["EnvironmentLink"] = levelOf(ctx).Link + "/" + strconv.FormatInt(env.ID, 10) + "/additions"
+	ctx.Data["OrgEnvironmentSummary"] = environmentSummary(ctx, env, 0)
+}
+
+// prepareAdditionForm fills the additions page of env with stored, the addition (nil if none), and its reviewers.
+func prepareAdditionForm(ctx *context.Context, env *actions_model.ActionEnvironment, stored *actions_model.ActionEnvironmentAddition, reviewers []*actions_model.ActionEnvironmentReviewer, view *environmentFormView) {
+	// the reviewer check reads whether the addition requires reviews, not the organization environment
+	check := &actions_model.ActionEnvironment{ID: env.ID, Name: env.Name, ReviewsRequired: stored != nil && stored.ReviewsRequired}
+	view.RefPolicy = actions_model.EnvironmentRefPatterns
+	prepareEnvironmentForm(ctx, check, reviewers, view)
+	if ctx.Written() {
+		return
+	}
+	ctx.Data["Environment"] = env
+	ctx.Data["HasAddition"] = stored != nil
+	ctx.Data["SecretsDescription"] = ctx.Tr("actions.environments.addition.secrets.desc", env.Name)
+	ctx.Data["VariablesDescription"] = ctx.Tr("actions.environments.addition.variables.desc", template.HTML("<code>vars.NAME</code>"), env.Name)
+}
+
+// loadAddition returns what the repository of the page adds to env, nil if nothing, with its reviewers.
+func loadAddition(ctx *context.Context, env *actions_model.ActionEnvironment) (*actions_model.ActionEnvironmentAddition, []*actions_model.ActionEnvironmentReviewer, error) {
+	a, err := actions_model.GetEnvironmentAddition(ctx, env.ID, ctx.Repo.Repository.ID)
+	if err != nil || a == nil {
+		return nil, nil, err
+	}
+	reviewers, err := actions_model.FindAdditionReviewers(ctx, a.ID)
+	return a, reviewers, err
+}
+
+// EnvironmentAdditionEdit shows what the repository adds to an organization environment it inherits.
+func EnvironmentAdditionEdit(ctx *context.Context) {
+	env, _ := assignedEnvironment(ctx)
+	a, reviewers, err := loadAddition(ctx, env)
+	if err != nil {
+		ctx.ServerError("loadAddition", err)
+		return
+	}
+	view := &environmentFormView{Name: env.Name}
+	if a != nil {
+		keys := make([]string, len(reviewers))
+		for i, r := range reviewers {
+			keys[i] = r.Key()
+		}
+		view.Reviewers, view.WaitTimer, view.Patterns = strings.Join(keys, ","), a.WaitTimerMinutes, a.RefPatterns
+		view.RunnerLabels = strings.Join(a.RunnerLabels, "\n")
+	}
+	prepareAdditionForm(ctx, env, a, reviewers, view)
+	if !ctx.Written() {
+		ctx.HTML(http.StatusOK, tplEnvironment)
+	}
+}
+
+// EnvironmentAdditionPost saves what the repository adds to an organization environment it inherits: only the rules an
+// addition has are read from the form.
+func EnvironmentAdditionPost(ctx *context.Context) {
 	env, link := assignedEnvironment(ctx)
-	shared_actions.DeleteVariable(ctx, env.OwnerID, 0, env.RepoID, env.ID, link)
+	form := web.GetForm(ctx).(*forms.EnvironmentForm)
+	form.Name, form.RefPolicy, form.PreventSelfReview, form.AllowedWorkflows = env.Name, strconv.Itoa(actions_model.EnvironmentRefPatterns), false, ""
+	e, view, userIDs, teamIDs, err := environmentFromForm(form, levelOf(ctx))
+	a := &actions_model.ActionEnvironmentAddition{RefPatterns: e.RefPatterns, WaitTimerMinutes: e.WaitTimerMinutes, RunnerLabels: e.RunnerLabels}
+	if err == nil {
+		err = actions_service.SaveEnvironmentAddition(ctx, ctx.Doer, ctx.Repo.Repository, env, a, userIDs, teamIDs)
+	}
+	switch {
+	case err == nil:
+		ctx.Flash.Success(ctx.Tr("actions.environments.addition.saved", env.Name))
+		ctx.Redirect(link)
+		return
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden)
+		return
+	case errors.Is(err, util.ErrNotExist):
+		ctx.NotFound("SaveEnvironmentAddition", err)
+		return
+	case !errors.Is(err, util.ErrInvalidArgument):
+		ctx.ServerError("SaveEnvironmentAddition", err)
+		return
+	}
+	stored, reviewers, loadErr := loadAddition(ctx, env)
+	if loadErr != nil {
+		ctx.ServerError("loadAddition", loadErr)
+		return
+	}
+	prepareAdditionForm(ctx, env, stored, reviewers, view)
+	if ctx.Written() {
+		return
+	}
+	ctx.RenderWithErr(ctx.Tr("actions.environments.error", environmentError(ctx, err)), tplEnvironment, nil)
+}
+
+// EnvironmentAdditionDeletePost removes what the repository adds to an organization environment, with its own secrets
+// and variables of it, once the environment's name is typed.
+func EnvironmentAdditionDeletePost(ctx *context.Context) {
+	env, link := assignedEnvironment(ctx)
+	if ctx.Req.FormValue("confirm_name") != env.Name {
+		ctx.Flash.Error(ctx.Tr("actions.environments.delete.mismatch"))
+		ctx.Redirect(link)
+		return
+	}
+	err := actions_service.DeleteEnvironmentAddition(ctx, ctx.Repo.Repository, env)
+	switch {
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden)
+		return
+	case errors.Is(err, util.ErrNotExist):
+		ctx.NotFound("DeleteEnvironmentAddition", err)
+		return
+	case err != nil:
+		ctx.ServerError("DeleteEnvironmentAddition", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("actions.environments.addition.deleted", env.Name))
+	ctx.Redirect(levelOf(ctx).Link)
 }

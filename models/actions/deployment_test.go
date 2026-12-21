@@ -133,11 +133,11 @@ func TestDeploymentReviewStates(t *testing.T) {
 
 	// only a waiting deployment takes a review, and only once
 	waiting.Status, waiting.ReviewedBy, waiting.ReviewedUnix, waiting.ReviewComment = DeploymentWaitingTimer, 2, now, "ok"
-	moved, err := ReviewDeployment(ctx, waiting, now-1000)
+	moved, err := ReviewDeployment(ctx, waiting, now-1000, 0)
 	require.NoError(t, err)
 	assert.True(t, moved)
 	waiting.Status, waiting.ReviewedBy = DeploymentRejected, 3
-	moved, err = ReviewDeployment(ctx, waiting, now-1000)
+	moved, err = ReviewDeployment(ctx, waiting, now-1000, 0)
 	require.NoError(t, err)
 	assert.False(t, moved, "no longer waiting for a review")
 	got, err := GetDeployment(ctx, 192, 3)
@@ -149,7 +149,7 @@ func TestDeploymentReviewStates(t *testing.T) {
 	// a review after the cutoff is refused
 	late := insert(791, 195, DeploymentWaitingReview)
 	late.Status = DeploymentWaitingTimer
-	moved, err = ReviewDeployment(ctx, late, now+1000)
+	moved, err = ReviewDeployment(ctx, late, now+1000, 0)
 	require.NoError(t, err)
 	assert.False(t, moved, "too late")
 

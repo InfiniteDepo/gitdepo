@@ -113,10 +113,14 @@ type ActionEnvironment struct {
 	CreatedByWorkflow bool `xorm:"NOT NULL DEFAULT false"` // a job named it before it existed
 	// AllRepos makes an organization environment apply to every repository of the organization, those created later
 	// included; without it only to RepoIDs (action_environment_repo), none by default.
-	AllRepos bool               `xorm:"NOT NULL DEFAULT false"`
-	RepoIDs  []int64            `xorm:"-"` // the selected repositories, as the writers take them (EnvironmentRepoIDs)
-	Created  timeutil.TimeStamp `xorm:"created"`
-	Updated  timeutil.TimeStamp `xorm:"updated"`
+	AllRepos bool    `xorm:"NOT NULL DEFAULT false"`
+	RepoIDs  []int64 `xorm:"-"` // the selected repositories, as the writers take them (EnvironmentRepoIDs)
+	// Addition is what the repository of a job adds to this organization environment, set only on the merged copy
+	// WithRepoAddition returns; ownReviewsRequired is then the environment's own ReviewsRequired.
+	Addition           *ActionEnvironmentAddition `xorm:"-"`
+	ownReviewsRequired bool                       `xorm:"-"`
+	Created            timeutil.TimeStamp         `xorm:"created"`
+	Updated            timeutil.TimeStamp         `xorm:"updated"`
 }
 
 // ActionEnvironmentRepo selects a repository of the organization for an organization environment without AllRepos.
@@ -584,7 +588,7 @@ func createEnvironment(ctx context.Context, e *ActionEnvironment, auto bool, rev
 		if err := setEnvironmentRepos(ctx, e); err != nil {
 			return err
 		}
-		if err := insertReviewers(ctx, e, reviewers); err != nil {
+		if err := insertReviewers(ctx, e, 0, reviewers); err != nil {
 			return err
 		}
 		data := e.auditData()
@@ -752,6 +756,9 @@ func UpdateEnvironment(ctx context.Context, e *ActionEnvironment, reviewers []Ac
 			if err := setEnvironmentRepos(ctx, e); err != nil {
 				return err
 			}
+			if err := removeUncoveredAdditions(ctx, e); err != nil {
+				return err
+			}
 		}
 		if slices.Equal(reviewerKeys(before), keys) {
 			return nil
@@ -759,7 +766,7 @@ func UpdateEnvironment(ctx context.Context, e *ActionEnvironment, reviewers []Ac
 		if _, err := db.GetEngine(ctx).Where("environment_id = ?", e.ID).Delete(new(ActionEnvironmentReviewer)); err != nil {
 			return err
 		}
-		return insertReviewers(ctx, e, reviewers)
+		return insertReviewers(ctx, e, 0, reviewers)
 	})
 }
 
@@ -811,6 +818,10 @@ func DeleteEnvironment(ctx context.Context, e *ActionEnvironment, failUnpickedJo
 		if _, err := eng.Where("environment_id = ?", stored.ID).Delete(new(ActionEnvironmentRepo)); err != nil {
 			return err
 		}
+		repoSecrets, repoVariables, err := DeleteEnvironmentAdditions(ctx, builder.Eq{"environment_id": stored.ID})
+		if err != nil {
+			return err
+		}
 		secrets, err := eng.Table("secret").Where(scopeCond(stored.OwnerID, stored.RepoID)).And("environment_id = ?", stored.ID).Delete()
 		if err != nil {
 			return err
@@ -822,7 +833,11 @@ func DeleteEnvironment(ctx context.Context, e *ActionEnvironment, failUnpickedJo
 		// the entry keeps the rules that were removed, and how many secrets and variables (never their values)
 		data := stored.auditData()
 		data["reviewers"] = reviewerKeys(reviewers)
-		data["counts"] = map[string]int64{"secrets": secrets, "variables": variables}
+		counts := map[string]int64{"secrets": secrets, "variables": variables}
+		if stored.RepoID == 0 { // and the repositories' own of an organization environment (ActionEnvironmentAddition)
+			counts["repo_secrets"], counts["repo_variables"] = repoSecrets, repoVariables
+		}
+		data["counts"] = counts
 		if err := recordEnvironment(ctx, audit_model.LevelActions{Repo: "repo.actions_env.deleted", Org: "org.actions_env.deleted"}, stored, data); err != nil {
 			return err
 		}

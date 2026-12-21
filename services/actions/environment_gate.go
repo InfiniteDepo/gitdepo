@@ -16,7 +16,6 @@ import (
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	secret_model "forgejo.org/models/secret"
-	user_model "forgejo.org/models/user"
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/container"
@@ -186,7 +185,7 @@ func triggerUser(job *actions_model.ActionRunJob, run *actions_model.ActionRun) 
 func refusalReason(ctx context.Context, run *actions_model.ActionRun, env *actions_model.ActionEnvironment) (string, error) {
 	if ok, err := refAllowed(ctx, run.RepoID, env, run.Ref); err != nil {
 		return "", err
-	} else if !ok {
+	} else if !ok || !env.Addition.AllowsRef(run.Ref) { // a ref must pass the organization's rule and the repository's
 		return actions_model.DeploymentReasonRefNotAllowed, nil
 	}
 	if !env.AllowsWorkflow(run.WorkflowID) {
@@ -306,6 +305,10 @@ func gateEnvironment(ctx context.Context, job *actions_model.ActionRunJob) (beha
 		}
 	}
 
+	// what the repository adds to an organization environment applies to its jobs (stricter only)
+	if env, err = actions_model.WithRepoAddition(ctx, env, run.RepoID); err != nil {
+		return behaviourError, err
+	}
 	if reason == "" {
 		// the rules of the environment apply to a waiting job as they are now
 		if reason, err = refusalReason(ctx, run, env); err != nil {
@@ -324,7 +327,7 @@ func gateEnvironment(ctx context.Context, job *actions_model.ActionRunJob) (beha
 			return behaviourError, err
 		} else if revoked {
 			// it waits for a review again (RevokeDeploymentApproval stored the current release time): tell the reviewers
-			d.Status, d.ReviewedBy = actions_model.DeploymentWaitingReview, 0
+			d.Status, d.ReviewedBy, d.PartialReviewedBy = actions_model.DeploymentWaitingReview, 0, 0
 			mailDeploymentReviewers(ctx, run, job.Name, env, d)
 			return behaviourHoldJob, nil
 		}
@@ -365,22 +368,29 @@ func gateEnvironment(ctx context.Context, job *actions_model.ActionRunJob) (beha
 	return behaviourExecuteJob, nil
 }
 
-// revokeApprovalIfIneligible withdraws the approval of d when its approver may no longer review it (removed from the
-// reviewers or the team, deactivated, lost access, ...): the deployment waits for a review again, with the review
-// cleared, and the change is recorded. It reports if it did.
+// revokeApprovalIfIneligible withdraws the approval of d when its approvers may no longer give it (removed from the
+// reviewers or the team, deactivated, lost access, ...), or no longer cover every list of reviewers the environment
+// needs (a repository added reviewers to an organization environment): the deployment waits for a review again, with
+// the review cleared, and the change is recorded. It reports if it did.
 func revokeApprovalIfIneligible(ctx context.Context, run *actions_model.ActionRun, env *actions_model.ActionEnvironment, d *actions_model.ActionDeployment) (bool, error) {
-	approver, err := user_model.GetUserByID(ctx, d.ReviewedBy)
-	if err != nil && !user_model.IsErrUserNotExist(err) {
+	checker, err := NewReviewChecker(ctx, nil, run)
+	if err != nil {
 		return false, err
 	}
-	if approver != nil {
-		checker, err := NewReviewChecker(ctx, approver, run)
+	_, need, err := checker.lists(ctx, d)
+	if err != nil {
+		return false, err
+	}
+	cover := 0
+	for _, id := range []int64{d.ReviewedBy, d.PartialReviewedBy} {
+		have, err := approverLists(ctx, run, d, id)
 		if err != nil {
 			return false, err
 		}
-		if ok, err := checker.May(ctx, d); err != nil || ok {
-			return false, err
-		}
+		cover |= have
+	}
+	if cover&need == need {
+		return false, nil
 	}
 	// on the caller's transaction (the emitter's): a nested one that fails would roll it back and leave the rest of the
 	// pass outside it. A lost race is an error, so the pass is repeated, as in saveDeployment.
@@ -481,6 +491,17 @@ func getEnvironmentSecrets(ctx context.Context, job *actions_model.ActionRunJob)
 		return nil, err
 	}
 	secrets, err := secret_model.FetchEnvironmentSecrets(ctx, env.OwnerID, env.RepoID, env.ID)
+	if err == nil && env.RepoID == 0 {
+		// the repository's own secrets of an organization environment it inherits only add names: the organization's win
+		var own map[string]string
+		if own, err = secret_model.FetchEnvironmentSecrets(ctx, 0, job.RepoID, env.ID); err == nil {
+			for name, value := range own {
+				if _, ok := secrets[name]; !ok {
+					secrets[name] = value
+				}
+			}
+		}
+	}
 	if err != nil {
 		// no details, as for the other secrets: FetchEnvironmentSecrets logs them. Not errEnvironmentNotReleased: a
 		// failure of the database or of decryption fails the request and the job stays queued.
@@ -509,6 +530,14 @@ func getVariablesOfJob(ctx context.Context, job *actions_model.ActionRunJob) (ma
 	envVars, err := actions_model.FindVariables(ctx, actions_model.FindVariablesOpts{OwnerID: env.OwnerID, RepoID: env.RepoID, EnvironmentID: env.ID})
 	if err != nil {
 		return nil, fmt.Errorf("failure to fetch environment variables: %w", err)
+	}
+	if env.RepoID == 0 {
+		// the repository's own variables of an organization environment it inherits come first, so the organization's win
+		own, err := actions_model.FindVariables(ctx, actions_model.FindVariablesOpts{RepoID: job.RepoID, EnvironmentID: env.ID})
+		if err != nil {
+			return nil, fmt.Errorf("failure to fetch environment variables: %w", err)
+		}
+		envVars = append(own, envVars...)
 	}
 	for _, v := range envVars {
 		vars[v.Name] = v.Data

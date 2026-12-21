@@ -20,13 +20,16 @@ import (
 const MaxEnvironmentReviewers = 6
 
 // ActionEnvironmentReviewer is one required reviewer of an environment: a user, or a team of the organization that
-// owns the environment or its repository. Exactly one of UserID and TeamID is set. Who may review is decided when somebody reviews, not
+// owns the environment or its repository. Exactly one of UserID and TeamID is set. A reviewer that a repository adds
+// to an organization environment (ActionEnvironmentAddition) has AdditionID set and EnvironmentID 0, so no reader of
+// the environment's own list sees it. Who may review is decided when somebody reviews, not
 // here: a team member is read at that time.
 type ActionEnvironmentReviewer struct {
 	ID            int64
 	EnvironmentID int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 	UserID        int64 `xorm:"UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 	TeamID        int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
+	AdditionID    int64 `xorm:"INDEX UNIQUE(environment_user_team) NOT NULL DEFAULT 0"`
 }
 
 func init() {
@@ -81,7 +84,8 @@ func reviewerListKeys(reviewers []ActionEnvironmentReviewer) ([]string, error) {
 // which the deletion of a user or team and a transfer take to remove their rows: a user or team that is gone by now,
 // or a team of another organization than the environment's (or its repository's owner), is an invalid argument, so
 // no row is left that nobody can be.
-func insertReviewers(ctx context.Context, env *ActionEnvironment, reviewers []ActionEnvironmentReviewer) error {
+// With additionID they are the reviewers of that addition of a repository to the organization environment env.
+func insertReviewers(ctx context.Context, env *ActionEnvironment, additionID int64, reviewers []ActionEnvironmentReviewer) error {
 	var userIDs, teamIDs []int64
 	for _, r := range reviewers {
 		if r.TeamID > 0 {
@@ -110,7 +114,11 @@ func insertReviewers(ctx context.Context, env *ActionEnvironment, reviewers []Ac
 		return util.NewInvalidArgumentErrorf("unknown reviewer")
 	}
 	for _, r := range reviewers {
-		if err := db.Insert(ctx, &ActionEnvironmentReviewer{EnvironmentID: env.ID, UserID: r.UserID, TeamID: r.TeamID}); err != nil {
+		row := &ActionEnvironmentReviewer{EnvironmentID: env.ID, UserID: r.UserID, TeamID: r.TeamID}
+		if additionID != 0 {
+			row.EnvironmentID, row.AdditionID = 0, additionID
+		}
+		if err := db.Insert(ctx, row); err != nil {
 			return err
 		}
 	}
@@ -131,27 +139,58 @@ func FindReviewersOfEnvironments(ctx context.Context, environmentIDs []int64) (m
 }
 
 // RemoveReviewers removes the reviewer rows that cond selects (UserReviewerCond and TeamReviewerCond for a deleted
-// user or team, ForeignTeamReviewerCond after a transfer) and records one change of rules per environment, in the
-// caller's transaction. It does not clear ReviewsRequired: an
-// environment that lost all its reviewers this way holds its deployments until someone edits its rules.
+// user or team, ForeignTeamReviewerCond after a transfer) and records one change of rules per environment, and per
+// repository addition under the repository (ActionEnvironmentAddition), in the caller's transaction. It does not clear
+// ReviewsRequired: an environment or addition that lost all its reviewers this way holds its deployments until
+// someone edits its rules.
 func RemoveReviewers(ctx context.Context, cond builder.Cond) error {
 	var rows []*ActionEnvironmentReviewer
 	find := func() error {
 		rows = rows[:0]
-		return db.GetEngine(ctx).Where(cond).OrderBy("environment_id, id").Find(&rows)
+		return db.GetEngine(ctx).Where(cond).OrderBy("environment_id, addition_id, id").Find(&rows)
 	}
 	if err := find(); err != nil {
 		return err
 	}
-	// like every write of the reviewers: lock each environment (in ascending order), then read its rows again, so an
-	// edit that committed first isn't recorded as a removal that didn't happen
-	locked := map[int64]bool{}
-	for _, r := range rows {
-		if locked[r.EnvironmentID] {
-			continue
+	// the list a row belongs to: an environment's own, or a repository's addition to an organization environment
+	type list struct{ envID, additionID int64 }
+	additions := map[int64]*ActionEnvironmentAddition{}
+	envOf := func(r *ActionEnvironmentReviewer) (list, error) {
+		if r.AdditionID == 0 {
+			return list{r.EnvironmentID, 0}, nil
 		}
-		locked[r.EnvironmentID] = true
-		if env, has, err := db.GetByID[ActionEnvironment](ctx, r.EnvironmentID); err != nil {
+		a, ok := additions[r.AdditionID]
+		if !ok {
+			a = new(ActionEnvironmentAddition)
+			has, err := db.GetEngine(ctx).ID(r.AdditionID).Get(a)
+			if err != nil {
+				return list{}, err
+			} else if !has {
+				a = nil
+			}
+			additions[r.AdditionID] = a
+		}
+		if a == nil {
+			return list{0, r.AdditionID}, nil
+		}
+		return list{a.EnvironmentID, r.AdditionID}, nil
+	}
+	// like every write of the reviewers: lock each environment (in ascending order; an addition is locked through its
+	// organization environment), then read the rows again, so an edit that committed first isn't recorded as a removal
+	// that didn't happen
+	var lockIDs []int64
+	for _, r := range rows {
+		l, err := envOf(r)
+		if err != nil {
+			return err
+		}
+		if l.envID != 0 && !slices.Contains(lockIDs, l.envID) {
+			lockIDs = append(lockIDs, l.envID)
+		}
+	}
+	slices.Sort(lockIDs)
+	for _, id := range lockIDs {
+		if env, has, err := db.GetByID[ActionEnvironment](ctx, id); err != nil {
 			return err
 		} else if has {
 			if err := LockEnvironment(ctx, env.OwnerID, env.RepoID, env.ID); err != nil && !errors.Is(err, ErrEnvironmentNotFound) {
@@ -159,32 +198,43 @@ func RemoveReviewers(ctx context.Context, cond builder.Cond) error {
 			}
 		}
 	}
-	if len(locked) > 0 {
+	if len(lockIDs) > 0 {
+		clear(additions)
 		if err := find(); err != nil {
 			return err
 		}
 	}
-	byEnv := map[int64][]*ActionEnvironmentReviewer{}
-	var order []int64
+	byList := map[list][]*ActionEnvironmentReviewer{}
+	var order []list
 	for _, r := range rows {
-		if _, ok := byEnv[r.EnvironmentID]; !ok {
-			order = append(order, r.EnvironmentID)
-		}
-		byEnv[r.EnvironmentID] = append(byEnv[r.EnvironmentID], r)
-	}
-	for _, envID := range order {
-		env, has, err := db.GetByID[ActionEnvironment](ctx, envID)
+		l, err := envOf(r)
 		if err != nil {
 			return err
 		}
-		if has {
-			if err := recordEnvironment(ctx, audit_model.LevelActions{Repo: "repo.actions_env.updated", Org: "org.actions_env.updated"}, env,
-				map[string]any{"reviewers_removed": reviewerKeys(byEnv[envID])}); err != nil {
-				return err
-			}
+		if _, ok := byList[l]; !ok {
+			order = append(order, l)
 		}
-		ids := make([]int64, 0, len(byEnv[envID]))
-		for _, r := range byEnv[envID] {
+		byList[l] = append(byList[l], r)
+	}
+	for _, l := range order {
+		env, has, err := db.GetByID[ActionEnvironment](ctx, l.envID)
+		if err != nil {
+			return err
+		}
+		removed := map[string]any{"reviewers_removed": reviewerKeys(byList[l])}
+		switch {
+		case !has:
+		case l.additionID == 0:
+			err = recordEnvironment(ctx, audit_model.LevelActions{Repo: "repo.actions_env.updated", Org: "org.actions_env.updated"}, env, removed)
+		default:
+			removed["addition"] = true
+			err = recordAddition(ctx, "repo.actions_env.updated", env, additions[l.additionID].RepoID, removed)
+		}
+		if err != nil {
+			return err
+		}
+		ids := make([]int64, 0, len(byList[l]))
+		for _, r := range byList[l] {
 			ids = append(ids, r.ID)
 		}
 		if _, err := db.GetEngine(ctx).In("id", ids).Delete(new(ActionEnvironmentReviewer)); err != nil {

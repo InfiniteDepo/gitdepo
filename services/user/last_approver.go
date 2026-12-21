@@ -87,10 +87,11 @@ func environmentReviewerWarnings(ctx context.Context, userIDs []int64) ([]LastAp
 		if f.Org != nil {
 			link, name = f.Org.OrganisationLink(), translation.NewLocale("").TrString("admin.users.last_approver.environment_item_org", f.Env.Name, f.Org.Name, f.Repo.FullName())
 		}
-		warnings = append(warnings, LastApproverWarning{
-			UserID: f.UserID, Kind: LastApproverEnvironment,
-			Link: link + "/settings/actions/environments/" + strconv.FormatInt(f.Env.ID, 10), Name: name,
-		})
+		link += "/settings/actions/environments/" + strconv.FormatInt(f.Env.ID, 10)
+		if f.Addition { // the repository's own list of an organization environment
+			link += "/additions"
+		}
+		warnings = append(warnings, LastApproverWarning{UserID: f.UserID, Kind: LastApproverEnvironment, Link: link, Name: name})
 	}
 	return warnings, nil
 }
