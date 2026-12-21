@@ -28,8 +28,14 @@ const projectNameTaken = "the name is not available"
 
 // projectRepoSearchOptions are the options of the organization's repository lists in the API.
 func projectRepoSearchOptions(ctx *context.APIContext) *repo_model.SearchRepoOptions {
+	return ProjectRepoSearchOptions(ctx, ctx.Org().Organization.ID)
+}
+
+// ProjectRepoSearchOptions are the options of an organization's repository lists in the API; orgID 0 is every
+// owner.
+func ProjectRepoSearchOptions(ctx *context.APIContext, orgID int64) *repo_model.SearchRepoOptions {
 	return &repo_model.SearchRepoOptions{
-		OwnerID:              ctx.Org().Organization.ID,
+		OwnerID:              orgID,
 		Collaborate:          optional.Some(false),
 		Private:              ctx.IsSigned() && !ctx.PublicOnly(),
 		Actor:                ctx.Doer(),
@@ -42,10 +48,19 @@ func projectRepoSearchOptions(ctx *context.APIContext) *repo_model.SearchRepoOpt
 // to public or specific repositories sees only the projects holding a repository it reaches, never through
 // membership.
 func visibleProjectCond(ctx *context.APIContext) builder.Cond {
-	cond := repo_model.VisibleRepoGroupCond(ctx.Doer()).And(builder.Eq{"`repo_group`.owner_id": ctx.Org().Organization.ID})
+	return VisibleProjectCond(ctx, ctx.Org().Organization.ID)
+}
+
+// VisibleProjectCond is visibleProjectCond for the projects of one organization, or of every organization (orgID
+// 0).
+func VisibleProjectCond(ctx *context.APIContext, orgID int64) builder.Cond {
+	cond := repo_model.VisibleRepoGroupCond(ctx.Doer())
+	if orgID != 0 {
+		cond = cond.And(builder.Eq{"`repo_group`.owner_id": orgID})
+	}
 	if !utils.IsOrgWideToken(ctx) {
 		cond = cond.And(builder.In("`repo_group`.id", builder.Select("group_id").From("repository").
-			Where(repo_model.SearchRepositoryCondition(projectRepoSearchOptions(ctx)))))
+			Where(repo_model.SearchRepositoryCondition(ProjectRepoSearchOptions(ctx, orgID)))))
 	}
 	return cond
 }

@@ -733,6 +733,7 @@ var (
 		"favicon.ico",
 		"llms.txt",      // overview for AI assistants
 		"manifest.json", // web app manifests
+		"rest",          // Bitbucket REST API /rest/api/1.0/...
 		"robots.txt",    // search engine robots
 		"scm",           // Bitbucket clone paths /scm/<key>/<slug>.git
 		"sitemap.xml",   // search engine sitemap

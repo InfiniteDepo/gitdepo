@@ -142,6 +142,7 @@ func TestRenameReservedUsername(t *testing.T) {
 		"pulls",
 		"repo",
 		"repo-avatars",
+		"rest",
 		"robots.txt",
 		"scm",
 		"ssh_info",
