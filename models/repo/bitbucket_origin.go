@@ -196,3 +196,58 @@ func GetRepositoryByBitbucketPath(ctx context.Context, key, slug string) (*Repos
 	}
 	return repo, nil
 }
+
+// GetRepoGroupIDByBitbucketKey returns the owner and project imported from the Bitbucket project key, matched
+// without regard to case. It is not found (ok false) if no project, or more than one (from several Bitbucket
+// servers), has that origin. The caller loads the project and checks that the request may see it.
+func GetRepoGroupIDByBitbucketKey(ctx context.Context, key string) (ownerID, groupID int64, ok bool, err error) {
+	if !IsValidBitbucketName(key) {
+		return 0, 0, false, nil
+	}
+	var rows []*BitbucketOrigin
+	if err := db.GetEngine(ctx).Where("project_key = ? AND slug = '' AND repo_id = 0", strings.ToUpper(key)).Limit(2).Find(&rows); err != nil {
+		return 0, 0, false, err
+	}
+	if len(rows) != 1 {
+		return 0, 0, false, nil
+	}
+	return rows[0].OwnerID, rows[0].GroupID, true, nil
+}
+
+// BitbucketProjectKeys returns the Bitbucket key of each of the projects whose key names only that project, the
+// ones GetRepoGroupIDByBitbucketKey resolves.
+func BitbucketProjectKeys(ctx context.Context, groupIDs []int64) (map[int64]string, error) {
+	keys := make(map[int64]string, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return keys, nil
+	}
+	var rows []*BitbucketOrigin
+	if err := db.GetEngine(ctx).Where("slug = '' AND repo_id = 0").In("group_id", groupIDs).Find(&rows); err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return keys, nil
+	}
+	names := make([]string, 0, len(rows))
+	for _, o := range rows {
+		names = append(names, o.ProjectKey)
+	}
+	var counts []struct {
+		ProjectKey string
+		Count      int64
+	}
+	if err := db.GetEngine(ctx).Table("bitbucket_origin").Select("project_key, COUNT(*) AS count").
+		Where("slug = '' AND repo_id = 0").In("project_key", names).GroupBy("project_key").Find(&counts); err != nil {
+		return nil, err
+	}
+	unique := make(map[string]bool, len(counts))
+	for _, c := range counts {
+		unique[c.ProjectKey] = c.Count == 1
+	}
+	for _, o := range rows {
+		if unique[o.ProjectKey] {
+			keys[o.GroupID] = o.ProjectKey
+		}
+	}
+	return keys, nil
+}

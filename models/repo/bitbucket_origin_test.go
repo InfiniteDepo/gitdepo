@@ -147,3 +147,32 @@ func TestGetRepositoryByBitbucketPath(t *testing.T) {
 		assert.True(t, repo_model.IsErrRepoNotExist(err), "ambiguous paths map to nothing")
 	})
 }
+
+func TestBitbucketProjectKeys(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	for _, o := range []*repo_model.BitbucketOrigin{
+		{OwnerID: 3, GroupID: 1, ProjectKey: "OPS", Server: "https://bb.example.com"},
+		// the same key from two servers names no project
+		{OwnerID: 3, GroupID: 2, ProjectKey: "WEB", Server: "https://bb.example.com"},
+		{OwnerID: 17, GroupID: 3, ProjectKey: "WEB", Server: "https://bb2.example.com"},
+		// a repository row is no project
+		{RepoID: 3, ProjectKey: "PAY", Slug: "api", Server: "https://bb.example.com"},
+	} {
+		require.NoError(t, db.Insert(db.DefaultContext, o))
+	}
+
+	ownerID, groupID, ok, err := repo_model.GetRepoGroupIDByBitbucketKey(db.DefaultContext, "ops")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.EqualValues(t, 3, ownerID)
+	assert.EqualValues(t, 1, groupID)
+	for _, key := range []string{"WEB", "PAY", "NONE", "..", "a/b"} {
+		_, _, ok, err := repo_model.GetRepoGroupIDByBitbucketKey(db.DefaultContext, key)
+		require.NoError(t, err)
+		assert.False(t, ok, key)
+	}
+
+	keys, err := repo_model.BitbucketProjectKeys(db.DefaultContext, []int64{1, 2, 3, 4})
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]string{1: "OPS"}, keys)
+}

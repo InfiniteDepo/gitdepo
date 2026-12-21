@@ -224,6 +224,7 @@ func NormalRoutes() *web.Route {
 	r.Mount("/", web_routers.Routes())
 	r.Mount("/api/v1", apiv1.Routes())
 	r.Mount("/api/forgejo/v1", forgejo.Routes())
+	r.Mount("/rest", apiv1.BitbucketRoutes())
 
 	r.Post("/-/fetch-redirect", common.FetchRedirectDelegate)
 

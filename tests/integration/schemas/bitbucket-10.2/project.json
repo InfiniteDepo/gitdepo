@@ -1,0 +1,9 @@
+{
+  "key": "ENG",
+  "id": 1,
+  "name": "Engineering",
+  "description": "The engineering project",
+  "public": false,
+  "type": "NORMAL",
+  "links": {"self": [{"href": "https://bitbucket.example.org/projects/ENG"}]}
+}

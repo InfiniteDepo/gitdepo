@@ -1,0 +1,29 @@
+{
+  "slug": "example-repo",
+  "id": 1,
+  "name": "example-repo",
+  "description": "An example repository",
+  "hierarchyId": "e3c939f9ef4a7fae272e",
+  "scmId": "git",
+  "state": "AVAILABLE",
+  "statusMessage": "Available",
+  "forkable": true,
+  "project": {
+    "key": "ENG",
+    "id": 1,
+    "name": "Engineering",
+    "description": "The engineering project",
+    "public": false,
+    "type": "NORMAL",
+    "links": {"self": [{"href": "https://bitbucket.example.org/projects/ENG"}]}
+  },
+  "public": false,
+  "archived": false,
+  "links": {
+    "clone": [
+      {"href": "ssh://git@bitbucket.example.org:7999/eng/example-repo.git", "name": "ssh"},
+      {"href": "https://bitbucket.example.org/scm/eng/example-repo.git", "name": "http"}
+    ],
+    "self": [{"href": "https://bitbucket.example.org/projects/ENG/repos/example-repo/browse"}]
+  }
+}

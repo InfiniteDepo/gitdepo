@@ -107,6 +107,10 @@ Clients that can only sign with SHA-1 can't connect: libssh2 before 1.11 (libgit
 - **Small RSA host keys:** if every host key in `SSH_SERVER_HOST_KEYS` is an RSA key below `SSH_SERVER_MINIMUM_RSA_KEY_SIZE` (an old 1024-bit key, for example), the server refuses to start and says so. Delete the key files to have a new key generated (clients then see a new host key), or lower `SSH_SERVER_MINIMUM_RSA_KEY_SIZE`. Users whose own RSA key is below the minimum can't sign in until they add a larger key; the server logs a warning for each refusal.
 - **The name `scm` is reserved:** an existing user or organization named `scm` keeps its account, but git and LFS over HTTP of its repositories in projects (`/scm/<project>/<repo>.git`) now reach Bitbucket paths instead. The server logs a warning naming such an account at startup; rename it.
 
+### Bitbucket's REST API
+
+Scripts and plugins that call Bitbucket's REST API can keep calling it on gitdepo: see [Bitbucket REST API](bitbucket-rest-api.md) for the endpoints it answers and how project keys and slugs map to projects and repositories.
+
 ### Tools that link to repositories
 
 gitdepo states what it produces; how another tool reads it is not verified here. Test each on a staging instance before you cut over.
