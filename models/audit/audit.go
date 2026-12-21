@@ -150,7 +150,7 @@ var Fields = map[string][]string{
 	"setting": {
 		"keys", "hashed", "picture.disable_gravatar", "picture.enable_federated_avatar", "repository.open-with.editor-apps",
 		"maintenance.state", "ip_allowlist.state", "oauth2.app_policy", "webhook.types", "repository.unit_policy",
-		"repository.personal_repos", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
+		"repository.personal_repos", "repository.default_branch_protection", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
 		"secret_scanning.enabled", "secret_scanning.config",
 	},
 	"log_shipping": {
@@ -213,7 +213,7 @@ var Fields = map[string][]string{
 		"merge_queue_check_timeout_minutes", "delete_allowlist_user_ids", "delete_allowlist_team_ids",
 		"delete_allowlist_deploy_key_ids", "force_push_allowlist_user_ids", "force_push_allowlist_team_ids",
 		"force_push_allowlist_deploy_key_ids", "apply_to_selected_repos", "approval_rules", "repo_ids", "allowed_merge_styles",
-		"default_merge_style",
+		"default_merge_style", "default_branch_protection",
 	},
 	"vulnerability_alert": {
 		"alert_id", "advisory_id", "ecosystem", "package", "manifest", "reason", "comment", "previous_state", "previous_reason",

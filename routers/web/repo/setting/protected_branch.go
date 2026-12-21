@@ -156,6 +156,14 @@ func SettingsProtectedBranch(c *context.Context) {
 	c.Data["ApprovalRules"] = rows
 	c.Data["MaxApprovalRules"] = git_model.MaxApprovalRules
 
+	if rule.DefaultBranchProtection {
+		mayRelax, err := git_model.MayRelaxDefaultBranchProtection(c, c.Doer, c.Repo.Repository)
+		if err != nil {
+			c.ServerError("MayRelaxDefaultBranchProtection", err)
+			return
+		}
+		c.Data["MayRelaxDefaultBranchProtection"] = mayRelax
+	}
 	c.Data["Rule"] = rule
 	SetMergeStyleData(c, c.Repo.Repository.MustGetUnit(c, unit.TypePullRequests).PullRequestsConfig())
 	c.HTML(http.StatusOK, tplProtectedBranch)
@@ -223,8 +231,17 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(f.RuleName)))
 		return
 	}
+	if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer, ctx.Repo.Repository); err != nil {
+		ctx.ServerError("MayRelaxDefaultBranchProtection", err)
+		return
+	}
 	err = git_model.UpdateProtectBranch(ctx, ctx.Repo.Repository, protectBranch, opts)
-	if errors.Is(err, util.ErrInvalidArgument) {
+	if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Flash.Error(ctx.Tr("repo.settings.default_branch_protection.relax_refused"))
+		KeepPostedApprovalRules(ctx, f.RuleName)
+		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(f.RuleName)))
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
 		KeepPostedApprovalRules(ctx, protectBranch.RuleName)
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(protectBranch.RuleName)))
@@ -459,7 +476,16 @@ func DeleteProtectedBranchRulePost(ctx *context.Context) {
 		return
 	}
 
-	if err := git_model.DeleteProtectedBranch(ctx, ctx.Repo.Repository, ruleID); err != nil {
+	mayRelax, err := git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer, ctx.Repo.Repository)
+	if err != nil {
+		ctx.ServerError("MayRelaxDefaultBranchProtection", err)
+		return
+	}
+	if err := git_model.DeleteProtectedBranch(ctx, ctx.Repo.Repository, ruleID, mayRelax); errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Flash.Error(ctx.Tr("repo.settings.default_branch_protection.relax_refused"))
+		ctx.JSONRedirect(fmt.Sprintf("%s/settings/branches", ctx.Repo.RepoLink))
+		return
+	} else if err != nil {
 		ctx.Flash.Error(ctx.Tr("repo.settings.remove_protected_branch_failed", rule.RuleName))
 		ctx.JSONRedirect(fmt.Sprintf("%s/settings/branches", ctx.Repo.RepoLink))
 		return

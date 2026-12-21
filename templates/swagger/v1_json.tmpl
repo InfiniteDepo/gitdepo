@@ -14449,6 +14449,9 @@
           "204": {
             "$ref": "#/responses/empty"
           },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
           "404": {
             "$ref": "#/responses/notFound"
           }
@@ -14499,6 +14502,9 @@
         "responses": {
           "200": {
             "$ref": "#/responses/BranchProtection"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
           },
           "404": {
             "$ref": "#/responses/notFound"
@@ -34434,6 +34440,11 @@
           "format": "date-time",
           "x-go-name": "Created"
         },
+        "default_branch_protection": {
+          "description": "the default branch, and only site admins (or organization owners where the site allows it) can change who may\npush, delete or force-push, or delete the rule.",
+          "type": "boolean",
+          "x-go-name": "DefaultBranchProtection"
+        },
         "default_merge_style": {
           "description": "the style offered first; empty, or one of allowed_merge_styles",
           "type": "string",
@@ -41833,6 +41844,11 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "Created"
+        },
+        "default_branch_protection": {
+          "description": "the default branch, and only site admins (or organization owners where the site allows it) can change who may\npush, delete or force-push, or delete the rule.",
+          "type": "boolean",
+          "x-go-name": "DefaultBranchProtection"
         },
         "default_merge_style": {
           "description": "the style offered first; empty, or one of allowed_merge_styles",

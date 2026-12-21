@@ -94,6 +94,10 @@ type BranchProtection struct {
 	AllowedMergeStyles []string `json:"allowed_merge_styles"`
 	// the style offered first; empty, or one of allowed_merge_styles
 	DefaultMergeStyle string `json:"default_merge_style"`
+	// read-only: the protection the site or organization gave the default branch of the new repository. It follows
+	// the default branch, and only site admins (or organization owners where the site allows it) can change who may
+	// push, delete or force-push, or delete the rule.
+	DefaultBranchProtection bool `json:"default_branch_protection"`
 	// pull requests tested at a time, 0 to 100 (default 5)
 	MergeQueueBuildConcurrency int `json:"merge_queue_build_concurrency"`
 	// passed pull requests to wait for before merging, 0 to 100 (default 1)

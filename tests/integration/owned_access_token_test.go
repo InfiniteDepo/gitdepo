@@ -157,7 +157,7 @@ func TestOwnedAccessToken(t *testing.T) {
 			pb := &git_model.ProtectedBranch{RepoID: 1, RuleName: "master", RequiredApprovals: 1}
 			require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}), pb, git_model.WhitelistOptions{}))
 			defer func() {
-				require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}), pb.ID))
+				require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}), pb.ID, false))
 			}()
 			session := loginUser(t, "user2")
 			testEditFileToNewBranch(t, session, "user2", "repo1", "master", "bot-approved", "README.md", "Hello, World\n(bot)\n")
@@ -278,7 +278,7 @@ func TestOwnedAccessToken(t *testing.T) {
 			assert.ElementsMatch(t, []int64{2, botID}, tags[0].AllowlistUserIDs)
 
 			require.NoError(t, git_model.DeleteProtectedTag(db.DefaultContext, tags[0]))
-			require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, repo3, pb.ID))
+			require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, repo3, pb.ID, false))
 		})
 
 		t.Run("organization token", func(t *testing.T) {

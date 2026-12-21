@@ -136,7 +136,7 @@ func TestSetApprovalRules(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rules, 1)
 	assert.Equal(t, "Owners", rules[0].Name)
-	require.NoError(t, git_model.DeleteProtectedBranch(t.Context(), repo, pb.ID))
+	require.NoError(t, git_model.DeleteProtectedBranch(t.Context(), repo, pb.ID, false))
 	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
 	require.NoError(t, err)
 	assert.Empty(t, rules)

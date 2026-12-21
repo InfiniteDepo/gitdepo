@@ -655,7 +655,11 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 				item.Reason = "the name is used"
 			}
 		case "rule":
-			err = applyBitbucketRule(ctx, org, owner, item)
+			err = applyBitbucketRule(ctx, doer, org, owner, item)
+			if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+				status, err = BitbucketSkipped, nil
+				item.Reason = strings.TrimPrefix(item.Reason+"; the default branch protection stays: only a site admin can relax it", "; ")
+			}
 		case "hook":
 			err = applyBitbucketHook(ctx, org, owner, item)
 		case "branching_model":

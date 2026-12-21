@@ -978,6 +978,7 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/repo-units").Get(admin.RepoUnits).Post(admin.RepoUnitsPost)
 		m.Combo("/audit/retention").Get(admin.AuditRetention).Post(admin.AuditRetentionPost)
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
+		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
@@ -1400,6 +1401,7 @@ func registerRoutes(m *web.Route) {
 
 				m.Group("/branches", func() {
 					m.Get("", org_setting.ProtectedBranchRules)
+					m.Post("/default_protection", org_setting.DefaultBranchProtectionPost)
 					m.Combo("/edit").Get(org_setting.SettingsProtectedBranch).
 						Post(web.Bind(forms.ProtectBranchForm{}), org_setting.SettingsProtectedBranchPost)
 					m.Post("/{rule}/delete", org_setting.DeleteProtectedBranchRulePost)

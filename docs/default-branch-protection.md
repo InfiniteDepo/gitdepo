@@ -1,0 +1,56 @@
+# Default branch protection
+
+New repositories get a branch protection rule on their default branch: no direct pushes (changes only through pull
+requests), no force pushes and no deletion. It is an ordinary repository rule, marked "Default branch protection" in
+**Settings > Branches**, so everything the branch protection rules do (approvals, status checks, merge queue) applies
+to it, and the organization-wide rules still apply on top of it.
+
+## Settings
+
+| Level | Where | Values |
+|---|---|---|
+| Site | **Site administration > Default branch protection**, default from `[repository] DEFAULT_BRANCH_PROTECTION` in app.ini (`true` unless set) | on or off; "Organization owners can relax the protection" |
+| Organization | **Organization settings > Branches > Default branch protection of new repositories** (owners) | site setting, on or off |
+
+- A new install protects new repositories. An install that existed before this feature keeps creating unprotected
+  repositories until a site administrator turns it on: the migration that added it stored "off" for it. The stored
+  setting wins over app.ini, so change it on the page.
+- The organization setting overrides the site setting in both directions, for the organization's new repositories
+  only. Repositories of individual users follow the site setting.
+- Changing a setting never touches existing repositories.
+
+## Which repositories
+
+The rule is created with the repository: created on the web or through the API, generated from a template,
+migrated or imported (the rule follows the source's default branch), push-to-create and adopted from disk. Forks and
+mirrors are copies of another repository and get no rule.
+
+The first push to an empty repository may still create its default branch (GitLab's "fully protected after initial
+push"); from then on the rule applies.
+
+## The rule follows the default branch
+
+Renaming the default branch renames the rule, and choosing another default branch (in the settings, through the API,
+or by the first push to an empty repository) moves the rule to it. When the new default branch already has a rule of
+its own, that rule protects it and the default branch protection stays where it was.
+
+## Relaxing it
+
+Repository admins can change the rule's other settings (approvals, status checks, protected files, …). Who may push,
+delete or force-push, the branch the rule protects and deleting the rule are reserved for site administrators, and for
+the organization's owners when the site allows it. Anyone else gets "Only a site administrator, or an organization
+owner where the site allows it, can relax the default branch protection" (403 in the API). The API shows the rule with
+`default_branch_protection: true`.
+
+## Audit log
+
+- `admin.setting.changed` (key `repository.default_branch_protection`) for the site setting.
+- `org.default_branch_protection.changed` for an organization's setting (`site`, `on`, `off`).
+- `repo.branch_protection.created` when a repository gets the rule, `repo.branch_protection.updated` (with
+  `default_branch_protection: true` and the changed fields) when it is changed, including when it follows the default
+  branch, and `repo.branch_protection.deleted` (with `default_branch_protection: true`) when it is deleted.
+
+## Bitbucket Data Center import
+
+An imported branch restriction on the default branch replaces the default branch protection when the user running the
+import may relax it; otherwise the restriction is skipped with "the default branch protection stays" in the report.
