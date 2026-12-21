@@ -309,6 +309,9 @@ func TestMergeForward(t *testing.T) {
 
 		t.Run("a pull request title rule refuses the follow-up pull request", func(t *testing.T) {
 			setModel(t, true)
+			// develop still has the branch rule of the subtest before; the later subtests merge forward into it
+			// without one
+			defer ctx.Session.MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/repos/org3/"+name+"/branch_protections/develop").AddTokenAuth(ctx.Token), http.StatusNoContent)
 			setPRTitleRule(t, repo.ID, git_model.PushRule{PRTitleRegex: `^ABC-\d+ `, PRTitleBranches: "develop"})
 			defer setPRTitleRule(t, repo.ID, git_model.PushRule{})
 			since := auditMaxID(t)
