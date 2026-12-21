@@ -1,12 +1,12 @@
 # Releases
 
-Every merge to `develop` is a release, made by `.github/workflows/release.yml`. Pushes that change only `docs/` or Markdown files are skipped.
+Every merge to `develop` is released once CI on `develop` passes for it, by `.github/workflows/release.yml`. It starts when the CI run of a push to `develop` succeeds, also when a rerun of failed CI jobs succeeds; a merge whose CI fails is not released. A commit that is already part of the latest release (its CI finished after a newer commit was released) is skipped, and so is one when only `docs/` or Markdown files changed since the latest release.
 
 ## Versions
 
 Releases are numbered by calendar: `vYYYY.M.N`, for example `v2026.12.0`. There are no leading zeros, and `N` counts from 0 within the UTC month, so the first release of January 2027 is `v2027.1.0`. Every version is valid semver.
 
-The workflow takes the highest `vYYYY.M.*` tag of the current month and adds one, or starts at `.0`. It tags the merged commit, then builds and publishes the image (`.github/workflows/release-image.yml`), and finally creates a GitHub Release with notes generated from the merged pull requests. Runs don't overlap. While one is releasing, GitHub keeps only the newest waiting run, so the merges in between ship together in the next release. Rerunning a run reuses the tag already on its commit.
+The workflow takes the highest `vYYYY.M.*` tag of the current month and adds one, or starts at `.0`. It tags the commit that CI tested, then builds and publishes the image (`.github/workflows/release-image.yml`), and finally creates a GitHub Release with notes generated from the merged pull requests. Runs don't overlap. While one is releasing, GitHub keeps only the newest waiting run, so the merges in between ship together in the next release. Rerunning a release run reuses the tag already on its commit.
 
 ## Image
 
