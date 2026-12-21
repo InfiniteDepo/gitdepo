@@ -1,0 +1,19 @@
+{
+  "path": {"components": ["docs"], "parent": "", "name": "docs", "extension": "md", "toString": "docs"},
+  "revision": "main",
+  "children": {
+    "size": 1,
+    "limit": 500,
+    "isLastPage": true,
+    "start": 0,
+    "nextPageStart": 1,
+    "values": [
+      {
+        "path": {"components": ["README.md"], "parent": "", "name": "README.md", "extension": "md", "toString": "README.md"},
+        "contentId": "abcdef0123abcdef4567abcdef8987abcdef6543",
+        "type": "FILE",
+        "size": 12
+      }
+    ]
+  }
+}
