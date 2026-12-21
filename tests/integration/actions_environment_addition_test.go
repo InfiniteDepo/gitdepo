@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 
 	actions_model "forgejo.org/models/actions"
@@ -16,6 +17,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	api "forgejo.org/modules/structs"
 
 	"github.com/stretchr/testify/assert"
@@ -123,6 +125,48 @@ func TestActionsEnvironmentAdditions(t *testing.T) {
 			unittest.AssertNotExistsBean(t, &actions_model.ActionVariable{EnvironmentID: env.ID, Name: "REPO_VAR"})
 			unittest.AssertExistsAndLoadBean(t, &actions_model.ActionEnvironment{ID: env.ID})
 			MakeRequest(t, NewRequest(t, "DELETE", apiLink).AddTokenAuth(token), http.StatusNoContent) // nothing left to remove
+		})
+
+		putAddition := func(t *testing.T, reviewerIDs ...int64) {
+			t.Helper()
+			opt := api.EnvironmentAdditionOption{Reviewers: []*api.ActionEnvironmentReviewer{}, WaitTimer: new(1), RefPatterns: []*api.ActionEnvironmentRefPattern{}, RunnerLabels: []string{}}
+			for _, id := range reviewerIDs {
+				opt.Reviewers = append(opt.Reviewers, &api.ActionEnvironmentReviewer{Type: "user", ID: id})
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", apiLink, opt).AddTokenAuth(token), http.StatusOK)
+		}
+
+		t.Run("deleted reviewer", func(t *testing.T) {
+			reviewer := &user_model.User{Name: "addenv-reviewer", Email: "addenv-reviewer@example.com", Passwd: userPassword, IsActive: true}
+			require.NoError(t, user_model.CreateUser(ctx, reviewer))
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", "/api/v1/repos/org3/addenv/collaborators/"+reviewer.Name, &api.AddCollaboratorOption{Permission: new("read")}).AddTokenAuth(token), http.StatusNoContent)
+			putAddition(t, reviewer.ID)
+			since := auditMaxID(t)
+			adminToken := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
+			MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/admin/users/"+reviewer.Name+"?purge=true").AddTokenAuth(adminToken), http.StatusNoContent)
+			unittest.AssertNotExistsBean(t, &actions_model.ActionEnvironmentReviewer{UserID: reviewer.ID})
+			e := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.actions_env.updated"}, fmt.Sprintf("id > %d", since))
+			assert.Equal(t, repo.ID, e.RepoID)
+			assert.Contains(t, e.Data, `"reviewers_removed":["user:`)
+		})
+
+		t.Run("deselected repository", func(t *testing.T) {
+			putAddition(t, 4)
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", apiLink[:strings.LastIndex(apiLink, "/")]+"/secrets/REPO_KEY", api.CreateOrUpdateSecretOption{Data: "v"}).AddTokenAuth(token), http.StatusCreated)
+			orgEnv := "/api/v1/orgs/org3/actions/environments/prod"
+			reviewers := []*api.ActionEnvironmentReviewer{{Type: "user", ID: 2}}
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", orgEnv, envRules(api.CreateOrUpdateEnvironmentOption{RepositorySelection: "selected", Repositories: []string{}, Reviewers: reviewers})).AddTokenAuth(token), http.StatusOK)
+			unittest.AssertNotExistsBean(t, &actions_model.ActionEnvironmentAddition{EnvironmentID: env.ID, RepoID: repo.ID})
+			unittest.AssertNotExistsBean(t, &secret_model.Secret{EnvironmentID: env.ID, RepoID: repo.ID})
+			unittest.AssertNotExistsBean(t, &actions_model.ActionEnvironmentReviewer{UserID: 4, EnvironmentID: 0})
+
+			// selected again, nothing comes back
+			MakeRequest(t, NewRequestWithJSON(t, "PUT", orgEnv, envRules(api.CreateOrUpdateEnvironmentOption{RepositorySelection: "all", Reviewers: reviewers})).AddTokenAuth(token), http.StatusOK)
+			var out api.ActionEnvironmentAddition
+			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", apiLink).AddTokenAuth(token), http.StatusOK), &out)
+			assert.Empty(t, out.Reviewers)
+			assert.Zero(t, out.WaitTimer)
+			unittest.AssertNotExistsBean(t, &secret_model.Secret{EnvironmentID: env.ID, RepoID: repo.ID})
 		})
 	})
 }

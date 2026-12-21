@@ -195,13 +195,15 @@ func TouchDeployment(ctx context.Context, id int64, now timeutil.TimeStamp) erro
 	return err
 }
 
-// staleDeployment is true for a deployment that waits (for its timer or a review) whose environment changed after the
-// deployment last did: an edit of the rules whose own pass of the gate (emitEnvironmentRuns) failed, or didn't decide
-// it yet. Times have second resolution, so an edit in the same second as the deployment's last change isn't seen here;
-// that edit's own pass decides it.
-const staleDeployment = "(action_deployment.status IN (?, ?) AND EXISTS (SELECT 1 FROM action_environment " +
+// staleDeployment is true for a deployment that waits (for its timer or a review) whose environment, or what its
+// repository adds to it (ActionEnvironmentAddition), changed after the deployment last did: an edit of the rules whose
+// own pass of the gate (emitEnvironmentRuns) failed, or didn't decide it yet. Times have second resolution, so an edit
+// in the same second as the deployment's last change isn't seen here; that edit's own pass decides it.
+const staleDeployment = "(action_deployment.status IN (?, ?) AND (EXISTS (SELECT 1 FROM action_environment " +
 	"WHERE action_environment.id = action_deployment.environment_id AND action_environment.repo_id IN (0, action_deployment.repo_id) " +
-	"AND action_environment.updated > action_deployment.updated))"
+	"AND action_environment.updated > action_deployment.updated) OR EXISTS (SELECT 1 FROM action_environment_addition " +
+	"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id " +
+	"AND action_environment_addition.updated > action_deployment.updated)))"
 
 // MaxDueRunsPerRepo is how many runs of one repository one tick of the due-deployments task takes, so that one
 // repository with many runs (an edit of its rules makes every waiting one stale) can't hold back the others.
@@ -241,11 +243,21 @@ func TouchDueDeployments(ctx context.Context, runID int64, now timeutil.TimeStam
 }
 
 // TouchStaleDeployments marks the run's stale deployments (staleDeployment) as seen once the gate was queued for the
-// run: their update time becomes their environment's, so they are no longer stale until the rules change again.
+// run: their update time becomes the later of their environment's and their repository's addition's, so they are no
+// longer stale until the rules change again.
 func TouchStaleDeployments(ctx context.Context, runID int64) error {
-	_, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment.updated FROM action_environment "+
+	if _, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment.updated FROM action_environment "+
 		"WHERE action_environment.id = action_deployment.environment_id) WHERE action_deployment.run_id = ? AND "+staleDeployment,
-		runID, DeploymentWaitingTimer, DeploymentWaitingReview)
+		runID, DeploymentWaitingTimer, DeploymentWaitingReview); err != nil {
+		return err
+	}
+	// then up to the addition's time where that is later (the first statement can't take the later of the two
+	// portably)
+	_, err := db.GetEngine(ctx).Exec("UPDATE action_deployment SET updated = (SELECT action_environment_addition.updated FROM action_environment_addition "+
+		"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id) "+
+		"WHERE action_deployment.run_id = ? AND action_deployment.status IN (?, ?) AND EXISTS (SELECT 1 FROM action_environment_addition "+
+		"WHERE action_environment_addition.environment_id = action_deployment.environment_id AND action_environment_addition.repo_id = action_deployment.repo_id "+
+		"AND action_environment_addition.updated > action_deployment.updated)", runID, DeploymentWaitingTimer, DeploymentWaitingReview)
 	return err
 }
 

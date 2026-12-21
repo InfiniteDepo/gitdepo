@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"forgejo.org/models/db"
 	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/util"
@@ -153,10 +154,114 @@ func TestDeleteEnvironmentAdditionsOfRepo(t *testing.T) {
 		_, err := InsertEnvironmentVariable(ctx, 0, repoID, prod.ID, "color", "blue")
 		require.NoError(t, err)
 	}
-	require.NoError(t, DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": 3}))
+	_, _, err := DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": 3})
+	require.NoError(t, err)
 	unittest.AssertCount(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID}, 1)
 	unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
 	unittest.AssertExistsAndLoadBean(t, &ActionVariable{RepoID: 5, EnvironmentID: prod.ID})
 	unittest.AssertCount(t, &ActionEnvironmentReviewer{UserID: 4}, 1)
 	unittest.AssertCount(t, &ActionEnvironmentReviewer{UserID: 2, EnvironmentID: prod.ID}, 1) // the environment's own stay
+}
+
+// An organization environment that stops applying to a repository takes the repository's addition and values with it,
+// a reviewer deleted from an addition is recorded under the repository, and an addition makes only its repository's
+// deployments stale.
+func TestEnvironmentAdditionCleanup(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	prod := &ActionEnvironment{OwnerID: 3, Name: "prod"}
+	require.NoError(t, CreateEnvironment(ctx, prod, nil))
+	selectRepos := func(ids ...int64) {
+		require.NoError(t, UpdateEnvironment(ctx, &ActionEnvironment{ID: prod.ID, OwnerID: 3, Name: "prod", RepoIDs: ids}, nil))
+	}
+	selectRepos(3, 5)
+	for _, repoID := range []int64{3, 5} {
+		require.NoError(t, SaveEnvironmentAddition(ctx, prod, repoID, &ActionEnvironmentAddition{WaitTimerMinutes: 1}, []ActionEnvironmentReviewer{{UserID: 4}}))
+		_, err := secret_model.InsertEncryptedEnvironmentSecret(ctx, 0, repoID, prod.ID, "token", "repo-value")
+		require.NoError(t, err)
+		_, err = InsertEnvironmentVariable(ctx, 0, repoID, prod.ID, "color", "blue")
+		require.NoError(t, err)
+	}
+
+	t.Run("deselected repository", func(t *testing.T) {
+		since := auditMax(t)
+		selectRepos(5)
+		unittest.AssertNotExistsBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID, RepoID: 3})
+		unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 3, EnvironmentID: prod.ID})
+		unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
+		unittest.AssertCount(t, &ActionEnvironmentReviewer{UserID: 4}, 1)
+		unittest.AssertExistsAndLoadBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID, RepoID: 5})
+		var deleted []map[string]any
+		for _, e := range auditEntries(t, since) {
+			if e.Action == "repo.actions_env.deleted" {
+				assert.EqualValues(t, 3, e.RepoID)
+				deleted = append(deleted, entryData(t, e))
+			}
+		}
+		require.Len(t, deleted, 1)
+		assert.Equal(t, true, deleted[0]["addition"])
+		assert.Equal(t, map[string]any{"secrets": float64(1), "variables": float64(1)}, deleted[0]["counts"])
+
+		// selected again, it starts with nothing
+		selectRepos(3, 5)
+		unittest.AssertNotExistsBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID, RepoID: 3})
+		unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 3, EnvironmentID: prod.ID})
+	})
+
+	t.Run("deployments of the repository only become stale", func(t *testing.T) {
+		stored, err := GetEnvironmentByID(ctx, 3, 0, prod.ID)
+		require.NoError(t, err)
+		for i, repoID := range []int64{3, 5} {
+			_, err := db.GetEngine(ctx).NoAutoTime().Insert(&ActionDeployment{
+				RepoID: repoID, EnvironmentID: prod.ID, RunID: 9000 + repoID, JobID: 9000 + int64(i), Attempt: 1,
+				Status: DeploymentWaitingReview, Updated: stored.Updated + 100,
+			})
+			require.NoError(t, err)
+		}
+		stale := func() []int64 {
+			var repos []int64
+			require.NoError(t, db.GetEngine(ctx).Table("action_deployment").Where(builder.Expr(staleDeployment, DeploymentWaitingTimer, DeploymentWaitingReview)).
+				Cols("repo_id").OrderBy("repo_id").Find(&repos))
+			return repos
+		}
+		assert.Empty(t, stale())
+		require.NoError(t, SaveEnvironmentAddition(ctx, prod, 5, &ActionEnvironmentAddition{WaitTimerMinutes: 7}, []ActionEnvironmentReviewer{{UserID: 4}}))
+		after, err := GetEnvironmentByID(ctx, 3, 0, prod.ID)
+		require.NoError(t, err)
+		assert.Equal(t, stored.Updated, after.Updated, "the organization environment's update time stays")
+		// the save stamped the addition with the real clock; move it past the deployments' time
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_environment_addition SET updated = ? WHERE environment_id = ? AND repo_id = 5", stored.Updated+200, prod.ID)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{5}, stale())
+		require.NoError(t, TouchStaleDeployments(ctx, 9005))
+		assert.Empty(t, stale())
+		d := unittest.AssertExistsAndLoadBean(t, &ActionDeployment{RunID: 9005})
+		assert.Equal(t, stored.Updated+200, d.Updated, "the later of the two times")
+	})
+
+	t.Run("deleted reviewer of an addition", func(t *testing.T) {
+		since := auditMax(t)
+		require.NoError(t, RemoveReviewers(ctx, UserReviewerCond(4)))
+		unittest.AssertNotExistsBean(t, &ActionEnvironmentReviewer{UserID: 4})
+		entries := auditEntries(t, since)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "repo.actions_env.updated", entries[0].Action)
+		assert.EqualValues(t, 5, entries[0].RepoID)
+		data := entryData(t, entries[0])
+		assert.Equal(t, true, data["addition"])
+		assert.Equal(t, []any{"user:4"}, data["reviewers_removed"])
+	})
+
+	t.Run("deleted environment counts the repositories' values", func(t *testing.T) {
+		since := auditMax(t)
+		require.NoError(t, DeleteEnvironment(ctx, prod, func(context.Context) error { return nil }))
+		var data map[string]any
+		for _, e := range auditEntries(t, since) {
+			if e.Action == "org.actions_env.deleted" {
+				data = entryData(t, e)
+			}
+		}
+		require.NotNil(t, data)
+		assert.Equal(t, map[string]any{"secrets": float64(0), "variables": float64(0), "repo_secrets": float64(1), "repo_variables": float64(1)}, data["counts"])
+	})
 }

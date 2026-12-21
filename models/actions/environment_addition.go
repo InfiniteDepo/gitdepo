@@ -115,6 +115,22 @@ func FindAdditionReviewers(ctx context.Context, additionID int64) ([]*ActionEnvi
 	return reviewers, db.GetEngine(ctx).Where("addition_id = ? AND addition_id <> 0", additionID).OrderBy("team_id, user_id").Find(&reviewers)
 }
 
+// FindReviewersOfAdditions returns the reviewers of the additions by addition ID, users first, in one query.
+func FindReviewersOfAdditions(ctx context.Context, additionIDs []int64) (map[int64][]*ActionEnvironmentReviewer, error) {
+	out := map[int64][]*ActionEnvironmentReviewer{}
+	if len(additionIDs) == 0 {
+		return out, nil
+	}
+	var rows []*ActionEnvironmentReviewer
+	if err := db.GetEngine(ctx).In("addition_id", additionIDs).And("addition_id <> 0").OrderBy("addition_id, team_id, user_id").Find(&rows); err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.AdditionID] = append(out[r.AdditionID], r)
+	}
+	return out, nil
+}
+
 // WithRepoAddition returns env as it applies to the jobs of the repository: an organization environment with what the
 // repository adds to it (a copy, with Addition set), any other environment as it is. It is the one place that merges
 // the two levels, and only ever makes the rules stricter: the longer wait timer, the union of the runner labels, and
@@ -128,17 +144,22 @@ func WithRepoAddition(ctx context.Context, env *ActionEnvironment, repoID int64)
 	if err != nil || a == nil {
 		return env, err
 	}
-	c := *env
-	c.Addition, c.ownReviewsRequired = a, env.ReviewsRequired
-	c.WaitTimerMinutes = max(env.WaitTimerMinutes, a.WaitTimerMinutes)
-	c.RunnerLabels = slices.Clone(env.RunnerLabels)
+	return env.WithAddition(a), nil
+}
+
+// WithAddition is WithRepoAddition with the addition a already loaded: a merged copy of the organization environment e.
+func (e *ActionEnvironment) WithAddition(a *ActionEnvironmentAddition) *ActionEnvironment {
+	c := *e
+	c.Addition, c.ownReviewsRequired = a, e.ReviewsRequired
+	c.WaitTimerMinutes = max(e.WaitTimerMinutes, a.WaitTimerMinutes)
+	c.RunnerLabels = slices.Clone(e.RunnerLabels)
 	for _, l := range a.RunnerLabels {
 		if !slices.Contains(c.RunnerLabels, l) {
 			c.RunnerLabels = append(c.RunnerLabels, l)
 		}
 	}
-	c.ReviewsRequired = env.ReviewsRequired || a.ReviewsRequired
-	return &c, nil
+	c.ReviewsRequired = e.ReviewsRequired || a.ReviewsRequired
+	return &c
 }
 
 // RequiredReviewLists tells which lists of reviewers a deployment needs an approval from: the environment's own, and,
@@ -150,19 +171,12 @@ func (e *ActionEnvironment) RequiredReviewLists() (own, repo bool) {
 	return e.ownReviewsRequired, e.Addition.ReviewsRequired
 }
 
-// lockOrgEnvironment takes the row lock of the organization environment and moves its update time, so the deployments
-// that wait under it are decided again (staleDeployment); ErrEnvironmentNotFound if it is gone.
+// lockOrgEnvironment takes the row lock of the organization environment (LockEnvironment: a no-op UPDATE, so its
+// update time stays and the deployments of other repositories aren't decided again); ErrEnvironmentNotFound if it is
+// gone. A change of the addition moves the addition's own update time, which makes only the deployments of its
+// repository stale (staleDeployment).
 func lockOrgEnvironment(ctx context.Context, env *ActionEnvironment) error {
-	res, err := db.GetEngine(ctx).Exec("UPDATE action_environment SET updated = ? WHERE id = ? AND owner_id = ? AND repo_id = 0", timeutil.TimeStampNow(), env.ID, env.OwnerID)
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil {
-		return err
-	} else if n == 0 {
-		return ErrEnvironmentNotFound
-	}
-	return nil
+	return LockEnvironment(ctx, env.OwnerID, 0, env.ID)
 }
 
 // SaveEnvironmentAddition validates and saves what the repository adds to the organization environment env, which must
@@ -268,28 +282,56 @@ func DeleteEnvironmentAddition(ctx context.Context, env *ActionEnvironment, repo
 		if err != nil || stored == nil {
 			return err
 		}
-		reviewers, err := FindAdditionReviewers(ctx, stored.ID)
-		if err != nil {
-			return err
-		}
-		secrets, variables, err := deleteAdditions(ctx, builder.Eq{"id": stored.ID})
-		if err != nil {
-			return err
-		}
-		data := stored.auditData()
-		data["reviewers"] = reviewerKeys(reviewers)
-		data["counts"] = map[string]int64{"secrets": secrets, "variables": variables}
-		return recordAddition(ctx, "repo.actions_env.deleted", env, repoID, data)
+		return removeAddition(ctx, env, stored)
 	})
+}
+
+// removeUncoveredAdditions removes, with their reviewers, secrets and variables, the additions to the organization
+// environment env (as just saved, in the caller's transaction after its lock) of the repositories it no longer
+// applies to, and records each under its repository: a repository selected again later starts with none.
+func removeUncoveredAdditions(ctx context.Context, env *ActionEnvironment) error {
+	if env.RepoID != 0 || env.AllRepos {
+		return nil
+	}
+	var cond builder.Cond = builder.Eq{"environment_id": env.ID}
+	if len(env.RepoIDs) > 0 {
+		cond = cond.And(builder.NotIn("repo_id", env.RepoIDs))
+	}
+	var rows []*ActionEnvironmentAddition
+	if err := db.GetEngine(ctx).Where(cond).OrderBy("id").Find(&rows); err != nil {
+		return err
+	}
+	for _, a := range rows {
+		if err := removeAddition(ctx, env, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeAddition deletes the stored addition a to env with its reviewers and the repository's secrets and variables
+// of it, and records that under the repository, in the caller's transaction after the lock of env.
+func removeAddition(ctx context.Context, env *ActionEnvironment, a *ActionEnvironmentAddition) error {
+	reviewers, err := FindAdditionReviewers(ctx, a.ID)
+	if err != nil {
+		return err
+	}
+	secrets, variables, err := deleteAdditions(ctx, builder.Eq{"id": a.ID})
+	if err != nil {
+		return err
+	}
+	data := a.auditData()
+	data["reviewers"] = reviewerKeys(reviewers)
+	data["counts"] = map[string]int64{"secrets": secrets, "variables": variables}
+	return recordAddition(ctx, "repo.actions_env.deleted", env, a.RepoID, data)
 }
 
 // DeleteEnvironmentAdditions removes the additions that cond selects (on action_environment_addition: of a repository
 // that is deleted or transferred, of an organization environment that is deleted) with their reviewers and the
-// repository secrets and variables of them, in the caller's transaction. It records nothing: the deletion that calls
-// it records itself.
-func DeleteEnvironmentAdditions(ctx context.Context, cond builder.Cond) error {
-	_, _, err := deleteAdditions(ctx, cond)
-	return err
+// repository secrets and variables of them, in the caller's transaction, and returns how many secrets and variables
+// went. It records nothing: the deletion that calls it records itself.
+func DeleteEnvironmentAdditions(ctx context.Context, cond builder.Cond) (secrets, variables int64, err error) {
+	return deleteAdditions(ctx, cond)
 }
 
 func deleteAdditions(ctx context.Context, cond builder.Cond) (secrets, variables int64, err error) {

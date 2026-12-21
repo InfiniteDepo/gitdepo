@@ -366,12 +366,16 @@ func (check *EnvironmentReviewerCheck) decide(envs []*actions_model.ActionEnviro
 		return ReviewerNoneInTeam
 	}
 	for _, env := range envs {
-		possible := false
+		// a merged environment (WithRepoAddition) needs an approver in each required list: its own and the
+		// repository's (the rows with an AdditionID)
+		var possibleOwn, possibleRepo bool
 		approvers := container.Set[int64]{}
 		for _, r := range reviewers[env.ID] {
 			why := keyReason(r)
-			if why == "" {
-				possible = true
+			if why == "" && r.AdditionID != 0 {
+				possibleRepo = true
+			} else if why == "" {
+				possibleOwn = true
 			}
 			if why != "" {
 				check.Ineligible[r.Key()] = why
@@ -386,7 +390,12 @@ func (check *EnvironmentReviewerCheck) decide(envs []*actions_model.ActionEnviro
 				}
 			}
 		}
-		check.NoReviewer[env.ID] = env.ReviewsRequired && !possible
+		if env.Addition != nil {
+			own, repo := env.RequiredReviewLists()
+			check.NoReviewer[env.ID] = own && !possibleOwn || repo && !possibleRepo
+		} else { // one list, whichever level it is (the addition page checks the addition's list alone)
+			check.NoReviewer[env.ID] = env.ReviewsRequired && !possibleOwn && !possibleRepo
+		}
 		check.Approvers[env.ID] = slices.Sorted(maps.Keys(approvers))
 	}
 }

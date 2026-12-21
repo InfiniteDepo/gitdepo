@@ -756,6 +756,9 @@ func UpdateEnvironment(ctx context.Context, e *ActionEnvironment, reviewers []Ac
 			if err := setEnvironmentRepos(ctx, e); err != nil {
 				return err
 			}
+			if err := removeUncoveredAdditions(ctx, e); err != nil {
+				return err
+			}
 		}
 		if slices.Equal(reviewerKeys(before), keys) {
 			return nil
@@ -815,7 +818,8 @@ func DeleteEnvironment(ctx context.Context, e *ActionEnvironment, failUnpickedJo
 		if _, err := eng.Where("environment_id = ?", stored.ID).Delete(new(ActionEnvironmentRepo)); err != nil {
 			return err
 		}
-		if err := DeleteEnvironmentAdditions(ctx, builder.Eq{"environment_id": stored.ID}); err != nil {
+		repoSecrets, repoVariables, err := DeleteEnvironmentAdditions(ctx, builder.Eq{"environment_id": stored.ID})
+		if err != nil {
 			return err
 		}
 		secrets, err := eng.Table("secret").Where(scopeCond(stored.OwnerID, stored.RepoID)).And("environment_id = ?", stored.ID).Delete()
@@ -829,7 +833,11 @@ func DeleteEnvironment(ctx context.Context, e *ActionEnvironment, failUnpickedJo
 		// the entry keeps the rules that were removed, and how many secrets and variables (never their values)
 		data := stored.auditData()
 		data["reviewers"] = reviewerKeys(reviewers)
-		data["counts"] = map[string]int64{"secrets": secrets, "variables": variables}
+		counts := map[string]int64{"secrets": secrets, "variables": variables}
+		if stored.RepoID == 0 { // and the repositories' own of an organization environment (ActionEnvironmentAddition)
+			counts["repo_secrets"], counts["repo_variables"] = repoSecrets, repoVariables
+		}
+		data["counts"] = counts
 		if err := recordEnvironment(ctx, audit_model.LevelActions{Repo: "repo.actions_env.deleted", Org: "org.actions_env.deleted"}, stored, data); err != nil {
 			return err
 		}

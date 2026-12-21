@@ -252,24 +252,38 @@ func Environments(ctx *context.Context) {
 		ctx.ServerError("FindReviewersOfEnvironments", err)
 		return
 	}
-	check, err := checkReviewers(ctx, l, envs, reviewers, false)
-	if err != nil {
-		ctx.ServerError("CheckEnvironmentReviewers", err)
-		return
-	}
 	var additions map[int64]*actions_model.ActionEnvironmentAddition
 	additionReviewers := map[int64][]*actions_model.ActionEnvironmentReviewer{}
+	// the check decides an inherited environment as it applies here, with what the repository adds to it
+	checkEnvs, checkRevs := envs, reviewers
 	if l.Repo != nil {
 		if additions, err = actions_model.FindEnvironmentAdditions(ctx, l.Repo.ID, ids); err != nil {
 			ctx.ServerError("FindEnvironmentAdditions", err)
 			return
 		}
-		for envID, a := range additions {
-			if additionReviewers[envID], err = actions_model.FindAdditionReviewers(ctx, a.ID); err != nil {
-				ctx.ServerError("FindAdditionReviewers", err)
-				return
+		additionIDs := make([]int64, 0, len(additions))
+		for _, a := range additions {
+			additionIDs = append(additionIDs, a.ID)
+		}
+		byAddition, err := actions_model.FindReviewersOfAdditions(ctx, additionIDs)
+		if err != nil {
+			ctx.ServerError("FindReviewersOfAdditions", err)
+			return
+		}
+		checkEnvs, checkRevs = make([]*actions_model.ActionEnvironment, len(envs)), maps.Clone(reviewers)
+		for i, e := range envs {
+			checkEnvs[i] = e
+			if a := additions[e.ID]; a != nil {
+				additionReviewers[e.ID] = byAddition[a.ID]
+				checkEnvs[i] = e.WithAddition(a)
+				checkRevs[e.ID] = append(slices.Clone(reviewers[e.ID]), byAddition[a.ID]...)
 			}
 		}
+	}
+	check, err := checkReviewers(ctx, l, checkEnvs, checkRevs, false)
+	if err != nil {
+		ctx.ServerError("CheckEnvironmentReviewers", err)
+		return
 	}
 	last, err := lastDeployments(ctx, l, ids)
 	if err != nil {

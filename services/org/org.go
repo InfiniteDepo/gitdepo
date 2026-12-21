@@ -109,6 +109,9 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 // deleteCounts counts the rows deleting the organization orgID removes with it, for its audit entry.
 func deleteCounts(ctx context.Context, orgID int64) (map[string]int64, error) {
 	keys := builder.Select("id").From("org_deploy_key").Where(builder.Eq{"org_id": orgID})
+	// what repositories added to the organization's environments, and their own secrets and variables of them
+	envs := builder.Select("id").From("action_environment").Where(builder.Eq{"owner_id": orgID, "repo_id": 0})
+	repoValues := builder.Eq{"owner_id": 0}.And(builder.In("environment_id", envs))
 	counts := map[string]int64{}
 	for _, c := range []struct {
 		name, table string
@@ -122,6 +125,9 @@ func deleteCounts(ctx context.Context, orgID int64) (map[string]int64, error) {
 		{"deploy_key_repos", "org_deploy_key_repo", builder.In("org_deploy_key_id", keys)},
 		{"secrets", "secret", builder.Eq{"owner_id": orgID}},
 		{"variables", "action_variable", builder.Eq{"owner_id": orgID}},
+		{"environment_additions", "action_environment_addition", builder.In("environment_id", envs)},
+		{"repo_environment_secrets", "secret", repoValues},
+		{"repo_environment_variables", "action_variable", repoValues},
 		{"verified_domains", "org_verified_domain", builder.Eq{"org_id": orgID}},
 		{"branch_rules", "protected_branch", builder.Eq{"repo_id": 0, "org_id": orgID}},
 		{"access_tokens", "access_token", builder.In("owner_type", auth_model.AccessTokenOwnerOrg, auth_model.AccessTokenOwnerProject).And(builder.Eq{"owner_id": orgID})},

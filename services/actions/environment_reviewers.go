@@ -281,19 +281,22 @@ func emitEnvironmentRuns(ctx context.Context, repoID, envID int64) {
 }
 
 // EnvironmentLastApprover is an environment that requires reviews, of the repository Repo or of the organization Org
-// for its repository Repo, where the user is one of the last who can approve.
+// for its repository Repo, where the user is one of the last who can approve. With Addition, it is the list of
+// reviewers the repository Repo adds to the organization environment Env (Org is nil then).
 type EnvironmentLastApprover struct {
-	UserID int64
-	Repo   *repo_model.Repository
-	Org    *user_model.User // nil for an environment of the repository
-	Env    *actions_model.ActionEnvironment
+	UserID   int64
+	Repo     *repo_model.Repository
+	Org      *user_model.User // nil for an environment of the repository, and for an addition
+	Env      *actions_model.ActionEnvironment
+	Addition bool
 }
 
 // FindEnvironmentLastApprovers returns the environments that require reviews where some of the users (about to be
 // deactivated or barred from signing in) can approve now and nobody else can, by the rule of CheckEnvironmentReviewers
 // (approverReason), once for each of those users and repository: an organization environment is decided for each
-// repository it applies to (actions_model.FindEnvironmentRepos), as its runs are. The number of queries doesn't depend
-// on the number of environments or repositories: the access of every candidate to every repository comes from one
+// repository it applies to (actions_model.FindEnvironmentRepos), as its runs are, and what a repository adds to one
+// (its own list, which needs an approval of its own) for that repository. The number of queries doesn't depend on the
+// number of environments or repositories: the access of every candidate to every repository comes from one
 // accessreport.Compute.
 func FindEnvironmentLastApprovers(ctx context.Context, userIDs []int64) ([]*EnvironmentLastApprover, error) {
 	teamIDs, err := org_model.GetTeamIDsOfUsers(ctx, userIDs)
@@ -304,36 +307,75 @@ func FindEnvironmentLastApprovers(ctx context.Context, userIDs []int64) ([]*Envi
 	if len(teamIDs) > 0 {
 		cond = builder.Or(cond, builder.In("team_id", teamIDs))
 	}
+	// one list of reviewers that needs an approver: an environment's own, or a repository's addition
+	type reviewList struct {
+		env       *actions_model.ActionEnvironment
+		repos     []int64
+		reviewers []*actions_model.ActionEnvironmentReviewer
+		addition  bool
+	}
 	var envs []*actions_model.ActionEnvironment
 	if err := db.GetEngine(ctx).Where("reviews_required = ?", true).And(builder.In("id",
-		builder.Select("environment_id").From("action_environment_reviewer").Where(cond))).OrderBy("id").Find(&envs); err != nil || len(envs) == 0 {
+		builder.Select("environment_id").From("action_environment_reviewer").Where(cond))).OrderBy("id").Find(&envs); err != nil {
 		return nil, err
 	}
-	var envIDs, repoIDs, orgEnvIDs, listedTeams, candidates []int64
-	envRepos := map[int64][]int64{} // the repositories each environment applies to
+	var additions []*actions_model.ActionEnvironmentAddition
+	if err := db.GetEngine(ctx).Where("reviews_required = ?", true).And(builder.In("id",
+		builder.Select("addition_id").From("action_environment_reviewer").Where(builder.And(cond, builder.Neq{"addition_id": 0})))).OrderBy("id").Find(&additions); err != nil {
+		return nil, err
+	}
+	if len(envs) == 0 && len(additions) == 0 {
+		return nil, nil
+	}
+	var envIDs, orgEnvIDs, additionIDs []int64
 	for _, e := range envs {
 		envIDs = append(envIDs, e.ID)
-		if e.RepoID != 0 {
-			repoIDs = append(repoIDs, e.RepoID)
-			envRepos[e.ID] = []int64{e.RepoID}
-		} else {
+		if e.RepoID == 0 {
 			orgEnvIDs = append(orgEnvIDs, e.ID)
 		}
+	}
+	for _, a := range additions {
+		additionIDs = append(additionIDs, a.ID)
+		orgEnvIDs = append(orgEnvIDs, a.EnvironmentID)
+	}
+	additionEnvs, err := db.GetByIDs(ctx, "id", slices.Compact(slices.Sorted(slices.Values(orgEnvIDs))), &actions_model.ActionEnvironment{})
+	if err != nil {
+		return nil, err
 	}
 	covered, err := actions_model.FindEnvironmentRepos(ctx, orgEnvIDs)
 	if err != nil {
 		return nil, err
 	}
+	envRepos := map[int64][]int64{} // the repositories each organization environment applies to
 	for _, c := range covered {
-		repoIDs = append(repoIDs, c.RepoID)
 		envRepos[c.EnvironmentID] = append(envRepos[c.EnvironmentID], c.RepoID)
 	}
 	reviewers, err := actions_model.FindReviewersOfEnvironments(ctx, envIDs)
 	if err != nil {
 		return nil, err
 	}
-	for _, rs := range reviewers {
-		for _, r := range rs {
+	byAddition, err := actions_model.FindReviewersOfAdditions(ctx, additionIDs)
+	if err != nil {
+		return nil, err
+	}
+	var lists []reviewList
+	for _, e := range envs {
+		repos := envRepos[e.ID]
+		if e.RepoID != 0 {
+			repos = []int64{e.RepoID}
+		}
+		lists = append(lists, reviewList{env: e, repos: repos, reviewers: reviewers[e.ID]})
+	}
+	for _, a := range additions {
+		// an addition counts while the organization environment still applies to its repository
+		if env := additionEnvs[a.EnvironmentID]; env != nil && slices.Contains(envRepos[a.EnvironmentID], a.RepoID) {
+			lists = append(lists, reviewList{env: env, repos: []int64{a.RepoID}, reviewers: byAddition[a.ID], addition: true})
+		}
+	}
+	var repoIDs, listedTeams, candidates []int64
+	for _, l := range lists {
+		repoIDs = append(repoIDs, l.repos...)
+		for _, r := range l.reviewers {
 			if r.TeamID > 0 {
 				listedTeams = append(listedTeams, r.TeamID)
 			} else {
@@ -382,14 +424,14 @@ func FindEnvironmentLastApprovers(ctx context.Context, userIDs []int64) ([]*Envi
 	}
 	leaving := container.SetOf(userIDs...)
 	var out []*EnvironmentLastApprover
-	for _, e := range envs {
-		for _, repoID := range envRepos[e.ID] {
+	for _, l := range lists {
+		for _, repoID := range l.repos {
 			repo := repos[repoID]
 			if repo == nil {
 				continue // in the trash, or nobody has access: nobody can approve already
 			}
 			approvers := container.Set[int64]{}
-			for _, r := range reviewers[e.ID] {
+			for _, r := range l.reviewers {
 				if r.TeamID == 0 && eligible.Contains(repoUser{repoID, r.UserID}) {
 					approvers.Add(r.UserID)
 				}
@@ -403,11 +445,11 @@ func FindEnvironmentLastApprovers(ctx context.Context, userIDs []int64) ([]*Envi
 				continue // nobody can approve already, or someone stays
 			}
 			var org *user_model.User
-			if e.RepoID == 0 {
+			if l.env.RepoID == 0 && !l.addition {
 				org = repo.Owner
 			}
 			for _, id := range slices.Sorted(maps.Keys(approvers)) {
-				out = append(out, &EnvironmentLastApprover{UserID: id, Repo: repo, Org: org, Env: e})
+				out = append(out, &EnvironmentLastApprover{UserID: id, Repo: repo, Org: org, Env: l.env, Addition: l.addition})
 			}
 		}
 	}

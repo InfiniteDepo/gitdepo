@@ -199,7 +199,7 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			Delete(new(actions_model.ActionEnvironmentReviewer)); err != nil {
 			return fmt.Errorf("delete the reviewers of the environments: %w", err)
 		}
-		if err := actions_model.DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": repoID}); err != nil {
+		if _, _, err := actions_model.DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": repoID}); err != nil {
 			return fmt.Errorf("delete the additions to inherited environments: %w", err)
 		}
 

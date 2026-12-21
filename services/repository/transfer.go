@@ -221,7 +221,7 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		return fmt.Errorf("delete environment selections: %w", err)
 	}
 	// what the repository added to the old organization's environments (with its values of them) stays behind too
-	if err := actions_model.DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": repo.ID}); err != nil {
+	if _, _, err := actions_model.DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": repo.ID}); err != nil {
 		return fmt.Errorf("delete the additions to inherited environments: %w", err)
 	}
 	if err := auth_model.DropOwnedAccessTokensOfTransferredRepo(ctx, repo.ID); err != nil {

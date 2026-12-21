@@ -10,8 +10,10 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/models/perm"
+	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
+	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/queue"
@@ -160,4 +162,44 @@ func auditMaxID(t *testing.T) int64 {
 	_, err := db.GetEngine(t.Context()).Table("audit_event").Select("COALESCE(MAX(id), 0)").Get(&id)
 	require.NoError(t, err)
 	return id
+}
+
+// The repository's list of reviewers of an organization environment needs an approver of its own: the last one of it
+// is reported, and a list nobody can approve from holds the deployments (NoReviewer). As in
+// TestFindOrgEnvironmentLastApprovers, user 4 can approve in repository 3 of organization 3, user 5 in repository 5.
+func TestEnvironmentAdditionReviewerChecks(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := audit_model.WithSystem(t.Context(), "test")
+	require.NoError(t, db.Insert(ctx, &repo_model.RepoUnit{RepoID: 3, Type: unit.TypeActions}))
+	require.NoError(t, db.Insert(ctx, &repo_model.Collaboration{RepoID: 3, UserID: 4, Mode: perm.AccessModeRead}))
+	require.NoError(t, db.Insert(ctx, &repo_model.RepoUnit{RepoID: 5, Type: unit.TypeActions}))
+	require.NoError(t, db.Insert(ctx, &repo_model.Collaboration{RepoID: 5, UserID: 5, Mode: perm.AccessModeRead}))
+	require.NoError(t, db.Insert(ctx, &access_model.Access{RepoID: 5, UserID: 5, Mode: perm.AccessModeRead}))
+	env := &actions_model.ActionEnvironment{OwnerID: 3, Name: "prod", AllRepos: true}
+	require.NoError(t, actions_model.CreateEnvironment(ctx, env, []actions_model.ActionEnvironmentReviewer{{UserID: 4}}))
+	require.NoError(t, actions_model.SaveEnvironmentAddition(ctx, env, 5, &actions_model.ActionEnvironmentAddition{}, []actions_model.ActionEnvironmentReviewer{{UserID: 5}}))
+
+	found, err := FindEnvironmentLastApprovers(ctx, []int64{5})
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	assert.Equal(t, env.ID, found[0].Env.ID)
+	assert.EqualValues(t, 5, found[0].Repo.ID)
+	assert.True(t, found[0].Addition)
+	assert.Nil(t, found[0].Org)
+
+	// in repository 3 the repository's list has nobody who can approve, the organization's has user 4
+	require.NoError(t, actions_model.SaveEnvironmentAddition(ctx, env, 3, &actions_model.ActionEnvironmentAddition{}, []actions_model.ActionEnvironmentReviewer{{UserID: 5}}))
+	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+	own, err := actions_model.FindEnvironmentReviewers(ctx, env.ID)
+	require.NoError(t, err)
+	merged, err := actions_model.WithRepoAddition(ctx, env, 3)
+	require.NoError(t, err)
+	added, err := actions_model.FindAdditionReviewers(ctx, merged.Addition.ID)
+	require.NoError(t, err)
+	check, err := CheckEnvironmentReviewers(ctx, repo3, nil, []*actions_model.ActionEnvironment{merged}, map[int64][]*actions_model.ActionEnvironmentReviewer{env.ID: append(own, added...)})
+	require.NoError(t, err)
+	assert.True(t, check.NoReviewer[env.ID])
+	check, err = CheckEnvironmentReviewers(ctx, repo3, nil, []*actions_model.ActionEnvironment{env}, map[int64][]*actions_model.ActionEnvironmentReviewer{env.ID: own})
+	require.NoError(t, err)
+	assert.False(t, check.NoReviewer[env.ID], "the organization's list alone has an approver")
 }
