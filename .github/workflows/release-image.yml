@@ -122,6 +122,8 @@ jobs:
       - id: meta
         uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
+          # labels (revision) from the checked-out commit, not GITHUB_SHA
+          context: git
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=v${{ steps.version.outputs.version }},enable=${{ inputs.version != '' }}

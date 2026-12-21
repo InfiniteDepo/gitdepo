@@ -72,8 +72,8 @@ jobs:
               fi
             fi
             changed=$(git diff --name-only "$base" "$SHA")
-            if ! grep -qEv '^docs/|\.md$' <<<"$changed"; then
-              echo "Only docs changed since ${latest:-the parent commit}, nothing to release." | tee -a "$GITHUB_STEP_SUMMARY"
+            if ! grep -qEv '^docs/|\.md$|^$' <<<"$changed"; then
+              echo "No changes outside docs since ${latest:-the parent commit}, nothing to release." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             month="v$(date -u +%Y).$(date -u +%-m)"
