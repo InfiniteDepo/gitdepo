@@ -282,8 +282,9 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 	if repo.IsEmpty {
 		if isEmpty, err := gitRepo.IsEmpty(); err == nil && !isEmpty {
 			if err := repo_model.UpdateRepositoryCols(ctx, &repo_model.Repository{ID: repo.ID, IsEmpty: false, DefaultBranch: opts.NewBranch}, "is_empty", "default_branch"); err == nil {
-				repo.IsEmpty, repo.DefaultBranch = false, opts.NewBranch
-				if err := git_model.FollowDefaultBranch(ctx, repo); err != nil {
+				updated := *repo // the caller's repository stays as it was passed in
+				updated.IsEmpty, updated.DefaultBranch = false, opts.NewBranch
+				if err := git_model.FollowDefaultBranch(ctx, &updated); err != nil {
 					log.Error("FollowDefaultBranch of %-v: %v", repo, err)
 				}
 			}

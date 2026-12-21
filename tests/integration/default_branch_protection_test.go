@@ -203,7 +203,13 @@ func TestDefaultBranchProtection(t *testing.T) {
 			session.MakeRequest(t, NewRequest(t, "POST", "/org3/dbp-org/settings/branches/"+strconv.FormatInt(pb.ID, 10)+"/delete"), http.StatusOK)
 			_, pb = defaultProtection(t, "org3", "dbp-org")
 			require.NotNil(t, pb, "the web form can't delete it either")
-			assert.False(t, pb.CanPush)
+			resp := session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org3/dbp-org/settings/branches/edit", map[string]string{
+				"rule_id": strconv.FormatInt(pb.ID, 10), "rule_name": "renamed", "enable_push": "all",
+			}), http.StatusSeeOther)
+			assert.Equal(t, "/org3/dbp-org/settings/branches/edit?rule_name="+pb.RuleName, test.RedirectURL(resp), "back to the rule as it is stored")
+			_, pb = defaultProtection(t, "org3", "dbp-org")
+			assert.False(t, pb.CanPush, "nor relax it")
+			assert.NotEqual(t, "renamed", pb.RuleName)
 
 			// until the site lets organization owners relax it
 			admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/default-branch-protection", map[string]string{

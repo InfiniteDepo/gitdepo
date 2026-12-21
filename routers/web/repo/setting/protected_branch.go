@@ -224,6 +224,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 		}
 	}
 
+	storedName := protectBranch.RuleName // a refused change goes back to the rule as it is stored
 	opts, errMsg := ProtectBranchFromForm(ctx, f, protectBranch, ctx.Repo.Owner)
 	if errMsg != "" {
 		ctx.Flash.Error(errMsg)
@@ -238,8 +239,8 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 	err = git_model.UpdateProtectBranch(ctx, ctx.Repo.Repository, protectBranch, opts)
 	if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
 		ctx.Flash.Error(ctx.Tr("repo.settings.default_branch_protection.relax_refused"))
-		KeepPostedApprovalRules(ctx, f.RuleName)
-		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(f.RuleName)))
+		KeepPostedApprovalRules(ctx, storedName)
+		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(storedName)))
 		return
 	} else if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
