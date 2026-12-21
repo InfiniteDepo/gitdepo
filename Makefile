@@ -99,7 +99,8 @@ else
     # when DST ends. The zone is a POSIX rule (America/New_York since 2007), not a zone name: the Docker build
     # stage has no tzdata, and an unknown zone name would silently fall back to UTC.
     VERSION_DATE := $(shell TZ=EST5EDT,M3.2.0,M11.1.0 git log -1 --date=format-local:%y%m%d%H%M --format=%cd 2>/dev/null)
-    VERSION_CHANNEL ?= $(if $(filter develop,$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)),prod,dev)
+    # A release build (RELEASE_VERSION set, see .github/workflows/release.yml) checks out its tag detached, so it says prod too.
+    VERSION_CHANNEL ?= $(if $(or $(RELEASE_VERSION),$(filter develop,$(shell git rev-parse --abbrev-ref HEAD 2>/dev/null))),prod,dev)
     ifneq ($(VERSION_DATE),)
       FORGEJO_VERSION ?= $(VERSION_DATE)-$(VERSION_CHANNEL)
     endif

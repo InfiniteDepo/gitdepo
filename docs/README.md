@@ -10,6 +10,7 @@
 - [`personal-repositories.md`](personal-repositories.md): the site policy for repositories in users' own namespaces.
 - [`web-ide.md`](web-ide.md): the Web IDE, its settings, how it is built and deployed, and its Content Security Policy.
 - [`search-engines.md`](search-engines.md): canonical URLs, structured data, robots.txt, sitemap and llms.txt for search engines and AI assistants.
+- [`releases.md`](releases.md): the release on every merge to develop, calendar versions and image tags.
 - [`performance.md`](performance.md): git push and pull load test against Forgejo, Gitea and Bitbucket Data Center, with 16 to 3,000 users, and what made gitdepo faster.
 
 Forgejo's [documentation](https://forgejo.org/docs/latest/) applies to everything gitdepo inherits.

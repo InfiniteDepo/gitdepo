@@ -38,6 +38,7 @@ CI runs in this repository (`.github/workflows/ci.yml`) and its last job, "CI su
 - A failed job's log is in that job of the PR's CI run. Read it soon after the failure.
 - Don't edit `.github/ci/*` or `.github/workflows/*` in a feature PR.
 - CI uses no secret, so PRs from forks run the same CI; an outside contributor's run waits for a maintainer's approval. A manual run (`workflow_dispatch`, `ref` input) tests any branch, tag or commit; with `only` set it reports "CI partial".
+- Every push to `develop` except docs-only ones is a release (`release.yml`): the next `vYYYY.M.N` tag, the image via `release-image.yml` (`workflow_call`) and a GitHub Release (see `docs/releases.md`). The calendar version is only the release name; never write it to the `VERSION` file, because that would replace the version the API and runners see.
 - `dco.yml` passes `DCO_START=2026-10-19`: commits made before that date need no sign-off.
 - Every run, PRs included, runs all E2E specs (`RUN_ALL_E2E=true` in `job.sh`); `@watch` only picks specs for local runs.
 

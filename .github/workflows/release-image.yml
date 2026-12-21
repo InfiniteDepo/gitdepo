@@ -2,11 +2,14 @@ name: Release image
 
 # Builds the container image from Dockerfile.rootless and pushes it to the
 # GitHub Container Registry as ghcr.io/<owner>/<repo>, lowercased from the
-# repository name (today ghcr.io/infinitedepo/gitdepo). It runs only on demand:
-# Actions → Release image → Run workflow.
+# repository name (today ghcr.io/infinitedepo/gitdepo). release.yml calls it for
+# every merge to develop; it also runs on demand: Actions → Release image → Run workflow.
 #
-# Tags: sha-<commit> always. <version> and latest are added to the same digest
-# only when a version is given and the Trivy scan finds nothing at fail-on.
+# Versions are calendar versions vYYYY.M.N (see release.yml). Tags: sha-<commit>
+# always. vYYYY.M.N, YYYY.M.N, YYYY.M and latest are added to the same digest
+# only when a version is given and the Trivy scan finds nothing at fail-on. The
+# version is the release name only (`gitea --version`, the image label): the
+# version the API and runners see stays the one the Makefile derives from the commit.
 # Accepted risks go in .trivyignore; the run prints them in its summary.
 # The package is private like the repository. Pull it with a token that has
 # read:packages, or import it into Azure Container Registry:
@@ -32,13 +35,27 @@ name: Release image
 #      check the branch the workflow runs from, not `ref`, so they are an extra.
 
 on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        default: develop
+      version:
+        type: string
+        default: ''
+      fail-on:
+        type: string
+        default: CRITICAL
+      push-to-acr:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       ref:
         description: Branch, tag or commit to build.
         default: develop
       version:
-        description: Release version, semver (e.g. 16.0.0-gitdepo.1). Also tags the image as latest. Leave empty for a test build tagged with the commit only.
+        description: Release version vYYYY.M.N (e.g. v2026.12.0; the v is optional). Also tags the image YYYY.M and latest. Leave empty for a test build tagged with the commit only.
         default: ''
       fail-on:
         description: Fail the run on fixable vulnerabilities of these severities.
@@ -62,6 +79,7 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
       sha: ${{ steps.version.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -74,18 +92,21 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           PUSH_ACR: ${{ inputs.push-to-acr }}
+          FAIL_ON: ${{ inputs.fail-on }}
         run: |
           if [ "$PUSH_ACR" = true ] && [ -z "$VERSION" ]; then
             echo "::error::push-to-acr needs a version"
             exit 1
           fi
+          [[ "$FAIL_ON" =~ ^CRITICAL(,HIGH(,MEDIUM,LOW)?)?$ ]] || { echo "::error::Bad fail-on"; exit 1; }
           if [ -n "$VERSION" ]; then
-            if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
-              echo "::error::The version must be semver, e.g. 16.0.0-gitdepo.1"
+            # vYYYY.M.N: no leading zeros, N counts from 0 within the UTC month
+            if ! [[ "$VERSION" =~ ^v?(20[0-9]{2})\.([1-9]|1[0-2])\.(0|[1-9][0-9]{0,5})$ ]]; then
+              echo "::error::The version must be vYYYY.M.N, e.g. v2026.12.0"
               exit 1
             fi
-            # The Makefile takes the version from this file instead of git tags.
-            echo "$VERSION" > VERSION
+            echo "version=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}" >> "$GITHUB_OUTPUT"
+            echo "month=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}" >> "$GITHUB_OUTPUT"
           fi
           echo "sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
@@ -103,7 +124,9 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=${{ inputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=v${{ steps.version.outputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ inputs.version != '' }}
+            type=raw,value=${{ steps.version.outputs.month }},enable=${{ inputs.version != '' }}
             type=raw,value=sha-${{ steps.version.outputs.sha }}
             type=raw,value=latest,enable=${{ inputs.version != '' }}
 
@@ -117,7 +140,7 @@ jobs:
           # The release tags in meta only set the labels; they are added after the scan.
           tags: ${{ steps.version.outputs.image }}:sha-${{ steps.version.outputs.sha }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: RELEASE_VERSION=${{ inputs.version }}
+          build-args: RELEASE_VERSION=${{ inputs.version != '' && format('v{0}', steps.version.outputs.version) || '' }}
           sbom: true
           provenance: mode=max
 
@@ -178,9 +201,10 @@ jobs:
         env:
           IMAGE: ${{ steps.version.outputs.image }}
           DIGEST: ${{ steps.build.outputs.digest }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ steps.version.outputs.version }}
+          MONTH: ${{ steps.version.outputs.month }}
         # Copies the scanned index, attestations included; the digest stays the same.
-        run: docker buildx imagetools create --tag "$IMAGE:$VERSION" --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+        run: docker buildx imagetools create --tag "$IMAGE:v$VERSION" --tag "$IMAGE:$VERSION" --tag "$IMAGE:$MONTH" --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
 
   # Separate from the image job: that one builds the ref's code, so it must never
   # hold the OIDC token or the release environment. This job checks out nothing.
@@ -197,14 +221,15 @@ jobs:
       ACR_NAME: ${{ vars.ACR_NAME }}
       DIGEST: ${{ needs.image.outputs.digest }}
       SHA: ${{ needs.image.outputs.sha }}
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.image.outputs.version }}
     steps:
       - name: Check the inputs
         run: |
           [[ "$ACR_NAME" =~ ^[a-zA-Z0-9]{5,50}$ ]] || { echo "::error::ACR_NAME must be 5-50 letters or digits"; exit 1; }
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Bad image digest"; exit 1; }
           [[ "$SHA" =~ ^[0-9a-f]{12}$ ]] || { echo "::error::Bad commit sha"; exit 1; }
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]] || { echo "::error::The version must be semver"; exit 1; }
+          [[ "$VERSION" =~ ^(20[0-9]{2}\.([1-9]|1[0-2]))\.(0|[1-9][0-9]{0,5})$ ]] || { echo "::error::The version must be YYYY.M.N"; exit 1; }
+          echo "MONTH=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
 
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -225,8 +250,8 @@ jobs:
           DST="${ACR_NAME,,}.azurecr.io/${GITHUB_REPOSITORY#*/}"
           DST="${DST,,}"
           # Copies the scanned index, attestations included, without changing it.
-          docker buildx imagetools create --tag "$DST:sha-$SHA" --tag "$DST:$VERSION" --tag "$DST:latest" "$SRC@$DIGEST"
-          for tag in "sha-$SHA" "$VERSION" latest; do
+          docker buildx imagetools create --tag "$DST:sha-$SHA" --tag "$DST:v$VERSION" --tag "$DST:$VERSION" --tag "$DST:$MONTH" --tag "$DST:latest" "$SRC@$DIGEST"
+          for tag in "sha-$SHA" "v$VERSION" "$VERSION" "$MONTH" latest; do
             got=$(docker buildx imagetools inspect "$DST:$tag" --format '{{.Manifest.Digest}}')
             if [ "$got" != "$DIGEST" ]; then
               echo "::error::$DST:$tag has digest $got, expected $DIGEST"
@@ -237,5 +262,5 @@ jobs:
             echo "### Pushed to ACR"
             echo "- Source: \`$SRC@$DIGEST\`"
             echo "- Copy: \`$DST@$DIGEST\`"
-            echo "- Tags: \`sha-$SHA\`, \`$VERSION\`, \`latest\`"
+            echo "- Tags: \`sha-$SHA\`, \`v$VERSION\`, \`$VERSION\`, \`$MONTH\`, \`latest\`"
           } >> "$GITHUB_STEP_SUMMARY"

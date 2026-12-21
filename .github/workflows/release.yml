@@ -1,0 +1,85 @@
+name: Release
+
+# Every merge to develop is a release: the next calendar version vYYYY.M.N
+# (no leading zeros; N counts from 0 within the UTC month, so it is valid
+# semver), a tag on the merged commit, the image built and published by
+# release-image.yml (tags vYYYY.M.N, YYYY.M.N, YYYY.M and latest) and a GitHub
+# Release with generated notes. Pushes that only change docs are skipped.
+#
+# Runs are serialized (cancel-in-progress false). GitHub keeps only the newest
+# waiting run, so when several merges land while one releases, the commits in
+# between are released together by the newest one. A rerun of a run reuses the
+# tag already on its commit. The calendar version is the release name only;
+# the version the API and runners see is unchanged (see release-image.yml).
+# The Azure Container Registry copy stays opt-in (Release image → Run workflow).
+
+on:
+  push:
+    branches: [develop]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - name: Tag the next version
+        id: next
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # a tag already on this commit (a rerun) is reused
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v" \
+            --jq '.[] | "\(.ref | ltrimstr("refs/tags/")) \(.object.type) \(.object.sha)"')
+          version=$(awk -v sha="$GITHUB_SHA" '$2 == "commit" && $3 == sha && $1 ~ /^v20[0-9][0-9]\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$/ {print $1; exit}' <<<"$tags")
+          if [ -z "$version" ]; then
+            month="v$(date -u +%Y).$(date -u +%-m)"
+            n=$(awk -v m="$month." 'index($1, m) == 1 {n = substr($1, length(m) + 1); if (n ~ /^(0|[1-9][0-9]*)$/ && n + 0 >= max) {max = n + 1}} END {print max + 0}' <<<"$tags")
+            version="$month.$n"
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$version" -f "sha=$GITHUB_SHA" --silent
+          fi
+          [[ "$version" =~ ^v20[0-9]{2}\.([1-9]|1[0-2])\.(0|[1-9][0-9]{0,5})$ ]] || { echo "::error::Bad version $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### Release $version" >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    needs: tag
+    uses: ./.github/workflows/release-image.yml
+    # The called workflow narrows these per job; id-token is only for its acr job, which is off here.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    with:
+      ref: refs/tags/${{ needs.tag.outputs.version }}
+      version: ${{ needs.tag.outputs.version }}
+      fail-on: CRITICAL
+      push-to-acr: false
+
+  release:
+    needs: [tag, image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.tag.outputs.version }}
+        run: |
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "The release $VERSION exists already."
+            exit 0
+          fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "$VERSION"

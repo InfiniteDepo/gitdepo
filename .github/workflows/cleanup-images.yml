@@ -2,7 +2,7 @@ name: Cleanup images
 
 # Deletes old test images from this repository's GitHub Container Registry package,
 # the one release-image.yml pushes to. Runs weekly (Monday 03:17 UTC) and on demand.
-# A version tagged latest or with a semver (as release-image.yml checks it) is
+# A version tagged latest or with a release version (YYYY.M.N, as release-image.yml tags it) is
 # never deleted. Only versions tagged sha-<12 hex> alone are candidates, plus untagged
 # orphans. Platform and attestation manifests go only together with their index.
 # Scheduled runs are dry runs. Manual runs default to dry-run too: check the job
