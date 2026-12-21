@@ -34,15 +34,18 @@ push"), on the command line or with the web editor and upload; from then on the 
 
 ## The rule follows the default branch
 
-Renaming the default branch renames the rule. When the default branch changes to a branch that has no rule yet:
+A repository has at most one default branch protection, always on its default branch. Renaming the default branch
+renames the rule. When another branch becomes the default branch (in the settings, through the API, or by the first
+push to an empty repository):
 
 - if the branch of the default branch protection doesn't exist (an empty repository's first push to another branch,
-  a migration), the rule moves to the new default branch;
-- otherwise the rule stays on its branch, still a default branch protection, and the new default branch gets a new
-  one. Choosing another default branch and back therefore never leaves a branch unprotected. A repository can so have
-  several of them; each is relaxed or removed like the first.
+  a migration) and the new default branch has no rule, the rule moves there;
+- otherwise the old branch keeps its rule as an ordinary rule, with the same settings: its repository admins may
+  relax or delete it once the branch is no longer the default branch. The new default branch gets the protection:
+  its own rule becomes the default branch protection with the settings it has, or a new rule is created.
 
-When the new default branch already has a rule of its own, that rule protects it and nothing is added.
+Only a change of the default branch moves the protection: other repository changes leave the rules alone, so a
+deleted default branch protection stays deleted.
 
 ## Relaxing it
 

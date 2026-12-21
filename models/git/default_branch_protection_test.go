@@ -161,36 +161,44 @@ func TestDefaultBranchProtectionRelax(t *testing.T) {
 func TestFollowDefaultBranch(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}) // branches master, branch2, foo, bar
+	rule := func(name string) *git_model.ProtectedBranch {
+		t.Helper()
+		pb, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, name)
+		require.NoError(t, err)
+		require.NotNil(t, pb, name)
+		return pb
+	}
+	follow := func(branch string) {
+		t.Helper()
+		repo.DefaultBranch = branch
+		require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
+		marked, err := db.GetEngine(t.Context()).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).Count(new(git_model.ProtectedBranch))
+		require.NoError(t, err)
+		assert.EqualValues(t, 1, marked, "one default branch protection")
+		assert.Equal(t, branch, defaultRule(t, repo.ID).RuleName, "on the default branch")
+	}
 
 	// the protection of a branch that doesn't exist (an empty repository, a migration) moves
 	repo.DefaultBranch = "missing"
 	require.NoError(t, git_model.ProtectDefaultBranch(t.Context(), repo))
-	repo.DefaultBranch = "master"
-	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	assert.Equal(t, "master", defaultRule(t, repo.ID).RuleName)
+	follow("master")
 	unittest.AssertNotExistsBean(t, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "missing"})
 
-	// the protection of an existing branch stays, so moving the default branch away and back never unprotects it
-	repo.DefaultBranch = "branch2"
-	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	repo.DefaultBranch = "master"
-	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	for _, name := range []string{"master", "branch2"} {
-		pb, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, name)
-		require.NoError(t, err)
-		require.NotNil(t, pb, name)
-		assert.True(t, pb.DefaultBranchProtection, name)
-		assert.False(t, pb.CanPush, name)
-	}
+	// an existing branch keeps its rule as an ordinary rule, and the new default branch gets a new one
+	follow("branch2")
+	assert.False(t, rule("master").DefaultBranchProtection)
+	assert.False(t, rule("master").CanPush, "with its settings")
+	assert.False(t, rule("branch2").CanPush)
 
-	// a branch that has a rule of its own keeps it
+	// back again, the old rule is the protection again
+	follow("master")
+	assert.False(t, rule("branch2").DefaultBranchProtection)
+
+	// a branch that has a rule of its own: that rule becomes the protection, with its settings
 	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "foo", CanPush: true}, git_model.WhitelistOptions{}))
-	repo.DefaultBranch = "foo"
-	require.NoError(t, git_model.FollowDefaultBranch(t.Context(), repo))
-	foo, err := git_model.GetProtectedBranchRuleByName(t.Context(), repo.ID, "foo")
-	require.NoError(t, err)
-	assert.True(t, foo.CanPush)
-	assert.False(t, foo.DefaultBranchProtection)
+	follow("foo")
+	assert.True(t, rule("foo").CanPush)
+	assert.False(t, rule("master").DefaultBranchProtection)
 
 	// a repository without the protection gets none
 	other := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 4})

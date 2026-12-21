@@ -55,7 +55,10 @@ func ProtectedBranchRules(ctx *context.Context) {
 		ctx.ServerError("GetOrgDefaultBranchProtection", err)
 		return
 	}
-	ctx.Data["SiteDefaultBranchProtection"] = setting.Config().DefaultBranchProtection.Value(ctx).Enabled()
+	site := setting.Config().DefaultBranchProtection.Value(ctx)
+	ctx.Data["SiteDefaultBranchProtection"] = site.Enabled()
+	// the server refuses "off" too (SetOrgDefaultBranchProtection)
+	ctx.Data["MayTurnOffDefaultBranchProtection"] = ctx.Doer.IsAdmin || site.OrgOwnersCanRelax
 	ctx.HTML(http.StatusOK, tplSettingsBranches)
 }
 

@@ -74,43 +74,69 @@ func ProtectDefaultBranch(ctx context.Context, repo *repo_model.Repository) erro
 	}, WhitelistOptions{})
 }
 
-// FollowDefaultBranch gives the current default branch of repo the default branch protection when the repository
-// has one and no rule of that name exists. A default branch protection whose branch doesn't exist (an empty
-// repository, a first push to another branch, a migration) moves there; one whose branch exists stays where it is,
-// still marked, and the new default branch gets a new one. So moving the default branch away and back never leaves
-// the old branch unprotected.
+// FollowDefaultBranch puts the default branch protection of repo on its current default branch, so a repository
+// has at most one, always on its default branch. Call it only when the default branch changed. A rule whose branch
+// doesn't exist (an empty repository, a first push to another branch, a migration) moves to the new default branch.
+// Otherwise the old branch keeps its rule as an ordinary rule, which its admins may relax once the branch is no
+// longer the default, and the new default branch gets the protection: its own rule becomes it, or a new one is made.
 func FollowDefaultBranch(ctx context.Context, repo *repo_model.Repository) error {
 	if repo.DefaultBranch == "" {
 		return nil
-	}
-	if other, err := GetProtectedBranchRuleByName(ctx, repo.ID, repo.DefaultBranch); err != nil || other != nil {
-		return err
 	}
 	var marked []*ProtectedBranch
 	if err := db.GetEngine(ctx).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).OrderBy("id").Find(&marked); err != nil || len(marked) == 0 {
 		return err
 	}
-	for _, pb := range marked {
-		branch, err := GetBranch(ctx, repo.ID, pb.RuleName)
-		if err != nil && !IsErrBranchNotExist(err) {
+	if len(marked) == 1 && marked[0].RuleName == repo.DefaultBranch {
+		return nil
+	}
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		target, err := GetProtectedBranchRuleByName(ctx, repo.ID, repo.DefaultBranch)
+		if err != nil {
 			return err
 		}
-		if err == nil && !branch.IsDeleted {
-			continue
+		for _, pb := range marked {
+			if pb.RuleName == repo.DefaultBranch {
+				continue
+			}
+			if target == nil {
+				branch, err := GetBranch(ctx, repo.ID, pb.RuleName)
+				if err != nil && !IsErrBranchNotExist(err) {
+					return err
+				}
+				if err != nil || branch.IsDeleted {
+					if err := updateDefaultRule(ctx, repo, pb, func() { pb.RuleName = repo.DefaultBranch }, "branch_name"); err != nil {
+						return err
+					}
+					target = pb
+					continue
+				}
+			}
+			if err := updateDefaultRule(ctx, repo, pb, func() { pb.DefaultBranchProtection = false }, "default_branch_protection"); err != nil {
+				return err
+			}
 		}
-		return db.WithTx(ctx, func(ctx context.Context) error {
-			before, err := storedBranchRule(ctx, pb.ID)
-			if err != nil {
-				return err
-			}
-			pb.RuleName = repo.DefaultBranch
-			if _, err := db.GetEngine(ctx).ID(pb.ID).Cols("branch_name").Update(pb); err != nil {
-				return err
-			}
-			return recordBranchRule(ctx, repo, pb, before)
-		})
+		if target == nil {
+			return ProtectDefaultBranch(ctx, repo)
+		}
+		if target.DefaultBranchProtection {
+			return nil
+		}
+		return updateDefaultRule(ctx, repo, target, func() { target.DefaultBranchProtection = true }, "default_branch_protection")
+	})
+}
+
+// updateDefaultRule changes the columns of pb that change sets and records the change.
+func updateDefaultRule(ctx context.Context, repo *repo_model.Repository, pb *ProtectedBranch, change func(), cols ...string) error {
+	before, err := storedBranchRule(ctx, pb.ID)
+	if err != nil {
+		return err
 	}
-	return ProtectDefaultBranch(ctx, repo)
+	change()
+	if _, err := db.GetEngine(ctx).ID(pb.ID).Cols(cols...).Update(pb); err != nil {
+		return err
+	}
+	return recordBranchRule(ctx, repo, pb, before)
 }
 
 // changesDefaultProtection reports whether the saved rule pb changes the settings of the default branch protection

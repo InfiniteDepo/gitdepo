@@ -51,10 +51,11 @@
 					</div>
 				</div>
 				<div class="field">
-					<div class="ui radio checkbox">
-						<input id="default-protection-off" name="mode" type="radio" value="off" {{if eq .DefaultBranchProtectionMode "off"}}checked{{end}}>
+					<div class="ui radio checkbox{{if not .MayTurnOffDefaultBranchProtection}} disabled{{end}}">
+						<input id="default-protection-off" name="mode" type="radio" value="off" {{if eq .DefaultBranchProtectionMode "off"}}checked{{end}} {{if not .MayTurnOffDefaultBranchProtection}}disabled{{end}}>
 						<label for="default-protection-off">{{ctx.Locale.Tr "org.settings.default_branch_protection.off"}}</label>
 					</div>
+					{{if not .MayTurnOffDefaultBranchProtection}}<p class="help">{{ctx.Locale.Tr "org.settings.default_branch_protection.off_refused"}}</p>{{end}}
 				</div>
 			</fieldset>
 			<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>

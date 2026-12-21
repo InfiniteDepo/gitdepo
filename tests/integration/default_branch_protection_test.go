@@ -123,14 +123,18 @@ func TestDefaultBranchProtection(t *testing.T) {
 			repo, err := repo_model.GetRepositoryByOwnerAndName(db.DefaultContext, "user2", "dbp-new")
 			require.NoError(t, err)
 			assert.Equal(t, "feature", repo.DefaultBranch)
-			for _, name := range []string{"feature", "trunk"} {
+			marked := func(t *testing.T, name string) bool {
+				t.Helper()
 				pb, err := git_model.GetProtectedBranchRuleByName(db.DefaultContext, repo.ID, name)
 				require.NoError(t, err)
-				require.NotNil(t, pb, "the new default branch is protected and the old one stays protected: %s", name)
-				assert.True(t, pb.DefaultBranchProtection, name)
+				require.NotNil(t, pb, name)
+				assert.False(t, pb.CanPush, "%s stays protected", name)
+				return pb.DefaultBranchProtection
 			}
+			assert.True(t, marked(t, "feature"), "the new default branch gets the protection")
+			assert.False(t, marked(t, "trunk"), "the old one keeps an ordinary rule")
 
-			// so moving the default branch away doesn't open the old one
+			// which still protects it until its admins relax it
 			dir := t.TempDir()
 			doGitClone(dir, gitURL("user2/dbp-new.git"))(t)
 			stderr, err := gitPush(t, dir, "origin", ":trunk")
@@ -141,12 +145,27 @@ func TestDefaultBranchProtection(t *testing.T) {
 			stderr, err = gitPush(t, dir, "--force", "origin", "HEAD:trunk")
 			require.Error(t, err, "nor force-pushed")
 			assert.Contains(t, stderr, "protected branch trunk")
+
+			// back again, trunk's rule is the protection again
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/dbp-new/settings/branches/", map[string]string{
 				"action": "default_branch", "branch": "trunk",
 			}), http.StatusSeeOther)
-			pb, err := git_model.GetProtectedBranchRuleByName(db.DefaultContext, repo.ID, "trunk")
+			assert.True(t, marked(t, "trunk"))
+			assert.False(t, marked(t, "feature"))
+			n, err := db.GetEngine(db.DefaultContext).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).Count(new(git_model.ProtectedBranch))
 			require.NoError(t, err)
-			assert.False(t, pb.CanPush, "and back again it is still protected")
+			assert.EqualValues(t, 1, n, "one default branch protection")
+		})
+
+		t.Run("a deleted protection stays deleted", func(t *testing.T) {
+			_, pb := defaultProtection(t, "user2", "dbp-new")
+			require.NotNil(t, pb)
+			MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/repos/user2/dbp-new/branch_protections/"+pb.RuleName).AddTokenAuth(adminToken), http.StatusNoContent)
+			description := "edited"
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/dbp-new", &api.EditRepoOption{Description: &description}).AddTokenAuth(token), http.StatusOK)
+			repo, pb := defaultProtection(t, "user2", "dbp-new")
+			assert.Nil(t, pb, "an unrelated change of the repository doesn't bring it back")
+			unittest.AssertNotExistsBean(t, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "trunk"})
 		})
 
 		t.Run("empty repository", func(t *testing.T) {
@@ -233,6 +252,22 @@ func TestDefaultBranchProtection(t *testing.T) {
 			marked, err := db.GetEngine(db.DefaultContext).Where(builder.Eq{"repo_id": repo.ID, "default_branch_protection": true}).Count(new(git_model.ProtectedBranch))
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, marked, "one default branch protection")
+		})
+
+		t.Run("generated from a template with another default branch name", func(t *testing.T) {
+			createRepo(t, "user/repos", api.CreateRepoOption{Name: "dbp-template-trunk", AutoInit: true, Readme: "Default", DefaultBranch: "dbp-trunk"})
+			isTemplate := true
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/dbp-template-trunk", &api.EditRepoOption{Template: &isTemplate}).AddTokenAuth(token), http.StatusOK)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/dbp-template-trunk/generate", &api.GenerateRepoOption{
+				Owner: "user2", Name: "dbp-generated-trunk", GitContent: true, ProtectedBranch: true,
+			}).AddTokenAuth(token), http.StatusCreated)
+			repo, pb := defaultProtection(t, "user2", "dbp-generated-trunk")
+			assert.Equal(t, "dbp-trunk", repo.DefaultBranch)
+			require.NotNil(t, pb)
+			assert.Equal(t, "dbp-trunk", pb.RuleName)
+			rules, err := git_model.FindRepoProtectedBranchRules(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			assert.Len(t, rules, 1, "no leftover rule on the site's default branch name")
 		})
 
 		t.Run("a first push to another branch takes the protection along", func(t *testing.T) {
