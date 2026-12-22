@@ -21,6 +21,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
@@ -1716,6 +1717,144 @@ func TestBitbucketREST(t *testing.T) {
 		})
 	})
 
+	t.Run("pull requests", func(t *testing.T) {
+		base := "/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests"
+		// a collaborator who writes the code (added by the branch rules test if it ran)
+		user10 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 10})
+		require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user10, perm.AccessModeWrite))
+		reviewer := getUserToken(t, "user10", auth_model.AccessTokenScopeWriteRepository)
+		_, err := files_service.ChangeRepoFiles(ctx, repo3, admin, &files_service.ChangeRepoFilesOptions{
+			Files:     []*files_service.ChangeRepoFile{{Operation: "create", TreePath: "topic.txt", ContentReader: strings.NewReader("topic")}},
+			OldBranch: "master",
+			NewBranch: "pr-topic",
+		})
+		require.NoError(t, err)
+		pull := func(t *testing.T, v map[string]any) map[string]any {
+			t.Helper()
+			bitbucketShape(t, "pull-request", bitbucketExample(t, "pull-request"), v, "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult")
+			return v
+		}
+		users := func(participants any) []string {
+			out := []string{}
+			for _, p := range toMaps(participants) {
+				out = append(out, p["user"].(map[string]any)["name"].(string)+" "+p["status"].(string))
+			}
+			return out
+		}
+		ref := func(name string) map[string]any {
+			return map[string]any{"id": "refs/heads/" + name, "repository": map[string]any{"slug": "repo3", "project": map[string]any{"key": "PLAT"}}}
+		}
+
+		// the fixtures' open pull request #2 (test_branch into master)
+		values := page(t, get(t, owner, base, http.StatusOK), "pull-request", "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult")
+		assert.Equal(t, []any{float64(2)}, field(values, "id"))
+		assert.Equal(t, "refs/heads/test_branch", values[0]["fromRef"].(map[string]any)["id"])
+		assert.Equal(t, "PLAT", values[0]["toRef"].(map[string]any)["repository"].(map[string]any)["project"].(map[string]any)["key"])
+		errorOf(t, get(t, owner, base+"?state=NONE", http.StatusBadRequest))
+
+		count := unittest.GetCount(t, &issues_model.PullRequest{BaseRepoID: repo3.ID})
+		v := send(t, "POST", writer, base, map[string]any{
+			"title": "Add the topic", "description": "Adds topic.txt", "fromRef": ref("pr-topic"), "toRef": ref("master"),
+			"reviewers": []map[string]any{{"user": map[string]any{"name": "nobody"}}},
+		}, http.StatusBadRequest)
+		_, exception := errorOf(t, v)
+		assert.Equal(t, "com.atlassian.bitbucket.pull.InvalidPullRequestReviewersException", exception)
+		errorOf(t, send(t, "POST", writer, base, map[string]any{"title": "Elsewhere", "fromRef": map[string]any{"id": "refs/heads/pr-topic", "repository": map[string]any{"slug": "site", "project": map[string]any{"key": "PLAT"}}}}, http.StatusBadRequest))
+		assert.Equal(t, count, unittest.GetCount(t, &issues_model.PullRequest{BaseRepoID: repo3.ID}), "a refused create creates nothing")
+		sendPassword(t, "POST", base, map[string]any{"title": "x", "fromRef": ref("pr-topic")})
+
+		v = pull(t, send(t, "POST", writer, base, map[string]any{
+			"title": "Add the topic", "description": "Adds topic.txt", "fromRef": ref("pr-topic"), "toRef": ref("master"),
+			"reviewers": []map[string]any{{"user": map[string]any{"name": "user10"}}},
+		}, http.StatusCreated))
+		id := fmt.Sprint(v["id"])
+		path := base + "/" + id
+		assert.Equal(t, "OPEN", v["state"])
+		assert.Equal(t, "Adds topic.txt", v["description"])
+		assert.Equal(t, "pr-topic", v["fromRef"].(map[string]any)["displayId"])
+		assert.Equal(t, "master", v["toRef"].(map[string]any)["displayId"])
+		assert.Equal(t, "user2", v["author"].(map[string]any)["user"].(map[string]any)["name"])
+		assert.Equal(t, []string{"user10 UNAPPROVED"}, users(v["reviewers"]))
+		errorOf(t, send(t, "POST", writer, base, map[string]any{"title": "Again", "fromRef": ref("pr-topic"), "toRef": ref("master")}, http.StatusConflict))
+
+		assert.Equal(t, v["id"], pull(t, get(t, owner, path, http.StatusOK))["id"])
+		message, exception := errorOf(t, get(t, owner, base+"/999", http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.pull.NoSuchPullRequestException", exception)
+		assert.Contains(t, message, "999")
+		hidden, _ := errorOf(t, get(t, other, path, http.StatusNotFound))
+		assert.Equal(t, "Repository PLAT/repo3 does not exist.", hidden)
+		assert.Equal(t, []any{v["id"], float64(2)}, field(page(t, get(t, owner, base+"?at=refs/heads/master", http.StatusOK), "pull-request", "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult"), "id"))
+		assert.Equal(t, []any{float64(2), v["id"]}, field(toMaps(get(t, owner, base+"?order=OLDEST", http.StatusOK)["values"]), "id"))
+		assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?direction=OUTGOING&at=pr-topic", http.StatusOK)["values"]), "id"))
+
+		// updates name the version they are based on
+		version := v["version"].(float64)
+		errorOf(t, send(t, "PUT", writer, path, map[string]any{"title": "No version"}, http.StatusBadRequest))
+		stale := send(t, "PUT", writer, path, map[string]any{"title": "Stale", "version": version + 5}, http.StatusConflict)
+		bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), stale)
+		assert.EqualValues(t, int64(version), stale["errors"].([]any)[0].(map[string]any)["currentVersion"])
+		v = pull(t, send(t, "PUT", writer, path, map[string]any{"title": "Add the topic file", "description": "Adds it", "draft": true, "reviewers": []any{}, "version": version}, http.StatusOK))
+		assert.Equal(t, "WIP: Add the topic file", v["title"])
+		assert.Equal(t, true, v["draft"])
+		assert.Equal(t, "Adds it", v["description"])
+		assert.Empty(t, v["reviewers"], "the pending request of user10 is withdrawn")
+		assert.Greater(t, v["version"].(float64), version)
+		bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), send(t, "PUT", writer, path, map[string]any{"title": "Twice", "version": version}, http.StatusConflict))
+		version = v["version"].(float64)
+		v = pull(t, send(t, "PUT", writer, path, map[string]any{"draft": false, "reviewers": []map[string]any{{"user": map[string]any{"slug": "user10"}}}, "version": version}, http.StatusOK))
+		assert.Equal(t, "Add the topic file", v["title"])
+		assert.Equal(t, []string{"user10 UNAPPROVED"}, users(v["reviewers"]))
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		send(t, "PUT", otherWriter, path, map[string]any{"title": "x", "version": v["version"]}, http.StatusNotFound)
+
+		t.Run("participants", func(t *testing.T) {
+			p := send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "APPROVED"}, http.StatusOK)
+			bitbucketShape(t, "participant", bitbucketExample(t, "participant"), p, "emailAddress")
+			assert.Equal(t, true, p["approved"])
+			assert.Equal(t, "REVIEWER", p["role"])
+			assert.NotEmpty(t, p["lastReviewedCommit"])
+			list := get(t, owner, path+"/participants", http.StatusOK)
+			values := page(t, list, "participant", "emailAddress", "lastReviewedCommit")
+			assert.Equal(t, []string{"user2 UNAPPROVED", "user10 APPROVED"}, users(list["values"]))
+			assert.Equal(t, []any{"AUTHOR", "REVIEWER"}, field(values, "role"))
+
+			assert.Equal(t, "NEEDS_WORK", send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "NEEDS_WORK"}, http.StatusOK)["status"])
+			assert.Equal(t, []string{"user10 NEEDS_WORK"}, users(get(t, owner, path, http.StatusOK)["reviewers"]))
+			assert.Equal(t, "UNAPPROVED", send(t, "DELETE", reviewer, path+"/approve", nil, http.StatusOK)["status"])
+			assert.NotContains(t, users(get(t, owner, path, http.StatusOK)["reviewers"]), "user10 NEEDS_WORK")
+			assert.Equal(t, "APPROVED", send(t, "POST", reviewer, path+"/approve", nil, http.StatusOK)["status"])
+
+			// only your own status, and never the author's
+			send(t, "PUT", writer, path+"/participants/user10", map[string]any{"status": "APPROVED"}, http.StatusForbidden)
+			errorOf(t, send(t, "PUT", writer, path+"/participants/user2", map[string]any{"status": "APPROVED"}, http.StatusBadRequest))
+			errorOf(t, send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "MAYBE"}, http.StatusBadRequest))
+
+			// assigning and removing reviewers
+			errorOf(t, send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user10"}, "role": "PARTICIPANT"}, http.StatusBadRequest))
+			assert.Equal(t, "APPROVED", send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user10"}, "role": "REVIEWER"}, http.StatusOK)["status"])
+			errorOf(t, send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user5"}, "role": "REVIEWER"}, http.StatusBadRequest))
+			send(t, "DELETE", writer, path+"/participants/nobody", nil, http.StatusNotFound)
+			sendPassword(t, "POST", path+"/approve", nil)
+		})
+
+		t.Run("decline and reopen", func(t *testing.T) {
+			version := get(t, owner, path, http.StatusOK)["version"].(float64)
+			bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), send(t, "POST", writer, fmt.Sprintf("%s/decline?version=%d", path, int64(version)+3), nil, http.StatusConflict))
+			v := pull(t, send(t, "POST", writer, fmt.Sprintf("%s/decline?version=%d", path, int64(version)), nil, http.StatusOK))
+			assert.Equal(t, "DECLINED", v["state"])
+			assert.Equal(t, true, v["closed"])
+			assert.NotZero(t, v["closedDate"])
+			_, exception := errorOf(t, send(t, "POST", writer, path+"/decline", nil, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?state=DECLINED", http.StatusOK)["values"]), "id"))
+			send(t, "POST", reviewer, path+"/approve", nil, http.StatusConflict)
+			v = pull(t, send(t, "POST", writer, path+"/reopen", map[string]any{"version": v["version"]}, http.StatusOK))
+			assert.Equal(t, "OPEN", v["state"])
+			errorOf(t, send(t, "POST", writer, path+"/reopen", nil, http.StatusConflict))
+			sendPassword(t, "POST", path+"/decline", nil)
+		})
+	})
+
 	t.Run("authentication", func(t *testing.T) {
 		path := "/rest/api/1.0/projects/PLAT/repos/repo3"
 		// Basic with a token as the password, as Bitbucket clients send it
@@ -1744,7 +1883,7 @@ func TestBitbucketREST(t *testing.T) {
 	})
 
 	t.Run("not supported", func(t *testing.T) {
-		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches/info/" + head.ID.String(), "/rest/api/1.0/dashboard/pull-requests"} {
+		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/forks", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches/info/" + head.ID.String(), "/rest/api/1.0/dashboard/pull-requests"} {
 			message, exception := errorOf(t, get(t, owner, path, http.StatusNotFound))
 			assert.Contains(t, message, "not supported by gitdepo", path)
 			assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)

@@ -102,6 +102,20 @@ func BitbucketRoutes() *web.Route {
 							m.Get("/compare/diff/*", bitbucket.CompareDiff)
 						}, common.RateLimitAPIHeavy)
 					}, reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
+					// pull requests: the native API's routes and checks (writes: the handlers' native services)
+					prWrite := slices.Clip([]any{reqToken(), bitbucket.TokenOnly, mustNotBeArchived()})
+					m.Group("/pull-requests", func() {
+						m.Combo("").Get(bitbucket.ListPullRequests).Post(append(prWrite, bitbucket.CreatePullRequest)...)
+						m.Group("/{pullRequestId}", func() {
+							m.Combo("").Get(bitbucket.GetPullRequest).Put(append(prWrite, bitbucket.UpdatePullRequest)...)
+							m.Post("/decline", append(prWrite, bitbucket.DeclinePullRequest)...)
+							m.Post("/reopen", append(prWrite, bitbucket.ReopenPullRequest)...)
+							m.Combo("/participants").Get(bitbucket.ListParticipants).Post(append(prWrite, bitbucket.AddParticipant)...)
+							m.Combo("/participants/{userSlug}").Put(append(prWrite, reqPullUnlockedOrCanWrite, bitbucket.SetParticipantStatus)...).
+								Delete(append(prWrite, bitbucket.RemoveParticipant)...)
+							m.Combo("/approve", append(prWrite, reqPullUnlockedOrCanWrite)...).Post(bitbucket.Approve).Delete(bitbucket.Unapprove)
+						}, bitbucket.PullRequestAssignment)
+					}, mustAllowPulls(), reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
 					m.Group("/webhooks", func() {
 						m.Combo("").Get(bitbucket.ListWebhooks).Post(bitbucket.TokenOnly, bitbucket.CreateWebhook)
 						m.Combo("/{webhookId}").Get(bitbucket.GetWebhook).
@@ -178,4 +192,12 @@ func BitbucketRoutes() *web.Route {
 
 	m.NotFound(bitbucket.NotSupported)
 	return m
+}
+
+// reqPullUnlockedOrCanWrite is the native review check (reqIssueUnlockedOrCanWrite) on the pull request of the
+// request.
+func reqPullUnlockedOrCanWrite(ctx *context.APIContext) {
+	if pr := bitbucket.Pull(ctx); pr != nil {
+		apiv1_permissions.ReqIssueUnlockedOrCanWrite(ctx, pr.Issue)
+	}
 }

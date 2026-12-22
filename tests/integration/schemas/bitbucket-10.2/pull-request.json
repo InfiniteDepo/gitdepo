@@ -1,0 +1,179 @@
+{
+  "id": 101,
+  "version": 1,
+  "title": "Talking Nerdy",
+  "description": "It's a kludge, but put the tuple from the database in the cache.",
+  "state": "OPEN",
+  "open": true,
+  "closed": false,
+  "draft": false,
+  "createdDate": 1359075920000,
+  "updatedDate": 1359085920000,
+  "closedDate": 1359095920000,
+  "fromRef": {
+    "id": "refs/heads/feature-ABC-123",
+    "displayId": "feature-ABC-123",
+    "latestCommit": "babecafebabecafebabecafebabecafebabecafe",
+    "type": "BRANCH",
+    "repository": {
+      "slug": "example-repo",
+      "id": 1,
+      "name": "example-repo",
+      "description": "An example repository",
+      "hierarchyId": "e3c939f9ef4a7fae272e",
+      "scmId": "git",
+      "state": "AVAILABLE",
+      "statusMessage": "Available",
+      "forkable": true,
+      "project": {
+        "key": "ENG",
+        "id": 1,
+        "name": "Engineering",
+        "description": "The engineering project",
+        "public": false,
+        "type": "NORMAL",
+        "links": {
+          "self": [
+            {
+              "href": "https://bitbucket.example.org/projects/ENG"
+            }
+          ]
+        }
+      },
+      "public": false,
+      "archived": false,
+      "links": {
+        "clone": [
+          {
+            "href": "ssh://git@bitbucket.example.org:7999/eng/example-repo.git",
+            "name": "ssh"
+          },
+          {
+            "href": "https://bitbucket.example.org/scm/eng/example-repo.git",
+            "name": "http"
+          }
+        ],
+        "self": [
+          {
+            "href": "https://bitbucket.example.org/projects/ENG/repos/example-repo/browse"
+          }
+        ]
+      }
+    }
+  },
+  "toRef": {
+    "id": "refs/heads/main",
+    "displayId": "main",
+    "latestCommit": "8d51122def5632836d1cb1026e879069e10a1e13",
+    "type": "BRANCH",
+    "repository": {
+      "slug": "example-repo",
+      "id": 1,
+      "name": "example-repo",
+      "description": "An example repository",
+      "hierarchyId": "e3c939f9ef4a7fae272e",
+      "scmId": "git",
+      "state": "AVAILABLE",
+      "statusMessage": "Available",
+      "forkable": true,
+      "project": {
+        "key": "ENG",
+        "id": 1,
+        "name": "Engineering",
+        "description": "The engineering project",
+        "public": false,
+        "type": "NORMAL",
+        "links": {
+          "self": [
+            {
+              "href": "https://bitbucket.example.org/projects/ENG"
+            }
+          ]
+        }
+      },
+      "public": false,
+      "archived": false,
+      "links": {
+        "clone": [
+          {
+            "href": "ssh://git@bitbucket.example.org:7999/eng/example-repo.git",
+            "name": "ssh"
+          },
+          {
+            "href": "https://bitbucket.example.org/scm/eng/example-repo.git",
+            "name": "http"
+          }
+        ],
+        "self": [
+          {
+            "href": "https://bitbucket.example.org/projects/ENG/repos/example-repo/browse"
+          }
+        ]
+      }
+    }
+  },
+  "locked": false,
+  "author": {
+    "user": {
+      "name": "jcitizen",
+      "emailAddress": "jane@example.com",
+      "active": true,
+      "displayName": "Jane Citizen",
+      "id": 101,
+      "slug": "jcitizen",
+      "type": "NORMAL"
+    },
+    "role": "AUTHOR",
+    "approved": false,
+    "status": "UNAPPROVED"
+  },
+  "reviewers": [
+    {
+      "user": {
+        "name": "jcitizen",
+        "emailAddress": "jane@example.com",
+        "active": true,
+        "displayName": "Jane Citizen",
+        "id": 101,
+        "slug": "jcitizen",
+        "type": "NORMAL"
+      },
+      "lastReviewedCommit": "7549846524f8aed2bd1c0249993ae1bf9d3c9998",
+      "role": "REVIEWER",
+      "approved": true,
+      "status": "APPROVED"
+    }
+  ],
+  "participants": [
+    {
+      "user": {
+        "name": "jcitizen",
+        "emailAddress": "jane@example.com",
+        "active": true,
+        "displayName": "Jane Citizen",
+        "id": 101,
+        "slug": "jcitizen",
+        "type": "NORMAL"
+      },
+      "role": "PARTICIPANT",
+      "approved": false,
+      "status": "UNAPPROVED"
+    }
+  ],
+  "properties": {
+    "mergeResult": {
+      "outcome": "CLEAN",
+      "current": true
+    },
+    "resolvedTaskCount": 0,
+    "commentCount": 1,
+    "openTaskCount": 0
+  },
+  "links": {
+    "self": [
+      {
+        "href": "https://bitbucket.example.org/projects/ENG/repos/example-repo/pull-requests/101"
+      }
+    ]
+  }
+}

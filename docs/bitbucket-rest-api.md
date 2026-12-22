@@ -67,10 +67,20 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `POST …/condition`, `PUT`, `DELETE …/condition/{id}` | Creates (`200`), changes (`200`) or removes (`204`) a default reviewer condition. |
 | `GET /rest/required-builds/latest/projects/{projectKey}/repos/{repositorySlug}/conditions` | The required builds conditions of a repository. |
 | `POST …/condition`, `PUT`, `DELETE …/condition/{id}` | Creates (`200`), changes (`200`) or removes (`204`) a required builds condition. |
+| `GET {R}/pull-requests` | The pull requests into the repository, newest first (100 at most per page): `state` `OPEN` (default), `DECLINED`, `MERGED` or `ALL`; `at` a branch, the target branch with `direction` `INCOMING` (default) or the source branch with `OUTGOING`; `order` `NEWEST` or `OLDEST`. See [Pull requests](#pull-requests). |
+| `POST {R}/pull-requests` | Creates a pull request (`title`, `fromRef`; optional `description`, `toRef`, `reviewers`, `draft`); `201`. Without `toRef` the branching model's target, else the default branch. A pull request from that branch into that branch that is open already answers `409`. |
+| `GET {R}/pull-requests/{id}` | One pull request. |
+| `PUT {R}/pull-requests/{id}` | Changes `title`, `description`, `toRef` (the target branch), `draft` and `reviewers` (the list replaces the reviewers); `version` is required, and a pull request changed since that version answers `409` (`PullRequestOutOfDateException`, with `currentVersion`). Fields left out are unchanged. |
+| `POST {R}/pull-requests/{id}/decline`, `…/reopen` | Declines (closes) an open pull request, or reopens a declined one; `version`, as a parameter or in the body, is checked when given. Any other state answers `409` (`IllegalPullRequestStateException`). |
+| `GET {R}/pull-requests/{id}/participants` | The author, the reviewers and the other participants (those who commented). |
+| `POST {R}/pull-requests/{id}/participants` | Adds a reviewer (`user`, `role` `REVIEWER`) and answers the participant. |
+| `DELETE {R}/pull-requests/{id}/participants/{userSlug}` | Withdraws a reviewer's pending review request; `204`. |
+| `PUT {R}/pull-requests/{id}/participants/{userSlug}` | Sets your own `status`: `APPROVED`, `NEEDS_WORK` or `UNAPPROVED`; `{userSlug}` must be you. |
+| `POST`, `DELETE {R}/pull-requests/{id}/approve` | Approves, or withdraws your approval (`UNAPPROVED`). |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Not served yet: pull requests (in progress), users, SSH keys and the admin
-endpoints (`/admin/...`).
+points at the gitdepo API (`/api/swagger`). Not served yet: pull request merges, comments, activities and diffs (in
+progress), users, SSH keys and the admin endpoints (`/admin/...`).
 
 `/rest/build-status/latest/...`, `/rest/branch-utils/latest/...`, `/rest/git/latest/...`,
 `/rest/default-reviewers/latest/...` and `/rest/required-builds/1.0/...` are the same as their `1.0` (or `latest`) paths,
@@ -199,6 +209,31 @@ or `requiredForMergeQueue` set to `false`, and access keys on a project or on `r
 must be active users with write access to the code (project: organization members); a default reviewer condition needs
 at least one reviewer and at most as many required approvals as reviewers.
 
+## Pull requests
+
+A pull request's `id` is its number in the repository. Every change goes through the native service the gitdepo web
+and API use, so notifications, webhooks, the target branch's rules, PR title rules and the audit log apply as there:
+creating through the pull request service, changes through the native edit, reviewers through review requests, and
+statuses through reviews.
+
+| Bitbucket | gitdepo |
+| --- | --- |
+| `OPEN`, `DECLINED`, `MERGED` | Open, closed without merging, merged |
+| `version` | The pull request's version, which moves on with every change of the title, description, target branch, reviewers or state |
+| `draft` | A work-in-progress title prefix (`[repository.pull-request] WORK_IN_PROGRESS_PREFIXES`): `draft: true` adds the first prefix, `false` removes it |
+| A reviewer | A user whose review was requested or who reviewed |
+| `APPROVED` | An approving review |
+| `NEEDS_WORK` | A review requesting changes, with the text "Needs work" |
+| `UNAPPROVED` | No review yet, or the reviewer's reviews dismissed |
+| A participant | A user who commented, other than the author and the reviewers |
+| `locked` | The conversation is locked |
+| `openTaskCount`, `resolvedTaskCount` | The pull request's open and done tasks |
+
+Reading pull requests needs read access to the code and pull requests; changes need what the native API needs (the
+author or write access to pull requests for the title, description, target branch and state; for reviewers the
+native review request rules; anyone who may read them for their own review status) and an access token with the
+`write:repository` scope.
+
 ## Projects and repositories
 
 A Bitbucket project is a gitdepo [project](projects.md) of an organization; a repository at the root of an
@@ -267,6 +302,15 @@ organization is not reachable through this API.
   repository, as in Bitbucket 10.2, and every condition is required for pull requests and the merge queue. A default
   reviewer's source matcher limits who is asked for a review, not the approvals required. A rule that lets every
   deploy key push shows no access keys.
+- Pull requests: a `fromRef` or `toRef` in another repository (a fork) answers `400`; open them in gitdepo.
+  `OUTGOING` lists the pull requests from the repository into itself. `filterText`, `role`, `participantStatus`,
+  `withAttributes` and `withProperties` of the list are ignored, and `properties` holds no `mergeResult` for a closed
+  pull request.
+- `UNAPPROVED` dismisses your earlier reviews (the timeline shows the dismissal), and you then show as a participant
+  until you review again. Removing a reviewer who already reviewed withdraws nothing: their review stays, and they
+  stay a reviewer; a `PUT` list that leaves them out only withdraws pending requests. Group (team) review requests
+  are not shown.
+- A comment in the body of `decline` is ignored.
 
 ## Paging
 
@@ -293,7 +337,7 @@ answer `401`, since a browser can send those by itself. Writes to a project, cre
 permissions and repository moves also refuse a token limited to public or specific repositories, as the native project endpoints do. Build status writes need write
 access to the code (deleting one needs repository admin). They go through the native permission checks for each repository, so a
 token limited to public or specific repositories, a job token (its own repository only) and archived organizations
-behave as in the native API. Diffs, changes, compare, `files` and `POST …/commits/stats` count against the heavy
+behave as in the native API. Pull requests need read access to the code and to pull requests. Diffs, changes, compare, `files` and `POST …/commits/stats` count against the heavy
 rate-limit class (`[rate_limit.heavy]`), like the native diff endpoints.
 
 ## Errors
