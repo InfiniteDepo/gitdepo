@@ -392,6 +392,36 @@ func TestLargerThanMaxSize(t *testing.T) {
 	waitIdle(t, opts.Dir)
 	assert.Empty(t, packFiles(t, opts.Dir))
 	assert.Empty(t, tmpFiles(t, opts.Dir))
+	assert.Zero(t, GetStats(opts.Dir).Evictions, "not kept, rather than kept and evicted")
+}
+
+// The build file of a builder that was killed takes disk space: a build refused for space removes such leftovers
+// and measures again, rather than waiting for the next eviction.
+func TestStaleBuildFreesSpaceForAdmission(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	head := gitRun(t, repo, "rev-parse", "main")
+	estimate := estimatePack(repo)
+	dir := filepath.Join(opts.Dir, "6")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	stale := filepath.Join(dir, "x"+tmpExt)
+	require.NoError(t, os.WriteFile(stale, make([]byte, 1<<20), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"+lockExt), nil, 0o600)) // nobody holds it
+	defer func(f func(string) (int64, bool)) { diskFree = f }(diskFree)
+	diskFree = func(string) (int64, bool) {
+		free := int64(minFreeDisk) + estimate + 1<<20 - 1
+		if fi, err := os.Stat(stale); err == nil {
+			free -= allocated(fi)
+		}
+		return free, true
+	}
+
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.NoFileExists(t, stale)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "built once the leftover was removed")
+	waitIdle(t, opts.Dir)
 }
 
 // A pack estimated larger than MAX_SIZE is never built: it wouldn't be kept, and it could fill the cache disk.

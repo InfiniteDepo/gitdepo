@@ -240,8 +240,16 @@ func roomForBuild(opts Options, estimate int64) error {
 		return used, unallocated
 	}
 	used, unallocated := usage()
-	if free, ok := diskFree(opts.Dir); ok && free-unallocated-estimate < max(minFreeDisk, opts.MaxSize/10) {
-		return errNoSpace
+	tooFull := func() bool {
+		free, ok := diskFree(opts.Dir)
+		return ok && free-unallocated-estimate < max(minFreeDisk, opts.MaxSize/10)
+	}
+	if tooFull() {
+		// the files of a builder that was killed take space until removed
+		removeStale(opts.Dir, opts.Dir)
+		if used, unallocated = usage(); tooFull() {
+			return errNoSpace
+		}
 	}
 	if opts.MaxSize <= 0 || used+estimate <= opts.MaxSize {
 		return nil
@@ -419,6 +427,7 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 	keepFromChildren(3, 4, 5) // the build file, the build lock and the slot stay with this process only
 	abandon := func() {
 		_ = out.Chmod(modeAbandoned)
+		_ = out.Truncate(0) // readers keep the file open: free its space now, for the log on a full disk too
 		_ = os.Remove(base + tmpExt)
 		Evict(opts)
 	}
