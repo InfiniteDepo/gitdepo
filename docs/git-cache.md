@@ -61,3 +61,15 @@ The cache helps identical requests; bitmaps and commit-graphs make every clone c
 ENABLED = true
 SCHEDULE = @every 72h
 ```
+
+## Measured
+
+32 identical full clones at once of a 144 MiB repository (240,000 objects, 31 refs), on one machine with 32 cores, measured at the server: `git upload-pack --stateless-rpc` as the HTTP handler runs it, with the pack discarded, so the clients' own work doesn't count. Three rounds each, on 2026-12-22:
+
+| | Clones per second |
+|---|---|
+| Cache off | 16.5 to 16.6 |
+| Cache on, empty (one build, 31 requests reading along) | 39.8 |
+| Cache on, pack on disk | 129 to 161 |
+
+The repository's pack was fresh, so pack-objects reused its deltas (0.7 s of CPU per clone); repositories with many small packs and no bitmap cost more per build and gain more.
