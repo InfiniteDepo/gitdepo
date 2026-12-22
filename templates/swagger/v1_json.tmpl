@@ -22705,6 +22705,63 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/pulls/{index}/merge-check": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Check whether the authenticated user may merge a pull request, with every check that blocks it",
+        "operationId": "repoGetPullRequestMergeCheck",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "index of the pull request",
+            "name": "index",
+            "in": "path",
+            "required": true
+          },
+          {
+            "enum": [
+              "merge",
+              "rebase",
+              "rebase-merge",
+              "squash",
+              "fast-forward-only"
+            ],
+            "type": "string",
+            "description": "merge style to check; the default style of the base branch if empty",
+            "name": "style",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullMergeCheck"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/pulls/{index}/merge-queue": {
       "post": {
         "description": "The base branch must have a branch protection rule that requires a merge queue. The queue tests the pull request on top of the branch and the pull requests ahead of it and merges it once the required status checks pass there. The merge title and message fields are ignored; the merge message is the title and description of the pull request.",
@@ -42790,6 +42847,65 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "PullMergeCheck": {
+      "description": "PullMergeCheck says whether the user may merge a pull request now, and what blocks it",
+      "type": "object",
+      "properties": {
+        "can_merge": {
+          "description": "CanMerge is true when nothing blocks the merge",
+          "type": "boolean",
+          "x-go-name": "CanMerge"
+        },
+        "vetoes": {
+          "description": "Vetoes are the checks that block the merge, in the order the merge runs them",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PullMergeVeto"
+          },
+          "x-go-name": "Vetoes"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "PullMergeVeto": {
+      "description": "PullMergeVeto is a check that blocks the merge of a pull request",
+      "type": "object",
+      "properties": {
+        "check": {
+          "description": "Check names the check",
+          "type": "string",
+          "enum": [
+            "merged",
+            "closed",
+            "permission",
+            "work_in_progress",
+            "title_rule",
+            "merge_style",
+            "not_mergeable",
+            "checking",
+            "status_checks",
+            "head_branch_missing",
+            "approvals",
+            "approval_rules",
+            "requested_changes",
+            "review_requests",
+            "outdated_branch",
+            "unresolved_conversations",
+            "incomplete_tasks",
+            "protected_files",
+            "signing",
+            "dependencies"
+          ],
+          "x-go-name": "Check"
+        },
+        "message": {
+          "description": "Message says why, in English",
+          "type": "string",
+          "x-go-name": "Message"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "PullRequest": {
       "description": "PullRequest represents a pull request",
       "type": "object",
@@ -47729,6 +47845,12 @@
         "items": {
           "$ref": "#/definitions/PullApprovalRule"
         }
+      }
+    },
+    "PullMergeCheck": {
+      "description": "PullMergeCheck",
+      "schema": {
+        "$ref": "#/definitions/PullMergeCheck"
       }
     },
     "PullRequest": {

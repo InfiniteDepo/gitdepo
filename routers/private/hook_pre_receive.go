@@ -279,6 +279,10 @@ func HookPreReceive(ctx *app_context.PrivateContext) {
 			preReceiveFor(ourCtx, oldCommitID, newCommitID, refFullName)
 		case refFullName.IsPull():
 			preReceivePull(ourCtx, oldCommitID, newCommitID, refFullName)
+		case refFullName.IsPullRequests():
+			// symbolic refs to refs/pull/<n>/head, also hidden from pushes (receive.hideRefs): a push through one would
+			// write the pull request head
+			ourCtx.refuse(http.StatusForbidden, "reserved_name", refFullName.String(), fmt.Sprintf("%s is written by the server only", git.PullRequestsPrefix))
 		default:
 			if ourCtx.isOverQuota {
 				ourCtx.quotaExceeded()

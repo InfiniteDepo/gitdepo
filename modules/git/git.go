@@ -305,8 +305,11 @@ func syncGitConfig() (err error) {
 		}
 	}
 
-	// refs/pull/ were previously hidden
-	if err = configSet("receive.hideRefs", ""); err != nil {
+	// refs/pull/ were previously hidden. refs/pull-requests/<n>/from are symbolic refs to refs/pull/<n>/head: hidden
+	// from pushes only, so a push --mirror never deletes them and git refuses pushes to them (the pre-receive hook
+	// refuses them too), while fetches still see them. Push mirrors don't send them: their remote's push refspecs
+	// name only branches and tags (services/mirror addRemotePushRefSpecs).
+	if err = configSet("receive.hideRefs", PullRequestsPrefix); err != nil {
 		return err
 	}
 

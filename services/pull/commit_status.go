@@ -6,7 +6,6 @@ package pull
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 
@@ -134,10 +133,10 @@ func getPullRequestCommitStatuses(ctx context.Context, pr *issues_model.PullRequ
 	defer closer.Close()
 
 	if pr.Flow == issues_model.PullRequestFlowGithub && !headGitRepo.IsBranchExist(pr.HeadBranch) {
-		return nil, errors.New("head branch does not exist, can not merge")
+		return nil, ErrHeadBranchMissing
 	}
 	if pr.Flow == issues_model.PullRequestFlowAGit && !headGitRepo.IsReferenceExist(pr.GetGitRefName()) {
-		return nil, errors.New("head branch does not exist, can not merge")
+		return nil, ErrHeadBranchMissing
 	}
 
 	// the head the merge is pinned to, so the statuses checked are those of the commit that is merged

@@ -148,7 +148,10 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 		return nil
 	}); err != nil {
 		// cleanup: this will only remove the reference, the real commit will be clean up when next GC
-		if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
+		// the symbolic ref first, so a failure can't leave it dangling
+		if err1 := baseGitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, pr.Index)); err1 != nil {
+			log.Error("RemoveReference: %v", err1)
+		} else if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
 			log.Error("RemoveReference: %v", err1)
 		}
 		return err
@@ -699,7 +702,10 @@ func PushToBaseRepo(ctx context.Context, pr *issues_model.PullRequest) (err erro
 		return err
 	}
 
-	return baseRepo.SetReference(pr.GetGitRefName(), fetchedCommitID)
+	if err := baseRepo.SetReference(pr.GetGitRefName(), fetchedCommitID); err != nil {
+		return err
+	}
+	return git.LinkPullRequestRef(ctx, baseRepoPath, pr.Index)
 }
 
 // UpdateRef update refs/pull/id/head directly for agit flow pull request
@@ -713,9 +719,10 @@ func UpdateRef(ctx context.Context, pr *issues_model.PullRequest) (err error) {
 	_, _, err = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pr.GetGitRefName(), pr.HeadCommitID).RunStdString(&git.RunOpts{Dir: pr.BaseRepo.RepoPath()})
 	if err != nil {
 		log.Error("Unable to update ref in base repository for PR[%d] Error: %v", pr.ID, err)
+		return err
 	}
 
-	return err
+	return git.LinkPullRequestRef(ctx, pr.BaseRepo.RepoPath(), pr.Index)
 }
 
 type errlist []error

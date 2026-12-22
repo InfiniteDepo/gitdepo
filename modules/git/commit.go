@@ -141,7 +141,8 @@ func AllCommitsCount(ctx context.Context, repoPath string, hidePRRefs bool, file
 	if hidePRRefs {
 		cmd.AddArguments("--exclude=" + PullPrefix + "*")
 	}
-	cmd.AddArguments("--all", "--count")
+	// symbolic refs to refs/pull/<n>/head, left out as the commit graph does
+	cmd.AddArguments("--exclude="+PullRequestsPrefix+"*", "--all", "--count")
 	if len(files) > 0 {
 		cmd.AddDashesAndList(files...)
 	}

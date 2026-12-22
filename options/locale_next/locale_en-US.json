@@ -4841,5 +4841,28 @@
 	"org.settings.cleanup.repo_count": {
 		"one": "Cleanup reaches %d repository.",
 		"other": "Cleanup reaches %d repositories."
-	}
+	},
+	"repo.pulls.merge_vetoes": {
+		"one": "%d check blocks this merge",
+		"other": "%d checks block this merge"
+	},
+	"repo.pulls.veto.permission": "You are not allowed to merge into the base branch.",
+	"repo.pulls.veto.work_in_progress": "The pull request is marked as a work in progress.",
+	"repo.pulls.veto.title_rule": "The title does not follow the pull request title rule.",
+	"repo.pulls.veto.merge_style": "The merge style is not allowed for the base branch.",
+	"repo.pulls.veto.not_mergeable": "The pull request has conflicts or has not been checked yet.",
+	"repo.pulls.veto.checking": "The pull request is being checked for conflicts.",
+	"repo.pulls.veto.status_checks": "Not all required status checks are successful.",
+	"repo.pulls.veto.head_branch_missing": "The head branch does not exist.",
+	"repo.pulls.veto.approvals": "Not enough approvals.",
+	"repo.pulls.veto.approval_rules": "An approval rule is not satisfied.",
+	"repo.pulls.veto.requested_changes": "A reviewer requested changes (needs work).",
+	"repo.pulls.veto.review_requests": "Official review requests are open.",
+	"repo.pulls.veto.outdated_branch": "The head branch is behind the base branch.",
+	"repo.pulls.veto.unresolved_conversations": "Conversations are unresolved.",
+	"repo.pulls.veto.incomplete_tasks": "Tasks are incomplete.",
+	"repo.pulls.veto.protected_files": "Protected files are changed.",
+	"repo.pulls.veto.signing": "The branch rules require signed commits, but this merge would not be signed.",
+	"repo.pulls.veto.dependencies": "An open dependency blocks the pull request.",
+	"repo.pulls.veto.other": "Another check blocks the merge."
 }

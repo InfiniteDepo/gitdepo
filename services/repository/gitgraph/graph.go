@@ -27,6 +27,8 @@ func GetCommitGraph(r *git.Repository, page, maxAllowedColors int, hidePRRefs bo
 	if hidePRRefs {
 		graphCmd.AddArguments("--exclude=" + git.PullPrefix + "*")
 	}
+	// symbolic refs to refs/pull/<n>/head, which the graph shows already
+	graphCmd.AddArguments("--exclude=" + git.PullRequestsPrefix + "*")
 
 	if len(branches) == 0 {
 		graphCmd.AddArguments("--all")

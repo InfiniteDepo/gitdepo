@@ -43,6 +43,7 @@ var (
 	ErrIsChecking            = errors.New("cannot merge while conflict checking is in progress")
 	ErrNotMergeableState     = errors.New("not in mergeable state")
 	ErrDependenciesLeft      = errors.New("is blocked by an open dependency")
+	ErrHeadBranchMissing     = errors.New("head branch does not exist, can not merge")
 )
 
 // AddToTaskQueue adds itself to pull request test task queue.
@@ -70,23 +71,38 @@ const (
 
 // CheckPullMergeable check if the pull mergeable based on all conditions (branch protection, merge options, ...)
 func CheckPullMergeable(stdCtx context.Context, doer *user_model.User, perm *access_model.Permission, pr *issues_model.PullRequest, mergeCheckType MergeCheckType, adminSkipProtectionCheck bool, mergeStyle repo_model.MergeStyle) error {
+	var first error
+	if err := mergeChecks(stdCtx, doer, perm, pr, mergeCheckType, adminSkipProtectionCheck, mergeStyle, func(veto error) bool {
+		first = veto
+		return false
+	}); err != nil {
+		return err
+	}
+	return first
+}
+
+// mergeChecks runs every check of a merge in order and passes each one that blocks it to veto, which returns whether
+// to go on. It returns only errors that are no veto.
+func mergeChecks(stdCtx context.Context, doer *user_model.User, perm *access_model.Permission, pr *issues_model.PullRequest, mergeCheckType MergeCheckType, adminSkipProtectionCheck bool, mergeStyle repo_model.MergeStyle, veto func(error) bool) error {
 	return db.WithTx(stdCtx, func(ctx context.Context) error {
 		if pr.HasMerged {
-			return ErrHasMerged
+			veto(ErrHasMerged)
+			return nil
 		}
 
 		if err := pr.LoadIssue(ctx); err != nil {
 			log.Error("Unable to load issue[%d] for %-v: %v", pr.IssueID, pr, err)
 			return err
 		} else if pr.Issue.IsClosed {
-			return ErrIsClosed
+			veto(ErrIsClosed)
+			return nil
 		}
 
 		if allowedMerge, err := IsUserAllowedToMerge(ctx, pr, *perm, doer); err != nil {
 			log.Error("Error whilst checking if %-v is allowed to merge %-v: %v", doer, pr, err)
 			return err
-		} else if !allowedMerge {
-			return ErrUserNotAllowedToMerge
+		} else if !allowedMerge && !veto(ErrUserNotAllowedToMerge) {
+			return nil
 		}
 
 		if mergeCheckType == MergeCheckTypeManually {
@@ -94,15 +110,20 @@ func CheckPullMergeable(stdCtx context.Context, doer *user_model.User, perm *acc
 			return nil
 		}
 
-		if pr.IsWorkInProgress(ctx) {
-			return ErrIsWorkInProgress
+		if pr.IsWorkInProgress(ctx) && !veto(ErrIsWorkInProgress) {
+			return nil
 		}
 
 		if err := pr.LoadBaseRepo(ctx); err != nil {
 			return err
 		}
 		if err := issue_service.CheckPRTitleRule(ctx, pr.BaseRepo, pr.BaseBranch, pr.Issue.Title, true); err != nil {
-			return err
+			if !git_model.IsErrPRTitleRule(err) {
+				return err
+			}
+			if !veto(err) {
+				return nil
+			}
 		}
 
 		// not an exemption of IsAdminExempt: styles are no protection check, a force merge needs an allowed one too
@@ -111,23 +132,25 @@ func CheckPullMergeable(stdCtx context.Context, doer *user_model.User, perm *acc
 			return err
 		}
 		if err := CheckMergeStyleWithRules(ctx, pr, rules, mergeStyle); err != nil {
-			return err
+			if !models.IsErrInvalidMergeStyle(err) {
+				return err
+			}
+			if !veto(err) {
+				return nil
+			}
 		}
 
 		if !pr.CanAutoMerge() && !pr.IsEmpty() {
-			return ErrNotMergeableState
-		}
-
-		if pr.IsChecking() {
-			return ErrIsChecking
+			if !veto(ErrNotMergeableState) {
+				return nil
+			}
+		} else if pr.IsChecking() && !veto(ErrIsChecking) {
+			return nil
 		}
 
 		// if the doer is admin, they could skip the check of a rule that doesn't apply to admins
 		var exempt func(*git_model.ProtectedBranch) bool
 		if adminSkipProtectionCheck {
-			if err := pr.LoadBaseRepo(ctx); err != nil {
-				return err
-			}
 			isRepoAdmin, err := access_model.IsUserRepoAdmin(ctx, pr.BaseRepo, doer)
 			if err != nil {
 				log.Error("Unable to check if %-v is a repo admin in %-v: %v", doer, pr.BaseRepo, err)
@@ -145,26 +168,37 @@ func CheckPullMergeable(stdCtx context.Context, doer *user_model.User, perm *acc
 			}
 		}
 
-		if _, err := CheckPullBranchProtections(ctx, pr, false, exempt); err != nil {
-			if !models.IsErrDisallowedToMerge(err) {
-				log.Error("Error whilst checking pull branch protection for %-v: %v", pr, err)
-				return err
+		goOn := true
+		if err := pullBranchProtectionChecks(ctx, pr, false, exempt, func(_ *git_model.ProtectedBranch, err error) bool {
+			// when doing Auto Merge (Scheduled Merge After Checks Succeed), skip the branch protection check, but not a
+			// missing head branch, which no check can fix
+			var disallowed models.ErrDisallowedToMerge
+			if mergeCheckType == MergeCheckTypeAuto && !(errors.As(err, &disallowed) && disallowed.Check == VetoHeadBranchMissing) {
+				return true
 			}
-
-			// when doing Auto Merge (Scheduled Merge After Checks Succeed), skip the branch protection check
-			if mergeCheckType != MergeCheckTypeAuto {
-				return err
-			}
+			goOn = veto(err)
+			return goOn
+		}); err != nil {
+			log.Error("Error whilst checking pull branch protection for %-v: %v", pr, err)
+			return err
+		}
+		if !goOn {
+			return nil
 		}
 
 		if _, err := isSignedIfRequired(ctx, pr, rules, doer, mergeStyle); err != nil {
-			return err
+			if !asymkey_service.IsErrWontSign(err) {
+				return err
+			}
+			if !veto(err) {
+				return nil
+			}
 		}
 
 		if noDeps, err := issues_model.IssueNoDependenciesLeft(ctx, pr.Issue); err != nil {
 			return err
 		} else if !noDeps {
-			return ErrDependenciesLeft
+			veto(ErrDependenciesLeft)
 		}
 
 		return nil

@@ -2152,6 +2152,23 @@ func ViewIssue(ctx *context.Context) {
 			ctx.Data["WontSignReason"] = "not_signed_in"
 		}
 
+		// every check that blocks the doer's merge, as GET .../pulls/{index}/merge-check lists them
+		if ctx.Doer != nil && !pull.HasMerged && !issue.IsClosed {
+			// the list only adds to the merge box: a check that fails with an error leaves it out, never the page
+			vetoes, err := pull_service.MergeVetoes(ctx, ctx.Doer, &ctx.Repo.Permission, pull, mergeStyle)
+			if err != nil {
+				log.Error("MergeVetoes for %-v: %v", pull, err)
+			}
+			var texts []template.HTML
+			for i, v := range vetoes {
+				// one line per check: the API lists each rule's own message, the box only names the check
+				if !slices.ContainsFunc(vetoes[:i], func(w pull_service.Veto) bool { return w.Check == v.Check }) {
+					texts = append(texts, mergeVetoText(ctx, v.Check))
+				}
+			}
+			ctx.Data["MergeVetoes"] = texts
+		}
+
 		isPullBranchDeletable := canDelete &&
 			pull.Flow != issues_model.PullRequestFlowAGit && // its head "<user>/<topic>" is not a real branch
 			pull.HeadRepo != nil &&

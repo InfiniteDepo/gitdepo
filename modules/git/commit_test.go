@@ -5,6 +5,8 @@
 package git
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +27,31 @@ func TestCommitsCount(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), commitsCount)
+}
+
+func TestAllCommitsCountLeavesOutPullRefs(t *testing.T) {
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+		out, err := cmd.Output()
+		require.NoError(t, err, args)
+		return strings.TrimSpace(string(out))
+	}
+	dir := t.TempDir()
+	run(dir, "init", "-b", "main")
+	run(dir, "commit", "--allow-empty", "-m", "one")
+	pull := run(dir, "commit-tree", "-m", "pull", "HEAD^{tree}", "-p", "HEAD")
+	run(dir, "update-ref", "refs/pull/1/head", pull)
+	require.NoError(t, LinkPullRequestRef(t.Context(), dir, 1))
+
+	count, err := AllCommitsCount(t.Context(), dir, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, count, "neither refs/pull/ nor its refs/pull-requests/ alias")
+	count, err = AllCommitsCount(t.Context(), dir, false)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, count)
 }
 
 func TestCommitsCountWithoutBase(t *testing.T) {

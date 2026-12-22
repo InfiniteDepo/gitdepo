@@ -954,6 +954,17 @@ func TestGiteaUploadUpdateGitForPullRequest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, testCase.head, head)
 
+			// refs/pull-requests/<n>/from is the pull request head whenever there is one
+			revParse := func(ref string) (string, error) {
+				out, _, err := git.NewCommand(t.Context(), "rev-parse", "--verify").AddDynamicArguments(ref).RunStdString(&git.RunOpts{Dir: uploader.repo.RepoPath()})
+				return out, err
+			}
+			if prHead, err := revParse(testCase.pr.GetGitRefName()); err == nil {
+				from, err := revParse(fmt.Sprintf("refs/pull-requests/%d/from", testCase.pr.Number))
+				require.NoError(t, err)
+				assert.Equal(t, prHead, from)
+			}
+
 			log.Info(stopMark)
 
 			logFiltered, logStopped := logChecker.Check(5 * time.Second)

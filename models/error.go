@@ -324,6 +324,7 @@ func (err ErrFilePathProtected) Unwrap() error {
 
 // ErrDisallowedToMerge represents an error that a branch is protected and the current user is not allowed to modify it.
 type ErrDisallowedToMerge struct {
+	Check  string // the branch rule check that failed (pull_service.Veto* keys), "" for a missing permission
 	Reason string
 }
 

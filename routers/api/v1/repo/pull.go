@@ -2055,3 +2055,60 @@ func skipFilesTo(list []*gitdiff.DiffFileMetadata, target string) []*gitdiff.Dif
 	}
 	return []*gitdiff.DiffFileMetadata{}
 }
+
+// GetPullRequestMergeCheck lists every check that blocks the merge of a pull request
+func GetPullRequestMergeCheck(ctx *context.APIContext) {
+	// swagger:operation GET /repos/{owner}/{repo}/pulls/{index}/merge-check repository repoGetPullRequestMergeCheck
+	// ---
+	// summary: Check whether the authenticated user may merge a pull request, with every check that blocks it
+	// produces:
+	// - application/json
+	// parameters:
+	// - name: owner
+	//   in: path
+	//   description: owner of the repo
+	//   type: string
+	//   required: true
+	// - name: repo
+	//   in: path
+	//   description: name of the repo
+	//   type: string
+	//   required: true
+	// - name: index
+	//   in: path
+	//   description: index of the pull request
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: style
+	//   in: query
+	//   description: merge style to check; the default style of the base branch if empty
+	//   type: string
+	//   enum: [merge, rebase, rebase-merge, squash, fast-forward-only]
+	// responses:
+	//   "200":
+	//     "$ref": "#/responses/PullMergeCheck"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+
+	pr, err := issues_model.GetPullRequestByIndex(ctx, ctx.Repo().Repository.ID, ctx.ParamsInt64(":index"))
+	if err != nil {
+		if issues_model.IsErrPullRequestNotExist(err) {
+			ctx.NotFound()
+		} else {
+			ctx.Error(http.StatusInternalServerError, "GetPullRequestByIndex", err)
+		}
+		return
+	}
+
+	vetoes, err := pull_service.MergeVetoes(ctx, ctx.Doer(), &ctx.Repo().Permission, pr, repo_model.MergeStyle(ctx.FormString("style")))
+	if err != nil {
+		ctx.Error(http.StatusInternalServerError, "MergeVetoes", err)
+		return
+	}
+	check := &api.PullMergeCheck{CanMerge: len(vetoes) == 0, Vetoes: make([]*api.PullMergeVeto, len(vetoes))}
+	for i, v := range vetoes {
+		check.Vetoes[i] = &api.PullMergeVeto{Check: v.Check, Message: v.Message}
+	}
+	ctx.JSON(http.StatusOK, check)
+}

@@ -1481,6 +1481,49 @@ func mergeCheckMessage(ctx *context.Context, issue *issues_model.Issue, err erro
 	return nil, false
 }
 
+// mergeVetoText names a check that blocks a merge; the checks are a closed set, shown through literal keys.
+func mergeVetoText(ctx *context.Context, check string) template.HTML {
+	switch check {
+	case pull_service.VetoPermission:
+		return ctx.Tr("repo.pulls.veto.permission")
+	case pull_service.VetoWorkInProgress:
+		return ctx.Tr("repo.pulls.veto.work_in_progress")
+	case pull_service.VetoTitleRule:
+		return ctx.Tr("repo.pulls.veto.title_rule")
+	case pull_service.VetoMergeStyle:
+		return ctx.Tr("repo.pulls.veto.merge_style")
+	case pull_service.VetoNotMergeable:
+		return ctx.Tr("repo.pulls.veto.not_mergeable")
+	case pull_service.VetoChecking:
+		return ctx.Tr("repo.pulls.veto.checking")
+	case pull_service.VetoStatusChecks:
+		return ctx.Tr("repo.pulls.veto.status_checks")
+	case pull_service.VetoHeadBranchMissing:
+		return ctx.Tr("repo.pulls.veto.head_branch_missing")
+	case pull_service.VetoApprovals:
+		return ctx.Tr("repo.pulls.veto.approvals")
+	case pull_service.VetoApprovalRules:
+		return ctx.Tr("repo.pulls.veto.approval_rules")
+	case pull_service.VetoRequestedChanges:
+		return ctx.Tr("repo.pulls.veto.requested_changes")
+	case pull_service.VetoReviewRequests:
+		return ctx.Tr("repo.pulls.veto.review_requests")
+	case pull_service.VetoOutdatedBranch:
+		return ctx.Tr("repo.pulls.veto.outdated_branch")
+	case pull_service.VetoUnresolvedConversations:
+		return ctx.Tr("repo.pulls.veto.unresolved_conversations")
+	case pull_service.VetoIncompleteTasks:
+		return ctx.Tr("repo.pulls.veto.incomplete_tasks")
+	case pull_service.VetoProtectedFiles:
+		return ctx.Tr("repo.pulls.veto.protected_files")
+	case pull_service.VetoSigning:
+		return ctx.Tr("repo.pulls.veto.signing")
+	case pull_service.VetoDependencies:
+		return ctx.Tr("repo.pulls.veto.dependencies")
+	}
+	return ctx.Tr("repo.pulls.veto.other") // merged and closed pull requests have no merge box
+}
+
 // branchKeptMessage returns why the head branch of a merged pull request was not deleted, false for any other error.
 func branchKeptMessage(ctx *context.Context, err error) (template.HTML, bool) {
 	code, ok := repo_service.KeptCode(err)
