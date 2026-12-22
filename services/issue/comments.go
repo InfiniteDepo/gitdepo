@@ -119,10 +119,25 @@ func UpdateComment(ctx context.Context, c *issues_model.Comment, contentVersion 
 
 // DeleteComment deletes the comment
 func DeleteComment(ctx context.Context, doer *user_model.User, comment *issues_model.Comment) error {
+	return deleteComment(ctx, doer, comment, nil)
+}
+
+// DeleteCommentAtVersion deletes the comment only while its content version is version, else it returns
+// issues_model.ErrCommentAlreadyChanged and deletes nothing.
+func DeleteCommentAtVersion(ctx context.Context, doer *user_model.User, comment *issues_model.Comment, version int) error {
+	return deleteComment(ctx, doer, comment, &version)
+}
+
+func deleteComment(ctx context.Context, doer *user_model.User, comment *issues_model.Comment, version *int) error {
 	err := db.WithTx(ctx, func(ctx context.Context) error {
 		reviewID := comment.ReviewID
 
-		err := issues_model.DeleteComment(ctx, comment)
+		var err error
+		if version != nil {
+			err = issues_model.DeleteCommentAtVersion(ctx, comment, *version)
+		} else {
+			err = issues_model.DeleteComment(ctx, comment)
+		}
 		if err != nil {
 			return err
 		}

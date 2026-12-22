@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,12 +22,14 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	webhook_model "forgejo.org/models/webhook"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
 	repo_module "forgejo.org/modules/repository"
@@ -1716,6 +1719,409 @@ func TestBitbucketREST(t *testing.T) {
 		})
 	})
 
+	t.Run("pull requests", func(t *testing.T) {
+		base := "/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests"
+		// a collaborator who writes the code (added by the branch rules test if it ran)
+		user10 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 10})
+		require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user10, perm.AccessModeWrite))
+		reviewer := getUserToken(t, "user10", auth_model.AccessTokenScopeWriteRepository)
+		_, err := files_service.ChangeRepoFiles(ctx, repo3, admin, &files_service.ChangeRepoFilesOptions{
+			Files:     []*files_service.ChangeRepoFile{{Operation: "create", TreePath: "topic.txt", ContentReader: strings.NewReader("topic")}},
+			OldBranch: "master",
+			NewBranch: "pr-topic",
+		})
+		require.NoError(t, err)
+		pull := func(t *testing.T, v map[string]any) map[string]any {
+			t.Helper()
+			bitbucketShape(t, "pull-request", bitbucketExample(t, "pull-request"), v, "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult")
+			return v
+		}
+		users := func(participants any) []string {
+			out := []string{}
+			for _, p := range toMaps(participants) {
+				out = append(out, p["user"].(map[string]any)["name"].(string)+" "+p["status"].(string))
+			}
+			return out
+		}
+		ref := func(name string) map[string]any {
+			return map[string]any{"id": "refs/heads/" + name, "repository": map[string]any{"slug": "repo3", "project": map[string]any{"key": "PLAT"}}}
+		}
+
+		// the fixtures' open pull request #2 (test_branch into master)
+		values := page(t, get(t, owner, base, http.StatusOK), "pull-request", "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult")
+		assert.Equal(t, []any{float64(2)}, field(values, "id"))
+		assert.Equal(t, "refs/heads/test_branch", values[0]["fromRef"].(map[string]any)["id"])
+		assert.Equal(t, "PLAT", values[0]["toRef"].(map[string]any)["repository"].(map[string]any)["project"].(map[string]any)["key"])
+		errorOf(t, get(t, owner, base+"?state=NONE", http.StatusBadRequest))
+
+		count := unittest.GetCount(t, &issues_model.PullRequest{BaseRepoID: repo3.ID})
+		v := send(t, "POST", writer, base, map[string]any{
+			"title": "Add the topic", "description": "Adds topic.txt", "fromRef": ref("pr-topic"), "toRef": ref("master"),
+			"reviewers": []map[string]any{{"user": map[string]any{"name": "nobody"}}},
+		}, http.StatusBadRequest)
+		_, exception := errorOf(t, v)
+		assert.Equal(t, "com.atlassian.bitbucket.pull.InvalidPullRequestReviewersException", exception)
+		errorOf(t, send(t, "POST", writer, base, map[string]any{"title": "Elsewhere", "fromRef": map[string]any{"id": "refs/heads/pr-topic", "repository": map[string]any{"slug": "site", "project": map[string]any{"key": "PLAT"}}}}, http.StatusBadRequest))
+		v = send(t, "POST", writer, base, map[string]any{
+			"title": "Add the topic", "fromRef": ref("pr-topic"), "toRef": ref("master"),
+			"reviewers": []map[string]any{{"user": map[string]any{"name": "user5"}}},
+		}, http.StatusBadRequest)
+		_, exception = errorOf(t, v)
+		assert.Equal(t, "com.atlassian.bitbucket.pull.InvalidPullRequestReviewersException", exception, "user5 can't read the repository")
+		assert.Equal(t, count, unittest.GetCount(t, &issues_model.PullRequest{BaseRepoID: repo3.ID}), "a refused create creates nothing")
+		sendPassword(t, "POST", base, map[string]any{"title": "x", "fromRef": ref("pr-topic")})
+
+		v = pull(t, send(t, "POST", writer, base, map[string]any{
+			"title": "Add the topic", "description": "Adds topic.txt", "fromRef": ref("pr-topic"), "toRef": ref("master"),
+			"reviewers": []map[string]any{{"user": map[string]any{"name": "user10"}}},
+		}, http.StatusCreated))
+		id := fmt.Sprint(v["id"])
+		path := base + "/" + id
+		assert.Equal(t, "OPEN", v["state"])
+		assert.Equal(t, "Adds topic.txt", v["description"])
+		assert.Equal(t, "pr-topic", v["fromRef"].(map[string]any)["displayId"])
+		assert.Equal(t, "master", v["toRef"].(map[string]any)["displayId"])
+		assert.Equal(t, "user2", v["author"].(map[string]any)["user"].(map[string]any)["name"])
+		assert.Equal(t, []string{"user10 UNAPPROVED"}, users(v["reviewers"]))
+		errorOf(t, send(t, "POST", writer, base, map[string]any{"title": "Again", "fromRef": ref("pr-topic"), "toRef": ref("master")}, http.StatusConflict))
+
+		assert.Equal(t, v["id"], pull(t, get(t, owner, path, http.StatusOK))["id"])
+		message, exception := errorOf(t, get(t, owner, base+"/999", http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.pull.NoSuchPullRequestException", exception)
+		assert.Contains(t, message, "999")
+		hidden, _ := errorOf(t, get(t, other, path, http.StatusNotFound))
+		assert.Equal(t, "Repository PLAT/repo3 does not exist.", hidden)
+		assert.Equal(t, []any{v["id"], float64(2)}, field(page(t, get(t, owner, base+"?at=refs/heads/master", http.StatusOK), "pull-request", "description", "closedDate", "lastReviewedCommit", "emailAddress", "mergeResult"), "id"))
+		assert.Equal(t, []any{float64(2), v["id"]}, field(toMaps(get(t, owner, base+"?order=OLDEST", http.StatusOK)["values"]), "id"))
+		assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?direction=OUTGOING&at=pr-topic", http.StatusOK)["values"]), "id"))
+
+		// updates name the version they are based on
+		version := v["version"].(float64)
+		errorOf(t, send(t, "PUT", writer, path, map[string]any{"title": "No version"}, http.StatusBadRequest))
+		stale := send(t, "PUT", writer, path, map[string]any{"title": "Stale", "version": version + 5}, http.StatusConflict)
+		bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), stale)
+		assert.EqualValues(t, int64(version), stale["errors"].([]any)[0].(map[string]any)["currentVersion"])
+		v = pull(t, send(t, "PUT", writer, path, map[string]any{"title": "Add the topic file", "description": "Adds it", "draft": true, "reviewers": []any{}, "version": version}, http.StatusOK))
+		assert.Equal(t, "WIP: Add the topic file", v["title"])
+		assert.Equal(t, true, v["draft"])
+		assert.Equal(t, "Adds it", v["description"])
+		assert.Empty(t, v["reviewers"], "the pending request of user10 is withdrawn")
+		assert.Greater(t, v["version"].(float64), version)
+		bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), send(t, "PUT", writer, path, map[string]any{"title": "Twice", "version": version}, http.StatusConflict))
+		version = v["version"].(float64)
+		v = pull(t, send(t, "PUT", writer, path, map[string]any{"draft": false, "reviewers": []map[string]any{{"user": map[string]any{"slug": "user10"}}}, "version": version}, http.StatusOK))
+		assert.Equal(t, "Add the topic file", v["title"])
+		assert.Equal(t, []string{"user10 UNAPPROVED"}, users(v["reviewers"]))
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		send(t, "PUT", otherWriter, path, map[string]any{"title": "x", "version": v["version"]}, http.StatusNotFound)
+
+		t.Run("participants", func(t *testing.T) {
+			p := send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "APPROVED"}, http.StatusOK)
+			bitbucketShape(t, "participant", bitbucketExample(t, "participant"), p, "emailAddress")
+			assert.Equal(t, true, p["approved"])
+			assert.Equal(t, "REVIEWER", p["role"])
+			assert.NotEmpty(t, p["lastReviewedCommit"])
+			list := get(t, owner, path+"/participants", http.StatusOK)
+			values := page(t, list, "participant", "emailAddress", "lastReviewedCommit")
+			assert.Equal(t, []string{"user2 UNAPPROVED", "user10 APPROVED"}, users(list["values"]))
+			assert.Equal(t, []any{"AUTHOR", "REVIEWER"}, field(values, "role"))
+
+			assert.Equal(t, "NEEDS_WORK", send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "NEEDS_WORK"}, http.StatusOK)["status"])
+			assert.Equal(t, []string{"user10 NEEDS_WORK"}, users(get(t, owner, path, http.StatusOK)["reviewers"]))
+			assert.Equal(t, "UNAPPROVED", send(t, "DELETE", reviewer, path+"/approve", nil, http.StatusOK)["status"])
+			assert.NotContains(t, users(get(t, owner, path, http.StatusOK)["reviewers"]), "user10 NEEDS_WORK")
+			assert.Equal(t, "APPROVED", send(t, "POST", reviewer, path+"/approve", nil, http.StatusOK)["status"])
+
+			// a status change would submit the reviewer's pending review: refused, the drafts stay drafts
+			index, err := strconv.ParseInt(id, 10, 64)
+			require.NoError(t, err)
+			issue, err := issues_model.GetIssueByIndex(ctx, repo3.ID, index)
+			require.NoError(t, err)
+			pending, err := issues_model.CreateReview(ctx, issues_model.CreateReviewOptions{Type: issues_model.ReviewTypePending, Reviewer: user10, Issue: issue})
+			require.NoError(t, err)
+			for _, req := range []struct{ method, path string }{{"POST", "/approve"}, {"PUT", "/participants/user10"}} {
+				_, exception := errorOf(t, send(t, req.method, reviewer, path+req.path, map[string]any{"status": "NEEDS_WORK"}, http.StatusConflict))
+				assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			}
+			assert.Equal(t, issues_model.ReviewTypePending, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: pending.ID}).Type)
+			require.NoError(t, issues_model.DeleteReview(ctx, pending))
+			assert.Equal(t, []string{"user10 APPROVED"}, users(get(t, owner, path, http.StatusOK)["reviewers"]))
+
+			// only your own status, and never the author's
+			send(t, "PUT", writer, path+"/participants/user10", map[string]any{"status": "APPROVED"}, http.StatusForbidden)
+			errorOf(t, send(t, "PUT", writer, path+"/participants/user2", map[string]any{"status": "APPROVED"}, http.StatusBadRequest))
+			errorOf(t, send(t, "PUT", reviewer, path+"/participants/user10", map[string]any{"status": "MAYBE"}, http.StatusBadRequest))
+
+			// assigning and removing reviewers
+			errorOf(t, send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user10"}, "role": "PARTICIPANT"}, http.StatusBadRequest))
+			assert.Equal(t, "APPROVED", send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user10"}, "role": "REVIEWER"}, http.StatusOK)["status"])
+			errorOf(t, send(t, "POST", writer, path+"/participants", map[string]any{"user": map[string]any{"name": "user5"}, "role": "REVIEWER"}, http.StatusBadRequest))
+			send(t, "DELETE", writer, path+"/participants/nobody", nil, http.StatusNotFound)
+			sendPassword(t, "POST", path+"/approve", nil)
+		})
+
+		t.Run("decline and reopen", func(t *testing.T) {
+			version := get(t, owner, path, http.StatusOK)["version"].(float64)
+			bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"), send(t, "POST", writer, fmt.Sprintf("%s/decline?version=%d", path, int64(version)+3), nil, http.StatusConflict))
+			v := pull(t, send(t, "POST", writer, fmt.Sprintf("%s/decline?version=%d", path, int64(version)), nil, http.StatusOK))
+			assert.Equal(t, "DECLINED", v["state"])
+			assert.Equal(t, true, v["closed"])
+			assert.NotZero(t, v["closedDate"])
+			_, exception := errorOf(t, send(t, "POST", writer, path+"/decline", nil, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?state=DECLINED", http.StatusOK)["values"]), "id"))
+			send(t, "POST", reviewer, path+"/approve", nil, http.StatusConflict)
+			v = pull(t, send(t, "POST", writer, path+"/reopen", map[string]any{"version": v["version"]}, http.StatusOK))
+			assert.Equal(t, "OPEN", v["state"])
+			errorOf(t, send(t, "POST", writer, path+"/reopen", nil, http.StatusConflict))
+			sendPassword(t, "POST", path+"/decline", nil)
+		})
+
+		t.Run("comments", func(t *testing.T) {
+			user8 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 8})
+			require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user8, perm.AccessModeRead))
+			readerWriter := getUserToken(t, "user8", auth_model.AccessTokenScopeWriteRepository)
+			comment := func(t *testing.T, v map[string]any) map[string]any {
+				t.Helper()
+				bitbucketShape(t, "comment", bitbucketExample(t, "comment"), v, "anchor", "emailAddress")
+				return v
+			}
+
+			c := comment(t, send(t, "POST", reviewer, path+"/comments", map[string]any{"text": "Looks fine"}, http.StatusCreated))
+			assert.Equal(t, "Looks fine", c["text"])
+			assert.Equal(t, "user10", c["author"].(map[string]any)["name"])
+			assert.Nil(t, c["anchor"])
+			cPath := fmt.Sprintf("%s/comments/%v", path, c["id"])
+			assert.Equal(t, c["id"], comment(t, get(t, owner, cPath, http.StatusOK))["id"])
+			_, exception := errorOf(t, get(t, owner, path+"/comments/99999", http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.comment.NoSuchCommentException", exception)
+			get(t, owner, base+"/2/comments/"+fmt.Sprint(c["id"]), http.StatusNotFound)
+			errorOf(t, get(t, other, cPath, http.StatusNotFound))
+			errorOf(t, send(t, "POST", reviewer, path+"/comments", map[string]any{"text": " "}, http.StatusBadRequest))
+			sendPassword(t, "POST", path+"/comments", map[string]any{"text": "x"})
+
+			// a comment on a line of the diff, and a reply to it
+			code := comment(t, send(t, "POST", readerWriter, path+"/comments", map[string]any{
+				"text": "Why this file?", "anchor": map[string]any{"path": "topic.txt", "line": 1, "lineType": "ADDED", "fileType": "TO"},
+			}, http.StatusCreated))
+			assert.Equal(t, map[string]any{"path": "topic.txt", "line": float64(1), "lineType": "ADDED", "fileType": "TO", "diffType": "EFFECTIVE"}, code["anchor"])
+			reply := comment(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "For the topic.", "parent": map[string]any{"id": code["id"]}}, http.StatusCreated))
+			assert.Equal(t, code["anchor"], reply["anchor"])
+			errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "Reply", "parent": map[string]any{"id": c["id"]}}, http.StatusBadRequest))
+
+			// an anchor must be a line of a file the pull request changes, on that side
+			for _, anchor := range []map[string]any{
+				{"path": "README.md", "line": 1},
+				{"path": "topic.txt", "line": 2},
+				{"path": "topic.txt", "line": 1, "fileType": "FROM", "lineType": "REMOVED"},
+				{"path": "../topic.txt", "line": 1},
+			} {
+				errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "Where?", "anchor": anchor}, http.StatusBadRequest))
+			}
+
+			// a new line comment would submit the doer's pending review: refused, while a reply leaves it pending
+			index, err := strconv.ParseInt(id, 10, 64)
+			require.NoError(t, err)
+			issue, err := issues_model.GetIssueByIndex(ctx, repo3.ID, index)
+			require.NoError(t, err)
+			owner2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+			pending, err := issues_model.CreateReview(ctx, issues_model.CreateReviewOptions{Type: issues_model.ReviewTypePending, Reviewer: owner2, Issue: issue})
+			require.NoError(t, err)
+			_, exception = errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{
+				"text": "Draft", "anchor": map[string]any{"path": "topic.txt", "line": 1},
+			}, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			comment(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "Another reply", "parent": map[string]any{"id": code["id"]}}, http.StatusCreated))
+			assert.Equal(t, issues_model.ReviewTypePending, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: pending.ID}).Type, "the drafts stay drafts")
+			require.NoError(t, issues_model.DeleteReview(ctx, pending))
+			errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "File", "anchor": map[string]any{"path": "topic.txt"}}, http.StatusBadRequest))
+
+			// edits name the version; only the poster or a writer of pull requests changes a comment
+			errorOf(t, send(t, "PUT", reviewer, cPath, map[string]any{"text": "No version"}, http.StatusBadRequest))
+			edited := comment(t, send(t, "PUT", reviewer, cPath, map[string]any{"text": "Looks fine to me", "version": c["version"]}, http.StatusOK))
+			assert.Equal(t, "Looks fine to me", edited["text"])
+			assert.Greater(t, edited["version"].(float64), c["version"].(float64))
+			_, exception = errorOf(t, send(t, "PUT", reviewer, cPath, map[string]any{"text": "Stale", "version": c["version"]}, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.comment.CommentOutOfDateException", exception)
+			errorOf(t, send(t, "PUT", readerWriter, cPath, map[string]any{"text": "Not mine", "version": edited["version"]}, http.StatusForbidden))
+			assert.Equal(t, false, comment(t, get(t, readerWriter, cPath, http.StatusOK))["permittedOperations"].(map[string]any)["editable"])
+			errorOf(t, send(t, "DELETE", reviewer, fmt.Sprintf("%s?version=%v", cPath, c["version"]), nil, http.StatusConflict))
+			errorOf(t, send(t, "DELETE", readerWriter, cPath, nil, http.StatusForbidden))
+			send(t, "DELETE", reviewer, fmt.Sprintf("%s?version=%v", cPath, edited["version"]), nil, http.StatusNoContent)
+			get(t, owner, cPath, http.StatusNotFound)
+		})
+
+		t.Run("activities", func(t *testing.T) {
+			all := page(t, get(t, owner, path+"/activities?limit=100", http.StatusOK), "activity", "comment", "commentAction", "commentAnchor", "anchor", "emailAddress")
+			actions := field(all, "action")
+			assert.Equal(t, "OPENED", actions[len(actions)-1])
+			for _, want := range []string{"COMMENTED", "APPROVED", "UNAPPROVED", "DECLINED", "REOPENED", "UPDATED"} {
+				assert.Contains(t, actions, want)
+			}
+			assert.Equal(t, "COMMENTED", actions[0], "newest first: the last reply")
+			assert.Equal(t, "Another reply", all[0]["comment"].(map[string]any)["text"])
+			assert.Equal(t, "topic.txt", all[0]["commentAnchor"].(map[string]any)["path"])
+			for _, a := range all {
+				if a["comment"] != nil {
+					assert.NotEqual(t, "Looks fine to me", a["comment"].(map[string]any)["text"], "a deleted comment is no activity")
+				}
+			}
+			// paging one at a time gives the same list, the opening on the last page
+			paged := []any{}
+			for start := 0; ; {
+				v := get(t, owner, fmt.Sprintf("%s/activities?limit=1&start=%d", path, start), http.StatusOK)
+				paged = append(paged, field(toMaps(v["values"]), "action")...)
+				if v["isLastPage"].(bool) {
+					break
+				}
+				start = int(v["nextPageStart"].(float64))
+			}
+			assert.Equal(t, actions, paged)
+			assert.Empty(t, get(t, owner, fmt.Sprintf("%s/activities?start=%d", path, len(all)+1), http.StatusOK)["values"])
+		})
+
+		t.Run("diff", func(t *testing.T) {
+			values := page(t, get(t, owner, path+"/changes", http.StatusOK), "change", "srcPath", "extension")
+			require.Len(t, values, 1)
+			assert.Equal(t, "ADD", values[0]["type"])
+			assert.Equal(t, "topic.txt", values[0]["path"].(map[string]any)["toString"])
+			commits := page(t, get(t, owner, path+"/commits", http.StatusOK), "commit")
+			require.Len(t, commits, 1)
+			pr := get(t, owner, path, http.StatusOK)
+			assert.Equal(t, pr["fromRef"].(map[string]any)["latestCommit"], commits[0]["id"])
+			v := get(t, owner, path+"/diff", http.StatusOK)
+			bitbucketShape(t, "diff", bitbucketExample(t, "diff"), v, "source", "destination", "context", "binary", "extension")
+			assert.Equal(t, commits[0]["id"], v["toHash"])
+			require.Len(t, toMaps(v["diffs"]), 1)
+			assert.Empty(t, get(t, owner, path+"/diff/other.txt", http.StatusOK)["diffs"])
+			get(t, other, path+"/diff", http.StatusNotFound)
+
+			// without refs/pull/N/head the source branch stands in; without both, a Bitbucket 404
+			updateRef := func(ref, sha string) {
+				t.Helper()
+				cmd := git.NewCommand(ctx, "update-ref")
+				if sha == "" {
+					cmd.AddArguments("-d").AddDynamicArguments(ref)
+				} else {
+					cmd.AddDynamicArguments(ref, sha)
+				}
+				_, _, err := cmd.RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+				require.NoError(t, err)
+			}
+			pullRef, head := "refs/pull/"+id+"/head", commits[0]["id"].(string)
+			updateRef(pullRef, "")
+			defer updateRef(pullRef, head)
+			assert.Len(t, page(t, get(t, owner, path+"/changes", http.StatusOK), "change", "srcPath", "extension"), 1)
+			updateRef("refs/heads/pr-topic", "")
+			defer updateRef("refs/heads/pr-topic", head)
+			for _, p := range []string{"/changes", "/commits", "/diff"} {
+				_, exception := errorOf(t, get(t, owner, path+p, http.StatusNotFound))
+				assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+			}
+			_, exception := errorOf(t, send(t, "POST", reviewer, path+"/approve", nil, http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception, "a review needs the pull request's own head")
+		})
+
+		t.Run("merge", func(t *testing.T) {
+			version := get(t, owner, path, http.StatusOK)["version"].(float64)
+			v := pull(t, send(t, "PUT", writer, path, map[string]any{"draft": true, "version": version}, http.StatusOK))
+			status := get(t, writer, path+"/merge", http.StatusOK)
+			bitbucketShape(t, "merge status", bitbucketExample(t, "merge-status"), status)
+			assert.Equal(t, false, status["canMerge"])
+			assert.Contains(t, field(toMaps(status["vetoes"]), "summaryMessage"), "Work in progress")
+			vetoed := send(t, "POST", writer, path+"/merge", map[string]any{"version": v["version"]}, http.StatusConflict)
+			bitbucketShape(t, "vetoed", bitbucketExample(t, "pull-request-merge-vetoed"), vetoed)
+			assert.Equal(t, "OPEN", get(t, owner, path, http.StatusOK)["state"])
+
+			v = pull(t, send(t, "PUT", writer, path, map[string]any{"draft": false, "version": v["version"]}, http.StatusOK))
+			status = get(t, writer, path+"/merge", http.StatusOK)
+			assert.Equal(t, true, status["canMerge"], "%v", status["vetoes"])
+			assert.Empty(t, status["vetoes"])
+			assert.Equal(t, "CLEAN", status["outcome"])
+
+			errorOf(t, send(t, "POST", writer, path+"/merge", map[string]any{"strategyId": "ff", "version": v["version"]}, http.StatusBadRequest))
+
+			// the status needs a signed-in user (here on the repository made public for a moment)
+			setPrivate := func(private bool) {
+				_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = ?", private, repo3.ID)
+				require.NoError(t, err)
+			}
+			setPrivate(false)
+			func() {
+				defer setPrivate(true)
+				assert.Empty(t, get(t, "", path, http.StatusOK)["author"].(map[string]any)["user"].(map[string]any)["emailAddress"], "no addresses for anonymous readers")
+				errorOf(t, get(t, "", path+"/merge", http.StatusUnauthorized))
+			}()
+
+			// a version in a body that isn't JSON is refused, never skipped
+			stale := fmt.Sprintf(`{"version": %d}`, int64(v["version"].(float64))+4)
+			for _, p := range []string{"/merge", "/decline"} {
+				req := NewRequestWithBody(t, "POST", path+p, strings.NewReader(stale)).AddTokenAuth(writer)
+				req.Header.Set("Content-Type", "text/plain")
+				MakeRequest(t, req, http.StatusUnsupportedMediaType)
+			}
+			bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"),
+				func() map[string]any {
+					var out map[string]any
+					resp := MakeRequest(t, NewRequestWithBody(t, "POST", path+"/merge", strings.NewReader(stale)).AddTokenAuth(writer), http.StatusConflict)
+					require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &out))
+					return out
+				}())
+
+			// a reader can't merge, decline or edit, and never moves the version
+			reader := getUserToken(t, "user8", auth_model.AccessTokenScopeWriteRepository)
+			bitbucketShape(t, "vetoed", bitbucketExample(t, "pull-request-merge-vetoed"),
+				send(t, "POST", reader, path+"/merge", map[string]any{"version": v["version"]}, http.StatusConflict))
+			for _, version := range []any{v["version"], v["version"].(float64) + 7} { // a stale one too: no version claim
+				errorOf(t, send(t, "POST", reader, path+"/decline", map[string]any{"version": version}, http.StatusForbidden))
+				errorOf(t, send(t, "PUT", reader, path, map[string]any{"title": "Mine", "version": version}, http.StatusForbidden))
+			}
+			assert.Equal(t, v["version"], get(t, owner, path, http.StatusOK)["version"])
+
+			// a target branch that requires the merge queue vetoes the merge here
+			queue := &git_model.ProtectedBranch{OrgID: org3.ID, RuleName: "master", RequireMergeQueue: true}
+			require.NoError(t, db.Insert(ctx, queue))
+			status = get(t, writer, path+"/merge", http.StatusOK)
+			assert.Equal(t, false, status["canMerge"])
+			assert.Contains(t, field(toMaps(status["vetoes"]), "summaryMessage"), "Merge queue")
+			bitbucketShape(t, "vetoed", bitbucketExample(t, "pull-request-merge-vetoed"),
+				send(t, "POST", writer, path+"/merge", map[string]any{"version": v["version"]}, http.StatusConflict))
+			_, err := db.DeleteByID[git_model.ProtectedBranch](ctx, queue.ID)
+			require.NoError(t, err)
+			bitbucketShape(t, "out-of-date", bitbucketExample(t, "pull-request-out-of-date"),
+				send(t, "POST", writer, fmt.Sprintf("%s/merge?version=%d", path, int64(v["version"].(float64))+4), nil, http.StatusConflict))
+			sendPassword(t, "POST", path+"/merge", nil)
+			assert.Equal(t, "OPEN", get(t, owner, path, http.StatusOK)["state"])
+
+			v = pull(t, send(t, "POST", writer, path+"/merge", map[string]any{"strategyId": "no-ff", "message": "Merge the topic\n\nWith topic.txt", "version": v["version"]}, http.StatusOK))
+			assert.Equal(t, "MERGED", v["state"])
+			assert.Equal(t, true, v["closed"])
+			pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo3.ID, Index: int64(v["id"].(float64))})
+			gitRepo, err := gitrepo.OpenRepository(ctx, repo3)
+			require.NoError(t, err)
+			defer gitRepo.Close()
+			merged, err := gitRepo.GetCommit(pr.MergedCommitID)
+			require.NoError(t, err)
+			assert.Equal(t, "Merge the topic\n\nWith topic.txt\n", merged.CommitMessage)
+			assert.Equal(t, 2, merged.ParentCount(), "no-ff is a merge commit")
+			_, exception := errorOf(t, send(t, "POST", writer, path+"/merge", nil, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			assert.Contains(t, field(toMaps(get(t, owner, path+"/activities", http.StatusOK)["values"]), "action"), "MERGED")
+
+			// a merged pull request without its ref never shows its source branch, which may have moved on
+			pullRef := "refs/pull/" + id + "/head"
+			headID, err := gitRepo.GetRefCommitID(pullRef)
+			require.NoError(t, err)
+			_, _, err = git.NewCommand(ctx, "update-ref", "-d").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, err)
+			_, exception = errorOf(t, get(t, owner, path+"/changes", http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+			_, _, err = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pullRef, headID).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, err)
+			assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?state=MERGED", http.StatusOK)["values"]), "id"))
+		})
+	})
+
 	t.Run("authentication", func(t *testing.T) {
 		path := "/rest/api/1.0/projects/PLAT/repos/repo3"
 		// Basic with a token as the password, as Bitbucket clients send it
@@ -1744,7 +2150,7 @@ func TestBitbucketREST(t *testing.T) {
 	})
 
 	t.Run("not supported", func(t *testing.T) {
-		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches/info/" + head.ID.String(), "/rest/api/1.0/dashboard/pull-requests"} {
+		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/forks", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches/info/" + head.ID.String(), "/rest/api/1.0/dashboard/pull-requests"} {
 			message, exception := errorOf(t, get(t, owner, path, http.StatusNotFound))
 			assert.Contains(t, message, "not supported by gitdepo", path)
 			assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)

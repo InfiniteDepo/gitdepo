@@ -464,24 +464,33 @@ func CreatePullRequest(ctx *context.APIContext) {
 	//   "423":
 	//     "$ref": "#/responses/repoArchivedError"
 
-	form := *web.GetForm(ctx).(*api.CreatePullRequestOption)
+	pr, ok := CreatePull(ctx, *web.GetForm(ctx).(*api.CreatePullRequestOption))
+	if !ok {
+		return
+	}
+	ctx.JSON(http.StatusCreated, convert.ToAPIPullRequest(ctx, pr, ctx.Doer()))
+}
+
+// CreatePull creates the pull request of form in ctx's repository, with the native API's checks; on false it has
+// answered.
+func CreatePull(ctx *context.APIContext, form api.CreatePullRequestOption) (*issues_model.PullRequest, bool) {
 	if form.Base == "" {
 		// the base repository's model decides, from the name of the head branch
 		target, err := branchworkflow.ResolveTarget(ctx, ctx.Repo().Repository, form.Head[strings.LastIndex(form.Head, ":")+1:])
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "ResolveTarget", err)
-			return
+			return nil, false
 		}
 		form.Base = target.Branch
 		if form.Head == form.Base {
 			ctx.Error(http.StatusUnprocessableEntity, "BaseHeadSame", fmt.Sprintf("The branching model targets %s, the head branch itself: name a base", form.Base))
-			return
+			return nil, false
 		}
 	}
 	if form.Head == form.Base {
 		ctx.Error(http.StatusUnprocessableEntity, "BaseHeadSame",
 			"Invalid PullRequest: There are no changes between the head and the base")
-		return
+		return nil, false
 	}
 
 	var (
@@ -493,13 +502,13 @@ func CreatePullRequest(ctx *context.APIContext) {
 	// Get repo/branch information
 	headRepo, headGitRepo, _, baseBranch, headBranch := parseCompareInfo(ctx, form)
 	if ctx.Written() {
-		return
+		return nil, false
 	}
 	defer headGitRepo.Close()
 
 	// the head of a pull request from another repository is copied into the base repository
 	if baseRepo := ctx.Repo().Repository; headRepo.ID != baseRepo.ID && !ctx.CheckPersonalRepoLimit(baseRepo.OwnerID, baseRepo.OwnerName) {
-		return
+		return nil, false
 	}
 
 	// Check if another PR exists with the same targets
@@ -507,7 +516,7 @@ func CreatePullRequest(ctx *context.APIContext) {
 	if err != nil {
 		if !issues_model.IsErrPullRequestNotExist(err) {
 			ctx.Error(http.StatusInternalServerError, "GetUnmergedPullRequest", err)
-			return
+			return nil, false
 		}
 	} else {
 		err = issues_model.ErrPullRequestAlreadyExists{
@@ -519,14 +528,14 @@ func CreatePullRequest(ctx *context.APIContext) {
 			BaseBranch: existingPr.BaseBranch,
 		}
 		ctx.Error(http.StatusConflict, "GetUnmergedPullRequest", err)
-		return
+		return nil, false
 	}
 
 	if len(form.Labels) > 0 {
 		labels, err := issues_model.GetLabelsInRepoByIDs(ctx, ctx.Repo().Repository.ID, form.Labels)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "GetLabelsInRepoByIDs", err)
-			return
+			return nil, false
 		}
 
 		labelIDs = make([]int64, 0, len(labels))
@@ -538,7 +547,7 @@ func CreatePullRequest(ctx *context.APIContext) {
 			orgLabels, err := issues_model.GetLabelsInOrgByIDs(ctx, ctx.Repo().Owner.ID, form.Labels)
 			if err != nil {
 				ctx.Error(http.StatusInternalServerError, "GetLabelsInOrgByIDs", err)
-				return
+				return nil, false
 			}
 
 			orgLabelIDs := make([]int64, 0, len(orgLabels))
@@ -557,7 +566,7 @@ func CreatePullRequest(ctx *context.APIContext) {
 			} else {
 				ctx.Error(http.StatusInternalServerError, "GetMilestoneByRepoID", err)
 			}
-			return
+			return nil, false
 		}
 
 		milestoneID = milestone.ID
@@ -596,47 +605,47 @@ func CreatePullRequest(ctx *context.APIContext) {
 		} else {
 			ctx.Error(http.StatusInternalServerError, "AddAssigneeByName", err)
 		}
-		return
+		return nil, false
 	}
 	// Check if the passed assignees is assignable
 	for _, aID := range assigneeIDs {
 		assignee, err := user_model.GetUserByID(ctx, aID)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "GetUserByID", err)
-			return
+			return nil, false
 		}
 
 		valid, err := access_model.CanBeAssigned(ctx, assignee, repo, true)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "canBeAssigned", err)
-			return
+			return nil, false
 		}
 		if !valid {
 			ctx.Error(http.StatusUnprocessableEntity, "canBeAssigned", repo_model.ErrUserDoesNotHaveAccessToRepo{UserID: aID, RepoName: repo.Name})
-			return
+			return nil, false
 		}
 	}
 
 	if err := pull_service.NewPullRequest(ctx, repo, prIssue, labelIDs, []string{}, pr, assigneeIDs); err != nil {
 		if errors.Is(err, user_model.ErrBlockedByUser) {
 			ctx.Error(http.StatusForbidden, "BlockedByUser", err)
-			return
+			return nil, false
 		} else if repo_model.IsErrUserDoesNotHaveAccessToRepo(err) {
 			ctx.Error(http.StatusBadRequest, "UserDoesNotHaveAccessToRepo", err)
-			return
+			return nil, false
 		} else if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
-			return
+			return nil, false
 		} else if git_model.IsErrBranchesEqual(err) {
 			ctx.Error(http.StatusUnprocessableEntity, "BaseHeadSame", "Invalid PullRequest: There are no changes between the head and the base")
-			return
+			return nil, false
 		}
 		ctx.Error(http.StatusInternalServerError, "NewPullRequest", err)
-		return
+		return nil, false
 	}
 
 	log.Trace("Pull request created: %d/%d", repo.ID, prIssue.ID)
-	ctx.JSON(http.StatusCreated, convert.ToAPIPullRequest(ctx, pr, ctx.Doer()))
+	return pr, true
 }
 
 // EditPullRequest does what it says
@@ -694,22 +703,44 @@ func EditPullRequest(ctx *context.APIContext) {
 		return
 	}
 
-	err = pr.LoadIssue(ctx)
+	if !ApplyPullEdit(ctx, pr, form) {
+		return
+	}
+
+	// Refetch from database
+	pr, err = issues_model.GetPullRequestByIndex(ctx, ctx.Repo().Repository.ID, pr.Index)
+	if err != nil {
+		if issues_model.IsErrPullRequestNotExist(err) {
+			ctx.NotFound()
+		} else {
+			ctx.Error(http.StatusInternalServerError, "GetPullRequestByIndex", err)
+		}
+		return
+	}
+
+	// TODO this should be 200, not 201
+	ctx.JSON(http.StatusCreated, convert.ToAPIPullRequest(ctx, pr, ctx.Doer()))
+}
+
+// ApplyPullEdit applies form to pr of ctx's repository with the native API's checks, claiming form.Version first if
+// set; on false it has answered.
+func ApplyPullEdit(ctx *context.APIContext, pr *issues_model.PullRequest, form *api.EditPullRequestOption) bool {
+	err := pr.LoadIssue(ctx)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadIssue", err)
-		return
+		return false
 	}
 	issue := pr.Issue
 	issue.Repo = ctx.Repo().Repository
 
 	if err := issue.LoadAttributes(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadAttributes", err)
-		return
+		return false
 	}
 
 	if !issue.IsPoster(ctx.Doer().ID) && !ctx.Repo().CanWrite(unit.TypePullRequests) {
 		ctx.Status(http.StatusForbidden)
-		return
+		return false
 	}
 
 	// check the new title against the new base branch before anything is written (and before the version is
@@ -718,26 +749,26 @@ func EditPullRequest(ctx *context.APIContext) {
 		err = issue_service.CheckPRTitleRule(ctx, ctx.Repo().Repository, pr.BaseBranch, form.Title, false)
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
-			return
+			return false
 		} else if err != nil {
 			ctx.Error(http.StatusInternalServerError, "CheckPRTitleRule", err)
-			return
+			return false
 		}
 	}
 	if !pr.HasMerged && len(form.Base) != 0 && form.Base != pr.BaseBranch {
 		err = issue_service.CheckPRTitleRule(ctx, ctx.Repo().Repository, form.Base, cmp.Or(form.Title, issue.Title), false)
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
-			return
+			return false
 		} else if err != nil {
 			ctx.Error(http.StatusInternalServerError, "CheckPRTitleRule", err)
-			return
+			return false
 		}
 	}
 
 	release, ok := claimPullVersion(ctx, pr, form.Version)
 	if !ok {
-		return
+		return false
 	}
 	defer release()
 
@@ -745,10 +776,10 @@ func EditPullRequest(ctx *context.APIContext) {
 		err = issue_service.ChangeTitle(ctx, issue, ctx.Doer(), form.Title)
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
-			return
+			return false
 		} else if err != nil {
 			ctx.Error(http.StatusInternalServerError, "ChangeTitle", err)
-			return
+			return false
 		}
 	}
 	if form.Body != nil {
@@ -756,11 +787,11 @@ func EditPullRequest(ctx *context.APIContext) {
 		if err != nil {
 			if errors.Is(err, issues_model.ErrIssueAlreadyChanged) {
 				ctx.Error(http.StatusBadRequest, "ChangeContent", err)
-				return
+				return false
 			}
 
 			ctx.Error(http.StatusInternalServerError, "ChangeContent", err)
-			return
+			return false
 		}
 	}
 
@@ -775,7 +806,7 @@ func EditPullRequest(ctx *context.APIContext) {
 
 		if err := issues_model.UpdateIssueDeadline(ctx, issue, deadlineUnix, ctx.Doer()); err != nil {
 			ctx.Error(http.StatusInternalServerError, "UpdateIssueDeadline", err)
-			return
+			return false
 		}
 		issue.DeadlineUnix = deadlineUnix
 	}
@@ -796,7 +827,7 @@ func EditPullRequest(ctx *context.APIContext) {
 			} else {
 				ctx.Error(http.StatusInternalServerError, "UpdateAssignees", err)
 			}
-			return
+			return false
 		}
 	}
 
@@ -806,7 +837,7 @@ func EditPullRequest(ctx *context.APIContext) {
 		issue.MilestoneID = form.Milestone
 		if err = issue_service.ChangeMilestoneAssign(ctx, issue, ctx.Doer(), oldMilestoneID); err != nil {
 			ctx.Error(http.StatusInternalServerError, "ChangeMilestoneAssign", err)
-			return
+			return false
 		}
 	}
 
@@ -814,14 +845,14 @@ func EditPullRequest(ctx *context.APIContext) {
 		labels, err := issues_model.GetLabelsInRepoByIDs(ctx, ctx.Repo().Repository.ID, form.Labels)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "GetLabelsInRepoByIDsError", err)
-			return
+			return false
 		}
 
 		if ctx.Repo().Owner.IsOrganization() {
 			orgLabels, err := issues_model.GetLabelsInOrgByIDs(ctx, ctx.Repo().Owner.ID, form.Labels)
 			if err != nil {
 				ctx.Error(http.StatusInternalServerError, "GetLabelsInOrgByIDs", err)
-				return
+				return false
 			}
 
 			labels = append(labels, orgLabels...)
@@ -829,24 +860,24 @@ func EditPullRequest(ctx *context.APIContext) {
 
 		if err = issues_model.ReplaceIssueLabels(ctx, issue, labels, ctx.Doer()); err != nil {
 			ctx.Error(http.StatusInternalServerError, "ReplaceLabelsError", err)
-			return
+			return false
 		}
 	}
 
 	if form.State != nil {
 		if pr.HasMerged {
 			ctx.Error(http.StatusPreconditionFailed, "MergedPRState", "cannot change state of this pull request, it was already merged")
-			return
+			return false
 		}
 		isClosed := api.StateClosed == api.StateType(*form.State)
 		if issue.IsClosed != isClosed {
 			if err := issue_service.ChangeStatus(ctx, issue, ctx.Doer(), &issues_model.PRNotificationInfo{MergedCommitID: ""}, isClosed); err != nil {
 				if issues_model.IsErrDependenciesLeft(err) {
 					ctx.Error(http.StatusPreconditionFailed, "DependenciesLeft", "cannot close this pull request because it still has open dependencies")
-					return
+					return false
 				}
 				ctx.Error(http.StatusInternalServerError, "ChangeStatus", err)
-				return
+				return false
 			}
 		}
 	}
@@ -855,24 +886,24 @@ func EditPullRequest(ctx *context.APIContext) {
 	if !pr.HasMerged && len(form.Base) != 0 && form.Base != pr.BaseBranch {
 		if !ctx.Repo().GitRepo.IsBranchExist(form.Base) {
 			ctx.Error(http.StatusNotFound, "NewBaseBranchNotExist", fmt.Errorf("new base '%s' not exist", form.Base))
-			return
+			return false
 		}
 		if err := pull_service.ChangeTargetBranch(ctx, pr, ctx.Doer(), form.Base); err != nil {
 			if issues_model.IsErrPullRequestAlreadyExists(err) {
 				ctx.Error(http.StatusConflict, "IsErrPullRequestAlreadyExists", err)
-				return
+				return false
 			} else if issues_model.IsErrIssueIsClosed(err) {
 				ctx.Error(http.StatusUnprocessableEntity, "IsErrIssueIsClosed", err)
-				return
+				return false
 			} else if models.IsErrPullRequestHasMerged(err) {
 				ctx.Error(http.StatusConflict, "IsErrPullRequestHasMerged", err)
-				return
+				return false
 			} else if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 				ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
-				return
+				return false
 			}
 			ctx.InternalServerError(err)
-			return
+			return false
 		}
 		notify_service.PullRequestChangeTargetBranch(ctx, ctx.Doer(), pr, form.Base)
 	}
@@ -882,26 +913,14 @@ func EditPullRequest(ctx *context.APIContext) {
 		if err := pull_service.SetAllowEdits(ctx, ctx.Doer(), pr, *form.AllowMaintainerEdit); err != nil {
 			if errors.Is(err, pull_service.ErrUserHasNoPermissionForAction) {
 				ctx.Error(http.StatusForbidden, "SetAllowEdits", fmt.Sprintf("SetAllowEdits: %s", err))
-				return
+				return false
 			}
 			ctx.ServerError("SetAllowEdits", err)
-			return
+			return false
 		}
 	}
 
-	// Refetch from database
-	pr, err = issues_model.GetPullRequestByIndex(ctx, ctx.Repo().Repository.ID, pr.Index)
-	if err != nil {
-		if issues_model.IsErrPullRequestNotExist(err) {
-			ctx.NotFound()
-		} else {
-			ctx.Error(http.StatusInternalServerError, "GetPullRequestByIndex", err)
-		}
-		return
-	}
-
-	// TODO this should be 200, not 201
-	ctx.JSON(http.StatusCreated, convert.ToAPIPullRequest(ctx, pr, ctx.Doer()))
+	return true
 }
 
 // IsPullRequestMerged checks if a PR exists given an index
@@ -1016,23 +1035,30 @@ func MergePullRequest(ctx *context.APIContext) {
 		}
 		return
 	}
+	if MergePull(ctx, pr, form) {
+		ctx.Status(http.StatusOK)
+	}
+}
 
+// MergePull merges pr of ctx's repository as form says, with the native API's checks. It returns true when pr was
+// merged and the caller answers; on false it has answered (an error, or a merge scheduled or queued).
+func MergePull(ctx *context.APIContext, pr *issues_model.PullRequest, form *forms.MergePullRequestForm) bool {
 	if err := pr.LoadHeadRepo(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadHeadRepo", err)
-		return
+		return false
 	}
 
 	if err := pr.LoadIssue(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadIssue", err)
-		return
+		return false
 	}
 	pr.Issue.Repo = ctx.Repo().Repository
 
 	if ctx.IsSigned() {
 		// Update issue-user.
-		if err = activities_model.SetIssueReadBy(ctx, pr.Issue.ID, ctx.Doer().ID); err != nil {
+		if err := activities_model.SetIssueReadBy(ctx, pr.Issue.ID, ctx.Doer().ID); err != nil {
 			ctx.Error(http.StatusInternalServerError, "ReadBy", err)
-			return
+			return false
 		}
 	}
 
@@ -1050,18 +1076,18 @@ func MergePullRequest(ctx *context.APIContext) {
 	scheduledAfter, giveUpAfter, err := form.ScheduleTimeStamps()
 	if err != nil {
 		ctx.Error(http.StatusUnprocessableEntity, "ScheduledAfter", err)
-		return
+		return false
 	}
 
 	// a branch with a merge queue merges only through it; a merge when checks succeed joins it when they do
 	queueRule, err := mergequeue.Rule(ctx, pr)
 	if err != nil {
 		ctx.InternalServerError(err)
-		return
+		return false
 	}
 	if queueRule != nil && (!form.MergeWhenChecksSucceed || manuallyMerged) {
 		ctx.Error(http.StatusMethodNotAllowed, "Merge", "the base branch requires a merge queue: add the pull request to it with POST .../pulls/{index}/merge-queue")
-		return
+		return false
 	}
 
 	// start with merging by checking
@@ -1087,7 +1113,7 @@ func MergePullRequest(ctx *context.APIContext) {
 		} else {
 			ctx.InternalServerError(err)
 		}
-		return
+		return false
 	}
 
 	// handle manually-merged mark
@@ -1095,17 +1121,17 @@ func MergePullRequest(ctx *context.APIContext) {
 		if err := pull_service.MergedManually(ctx, pr, ctx.Doer(), ctx.Repo().GitRepo, form.MergeCommitID); err != nil {
 			if models.IsErrInvalidMergeStyle(err) {
 				ctx.Error(http.StatusUnprocessableEntity, "Invalid merge style", mergeStyleError(err, repo_model.MergeStyle(form.Do)))
-				return
+				return false
 			}
 			if strings.Contains(err.Error(), "Wrong commit ID") {
 				ctx.JSON(http.StatusConflict, err)
-				return
+				return false
 			}
 			ctx.Error(http.StatusInternalServerError, "Manually-Merged", err)
-			return
+			return false
 		}
 		ctx.Status(http.StatusOK)
-		return
+		return false
 	}
 
 	if len(form.Do) == 0 {
@@ -1117,10 +1143,10 @@ func MergePullRequest(ctx *context.APIContext) {
 		allowed, err := mergeforward.MaySkip(ctx, ctx.Doer(), ctx.Repo().Permission, ctx.Repo().Repository, pr.BaseBranch)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "MaySkip", err)
-			return
+			return false
 		} else if !allowed {
 			ctx.Error(http.StatusForbidden, "MergeForward", "not allowed to merge without merging forward")
-			return
+			return false
 		}
 		mergeCtx = pull_service.WithoutMergeForward(ctx)
 	}
@@ -1130,7 +1156,7 @@ func MergePullRequest(ctx *context.APIContext) {
 		message, _, err = pull_service.GetDefaultMergeMessage(ctx, ctx.Repo().GitRepo, pr, repo_model.MergeStyle(form.Do))
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "GetDefaultMergeMessage", err)
-			return
+			return false
 		}
 	}
 
@@ -1144,19 +1170,19 @@ func MergePullRequest(ctx *context.APIContext) {
 		if err != nil {
 			if pull_model.IsErrAlreadyScheduledToAutoMerge(err) || models.IsErrSHADoesNotMatch(err) {
 				ctx.Error(http.StatusConflict, "ScheduleAutoMerge", err)
-				return
+				return false
 			}
 			ctx.Error(http.StatusInternalServerError, "ScheduleAutoMerge", err)
-			return
+			return false
 		} else if scheduled {
 			// nothing more to do ...
 			ctx.Status(http.StatusCreated)
-			return
+			return false
 		}
 	}
 	if queueRule != nil {
 		addToMergeQueue(ctx, form, pr)
-		return
+		return false
 	}
 
 	if err := pull_service.Merge(mergeCtx, pr, ctx.Doer(), ctx.Repo().GitRepo, repo_model.MergeStyle(form.Do), form.HeadCommitID, message, false); err != nil {
@@ -1188,14 +1214,14 @@ func MergePullRequest(ctx *context.APIContext) {
 		} else {
 			ctx.Error(http.StatusInternalServerError, "Merge", err)
 		}
-		return
+		return false
 	}
 	log.Trace("Pull request merged: %d", pr.ID)
 
 	alwaysDelete, err := branchworkflow.IsAlways(ctx, ctx.Repo().Repository)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "IsAlways", err)
-		return
+		return false
 	}
 	if form.DeleteBranchAfterMerge || alwaysDelete {
 		var headRepo *git.Repository
@@ -1205,7 +1231,7 @@ func MergePullRequest(ctx *context.APIContext) {
 			headRepo, err = gitrepo.OpenRepository(ctx, pr.HeadRepo)
 			if err != nil {
 				ctx.ServerError(fmt.Sprintf("OpenRepository[%s]", pr.HeadRepo.FullName()), err)
-				return
+				return false
 			}
 			defer headRepo.Close()
 		}
@@ -1216,8 +1242,7 @@ func MergePullRequest(ctx *context.APIContext) {
 				if !form.DeleteBranchAfterMerge {
 					// deletion was forced by the setting: a kept branch never fails the merge
 					log.Info("Head branch of %-v kept after merge: %v", pr, err)
-					ctx.Status(http.StatusOK)
-					return
+					return true
 				}
 			}
 			switch {
@@ -1238,13 +1263,13 @@ func MergePullRequest(ctx *context.APIContext) {
 				// the pull request is merged: a failed cleanup is not a server error
 				log.Error("DeleteBranchAfterMerge %-v: %v", pr, err)
 				ctx.Resp.Header().Set("X-Branch-Kept", "failed")
-				ctx.Status(http.StatusOK)
+				return true
 			}
-			return
+			return false
 		}
 	}
 
-	ctx.Status(http.StatusOK)
+	return true
 }
 
 func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption) (*repo_model.Repository, *git.Repository, *git.CompareInfo, string, string) {

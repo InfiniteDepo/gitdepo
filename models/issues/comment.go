@@ -1436,6 +1436,16 @@ func UpdateComment(ctx context.Context, c *Comment, contentVersion int, doer *us
 
 // DeleteComment deletes the comment
 func DeleteComment(ctx context.Context, comment *Comment) error {
+	return deleteComment(ctx, comment, nil)
+}
+
+// DeleteCommentAtVersion deletes comment only while its content version is version, else it returns
+// ErrCommentAlreadyChanged. Run it in a transaction, so a refusal undoes the shadow copy.
+func DeleteCommentAtVersion(ctx context.Context, comment *Comment, version int) error {
+	return deleteComment(ctx, comment, &version)
+}
+
+func deleteComment(ctx context.Context, comment *Comment, version *int) error {
 	e := db.GetEngine(ctx)
 
 	// If the comment was reported as abusive, a shadow copy should be created before deletion.
@@ -1443,8 +1453,14 @@ func DeleteComment(ctx context.Context, comment *Comment) error {
 		return err
 	}
 
-	if _, err := e.ID(comment.ID).NoAutoCondition().Delete(comment); err != nil {
+	sess := e.ID(comment.ID).NoAutoCondition()
+	if version != nil {
+		sess = sess.And("content_version = ?", *version)
+	}
+	if affected, err := sess.Delete(comment); err != nil {
 		return err
+	} else if version != nil && affected == 0 {
+		return ErrCommentAlreadyChanged
 	}
 
 	if _, err := db.DeleteByBean(ctx, &ContentHistory{

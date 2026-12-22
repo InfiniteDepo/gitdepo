@@ -183,6 +183,23 @@ func RepoAssignment(ctx *context.APIContext) {
 	key, slug := ctx.Params("projectKey"), ctx.Params("repositorySlug")
 	setNotFound(ctx.Req.Context(), exNoSuchRepo, fmt.Sprintf("Repository %s/%s does not exist.", key, slug))
 
+	repo, group, err := findRepository(ctx, key, slug)
+	if isNotFound(err) {
+		ctx.NotFound()
+		return
+	} else if err != nil {
+		serverError(ctx, "RepoAssignment", err)
+		return
+	}
+	getState(ctx.Req.Context()).group = group
+	ctx.SetUser(repo.Owner)
+	ctx.Repo().Repository = repo
+	ctx.Repo().Owner = repo.Owner
+}
+
+// findRepository finds the repository of a Bitbucket path, with its owner and project, as RepoAssignment does. It
+// doesn't check that the request may see it.
+func findRepository(ctx *context.APIContext, key, slug string) (*repo_model.Repository, *repo_model.RepoGroup, error) {
 	var owner *user_model.User
 	var group *repo_model.RepoGroup
 	repo, err := repo_model.GetRepositoryByBitbucketPath(ctx, key, slug)
@@ -191,7 +208,6 @@ func RepoAssignment(ctx *context.APIContext) {
 		if repo.GroupID == 0 {
 			err = repo_model.ErrRepoNotExist{Name: slug}
 		} else {
-			owner = repo.Owner
 			group, err = repo_model.GetRepoGroupByID(ctx, repo.OwnerID, repo.GroupID)
 		}
 	} else if repo_model.IsErrRepoNotExist(err) {
@@ -201,17 +217,7 @@ func RepoAssignment(ctx *context.APIContext) {
 			}
 		}
 	}
-	if isNotFound(err) {
-		ctx.NotFound()
-		return
-	} else if err != nil {
-		serverError(ctx, "RepoAssignment", err)
-		return
-	}
-	getState(ctx.Req.Context()).group = group
-	ctx.SetUser(owner)
-	ctx.Repo().Repository = repo
-	ctx.Repo().Owner = owner
+	return repo, group, err
 }
 
 // GetRepository answers one repository.

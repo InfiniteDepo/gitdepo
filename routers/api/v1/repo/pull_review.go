@@ -861,18 +861,7 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 
 	reviewers := make([]*user_model.User, 0, len(opts.Reviewers))
 
-	// Ability to add review requests is relatively complex logic that will be in `CanDoerChangeReviewRequests`.  But on
-	// the API side, it's possible that an auth reducer may want to interfere with this logic -- so we'll run a write
-	// AccessMode through the reducer and if we don't get write back, then the reducer is preventing us from adding this
-	// review request. (eg. a repo-scoped access token, when accessing a public repo, can't write review requests)
-	reducerAccessMode, err := ctx.Reducer().ReduceRepoAccess(ctx, ctx.Repo().Repository, perm.AccessModeWrite)
-	if err != nil {
-		ctx.Error(http.StatusInternalServerError, "ReduceRepoAccess", err)
-		return
-	} else if reducerAccessMode != perm.AccessModeWrite {
-		// Forbidden (rather than NotFound) is used for this perm check because the middleware on the APIs already
-		// guarantees we have read access to this repo, so this doesn't leak any existence information.
-		ctx.Error(http.StatusForbidden, "apiReviewRequest", "permission reduction prevented review request change")
+	if !ReviewRequestsAllowed(ctx) {
 		return
 	}
 
@@ -912,29 +901,9 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 	}
 	defer release()
 
-	var reviews []*issues_model.Review
-	if isAdd {
-		reviews = make([]*issues_model.Review, 0, len(reviewers))
-	}
-
-	for _, reviewer := range reviewers {
-		comment, err := issue_service.ReviewRequest(ctx, pr.Issue, ctx.Doer(), reviewer, isAdd)
-		if err != nil {
-			if issues_model.IsErrReviewRequestOnClosedPR(err) {
-				ctx.Error(http.StatusForbidden, "", err)
-				return
-			}
-			ctx.Error(http.StatusInternalServerError, "ReviewRequest", err)
-			return
-		}
-
-		if comment != nil && isAdd {
-			if err = comment.LoadReview(ctx); err != nil {
-				ctx.ServerError("ReviewRequest", err)
-				return
-			}
-			reviews = append(reviews, comment.Review)
-		}
+	reviews, ok := ApplyReviewRequests(ctx, pr, reviewers, isAdd)
+	if !ok {
+		return
 	}
 
 	if ctx.Repo().Repository.Owner.IsOrganization() && len(opts.TeamReviewers) > 0 {
@@ -992,6 +961,56 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 		ctx.Status(http.StatusNoContent)
 		return
 	}
+}
+
+// ReviewRequestsAllowed refuses (403) a credential whose reducer doesn't grant write access to ctx's repository; on
+// false it has answered.
+func ReviewRequestsAllowed(ctx *context.APIContext) bool {
+	// Ability to add review requests is relatively complex logic that will be in `CanDoerChangeReviewRequests`.  But on
+	// the API side, it's possible that an auth reducer may want to interfere with this logic -- so we'll run a write
+	// AccessMode through the reducer and if we don't get write back, then the reducer is preventing us from adding this
+	// review request. (eg. a repo-scoped access token, when accessing a public repo, can't write review requests)
+	reducerAccessMode, err := ctx.Reducer().ReduceRepoAccess(ctx, ctx.Repo().Repository, perm.AccessModeWrite)
+	if err != nil {
+		ctx.Error(http.StatusInternalServerError, "ReduceRepoAccess", err)
+		return false
+	} else if reducerAccessMode != perm.AccessModeWrite {
+		// Forbidden (rather than NotFound) is used for this perm check because the middleware on the APIs already
+		// guarantees we have read access to this repo, so this doesn't leak any existence information.
+		ctx.Error(http.StatusForbidden, "apiReviewRequest", "permission reduction prevented review request change")
+		return false
+	}
+	return true
+}
+
+// ApplyReviewRequests adds (or removes) the review requests of reviewers, which the caller checked with
+// issue_service.IsValidReviewRequest; it returns the added requests. On false it has answered.
+func ApplyReviewRequests(ctx *context.APIContext, pr *issues_model.PullRequest, reviewers []*user_model.User, isAdd bool) ([]*issues_model.Review, bool) {
+	var reviews []*issues_model.Review
+	if isAdd {
+		reviews = make([]*issues_model.Review, 0, len(reviewers))
+	}
+
+	for _, reviewer := range reviewers {
+		comment, err := issue_service.ReviewRequest(ctx, pr.Issue, ctx.Doer(), reviewer, isAdd)
+		if err != nil {
+			if issues_model.IsErrReviewRequestOnClosedPR(err) {
+				ctx.Error(http.StatusForbidden, "", err)
+				return nil, false
+			}
+			ctx.Error(http.StatusInternalServerError, "ReviewRequest", err)
+			return nil, false
+		}
+
+		if comment != nil && isAdd {
+			if err = comment.LoadReview(ctx); err != nil {
+				ctx.ServerError("ReviewRequest", err)
+				return nil, false
+			}
+			reviews = append(reviews, comment.Review)
+		}
+	}
+	return reviews, true
 }
 
 // DismissPullReview dismiss a review for a pull request

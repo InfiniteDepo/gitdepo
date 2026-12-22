@@ -1,0 +1,30 @@
+{
+  "id": 42,
+  "version": 0,
+  "text": "Looks good to me.",
+  "author": {
+    "name": "jcitizen",
+    "emailAddress": "jane@example.com",
+    "active": true,
+    "displayName": "Jane Citizen",
+    "id": 101,
+    "slug": "jcitizen",
+    "type": "NORMAL"
+  },
+  "createdDate": 1700000000000,
+  "updatedDate": 1700000000000,
+  "comments": [],
+  "anchor": {
+    "path": "src/main.go",
+    "line": 12,
+    "lineType": "ADDED",
+    "fileType": "TO",
+    "diffType": "EFFECTIVE"
+  },
+  "severity": "NORMAL",
+  "state": "OPEN",
+  "permittedOperations": {
+    "editable": true,
+    "deletable": true
+  }
+}
