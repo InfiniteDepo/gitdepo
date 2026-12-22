@@ -80,6 +80,43 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 	}
 	defer baseGitRepo.Close()
 
+	// The number and the head ref come before the transaction that inserts the rows: allocating the number locks the
+	// repository's issue_index row until the transaction ends, so pull requests created at the same time in one
+	// repository waited for each other's git push (#583). Nothing is visible before the rows are committed, and a
+	// failed push or insert only leaves a gap in the numbers, as a deleted issue does.
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		pr.Index, err = db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
+		return err
+	}); err != nil {
+		return fmt.Errorf("generate pull request index failed: %w", err)
+	}
+	issue.Index = pr.Index
+
+	// cleanup: this will only remove the reference, the real commit will be clean up when next GC
+	// the symbolic ref first, so a failure can't leave it dangling
+	removeRefs := func() {
+		if err1 := baseGitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, pr.Index)); err1 != nil {
+			log.Error("RemoveReference: %v", err1)
+		} else if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
+			log.Error("RemoveReference: %v", err1)
+		}
+	}
+	if pr.Flow == issues_model.PullRequestFlowGithub {
+		err = PushToBaseRepo(ctx, pr)
+	} else {
+		err = UpdateRef(ctx, pr)
+	}
+	if err != nil {
+		removeRefs()
+		return err
+	}
+	compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
+		git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
+	if err != nil {
+		removeRefs()
+		return err
+	}
+
 	var reviewNotifiers []*issue_service.ReviewRequestNotifier
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		if err := issues_model.NewPullRequest(ctx, repo, issue, labelIDs, uuids, pr); err != nil {
@@ -97,20 +134,6 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 		pr.Issue = issue
 		issue.PullRequest = pr
 
-		if pr.Flow == issues_model.PullRequestFlowGithub {
-			err = PushToBaseRepo(ctx, pr)
-		} else {
-			err = UpdateRef(ctx, pr)
-		}
-		if err != nil {
-			return err
-		}
-
-		compareInfo, err := baseGitRepo.GetCompareInfo(pr.BaseRepo.RepoPath(),
-			git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName(), false, false)
-		if err != nil {
-			return err
-		}
 		if len(compareInfo.Commits) == 0 {
 			return nil
 		}
@@ -147,13 +170,7 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 		}
 		return nil
 	}); err != nil {
-		// cleanup: this will only remove the reference, the real commit will be clean up when next GC
-		// the symbolic ref first, so a failure can't leave it dangling
-		if err1 := baseGitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, pr.Index)); err1 != nil {
-			log.Error("RemoveReference: %v", err1)
-		} else if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
-			log.Error("RemoveReference: %v", err1)
-		}
+		removeRefs()
 		return err
 	}
 	baseGitRepo.Close() // close immediately to avoid notifications will open the repository again

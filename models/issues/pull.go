@@ -639,12 +639,12 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *Iss
 	}
 	defer committer.Close()
 
-	idx, err := db.GetNextResourceIndex(ctx, "issue_index", repo.ID)
-	if err != nil {
-		return fmt.Errorf("generate pull request index failed: %w", err)
+	// pull_service.NewPullRequest takes the number before the transaction (#583)
+	if issue.Index == 0 {
+		if issue.Index, err = db.GetNextResourceIndex(ctx, "issue_index", repo.ID); err != nil {
+			return fmt.Errorf("generate pull request index failed: %w", err)
+		}
 	}
-
-	issue.Index = idx
 	issue.Title, _ = util.SplitStringAtByteN(issue.Title, 255)
 
 	if err = NewIssueWithIndex(ctx, issue.Poster, NewIssueOptions{
