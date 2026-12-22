@@ -12,7 +12,6 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/pushoptions"
 	"forgejo.org/modules/log"
-	"forgejo.org/modules/repository"
 )
 
 // Git environment variables
@@ -35,7 +34,7 @@ type HookOptions struct {
 	GitPushOptions                  map[string]string
 	PullRequestID                   int64
 	MergeForwardPRID                int64 // the merged pull request whose merge forward step this push is
-	PushTrigger                     repository.PushTrigger
+	PushTrigger                     PushTrigger
 	DeployKeyKeyID                  int64 // public key ID if the pusher is a deploy key; UserID is then the repo's owner.
 	IsWiki                          bool
 	ActionTaskID                    int64 // the Actions task whose token pushes (UserID is the Actions user)

@@ -1,7 +1,10 @@
 // Copyright 2020 The Gitea Authors. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-package git
+// Package languagestats computes the language statistics of a repository. It is not part of modules/git because
+// go-enry's data tables take a large share of the start-up time of every binary that links them (the lean hook
+// binary imports modules/git).
+package languagestats
 
 import (
 	"bufio"
@@ -12,6 +15,7 @@ import (
 	"unicode"
 
 	"forgejo.org/modules/analyze"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 
@@ -58,7 +62,7 @@ func mergeLanguageStats(stats map[string]int64) map[string]int64 {
 }
 
 // GetLanguageStats calculates language stats for git repository at specified commit
-func (repo *Repository) GetLanguageStats(commitID string) (map[string]int64, error) {
+func GetLanguageStats(repo *git.Repository, commitID string) (map[string]int64, error) {
 	// sizes contains the current calculated size of all files by language
 	sizes := make(map[string]int64)
 
@@ -73,19 +77,19 @@ func (repo *Repository) GetLanguageStats(commitID string) (map[string]int64, err
 		if err := writeID(commitID); err != nil {
 			return err
 		}
-		shaBytes, typ, size, err := ReadBatchLine(batchReader)
+		shaBytes, typ, size, err := git.ReadBatchLine(batchReader)
 		if typ != "commit" {
 			log.Debug("Unable to get commit for: %s. Err: %v", commitID, err)
-			return ErrNotExist{commitID, ""}
+			return git.ErrNotExist{ID: commitID}
 		}
 
-		sha, err := NewIDFromString(string(shaBytes))
+		sha, err := git.NewIDFromString(string(shaBytes))
 		if err != nil {
 			log.Debug("Unable to get commit for: %s. Err: %v", commitID, err)
-			return ErrNotExist{commitID, ""}
+			return git.ErrNotExist{ID: commitID}
 		}
 
-		commit, err := CommitFromReader(repo, sha, io.LimitReader(batchReader, size))
+		commit, err := git.CommitFromReader(repo, sha, io.LimitReader(batchReader, size))
 		if err != nil {
 			log.Debug("Unable to get commit for: %s. Err: %v", commitID, err)
 			return err
@@ -101,7 +105,7 @@ func (repo *Repository) GetLanguageStats(commitID string) (map[string]int64, err
 			return err
 		}
 
-		checker, err := repo.GitAttributeChecker(commitID, LinguistAttributes...)
+		checker, err := repo.GitAttributeChecker(commitID, git.LinguistAttributes...)
 		if err != nil {
 			return err
 		}
@@ -189,7 +193,7 @@ func (repo *Repository) GetLanguageStats(commitID string) (map[string]int64, err
 				if err := writeID(f.ID.String()); err != nil {
 					return err
 				}
-				_, _, size, err := ReadBatchLine(batchReader)
+				_, _, size, err := git.ReadBatchLine(batchReader)
 				if err != nil {
 					log.Debug("Error reading blob: %s Err: %v", f.ID.String(), err)
 					return err
@@ -207,7 +211,7 @@ func (repo *Repository) GetLanguageStats(commitID string) (map[string]int64, err
 					return err
 				}
 				content = contentBuf.Bytes()
-				if err := DiscardFull(batchReader, discard); err != nil {
+				if err := git.DiscardFull(batchReader, discard); err != nil {
 					return err
 				}
 			}

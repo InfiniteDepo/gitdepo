@@ -1,7 +1,7 @@
 // Copyright 2021 The Gitea Authors. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-package cmd
+package hook
 
 import (
 	"bufio"
@@ -19,7 +19,6 @@ import (
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/private"
-	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/tests/internaltest"
@@ -123,7 +122,7 @@ func TestDelayWriter(t *testing.T) {
 	defer test.MockVariableValue(&setting.InstallLock, true)()
 	defer test.MockVariableValue(&setting.Git.VerbosePush, true)()
 	t.Setenv("SSH_ORIGINAL_COMMAND", "true")
-	t.Setenv(repo_module.EnvRepoID, "1")
+	t.Setenv(private.EnvRepoID, "1")
 
 	// Setup the Stdin.
 	f, err := os.OpenFile(t.TempDir()+"/stdin", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
@@ -174,7 +173,7 @@ func TestRunHookPrePostReceive(t *testing.T) {
 	defer test.MockVariableValue(&setting.Git.VerbosePush, true)()
 	defer test.MockVariableValue(&setting.InternalListenerPath, "random")()
 	t.Setenv("SSH_ORIGINAL_COMMAND", "true")
-	t.Setenv(repo_module.EnvRepoID, "42")
+	t.Setenv(private.EnvRepoID, "42")
 
 	tests := []struct {
 		name        string
@@ -308,8 +307,8 @@ func TestRunHookWithoutRepoID(t *testing.T) {
 	defer test.MockVariableValue(&setting.InstallLock, true)()
 	defer test.MockVariableValue(&setting.InternalListenerPath, "random")()
 	t.Setenv("SSH_ORIGINAL_COMMAND", "true")
-	t.Setenv(repo_module.EnvRepoUsername, "user2")
-	t.Setenv(repo_module.EnvRepoName, "repo1")
+	t.Setenv(private.EnvRepoUsername, "user2")
+	t.Setenv(private.EnvRepoName, "repo1")
 	// post-receive runs `git update-server-info` first
 	dir := t.TempDir()
 	require.NoError(t, exec.Command("git", "init", "--bare", dir).Run())
@@ -320,7 +319,7 @@ func TestRunHookWithoutRepoID(t *testing.T) {
 	})))
 
 	for _, repoID := range []string{"", "0", "-1", "x"} {
-		t.Setenv(repo_module.EnvRepoID, repoID)
+		t.Setenv(private.EnvRepoID, repoID)
 		for _, cmd := range []*cli.Command{subcmdHookPreReceive(), subcmdHookPostReceive(), subcmdHookProcReceive()} {
 			app := cli.Command{Commands: []*cli.Command{cmd}, ExitErrHandler: func(context.Context, *cli.Command, error) {}}
 			finish := captureOutput(t, os.Stderr)

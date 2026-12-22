@@ -33,6 +33,7 @@ _testmain.go
 
 *.exe
 *.test
+*.test-hook
 *.prof
 
 *coverage.out
@@ -58,10 +59,12 @@ cpu.out
 /build/lint-locale/lint-locale
 /build/lint-locale-usage/lint-locale-usage
 /gitea
+/gitea-hook
 /gitea-vet
 /debug
 /integrations.test
 /forgejo
+/forgejo-hook
 
 /bin
 /dist

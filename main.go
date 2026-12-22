@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"forgejo.org/cmd"
+	"forgejo.org/cmd/hook"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 
@@ -43,16 +44,8 @@ func init() {
 	setting.AppStartTime = time.Now().UTC()
 }
 
-func forgejoEnv() {
-	for _, k := range []string{"CUSTOM", "WORK_DIR"} {
-		if v, ok := os.LookupEnv("FORGEJO_" + k); ok {
-			os.Setenv("GITEA_"+k, v)
-		}
-	}
-}
-
 func main() {
-	forgejoEnv()
+	hook.ForgejoEnv()
 	cli.OsExiter = func(code int) {
 		log.GetManager().Close()
 		os.Exit(code)
