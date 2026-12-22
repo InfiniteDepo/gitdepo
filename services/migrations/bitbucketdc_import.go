@@ -35,11 +35,12 @@ type BitbucketImportOptions struct {
 	KeyExpiry     string // YYYY-MM-DD: the latest expiry of an imported deploy key; empty for none
 	SkipUnmapped  bool   // import the rest when a branch permission can't be mapped, instead of stopping
 	ArchiveSource bool   // archive (make read-only) every Bitbucket repository that was imported whole
+	ImportUsers   bool   // import users, user groups, their memberships and user SSH keys (Bitbucket admin API, site admin doer)
 }
 
 // String never prints the token.
 func (o BitbucketImportOptions) String() string {
-	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s, archive source: %t}", o.Server, o.Projects, o.DryRun, o.KeyExpiry, o.ArchiveSource)
+	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s, archive source: %t, import users: %t}", o.Server, o.Projects, o.DryRun, o.KeyExpiry, o.ArchiveSource, o.ImportUsers)
 }
 
 // GoString never prints the token.
@@ -60,7 +61,7 @@ const (
 // BitbucketImportItem is a project, repository, permission or key of an import. Text from the Bitbucket server is
 // stripped of control characters.
 type BitbucketImportItem struct {
-	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks", "pull_request", "build_statuses" or "archive"
+	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks", "pull_request", "build_statuses", "archive", "user", "user_group", "group_member", "ssh_key", "access_token" or "fork"
 	Bitbucket string `json:"bitbucket"`        // KEY, KEY/slug, a user or group name, "KEY key 1", ...
 	Name      string `json:"name"`             // the path, team, login, user group or key name in gitdepo
 	Target    string `json:"target,omitempty"` // the team, repository or project a grant or key lands on
@@ -77,6 +78,7 @@ type BitbucketImportItem struct {
 
 	key, slug, groupName, description string
 	defaultBranch                     string // of a repository
+	forkOf                            string // of a repository forked in Bitbucket: KEY/slug of its origin
 	group                             *repo_model.RepoGroup
 	repo                              *repo_model.Repository
 	cursor                            *repo_model.BitbucketImportCursor // of a resumed repository
@@ -95,6 +97,8 @@ func (item *BitbucketImportItem) set(status, reason string) {
 type BitbucketImportReport struct {
 	Items   []*BitbucketImportItem `json:"items"`
 	Blocked bool                   `json:"blocked"` // a conflict: nothing was written
+
+	people *bitbucketPeople // with --import-users
 }
 
 // bitbucketImports holds the organizations an import runs into in this process. It never waits, so it can't be held
@@ -132,6 +136,9 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 		Type: audit_model.ActorCLI, Credential: audit_model.Credential{Type: audit_model.CredentialCLI},
 		Task: fmt.Sprintf("bitbucket_import:%s(%d)", doer.Name, doer.ID),
 	})
+	if opts.ImportUsers && !doer.IsAdmin {
+		return nil, util.NewPermissionDeniedErrorf("--import-users needs a site administrator as the doer")
+	}
 	if !opts.DryRun && setting.GetMaintenance(ctx).ReadOnly() {
 		return nil, util.NewPermissionDeniedErrorf("the instance is in maintenance mode")
 	}
@@ -157,7 +164,7 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 	log.Info("Bitbucket import into %s by %s: %s", org.Name, doer.Name, opts) // String leaves the token out
 
 	d := newBitbucketDataCenterDownloader(ctx, server, "", "", opts.Token)
-	report, err := planBitbucketImport(ctx, d, org, opts.Projects, keyExpiry, opts.SkipUnmapped, opts.ArchiveSource)
+	report, err := planBitbucketImport(ctx, d, org, opts, keyExpiry)
 	if err != nil || report.Blocked || opts.DryRun {
 		return report, err
 	}
@@ -190,6 +197,12 @@ type bitbucketRepository struct {
 	Links    bitbucketCloneLinks `json:"links"`
 	Public   bool                `json:"public"`
 	Archived bool                `json:"archived"`
+	Origin   *struct {
+		Slug    string `json:"slug"`
+		Project struct {
+			Key string `json:"key"`
+		} `json:"project"`
+	} `json:"origin"` // of a fork
 }
 
 // bitbucketProjectName turns a Bitbucket project name into a project name: lower case, every run of other characters
@@ -211,8 +224,9 @@ func bitbucketProjectName(name, key string) string {
 
 // planBitbucketImport lists the projects and repositories to import and decides, without writing, what happens to
 // each: created, reused (imported before into the same place) or a conflict, which blocks the whole import.
-func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, keys []string, keyExpiry timeutil.TimeStamp, skipUnmapped, archive bool) (*BitbucketImportReport, error) {
+func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, opts BitbucketImportOptions, keyExpiry timeutil.TimeStamp) (*BitbucketImportReport, error) {
 	server := d.baseURL.String()
+	keys, skipUnmapped, archive := opts.Projects, opts.SkipUnmapped, opts.ArchiveSource
 	projects, err := callAPIPaged[bitbucketProject](d, "api/1.0/projects")
 	if err != nil {
 		return nil, err
@@ -224,6 +238,14 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 	slices.SortFunc(projects, func(a, b bitbucketProject) int { return strings.Compare(a.Key, b.Key) })
 
 	report := &BitbucketImportReport{}
+	var people *bitbucketPeople
+	if opts.ImportUsers {
+		if people, err = newBitbucketPeople(ctx, d, org, report, keyExpiry); errors.Is(err, errBitbucketDenied) {
+			people = nil // reported: permissions go to existing users and groups only
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	conflict := func(item *BitbucketImportItem, reason string) {
 		item.set(BitbucketConflict, reason)
 		report.Blocked = true
@@ -298,6 +320,14 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 			if archive {
 				planBitbucketArchive(report, ritem, r.Archived)
 			}
+			if r.Origin != nil && r.Origin.Project.Key != "" && r.Origin.Slug != "" {
+				ritem.forkOf = r.Origin.Project.Key + "/" + r.Origin.Slug
+			}
+			if people != nil && opts.PullRequests {
+				if err := people.participants(p.Key, r.Slug); err != nil {
+					return nil, err
+				}
+			}
 
 			origin, err := repo_model.GetBitbucketOriginByPath(ctx, server, strings.ToUpper(p.Key), strings.ToLower(r.Slug))
 			if err != nil {
@@ -344,7 +374,7 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 			}
 		}
 		if item.Status != BitbucketConflict {
-			if err := planBitbucketPermissions(ctx, d, org, report, item, keyExpiry, teams, skipUnmapped); err != nil {
+			if err := planBitbucketPermissions(ctx, d, org, report, item, keyExpiry, teams, skipUnmapped, people); err != nil {
 				return nil, err
 			}
 		}
@@ -355,6 +385,17 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 			report.Items = append(report.Items, &BitbucketImportItem{Kind: "project", Bitbucket: util.StripControl(key), Status: BitbucketConflict, Reason: "not found on the server"})
 			report.Blocked = true
 		}
+	}
+	if err := planBitbucketForks(ctx, server, org, report); err != nil {
+		return nil, err
+	}
+	if people != nil {
+		if err := people.planKeys(); err != nil {
+			return nil, err
+		}
+		// users, user groups and their keys come first, as they are applied first
+		report.Items = append(people.items, report.Items...)
+		report.people = people
 	}
 	return report, nil
 }
@@ -369,6 +410,9 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			msg = strings.ReplaceAll(msg, opts.Token, "***")
 		}
 		item.set(BitbucketFailed, msg)
+	}
+	if report.people != nil {
+		report.people.apply(ctx, failure)
 	}
 	for _, item := range report.Items {
 		if item.Kind != "project" || item.Status == BitbucketConflict {
@@ -405,4 +449,5 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			archiveBitbucketRepositories(d, item)
 		}
 	}
+	applyBitbucketForks(ctx, report, failure)
 }

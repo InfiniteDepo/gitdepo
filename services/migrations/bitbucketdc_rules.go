@@ -253,7 +253,7 @@ func (p *bitbucketPlanner) buildRule(owner, item *BitbucketImportItem, restricti
 	for _, r := range restrictions {
 		e := &exceptions{}
 		for _, u := range r.Users {
-			if matched, err := matchBitbucketUser(p.ctx, u); err == nil {
+			if matched, err := p.matchUser(u); err == nil {
 				if why, err := p.cannotHold(owner, matched); err != nil {
 					return nil, err
 				} else if why != "" {

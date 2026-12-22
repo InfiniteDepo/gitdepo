@@ -42,8 +42,9 @@ func subcmdBitbucketImport() *cli.Command {
 			&cli.StringFlag{Name: "csv", Usage: "Write the old and new URLs of the repositories to this CSV file"},
 			&cli.BoolFlag{Name: "skip-unmapped", Usage: "Import the rest when a branch permission can't be mapped (branch model, tags, other refs) instead of stopping"},
 			&cli.BoolFlag{Name: "archive-source", Usage: "Archive (make read-only) each Bitbucket repository once it is imported whole; needs admin rights on it"},
+			&cli.BoolFlag{Name: "import-users", Usage: "Import the users, user groups, group memberships and user SSH keys of the imported content through Bitbucket's admin API, creating missing users without a password; needs a site administrator as --doer and a token with Bitbucket admin rights"},
 			&cli.StringFlag{Name: "report-dir", Value: ".", Usage: "Directory of the run reports: each run adds a timestamped JSON file, which also sums up the earlier runs"},
-			&cli.StringFlag{Name: "key-expiry", Usage: "Latest expiry (YYYY-MM-DD) of the imported deploy keys; needed when neither Bitbucket nor the policy sets one"},
+			&cli.StringFlag{Name: "key-expiry", Usage: "Latest expiry (YYYY-MM-DD) of the imported deploy keys and user SSH keys; needed when neither Bitbucket nor the policy sets one"},
 			&cli.StringFlag{Name: "username", Hidden: true, Usage: "Deprecated, ignored: the token is sent as a bearer"},
 			&cli.StringFlag{Name: "token-file", Usage: "File holding the Bitbucket access token"},
 		},
@@ -69,7 +70,7 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 	}
 	run := &bitbucketRun{
 		Started: time.Now().UTC(), Server: util.SanitizeCredentialURLs(params.Server), Org: params.Org, Doer: params.Doer,
-		Projects: params.Projects, DryRun: params.DryRun, ArchiveSource: params.ArchiveSource,
+		Projects: params.Projects, DryRun: params.DryRun, ArchiveSource: params.ArchiveSource, ImportUsers: params.ImportUsers,
 	}
 	text, extra := private.BitbucketImport(ctx, params)
 	run.Finished = time.Now().UTC()
@@ -119,6 +120,7 @@ func bitbucketImportParams(c *cli.Command, token string) private.BitbucketImport
 		KeyExpiry:     c.String("key-expiry"),
 		SkipUnmapped:  c.Bool("skip-unmapped"),
 		ArchiveSource: c.Bool("archive-source"),
+		ImportUsers:   c.Bool("import-users"),
 	}
 }
 

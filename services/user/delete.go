@@ -146,6 +146,7 @@ func deleteUser(ctx context.Context, u *user_model.User, purge, keepRow bool) (e
 		&issues_model.IssueUser{UID: u.ID},
 		&issues_model.PullAttention{UserID: u.ID},
 		&user_model.EmailAddress{UID: u.ID},
+		&user_model.BitbucketImportUser{UserID: u.ID},
 		&user_model.UserOpenID{UID: u.ID},
 		&issues_model.Reaction{UserID: u.ID},
 		&organization.TeamUser{UID: u.ID},
