@@ -9,6 +9,7 @@ import {initDropzone} from './common-global.js';
 import {POST, GET} from '../modules/fetch.js';
 import {showErrorToast} from '../modules/toast.js';
 import {showModal} from '../modules/modal.ts';
+import {updatePullVersion} from './pull-version.js';
 
 const {appSubUrl} = window.config;
 
@@ -894,8 +895,8 @@ export function initRepoIssueTitleEdit() {
 
   const editSaveButton = issueTitleEditor.querySelector('.ui.primary.button');
   // a pull request's version: a change made on an outdated page is refused (409), each answer gives the next one
-  let version = issueTitleEditor.getAttribute('data-version');
   const withVersion = (params) => {
+    const version = issueTitleEditor.getAttribute('data-version');
     if (version !== null) params.append('version', version);
     return params;
   };
@@ -907,7 +908,7 @@ export function initRepoIssueTitleEdit() {
         if (!resp.ok) {
           throw new Error(await responseError(resp, `Failed to update issue title: ${resp.statusText}`));
         }
-        if (version !== null) version = String((await resp.json()).version);
+        updatePullVersion((await resp.json()).version);
       }
       if (prTargetUpdateUrl) {
         const newTargetBranch = document.querySelector('#pull-target-branch').getAttribute('data-branch');

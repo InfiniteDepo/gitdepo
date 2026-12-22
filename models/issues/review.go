@@ -320,6 +320,16 @@ func isOfficialReviewerTeamOf(ctx context.Context, pb *git_model.ProtectedBranch
 	return slices.Contains(pb.ApprovalsWhitelistTeamIDs, team.ID)
 }
 
+// FindBotApprovers returns the bot accounts whose approval of the issue stands, not dismissed, by name.
+func FindBotApprovers(ctx context.Context, issueID int64) ([]*user_model.User, error) {
+	var bots []*user_model.User
+	err := db.GetEngine(ctx).Where("type = ?", user_model.UserTypeBot).
+		In("id", builder.Select("reviewer_id").From("review").
+			Where(builder.Eq{"issue_id": issueID, "type": ReviewTypeApprove, "dismissed": false})).
+		OrderBy("lower_name").Find(&bots)
+	return bots, err
+}
+
 // FindTokenApproverIDs returns the identities of access tokens (see user_model.AccessTokenBotID) whose approval of the
 // issue stands, not dismissed.
 func FindTokenApproverIDs(ctx context.Context, issueID int64) ([]int64, error) {

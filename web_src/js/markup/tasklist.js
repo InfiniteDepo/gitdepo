@@ -1,5 +1,6 @@
 import {POST} from '../modules/fetch.js';
 import {showErrorToast} from '../modules/toast.js';
+import {updatePullVersion} from '../features/pull-version.js';
 
 const preventListener = (e) => e.preventDefault();
 
@@ -69,6 +70,7 @@ export function initMarkupTasklist() {
             return;
           }
           editContentZone.setAttribute('data-content-version', data.contentVersion);
+          updatePullVersion(data.version);
           rawContent.textContent = newContent;
         } catch (err) {
           checkbox.checked = !checkbox.checked;

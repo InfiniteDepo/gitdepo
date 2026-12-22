@@ -41,6 +41,19 @@ func TestPullRequestVersion(t *testing.T) {
 		assert.EqualValues(t, 1, version())
 	})
 
+	t.Run("release", func(t *testing.T) {
+		v := version()
+		require.NoError(t, issues_model.ClaimPullRequestVersion(ctx, pr, v))
+		require.NoError(t, issues_model.ReleasePullRequestVersion(ctx, pr, v))
+		assert.Equal(t, v, version(), "a refused request leaves the version as it was")
+		require.NoError(t, issues_model.ClaimPullRequestVersion(ctx, pr, v), "so a retry with it goes through")
+
+		// a change made after the claim keeps its version
+		require.NoError(t, pr.BumpVersion(ctx))
+		require.NoError(t, issues_model.ReleasePullRequestVersion(ctx, pr, v))
+		assert.Equal(t, v+2, version())
+	})
+
 	t.Run("every change moves it on", func(t *testing.T) {
 		before := version()
 		oldTitle := issue.Title

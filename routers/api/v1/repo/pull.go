@@ -724,15 +724,11 @@ func EditPullRequest(ctx *context.APIContext) {
 		}
 	}
 
-	if form.Version != nil {
-		if err := issues_model.ClaimPullRequestVersion(ctx, pr, *form.Version); errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
-			ctx.Error(http.StatusConflict, "PullRequestVersion", err)
-			return
-		} else if err != nil {
-			ctx.Error(http.StatusInternalServerError, "ClaimPullRequestVersion", err)
-			return
-		}
+	release, ok := claimPullVersion(ctx, pr, form.Version)
+	if !ok {
+		return
 	}
+	defer release()
 
 	if len(form.Title) > 0 {
 		err = issue_service.ChangeTitle(ctx, issue, ctx.Doer(), form.Title)
@@ -2121,4 +2117,29 @@ func GetPullRequestMergeCheck(ctx *context.APIContext) {
 		check.Vetoes[i] = &api.PullMergeVeto{Check: v.Check, Message: v.Message}
 	}
 	ctx.JSON(http.StatusOK, check)
+}
+
+// claimPullVersion claims the version a request names (nothing to check without one) and answers 409 when the pull
+// request changed since; ok is false when it answered. The caller defers release, which undoes the claim when the
+// request answers with an error, so a refused request leaves the version as it was and the client can retry. The
+// answer is still buffered when the handler returns, so the release lands before the client reads it.
+func claimPullVersion(ctx *context.APIContext, pr *issues_model.PullRequest, version *int64) (release func(), ok bool) {
+	if version == nil {
+		return func() {}, true
+	}
+	if err := issues_model.ClaimPullRequestVersion(ctx, pr, *version); errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
+		ctx.Error(http.StatusConflict, "PullRequestVersion", err)
+		return nil, false
+	} else if err != nil {
+		ctx.Error(http.StatusInternalServerError, "ClaimPullRequestVersion", err)
+		return nil, false
+	}
+	return func() {
+		if ctx.Resp.WrittenStatus() < http.StatusBadRequest {
+			return
+		}
+		if err := issues_model.ReleasePullRequestVersion(ctx, pr, *version); err != nil {
+			log.Error("ReleasePullRequestVersion: %v", err)
+		}
+	}, true
 }

@@ -2069,6 +2069,17 @@ func ViewIssue(ctx *context.Context) {
 				ctx.ServerError("GetAccessTokenBotNames", err)
 				return
 			}
+			// and an approval by a bot account, where a rule counts only approvals from humans
+			if slices.ContainsFunc(pbs, func(pb *git_model.ProtectedBranch) bool { return pb.IgnoreBotApprovals }) {
+				bots, err := issues_model.FindBotApprovers(ctx, issue.ID)
+				if err != nil {
+					ctx.ServerError("FindBotApprovers", err)
+					return
+				}
+				for _, u := range bots {
+					uncounted = append(uncounted, u.GetDisplayName())
+				}
+			}
 			ctx.Data["UncountedApprovals"] = uncounted
 			// approvals of users who pushed to the pull request, where a rule ignores them; updating the branch is a push
 			var pushedApprovers []*user_model.User
@@ -2587,8 +2598,12 @@ func UpdateIssueTitle(ctx *context.Context) {
 		return
 	}
 
-	if issue.IsPull && !claimPullVersion(ctx, issue.PullRequest) {
-		return
+	if issue.IsPull {
+		release, ok := claimPullVersion(ctx, issue.PullRequest)
+		if !ok {
+			return
+		}
+		defer release()
 	}
 
 	if err := issue_service.ChangeTitle(ctx, issue, ctx.Doer, title); err != nil {
@@ -2679,11 +2694,15 @@ func UpdateIssueContent(ctx *context.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusOK, map[string]any{
+	answer := map[string]any{
 		"content":        content,
 		"contentVersion": issue.ContentVersion,
 		"attachments":    attachmentsHTML(ctx, issue.Attachments, issue.Content),
-	})
+	}
+	if issue.IsPull {
+		answer["version"] = pullVersion(ctx, issue.ID) // for the title editor of the page
+	}
+	ctx.JSON(http.StatusOK, answer)
 }
 
 // UpdateIssueDeadline updates an issue deadline

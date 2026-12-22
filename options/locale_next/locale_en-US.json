@@ -25,6 +25,7 @@
 	"settings.remove_account_link_desc": "Removing a linked account will revoke its access to your gitdepo account. Continue?",
 	"repo.branch.name_reserved": "The branch name %s is reserved: it could be read as another reference.",
 	"repo.mirror_use_ssh.helper": "gitdepo will mirror the repository via Git over SSH and create a keypair for you when you select this option. You must ensure that the generated public key is authorized to push to the destination repository. You cannot use password-based authorization when selecting this.",
+	"user.bot_label": "bot",
 	"repo.pulls.version_conflict": "This pull request was changed by someone else since you loaded the page. Reload it and make your change again.",
 	"repo.pulls.head_out_of_date": "The head of this pull request was updated, or is still being updated. Try again in a moment, or push again if this doesn't go away.",
 	"repo.pulls.cmd_instruction_merge_desc": "Merge the changes and update on gitdepo.",

@@ -2426,9 +2426,11 @@ func UpdatePullRequestTarget(ctx *context.Context) {
 		return
 	}
 
-	if !claimPullVersion(ctx, pr) {
+	release, ok := claimPullVersion(ctx, pr)
+	if !ok {
 		return
 	}
+	defer release()
 	if err := pull_service.ChangeTargetBranch(ctx, pr, ctx.Doer, targetBranch); err != nil {
 		if issues_model.IsErrPullRequestAlreadyExists(err) {
 			err := err.(issues_model.ErrPullRequestAlreadyExists)
@@ -2481,20 +2483,29 @@ func UpdatePullRequestTarget(ctx *context.Context) {
 }
 
 // claimPullVersion refuses with 409 a change of a pull request that was changed since the page was loaded: the
-// form value "version" (nothing is checked without one). It returns false when it answered the request.
-func claimPullVersion(ctx *context.Context, pr *issues_model.PullRequest) bool {
+// form value "version" (nothing is checked without one); ok is false when it answered the request. The caller defers
+// release, which undoes the claim when the request answers with an error, so the user's retry isn't refused.
+func claimPullVersion(ctx *context.Context, pr *issues_model.PullRequest) (release func(), ok bool) {
 	if ctx.FormString("version") == "" {
-		return true
+		return func() {}, true
 	}
-	err := issues_model.ClaimPullRequestVersion(ctx, pr, ctx.FormInt64("version"))
+	version := ctx.FormInt64("version")
+	err := issues_model.ClaimPullRequestVersion(ctx, pr, version)
 	if errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
 		ctx.JSON(http.StatusConflict, map[string]any{"errorMessage": ctx.Tr("repo.pulls.version_conflict"), "renderFormat": "text"})
-		return false
+		return nil, false
 	} else if err != nil {
 		ctx.ServerError("ClaimPullRequestVersion", err)
-		return false
+		return nil, false
 	}
-	return true
+	return func() {
+		if ctx.Resp.WrittenStatus() < http.StatusBadRequest {
+			return
+		}
+		if err := issues_model.ReleasePullRequestVersion(ctx, pr, version); err != nil {
+			log.Error("ReleasePullRequestVersion: %v", err)
+		}
+	}, true
 }
 
 // pullVersion returns the current version of a pull request for the answer of a change, 0 if it can't be read.

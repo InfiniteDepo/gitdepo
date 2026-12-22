@@ -906,15 +906,11 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 		reviewers = append(reviewers, reviewer)
 	}
 
-	if opts.Version != nil {
-		if err := issues_model.ClaimPullRequestVersion(ctx, pr, *opts.Version); errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
-			ctx.Error(http.StatusConflict, "PullRequestVersion", err)
-			return
-		} else if err != nil {
-			ctx.Error(http.StatusInternalServerError, "ClaimPullRequestVersion", err)
-			return
-		}
+	release, ok := claimPullVersion(ctx, pr, opts.Version)
+	if !ok {
+		return
 	}
+	defer release()
 
 	var reviews []*issues_model.Review
 	if isAdd {

@@ -216,6 +216,13 @@ func ClaimPullRequestVersion(ctx context.Context, pr *PullRequest, version int64
 	return nil
 }
 
+// ReleasePullRequestVersion undoes ClaimPullRequestVersion(ctx, pr, version) for a request that was refused: only
+// while the version still is the claimed one, so a change the request made before it was refused keeps its version.
+func ReleasePullRequestVersion(ctx context.Context, pr *PullRequest, version int64) error {
+	_, err := db.GetEngine(ctx).Exec("UPDATE pull_request SET version = ? WHERE id = ? AND version = ?", version, pr.ID, version+1)
+	return err
+}
+
 // BumpVersion moves the version of pr on, for a change made outside the issue writers (the target branch).
 func (pr *PullRequest) BumpVersion(ctx context.Context) error {
 	_, err := db.GetEngine(ctx).Exec("UPDATE pull_request SET version = version + 1 WHERE id = ?", pr.ID)
