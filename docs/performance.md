@@ -84,7 +84,7 @@ The bitmap gain doesn't show in the tables above, because the test repositories 
 
 ## When the server is full
 
-Under nonstop overload, Forgejo keeps every request waiting, for two minutes or more at 3,000 users. gitdepo refuses a git operation it can't start within a minute with HTTP 503 and "The server is busy, please try again in a moment.", so web pages stay responsive. git does not retry by itself. The limit and the wait are `[git] MAX_CONCURRENT_OPERATIONS` (default 4 per CPU core, 0 = no limit) and `OPERATION_QUEUE_TIMEOUT` (default 1 minute).
+Under nonstop overload, Forgejo keeps every request waiting, for two minutes or more at 3,000 users. gitdepo refuses a git operation it can't start within a minute with HTTP 503 and "The server is busy, please try again in a moment.", so web pages stay responsive. git does not retry by itself. The limit and the wait are `[git] MAX_CONCURRENT_OPERATIONS` (default 4 per CPU core, 0 = no limit) and `OPERATION_QUEUE_TIMEOUT` (default 1 minute). Over SSH, `serv` asks the server for its slot through the internal API, so the one limit covers HTTP, the built-in SSH server and OpenSSH. Mirrors, migrations, hooks and other work the server does itself are not limited. With `[metrics] ENABLED`, `gitea_git_operations_in_flight` shows the operations holding a slot and `gitea_git_operations_refused_total` counts the refusals.
 
 The audit log costs gitdepo 3 to 5% more CPU per operation than Forgejo, which the changes above more than make up for.
 

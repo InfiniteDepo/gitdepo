@@ -5,20 +5,26 @@ package integration
 
 import (
 	"bytes"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	asymkey_model "forgejo.org/models/asymkey"
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/util"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	gossh "golang.org/x/crypto/ssh"
 )
 
 func TestGitOperationLimit(t *testing.T) {
@@ -69,6 +75,45 @@ func TestGitOperationLimit(t *testing.T) {
 				release()
 				return true
 			}, 5*time.Second, 50*time.Millisecond)
+		})
+
+		t.Run("SSH clone", func(t *testing.T) {
+			pub, priv, err := util.GenerateSSHKeypair()
+			require.NoError(t, err)
+			_, err = asymkey_model.AddPublicKey(audit_model.WithSystem(t.Context(), "test"), 2, "operation-limit", string(pub), 0, 0)
+			require.NoError(t, err)
+			signer, err := gossh.ParsePrivateKey(priv)
+			require.NoError(t, err)
+			client, err := gossh.Dial("tcp", net.JoinHostPort(setting.SSH.ListenHost, strconv.Itoa(setting.SSH.ListenPort)), &gossh.ClientConfig{
+				User:            "git",
+				Auth:            []gossh.AuthMethod{gossh.PublicKeys(signer)},
+				HostKeyCallback: gossh.InsecureIgnoreHostKey(),
+			})
+			require.NoError(t, err)
+			defer client.Close()
+
+			uploadPack := func() (stdout, stderr string, err error) {
+				session, err := client.NewSession()
+				require.NoError(t, err)
+				defer session.Close()
+				var out, errOut bytes.Buffer
+				session.Stdin = strings.NewReader("0000") // flush: the client wants nothing
+				session.Stdout, session.Stderr = &out, &errOut
+				err = session.Run("git-upload-pack 'user2/repo1.git'")
+				return out.String(), errOut.String(), err
+			}
+
+			release, err := git.AcquireOperation(t.Context())
+			require.NoError(t, err)
+			_, stderr, err := uploadPack()
+			release()
+			var exitErr *gossh.ExitError
+			require.ErrorAs(t, err, &exitErr)
+			assert.Contains(t, stderr, "The server is busy, please try again in a moment.")
+
+			stdout, stderr, err := uploadPack()
+			require.NoError(t, err, stderr)
+			assert.Contains(t, stdout, "refs/heads/master")
 		})
 	})
 }
