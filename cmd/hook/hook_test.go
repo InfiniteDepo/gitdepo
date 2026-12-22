@@ -7,16 +7,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
@@ -329,4 +332,34 @@ func TestRunHookWithoutRepoID(t *testing.T) {
 		}
 	}
 	assert.False(t, called)
+}
+
+// stdout of `hook pack-objects` is the pack: its logger and its errors go to stderr, and it loads no config, whose
+// failures (a relative GITEA_WORK_DIR, say) would otherwise be logged to stdout before the command runs.
+func TestPackObjectsHookWritesOnlyThePackToStdout(t *testing.T) {
+	t.Setenv("GITEA_WORK_DIR", "relative/work")
+	app := NewApp("1.0")
+	app.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+	stdout := captureOutput(t, os.Stdout)
+	stderr := captureOutput(t, os.Stderr)
+	err := app.Run(t.Context(), []string{"gitdepo-hook", "hook", "pack-objects", "--", "git", "pack-objects"}) // no --dir
+	errOut := stderr()
+	require.Error(t, err)
+	assert.Empty(t, stdout())
+	assert.Contains(t, errOut, "missing --dir")
+
+	writer, ok := log.GetManager().GetLogger(log.DEFAULT).DumpWriters()["console-default"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, map[string]any{"Stderr": true}, writer["WriterOption"])
+}
+
+func TestReportPackObjectsError(t *testing.T) {
+	exitErr := exec.Command("false").Run()
+	require.Error(t, exitErr)
+	var out bytes.Buffer
+	reportPackObjectsError(&out, exitErr)
+	assert.Empty(t, out.String(), "pack-objects wrote its own error")
+
+	reportPackObjectsError(&out, errors.Join(errors.New("abandoned"), syscall.ENOSPC, exitErr))
+	assert.Contains(t, out.String(), "no space left on device")
 }

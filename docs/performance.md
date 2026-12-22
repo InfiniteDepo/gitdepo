@@ -92,4 +92,4 @@ The audit log costs gitdepo 3 to 5% more CPU per operation than Forgejo, which t
 ## Still open
 
 - [#569](https://github.com/InfiniteDepo/gitdepo/issues/569): per-user git rate limits, so one user can't fill the cap.
-- [#570](https://github.com/InfiniteDepo/gitdepo/issues/570): repacking after pushes, and a cache for identical fetches.
+- [#570](https://github.com/InfiniteDepo/gitdepo/issues/570): repacking after pushes. A cache for identical clones and fetches is in [`git-cache.md`](git-cache.md) (`[git.cache]`, off by default; not yet measured with this load test).

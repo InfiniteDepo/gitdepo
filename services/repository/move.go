@@ -17,6 +17,7 @@ import (
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 	notify_service "forgejo.org/services/notify"
@@ -101,6 +102,7 @@ func MoveRepository(ctx context.Context, doer *user_model.User, repo *repo_model
 	if err := moveRepository(ctx, repo, groupID); err != nil {
 		return err
 	}
+	git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
 	notify_service.TransferRepository(ctx, doer, repo, oldPlace)
 	// the project's branch rules apply now: their protected files are stored per pull request
 	if err := pull_service.CheckPRsForRepo(ctx, repo.ID); err != nil {

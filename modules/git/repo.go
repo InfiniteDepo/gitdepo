@@ -138,6 +138,12 @@ func authorizationHeaderEnv(envs []string, from *url.URL, header string) []strin
 	if from.Scheme != "http" && from.Scheme != "https" {
 		return envs
 	}
+	origin := (&url.URL{Scheme: from.Scheme, Host: from.Host}).String()
+	return appendConfigEnv(envs, "http."+origin+"/.extraHeader", "Authorization: "+header)
+}
+
+// appendConfigEnv adds a git config entry (command scope) to envs, after any GIT_CONFIG_COUNT entries already there.
+func appendConfigEnv(envs []string, key, value string) []string {
 	count := 0
 	kept := make([]string, 0, len(envs)+3)
 	for _, env := range envs {
@@ -149,10 +155,9 @@ func authorizationHeaderEnv(envs []string, from *url.URL, header string) []strin
 		}
 		kept = append(kept, env)
 	}
-	origin := (&url.URL{Scheme: from.Scheme, Host: from.Host}).String()
 	return append(kept,
-		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.%s/.extraHeader", count, origin),
-		fmt.Sprintf("GIT_CONFIG_VALUE_%d=Authorization: %s", count, header),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, key),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count, value),
 		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1))
 }
 

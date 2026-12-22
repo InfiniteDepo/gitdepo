@@ -11,12 +11,16 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/git/pushoptions"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
@@ -41,6 +45,7 @@ func Command() *cli.Command {
 			subcmdHookUpdate(),
 			subcmdHookPostReceive(),
 			subcmdHookProcReceive(),
+			subcmdHookPackObjects(),
 		},
 	}
 }
@@ -99,6 +104,50 @@ func subcmdHookProcReceive() *cli.Command {
 				Name: "debug",
 			},
 		},
+	}
+}
+
+// subcmdHookPackObjects is git's uploadpack.packObjectsHook (modules/git.PackCacheEnv): it serves pack-objects from
+// the pack cache. It reads no settings (the server passes them), so it never loads the config, whose failures could
+// reach stdout; stdout is the pack, so its logger writes to stderr before anything else runs.
+func subcmdHookPackObjects() *cli.Command {
+	return &cli.Command{
+		Name:            "pack-objects",
+		Usage:           "Serve pack-objects from the pack cache",
+		Description:     "This command should only be called by git upload-pack",
+		SkipFlagParsing: true,
+		Metadata:        map[string]any{noConfig: true},
+		Before: func(ctx context.Context, _ *cli.Command) (context.Context, error) {
+			SetupConsoleLogger(log.FATAL, false, os.Stderr)
+			return ctx, nil
+		},
+		Action: runHookPackObjects,
+	}
+}
+
+func runHookPackObjects(ctx context.Context, c *cli.Command) error {
+	ctx, cancel := InstallSignals(ctx)
+	defer cancel()
+	// a client that went away ends this reader with a write error, which frees its share of the build
+	signal.Ignore(syscall.SIGPIPE)
+
+	repoID, _ := strconv.ParseInt(os.Getenv(private.EnvRepoID), 10, 64)
+	exe, err := os.Executable()
+	if err != nil {
+		return cli.Exit("", 1)
+	}
+	if err := packcache.Main(ctx, []string{exe, "hook", "pack-objects"}, c.Args().Slice(), repoID); err != nil {
+		reportPackObjectsError(os.Stderr, err)
+		return cli.Exit("", 1)
+	}
+	return nil
+}
+
+// reportPackObjectsError writes err to stderr (the client's, or a builder's log), unless it is only pack-objects'
+// exit status: pack-objects has written its own error there.
+func reportPackObjectsError(w io.Writer, err error) {
+	if _, ok := err.(*exec.ExitError); !ok { //nolint:errorlint // a wrapped one carries more, e.g. a write error
+		_, _ = fmt.Fprintln(w, "pack-objects hook:", err)
 	}
 }
 

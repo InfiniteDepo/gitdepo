@@ -13,6 +13,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 
@@ -59,10 +60,16 @@ func RenameRepoGroup(ctx context.Context, owner *user_model.User, group *repo_mo
 			moved = true
 		}
 	}
-	if err = repo_model.RenameRepoGroup(ctx, owner, group, newName); err != nil && moved {
-		moveDirsBack(newPath, oldPath)
+	if err = repo_model.RenameRepoGroup(ctx, owner, group, newName); err != nil {
+		if moved {
+			moveDirsBack(newPath, oldPath)
+		}
+		return err
 	}
-	return err
+	for _, id := range repoIDs {
+		git.PurgePackCache(id) // their packs are keyed by the old directories
+	}
+	return nil
 }
 
 // DeleteRepoGroup deletes an empty project, its deploy keys and its directory.

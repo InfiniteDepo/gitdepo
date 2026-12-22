@@ -24,6 +24,7 @@ import (
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/sync"
@@ -360,6 +361,7 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		return fmt.Errorf("rename repository directory: %w", err)
 	}
 	repoRenamed = true
+	git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
 
 	// Rename remote wiki repository to new path and delete local copy.
 	wikiPath := oldWikiPath
@@ -514,6 +516,7 @@ func ChangeRepositoryName(ctx context.Context, doer *user_model.User, repo *repo
 		return err
 	}
 	unlock()
+	git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
 
 	repo.Name = newRepoName
 	notify_service.RenameRepository(ctx, doer, repo, oldRepoName)

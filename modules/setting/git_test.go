@@ -75,6 +75,35 @@ func TestGitReflog(t *testing.T) {
 	assert.Equal(t, "90", GitConfig.GetOption("gc.reflogExpire"))
 }
 
+func TestGitCache(t *testing.T) {
+	defer test.MockProtect(&Git)()
+	defer test.MockProtect(&GitConfig)()
+	defer test.MockProtect(&GitCache)()
+	defer test.MockVariableValue(&AppDataPath, "/data")()
+
+	cfg, err := NewConfigProviderFromData(``)
+	require.NoError(t, err)
+	loadGitFrom(cfg)
+	assert.False(t, GitCache.Enabled)
+	assert.Equal(t, "/data/git-cache", GitCache.Path)
+	assert.EqualValues(t, 10<<30, GitCache.MaxSize)
+	assert.Equal(t, 24*time.Hour, GitCache.MaxAge)
+
+	cfg, err = NewConfigProviderFromData(`
+[git.cache]
+ENABLED = true
+PATH = /ssd/cache/
+MAX_SIZE = 500MiB
+MAX_AGE = 2h
+`)
+	require.NoError(t, err)
+	loadGitFrom(cfg)
+	assert.True(t, GitCache.Enabled)
+	assert.Equal(t, "/ssd/cache", GitCache.Path)
+	assert.EqualValues(t, 500<<20, GitCache.MaxSize)
+	assert.Equal(t, 2*time.Hour, GitCache.MaxAge)
+}
+
 func TestGitOperationLimit(t *testing.T) {
 	defer test.MockProtect(&Git)()
 	defer test.MockProtect(&GitConfig)()
