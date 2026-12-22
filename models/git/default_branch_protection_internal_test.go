@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// copyDefaultProtection must copy every setting changesDefaultProtection compares.
+// copyDefaultProtection must copy every setting ChangesDefaultProtection compares.
 func TestCopyDefaultProtection(t *testing.T) {
 	src := &ProtectedBranch{
 		RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistDeployKeys: true, UnprotectedFilePatterns: "**",
@@ -18,7 +18,7 @@ func TestCopyDefaultProtection(t *testing.T) {
 		ForcePushAllowlistUserIDs: []int64{7}, ForcePushAllowlistTeamIDs: []int64{8}, ForcePushAllowlistDeployKeyIDs: []int64{9},
 	}
 	dst := &ProtectedBranch{RuleName: "main"}
-	assert.True(t, changesDefaultProtection(src, dst))
+	assert.True(t, ChangesDefaultProtection(src, dst))
 	copyDefaultProtection(dst, src)
-	assert.False(t, changesDefaultProtection(src, dst))
+	assert.False(t, ChangesDefaultProtection(src, dst))
 }

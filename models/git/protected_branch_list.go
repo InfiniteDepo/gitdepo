@@ -52,7 +52,7 @@ func (rules ProtectedBranchRules) GetMatched(branchName string) ProtectedBranchR
 }
 
 func (rules ProtectedBranchRules) sort() {
-	sort.Slice(rules, func(i, j int) bool {
+	sort.SliceStable(rules, func(i, j int) bool {
 		if rules[i].level() != rules[j].level() {
 			return rules[i].level() < rules[j].level() // repository rules, then project rules, then organization rules
 		}
@@ -61,7 +61,10 @@ func (rules ProtectedBranchRules) sort() {
 		if rules[i].isPlainName != rules[j].isPlainName {
 			return rules[i].isPlainName // plain name comes first, so plain name means "less"
 		}
-		return rules[i].CreatedUnix < rules[j].CreatedUnix
+		if rules[i].CreatedUnix != rules[j].CreatedUnix {
+			return rules[i].CreatedUnix < rules[j].CreatedUnix
+		}
+		return rules[i].ID < rules[j].ID // rules made in the same second: the older one first
 	})
 }
 

@@ -104,3 +104,15 @@ func TestBranchRuleSort(t *testing.T) {
 	}
 	assert.Equal(t, expect, got)
 }
+
+// Rules made in the same second sort by ID, whatever order they were loaded in.
+func TestBranchRuleSortSameSecond(t *testing.T) {
+	for _, order := range [][]int64{{1, 2, 3}, {3, 2, 1}, {2, 3, 1}} {
+		var pbr ProtectedBranchRules
+		for _, id := range order {
+			pbr = append(pbr, &ProtectedBranch{ID: id, RuleName: fmt.Sprintf("r%d/*", id), CreatedUnix: 5})
+		}
+		pbr.sort()
+		assert.Equal(t, []int64{1, 2, 3}, []int64{pbr[0].ID, pbr[1].ID, pbr[2].ID})
+	}
+}

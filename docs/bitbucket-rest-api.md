@@ -160,6 +160,14 @@ A matcher is `BRANCH` (`refs/heads/<name>` or the name) or `PATTERN`, an Ant-sty
 at least what Bitbucket's does (`release/**` becomes `release{,/**}`), and a rule is shown with the pattern it was made from. A rule made in gitdepo with a glob that isn't an
 Ant pattern is shown as it is.
 
+gitdepo applies only the **first** matching rule of a level to a branch (a branch name before patterns, then the older
+rule), where Bitbucket applies every matching restriction. So a write never adds a rule that could share a branch
+with another rule of the same level: a matcher that names an existing rule (`refs/heads/rc/**` names the rule
+`rc{,/**}`) changes that rule, and any other matcher that could match a branch an existing rule matches answers `409`
+naming that rule (for example a required build on `rel/1.0` while a restriction on `refs/heads/rel/*` exists). Use
+the existing rule's matcher, or change the rules in gitdepo. For two patterns, gitdepo compares their fixed beginnings
+and ends, so it can refuse patterns that never match the same branch.
+
 | Bitbucket | gitdepo |
 | --- | --- |
 | `read-only` | Merges restricted to the exempted users and groups (merge allowlist) and pushes refused (to everyone else: the push allowlist) |
@@ -182,7 +190,8 @@ target matcher) gives it a new ID.
 
 The protection gitdepo puts on a new repository's default branch can only be weakened by those allowed to relax it
 (see [Default branch protection](default-branch-protection.md)); anyone else gets `403` for a restriction that would let more people
-push, delete or force-push there, or for removing it.
+push, delete or force-push there, or for removing it. Deleting `read-only` there lifts only the merge restriction for
+them, so the branch is `pull-request-only` again.
 
 These answer `400` because gitdepo has no equivalent: `ANY_REF`, `MODEL_BRANCH` and `MODEL_CATEGORY` matchers, patterns
 outside `refs/heads/`, the `no-creates` restriction type, `reviewerGroups`, `exemptRefMatcher`, `requiredForPullRequest`
@@ -253,7 +262,8 @@ organization is not reachable through this API.
 - Branch rules: a branch has one `read-only` or `pull-request-only` restriction at most (creating
   `pull-request-only` on a `read-only` branch answers `409`), and a second restriction of a type replaces the
   exemptions of the first. `no-deletes` and `fast-forward-only` are always present (see [Branch rules](#branch-rules)).
-  A bulk create is checked whole before anything is changed, then applied in order. Required builds exist only per
+  A bulk create is applied to the rules in order in memory and checked whole (conflicts, overlapping rules, the
+  default branch protection) before anything is saved. Required builds exist only per
   repository, as in Bitbucket 10.2, and every condition is required for pull requests and the merge queue. A default
   reviewer's source matcher limits who is asked for a review, not the approvals required. A rule that lets every
   deploy key push shows no access keys.

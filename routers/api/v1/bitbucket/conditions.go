@@ -12,8 +12,6 @@ import (
 
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
-	access_model "forgejo.org/models/perm/access"
-	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/services/context"
 
@@ -210,23 +208,16 @@ func reviewerUsers(ctx *context.APIContext, l ruleLevel, refs []userRef) ([]int6
 		} else {
 			u, err = user_model.GetUserByName(ctx, label)
 		}
-		if user_model.IsErrUserNotExist(err) || err == nil && (!u.IsIndividual() || !u.IsActive) {
-			ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("No such user '%s'.", label))
-			return nil, false
-		} else if err != nil {
+		if err != nil && !user_model.IsErrUserNotExist(err) {
 			serverError(ctx, "GetUser", err)
 			return nil, false
 		}
-		if l.repo != nil {
-			p, err := access_model.GetUserRepoPermission(ctx, l.repo, u)
-			if err != nil {
-				serverError(ctx, "GetUserRepoPermission", err)
-				return nil, false
-			}
-			if !p.CanWrite(unit.TypeCode) {
-				ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("User '%s' can't write to the repository, so can't review its pull requests in gitdepo.", u.Name))
-				return nil, false
-			}
+		if !usableUser(ctx, u) {
+			ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("No such user '%s'.", label))
+			return nil, false
+		}
+		if !l.memberOrWriter(ctx, u, u.Name, "can't write to the repository, so can't review its pull requests in gitdepo.") {
+			return nil, false
 		}
 		if !slices.Contains(ids, u.ID) {
 			ids = append(ids, u.ID)
@@ -255,18 +246,15 @@ func reviewerName(rules []*git_model.ApprovalRule) string {
 	}
 }
 
-// addReviewers adds the condition to its target's rule (making the rule if there is none) and returns the new
-// approval rule's ID.
-func addReviewers(ctx *context.APIContext, l ruleLevel, p plannedReviewers) (int64, bool) {
-	rule, err := l.ruleByName(ctx, p.target)
-	if err != nil {
-		serverError(ctx, "ruleByName", err)
-		return 0, false
-	}
+// addReviewers adds the condition to its target's rule (resolved, a new one with ID 0) and returns the new approval
+// rule's ID.
+func addReviewers(ctx *context.APIContext, l ruleLevel, rule *git_model.ProtectedBranch, p plannedReviewers) (int64, bool) {
 	var approvals []*git_model.ApprovalRule
-	if rule == nil {
-		rule = newRule(p.target)
-	} else if approvals, err = git_model.GetApprovalRules(ctx, rule.ID); err != nil {
+	var err error
+	if rule.ID != 0 {
+		approvals, err = git_model.GetApprovalRules(ctx, rule.ID)
+	}
+	if err != nil {
 		serverError(ctx, "GetApprovalRules", err)
 		return 0, false
 	}
@@ -333,7 +321,11 @@ func CreateReviewerCondition(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	if id, ok := addReviewers(ctx, l, p); ok {
+	rule, ok := l.resolve(ctx, p.target)
+	if !ok {
+		return
+	}
+	if id, ok := addReviewers(ctx, l, rule, p); ok {
 		answerReviewerCondition(ctx, l, id)
 	}
 }
@@ -376,9 +368,13 @@ func UpdateReviewerCondition(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	if p.target != v.rule.RuleName {
+	target, ok := l.resolve(ctx, p.target)
+	if !ok {
+		return
+	}
+	if target.ID != v.rule.ID {
 		// the new one first: in between, both ask for reviews
-		id, ok := addReviewers(ctx, l, p)
+		id, ok := addReviewers(ctx, l, target, p)
 		if ok && setApprovals(ctx, l, v.rule, without(v.all, v.approval.ID)) {
 			answerReviewerCondition(ctx, l, id)
 		}
@@ -501,17 +497,10 @@ func planRequiredBuild(ctx *context.APIContext) (string, []string, bool) {
 	return name, contexts, true
 }
 
-// setRequiredBuilds stores the contexts as the required status checks of the rule of name, making the rule if there
-// is none; a rule that has some already answers 409.
-func setRequiredBuilds(ctx *context.APIContext, l ruleLevel, name string, contexts []string) (*git_model.ProtectedBranch, bool) {
-	rule, err := l.ruleByName(ctx, name)
-	if err != nil {
-		serverError(ctx, "ruleByName", err)
-		return nil, false
-	}
-	if rule == nil {
-		rule = newRule(name)
-	} else if rule.EnableStatusCheck {
+// setRequiredBuilds stores the contexts as the required status checks of the rule (resolved, a new one with ID 0); a
+// rule that has some already answers 409.
+func setRequiredBuilds(ctx *context.APIContext, l ruleLevel, rule *git_model.ProtectedBranch, contexts []string) (*git_model.ProtectedBranch, bool) {
+	if rule.EnableStatusCheck {
 		ctx.Error(http.StatusConflict, "", fmt.Sprintf("The branch has required builds already (condition %d): update them.", rule.ID))
 		return nil, false
 	}
@@ -525,7 +514,12 @@ func CreateRequiredBuild(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	if rule, ok := setRequiredBuilds(ctx, levelOf(ctx), name, contexts); ok {
+	l := levelOf(ctx)
+	rule, ok := l.resolve(ctx, name)
+	if !ok {
+		return
+	}
+	if rule, ok := setRequiredBuilds(ctx, l, rule, contexts); ok {
 		ctx.JSON(http.StatusOK, toRequiredBuild(rule))
 	}
 }
@@ -557,9 +551,13 @@ func UpdateRequiredBuild(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	if name != rule.RuleName {
+	target, ok := l.resolve(ctx, name)
+	if !ok {
+		return
+	}
+	if target.ID != rule.ID {
 		// the new one first: in between, both require the builds
-		moved, ok := setRequiredBuilds(ctx, l, name, contexts)
+		moved, ok := setRequiredBuilds(ctx, l, target, contexts)
 		if !ok {
 			return
 		}

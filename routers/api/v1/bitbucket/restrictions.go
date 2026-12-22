@@ -15,8 +15,6 @@ import (
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
-	access_model "forgejo.org/models/perm/access"
-	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	"forgejo.org/services/context"
@@ -279,15 +277,103 @@ func CreateRestrictions(ctx *context.APIContext) {
 		}
 		plans = append(plans, p)
 	}
-	views := make([]restrictionView, 0, len(plans))
-	for _, p := range plans {
-		v, ok := applyRestriction(ctx, l, p)
-		if !ok {
+	staged, targets, ok := stageRestrictions(ctx, l, plans)
+	if !ok {
+		return
+	}
+	for _, r := range staged {
+		if !l.save(ctx, r.rule, r.opts) {
 			return
 		}
-		views = append(views, v)
+	}
+	views := make([]restrictionView, 0, len(plans))
+	for i, p := range plans {
+		rule, err := l.ruleByID(ctx, targets[i].rule.ID)
+		if err != nil || rule == nil {
+			serverError(ctx, "ruleByID", fmt.Errorf("rule %q after save: %w", p.name, err))
+			return
+		}
+		v := slices.IndexFunc(restrictionsOf(rule), func(v restrictionView) bool { return v.typ == p.typ })
+		if v < 0 {
+			serverError(ctx, "restrictionsOf", fmt.Errorf("rule %q lacks the restriction it was given", p.name))
+			return
+		}
+		views = append(views, restrictionsOf(rule)[v])
 	}
 	answerRestrictions(ctx, l, views, bulk)
+}
+
+// stagedRule is a rule a create changes, with the allowlists its save takes and the rule as stored (nil for a new
+// one).
+type stagedRule struct {
+	rule, stored *git_model.ProtectedBranch
+	opts         git_model.WhitelistOptions
+}
+
+// stageRestrictions applies every planned restriction to a copy of its branch's rule, in order, and checks the result
+// as a whole (conflicts, overlapping rules, the default branch protection) before anything is saved. It returns the
+// rules to save, in order, and the rule of each plan. On false it has answered.
+func stageRestrictions(ctx *context.APIContext, l ruleLevel, plans []plannedRestriction) ([]*stagedRule, []*stagedRule, bool) {
+	rules, err := l.rules(ctx)
+	if err != nil {
+		serverError(ctx, "rules", err)
+		return nil, nil, false
+	}
+	var staged []*stagedRule
+	targets := make([]*stagedRule, len(plans))
+	for i, p := range plans {
+		id := ruleMatcher(p.name).ID
+		at := slices.IndexFunc(staged, func(r *stagedRule) bool { return ruleMatcher(r.rule.RuleName).ID == id })
+		if at < 0 {
+			var pending []*git_model.ProtectedBranch
+			for _, r := range staged {
+				if r.stored == nil {
+					pending = append(pending, r.rule)
+				}
+			}
+			rule, ok := ruleFor(ctx, rules, p.name, pending...)
+			if !ok {
+				return nil, nil, false
+			}
+			r := &stagedRule{opts: listsOf(rule)}
+			if rule.ID != 0 {
+				stored := *rule
+				r.stored = &stored
+				copied := *rule
+				rule = &copied
+			}
+			r.rule = rule
+			staged = append(staged, r)
+			at = len(staged) - 1
+		}
+		if !stageRestriction(ctx, staged[at], p) {
+			return nil, nil, false
+		}
+		targets[i] = staged[at]
+	}
+	if l.repo != nil {
+		mayRelax, err := git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer(), l.repo)
+		if err != nil {
+			serverError(ctx, "MayRelaxDefaultBranchProtection", err)
+			return nil, nil, false
+		}
+		for _, r := range staged {
+			if r.stored != nil && r.stored.DefaultBranchProtection && !mayRelax && git_model.ChangesDefaultProtection(r.stored, withLists(r.rule, r.opts)) {
+				ruleWriteError(ctx, git_model.ErrRelaxDefaultBranchProtection)
+				return nil, nil, false
+			}
+		}
+	}
+	return staged, targets, true
+}
+
+// withLists is a copy of the rule holding the allowlists a save with opts gives it.
+func withLists(rule *git_model.ProtectedBranch, opts git_model.WhitelistOptions) *git_model.ProtectedBranch {
+	r := *rule
+	r.WhitelistUserIDs, r.WhitelistTeamIDs, r.WhitelistDeployKeyIDs = opts.UserIDs, opts.TeamIDs, opts.DeployKeyIDs
+	r.DeleteAllowlistUserIDs, r.DeleteAllowlistTeamIDs, r.DeleteAllowlistDeployKeyIDs = opts.DeleteUserIDs, opts.DeleteTeamIDs, opts.DeleteDeployKeyIDs
+	r.ForcePushAllowlistUserIDs, r.ForcePushAllowlistTeamIDs, r.ForcePushAllowlistDeployKeyIDs = opts.ForcePushUserIDs, opts.ForcePushTeamIDs, opts.ForcePushDeployKeyIDs
+	return &r
 }
 
 func planRestriction(ctx *context.APIContext, l ruleLevel, req *restrictionRequest) (plannedRestriction, bool) {
@@ -344,23 +430,16 @@ func exemptUsers(ctx *context.APIContext, l ruleLevel, names []string) ([]int64,
 	ids := make([]int64, 0, len(names))
 	for _, name := range names {
 		u, err := user_model.GetUserByName(ctx, name)
-		if user_model.IsErrUserNotExist(err) || err == nil && (!u.IsIndividual() || !u.IsActive) {
-			ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("No such user '%s'.", name))
-			return nil, false
-		} else if err != nil {
+		if err != nil && !user_model.IsErrUserNotExist(err) {
 			serverError(ctx, "GetUserByName", err)
 			return nil, false
 		}
-		if l.repo != nil {
-			p, err := access_model.GetUserRepoPermission(ctx, l.repo, u)
-			if err != nil {
-				serverError(ctx, "GetUserRepoPermission", err)
-				return nil, false
-			}
-			if !p.CanWrite(unit.TypeCode) {
-				ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("User '%s' can't write to the repository.", name))
-				return nil, false
-			}
+		if !usableUser(ctx, u) {
+			ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("No such user '%s'.", name))
+			return nil, false
+		}
+		if !l.memberOrWriter(ctx, u, name, "can't write to the repository.") {
+			return nil, false
 		}
 		if !slices.Contains(ids, u.ID) {
 			ids = append(ids, u.ID)
@@ -441,47 +520,26 @@ func setPush(rule *git_model.ProtectedBranch, opts *git_model.WhitelistOptions, 
 	opts.UserIDs, opts.TeamIDs, opts.DeployKeyIDs = e.users, e.teams, e.keys
 }
 
-// applyRestriction writes one checked restriction into its branch's rule, making the rule if there is none.
-func applyRestriction(ctx *context.APIContext, l ruleLevel, p plannedRestriction) (restrictionView, bool) {
-	rule, err := l.ruleByName(ctx, p.name)
-	if err != nil {
-		serverError(ctx, "ruleByName", err)
-		return restrictionView{}, false
-	}
-	if rule == nil {
-		rule = newRule(p.name)
-	}
-	opts := listsOf(rule)
+// stageRestriction applies one checked restriction to a staged rule. On false it has answered.
+func stageRestriction(ctx *context.APIContext, r *stagedRule, p plannedRestriction) bool {
+	rule, opts := r.rule, &r.opts
 	switch p.typ {
 	case 1: // read-only: no pushes and no merges but by the exemptions
 		rule.EnableMergeWhitelist = true
 		opts.MergeUserIDs, opts.MergeTeamIDs = p.users, p.teams
-		setPush(rule, &opts, p.exemptions)
+		setPush(rule, opts, p.exemptions)
 	case 4: // pull-request-only
 		if rule.EnableMergeWhitelist {
 			ctx.Error(http.StatusConflict, "", "The branch is read-only, which already allows changes only through pull requests; delete the read-only restriction first.")
-			return restrictionView{}, false
+			return false
 		}
-		setPush(rule, &opts, p.exemptions)
+		setPush(rule, opts, p.exemptions)
 	case 2: // no-deletes
 		opts.DeleteUserIDs, opts.DeleteTeamIDs, opts.DeleteDeployKeyIDs = p.users, p.teams, p.keys
 	case 3: // fast-forward-only
 		opts.ForcePushUserIDs, opts.ForcePushTeamIDs, opts.ForcePushDeployKeyIDs = p.users, p.teams, p.keys
 	}
-	if !l.save(ctx, rule, opts) {
-		return restrictionView{}, false
-	}
-	if rule, err = l.ruleByName(ctx, p.name); err != nil || rule == nil {
-		serverError(ctx, "ruleByName", fmt.Errorf("rule %q after save: %w", p.name, err))
-		return restrictionView{}, false
-	}
-	for _, v := range restrictionsOf(rule) {
-		if v.typ == p.typ {
-			return v, true
-		}
-	}
-	serverError(ctx, "restrictionsOf", fmt.Errorf("rule %q lacks the restriction it was given", p.name))
-	return restrictionView{}, false
+	return true
 }
 
 // DeleteRestriction deletes a restriction. read-only and pull-request-only let pushes (and merges) through again.
@@ -503,6 +561,18 @@ func DeleteRestriction(ctx *context.APIContext) {
 	case 1:
 		rule.EnableMergeWhitelist = false
 		opts.MergeUserIDs, opts.MergeTeamIDs = nil, nil
+		if rule.DefaultBranchProtection {
+			// the push settings of the default branch protection change only for those who may relax it: anyone
+			// else lifts the merge restriction alone, leaving the branch pull-request-only
+			mayRelax, err := git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer(), l.repo)
+			if err != nil {
+				serverError(ctx, "MayRelaxDefaultBranchProtection", err)
+				return
+			}
+			if !mayRelax {
+				break
+			}
+		}
 		fallthrough
 	case 4:
 		rule.CanPush, rule.EnableWhitelist, rule.WhitelistDeployKeys = true, false, false

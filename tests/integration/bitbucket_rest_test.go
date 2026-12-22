@@ -1429,6 +1429,17 @@ func TestBitbucketREST(t *testing.T) {
 				{"type": "no-deletes", "matcher": pattern("staging")},
 			}, http.StatusBadRequest))
 			assert.Nil(t, rule(t, repo3.ID, "staging"))
+			// also against the state the earlier ones leave: read-only, then pull-request-only on the same branch
+			errorOf(t, send(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("staging")},
+				{"type": "read-only", "matcher": branch("bulk")},
+				{"type": "pull-request-only", "matcher": branch("bulk")},
+			}, http.StatusConflict))
+			assert.Nil(t, rule(t, repo3.ID, "staging"))
+			assert.Nil(t, rule(t, repo3.ID, "bulk"))
+			// a user the caller can't see is missing, like one that doesn't exist
+			message, _ := errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("staging"), "users": []string{"user31"}}, http.StatusBadRequest))
+			assert.Equal(t, "No such user 'user31'.", message)
 			// read-only includes pull-request-only
 			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": branch("release")}, http.StatusConflict))
 			// deletion and force pushes are blocked by every rule: they go only with the rule
@@ -1458,6 +1469,52 @@ func TestBitbucketREST(t *testing.T) {
 			assert.Nil(t, rule(t, repo3.ID, "x"))
 		})
 
+		t.Run("overlapping rules", func(t *testing.T) {
+			// gitdepo applies only the first matching rule of a level, so a write never makes a rule that shares
+			// branches with another one: it names the existing rule by its matcher, or answers 409
+			path := "/rest/branch-permissions/2.0/projects/PLAT/repos/repo3/restrictions"
+			builds := "/rest/required-builds/latest/projects/PLAT/repos/repo3/condition"
+			reviewers := "/rest/default-reviewers/1.0/projects/PLAT/repos/repo3/condition"
+			send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/rel/*")}, http.StatusOK)
+			rel := rule(t, repo3.ID, "rel/*")
+			message, _ := errorOf(t, send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch("rel/1.0")}, http.StatusConflict))
+			assert.Contains(t, message, `"rel/*"`)
+			errorOf(t, send(t, "POST", writer, reviewers, map[string]any{"targetMatcher": branch("rel/1.0"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusConflict))
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("REL/1.0")}, http.StatusConflict))
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": pattern("refs/heads/rel/1.*")}, http.StatusConflict))
+			assert.Nil(t, rule(t, repo3.ID, "rel/1.0"))
+			assert.False(t, rule(t, repo3.ID, "rel/*").CanPush, "the pattern rule still refuses direct pushes")
+			// the pattern's own matcher names its rule
+			v := send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rel/*")}, http.StatusOK)
+			assert.EqualValues(t, rel.ID, v["id"])
+
+			// a pattern over a branch with its own rule, and a pattern that reads back in another form
+			send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("solo")}, http.StatusOK)
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/sol*")}, http.StatusConflict))
+			send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			rc := rule(t, repo3.ID, "rc{,/**}")
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, rc.ID, v["id"])
+			v = send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, rc.ID*10+4, v["id"])
+
+			// a move onto an overlapping branch is refused and leaves the condition where it was
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch("mv")}, http.StatusOK)
+			mv := fmt.Sprint(v["id"])
+			errorOf(t, send(t, "PUT", writer, builds+"/"+mv, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rel/**")}, http.StatusConflict))
+			assert.True(t, rule(t, repo3.ID, "mv").EnableStatusCheck)
+			assert.Nil(t, rule(t, repo3.ID, "rel{,/**}"))
+			v = send(t, "POST", writer, reviewers, map[string]any{"targetMatcher": branch("mv"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusOK)
+			condition := int64(v["id"].(float64))
+			errorOf(t, send(t, "PUT", writer, reviewers+"/"+fmt.Sprint(condition), map[string]any{"targetMatcher": branch("rel/2"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusConflict))
+			unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: condition})
+			assert.Nil(t, rule(t, repo3.ID, "rel/2"))
+
+			for _, name := range []string{"rel/*", "solo", "rc{,/**}", "mv"} {
+				require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, rule(t, repo3.ID, name).ID, false))
+			}
+		})
+
 		t.Run("default branch protection", func(t *testing.T) {
 			site := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "site"})
 			require.NoError(t, git_model.ProtectDefaultBranch(ctx, site))
@@ -1485,7 +1542,23 @@ func TestBitbucketREST(t *testing.T) {
 				map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch(site.DefaultBranch)}, http.StatusOK)
 			assert.EqualValues(t, main.ID, build["id"])
 
+			// a bulk request that would relax it writes nothing, also not its harmless first item
+			errorOf(t, send(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("staging")},
+				{"type": "no-deletes", "matcher": branch(site.DefaultBranch), "users": []string{"user2"}},
+			}, http.StatusForbidden))
+			assert.Nil(t, rule(t, site.ID, "staging"))
+			// deleting read-only lifts only the merge restriction for them: the branch is pull-request-only again
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+1), nil, http.StatusNoContent)
+			after = rule(t, site.ID, site.DefaultBranch)
+			assert.False(t, after.EnableMergeWhitelist)
+			assert.False(t, after.CanPush)
+			assert.Equal(t, []string{
+				site.DefaultBranch + " pull-request-only", site.DefaultBranch + " no-deletes", site.DefaultBranch + " fast-forward-only",
+			}, types(page(t, get(t, writer, path, http.StatusOK), "restriction")))
+
 			// a site administrator may relax it
+			send(t, "POST", writer, path, map[string]any{"type": "read-only", "matcher": branch(site.DefaultBranch)}, http.StatusOK)
 			send(t, "DELETE", admin, path+"/"+fmt.Sprint(main.ID*10+1), nil, http.StatusNoContent)
 			after = rule(t, site.ID, site.DefaultBranch)
 			assert.True(t, after.CanPush)
@@ -1505,7 +1578,8 @@ func TestBitbucketREST(t *testing.T) {
 			assert.Empty(t, page(t, get(t, writer, "/rest/branch-permissions/2.0/projects/PLAT/repos/repo3/restrictions", http.StatusOK), "restriction"))
 
 			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("main"), "accessKeyIds": []int{1}}, http.StatusBadRequest))
-			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("main"), "users": []string{"user5"}}, http.StatusBadRequest))
+			message, _ := errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("main"), "users": []string{"user5"}}, http.StatusBadRequest))
+			assert.Equal(t, "User 'user5' is not a member of the organization.", message)
 			send(t, "GET", otherWriter, path, nil, http.StatusForbidden)
 			send(t, "POST", otherWriter, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)
 			send(t, "POST", owner, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)

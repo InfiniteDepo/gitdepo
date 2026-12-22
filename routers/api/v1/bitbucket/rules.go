@@ -5,12 +5,18 @@ package bitbucket
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	git_model "forgejo.org/models/git"
+	"forgejo.org/models/organization"
+	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
+	user_model "forgejo.org/models/user"
 	linearglob "forgejo.org/modules/glob"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
@@ -164,13 +170,6 @@ func (l ruleLevel) rules(ctx *context.APIContext) (git_model.ProtectedBranchRule
 	return git_model.FindOrgProtectedBranchRules(ctx, l.orgID, l.groupID)
 }
 
-func (l ruleLevel) ruleByName(ctx *context.APIContext, name string) (*git_model.ProtectedBranch, error) {
-	if l.repo != nil {
-		return git_model.GetProtectedBranchRuleByName(ctx, l.repo.ID, name)
-	}
-	return git_model.GetOrgProtectedBranchRuleByName(ctx, l.orgID, l.groupID, name)
-}
-
 func (l ruleLevel) ruleByID(ctx *context.APIContext, id int64) (*git_model.ProtectedBranch, error) {
 	if id <= 0 {
 		return nil, nil //nolint:nilnil // not found, as the model lookups answer; a zero ID would match any row
@@ -179,6 +178,120 @@ func (l ruleLevel) ruleByID(ctx *context.APIContext, id int64) (*git_model.Prote
 		return git_model.GetProtectedBranchRuleByID(ctx, l.repo.ID, id)
 	}
 	return git_model.GetOrgProtectedBranchRuleByID(ctx, l.orgID, l.groupID, id)
+}
+
+// resolve is the rule a write to the branches of a matcher (its rule name) changes; see ruleFor. On false it has
+// answered.
+func (l ruleLevel) resolve(ctx *context.APIContext, name string) (*git_model.ProtectedBranch, bool) {
+	rules, err := l.rules(ctx)
+	if err != nil {
+		serverError(ctx, "rules", err)
+		return nil, false
+	}
+	return ruleFor(ctx, rules, name)
+}
+
+// ruleFor is the rule of the level with the matcher of name, or else a new rule (ID 0). gitdepo applies only the
+// first matching rule of a level to a branch, so a new rule that could match a branch another rule of the level
+// (or one of pending, new rules of the same request) matches would switch one of them off for that branch: that
+// answers 409 instead. On false it has answered.
+func ruleFor(ctx *context.APIContext, rules git_model.ProtectedBranchRules, name string, pending ...*git_model.ProtectedBranch) (*git_model.ProtectedBranch, bool) {
+	id := ruleMatcher(name).ID
+	for _, r := range rules {
+		if ruleMatcher(r.RuleName).ID == id {
+			return r, true
+		}
+	}
+	for _, r := range append(slices.Clone(rules), pending...) {
+		if overlaps(r.RuleName, name) {
+			ctx.Error(http.StatusConflict, "", fmt.Sprintf("The branch rule %q already covers branches this matcher names, and gitdepo applies only the first matching rule of a branch: use that rule's matcher (%s), or change the rules in gitdepo.", r.RuleName, ruleMatcher(r.RuleName).ID))
+			return nil, false
+		}
+	}
+	return newRule(name), true
+}
+
+// overlaps reports whether two rule names could match the same branch. Plain names match case-insensitively; for
+// two globs it compares their literal beginnings and ends, so it may answer true for globs that never match the
+// same branch, but never false for globs that do.
+func overlaps(a, b string) bool {
+	aPlain, bPlain := !git_model.IsRuleNameSpecial(a), !git_model.IsRuleNameSpecial(b)
+	switch {
+	case aPlain && bPlain:
+		return strings.EqualFold(a, b)
+	case aPlain:
+		return globMatchesFold(b, a)
+	case bPlain:
+		return globMatchesFold(a, b)
+	}
+	pa, sa := literalEnds(strings.ToLower(a))
+	pb, sb := literalEnds(strings.ToLower(b))
+	return (strings.HasPrefix(pa, pb) || strings.HasPrefix(pb, pa)) && (strings.HasSuffix(sa, sb) || strings.HasSuffix(sb, sa))
+}
+
+// globMatchesFold reports whether the glob could match a branch a plain rule name matches (any case of it).
+func globMatchesFold(pattern, name string) bool {
+	for _, p := range []string{pattern, strings.ToLower(pattern)} {
+		g, err := linearglob.CompileExact(p, '/')
+		if err != nil || g.MatchString(name) || g.MatchString(strings.ToLower(name)) {
+			return true // a glob that doesn't compile can't be told apart
+		}
+	}
+	return false
+}
+
+// literalEnds are the literal text a glob starts and ends with (escapes removed).
+func literalEnds(g string) (prefix, suffix string) {
+	var pre, suf strings.Builder
+	literal := true
+	for i := 0; i < len(g); i++ {
+		c := g[i]
+		if c == '\\' && i+1 < len(g) {
+			i++
+			c = g[i]
+		} else if strings.IndexByte("*?[]{},\\", c) >= 0 {
+			literal = false
+			suf.Reset()
+			continue
+		}
+		if literal {
+			pre.WriteByte(c)
+		}
+		suf.WriteByte(c)
+	}
+	return pre.String(), suf.String()
+}
+
+// usableUser reports whether u (nil for a missing user) is an active individual the doer can see; anyone else is
+// answered as missing.
+func usableUser(ctx *context.APIContext, u *user_model.User) bool {
+	return u != nil && u.IsIndividual() && u.IsActive && user_model.IsUserVisibleToViewer(ctx, u, ctx.Doer())
+}
+
+// memberOrWriter checks that a rule may name u: a user who can write the repository's code, or for a project rule a
+// member of the organization. On false it has answered 400 (with label, never an ID).
+func (l ruleLevel) memberOrWriter(ctx *context.APIContext, u *user_model.User, label, refusal string) bool {
+	if l.repo == nil {
+		member, err := organization.IsOrganizationMember(ctx, l.orgID, u.ID)
+		if err != nil {
+			serverError(ctx, "IsOrganizationMember", err)
+			return false
+		}
+		if !member {
+			ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("User '%s' is not a member of the organization.", label))
+		}
+		return member
+	}
+	p, err := access_model.GetUserRepoPermission(ctx, l.repo, u)
+	if err != nil {
+		serverError(ctx, "GetUserRepoPermission", err)
+		return false
+	}
+	if !p.CanWrite(unit.TypeCode) {
+		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("User '%s' %s", label, refusal))
+		return false
+	}
+	return true
 }
 
 // newRule is the rule a write makes for a branch without one: anyone who may write the code pushes, nobody deletes
