@@ -38964,7 +38964,7 @@
           "x-go-name": "RemoveDeadline"
         },
         "version": {
-          "description": "The version of the pull request the change is based on; if set and the pull request has changed since, the\nrequest is refused with 409 Conflict and nothing is changed",
+          "description": "The version of the pull request the change is based on. If set and the pull request has changed since, the\nrequest is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that\nis refused for another reason after this check (for example 422) may still have moved the version on.",
           "type": "integer",
           "format": "int64",
           "x-go-name": "Version"
@@ -43359,7 +43359,7 @@
           "x-go-name": "TeamReviewers"
         },
         "version": {
-          "description": "The version of the pull request the change is based on; if set and the pull request has changed since, the\nrequest is refused with 409 Conflict and nothing is changed",
+          "description": "The version of the pull request the change is based on. If set and the pull request has changed since, the\nrequest is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that\nis refused for another reason after this check (for example 422) may still have moved the version on.",
           "type": "integer",
           "format": "int64",
           "x-go-name": "Version"

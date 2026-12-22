@@ -117,8 +117,9 @@ type EditPullRequestOption struct {
 	Deadline            *time.Time `json:"due_date"`
 	RemoveDeadline      *bool      `json:"unset_due_date"`
 	AllowMaintainerEdit *bool      `json:"allow_maintainer_edit"`
-	// The version of the pull request the change is based on; if set and the pull request has changed since, the
-	// request is refused with 409 Conflict and nothing is changed
+	// The version of the pull request the change is based on. If set and the pull request has changed since, the
+	// request is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that
+	// is refused for another reason after this check (for example 422) may still have moved the version on.
 	Version *int64 `json:"version"`
 }
 
