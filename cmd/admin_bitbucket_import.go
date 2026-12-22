@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
@@ -26,7 +27,9 @@ func subcmdBitbucketImport() *cli.Command {
 		Name:  "bitbucket-import",
 		Usage: "Import the projects and repositories of a Bitbucket Data Center server into an organization",
 		Description: "The access token is read from the file given with --token-file, or else from the BITBUCKET_TOKEN " +
-			"environment variable. The import runs in the server as --doer, a site admin or an owner of --org.",
+			"environment variable. The import runs in the server as --doer, a site admin or an owner of --org. " +
+			"A run with the same flags resumes an interrupted one: it skips the repositories already imported and " +
+			"continues a partial one where it stopped.",
 		Before: noDanglingArgs,
 		Action: runBitbucketImport,
 		Flags: []cli.Flag{
@@ -38,6 +41,8 @@ func subcmdBitbucketImport() *cli.Command {
 			&cli.BoolFlag{Name: "no-pull-requests", Usage: "Don't import pull requests, their comments and reviews"},
 			&cli.StringFlag{Name: "csv", Usage: "Write the old and new URLs of the repositories to this CSV file"},
 			&cli.BoolFlag{Name: "skip-unmapped", Usage: "Import the rest when a branch permission can't be mapped (branch model, tags, other refs) instead of stopping"},
+			&cli.BoolFlag{Name: "archive-source", Usage: "Archive (make read-only) each Bitbucket repository once it is imported whole; needs admin rights on it"},
+			&cli.StringFlag{Name: "report-dir", Value: ".", Usage: "Directory of the run reports: each run adds a timestamped JSON file, which also sums up the earlier runs"},
 			&cli.StringFlag{Name: "key-expiry", Usage: "Latest expiry (YYYY-MM-DD) of the imported deploy keys; needed when neither Bitbucket nor the policy sets one"},
 			&cli.StringFlag{Name: "username", Hidden: true, Usage: "Deprecated, ignored: the token is sent as a bearer"},
 			&cli.StringFlag{Name: "token-file", Usage: "File holding the Bitbucket access token"},
@@ -57,24 +62,44 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	text, extra := private.BitbucketImport(ctx, bitbucketImportParams(c, token))
+	params := bitbucketImportParams(c, token)
+	reportDir := c.String("report-dir")
+	if err := checkBitbucketReportDir(reportDir); err != nil {
+		return fmt.Errorf("--report-dir: %w", err)
+	}
+	run := &bitbucketRun{
+		Started: time.Now().UTC(), Server: util.SanitizeCredentialURLs(params.Server), Org: params.Org, Doer: params.Doer,
+		Projects: params.Projects, DryRun: params.DryRun, ArchiveSource: params.ArchiveSource,
+	}
+	text, extra := private.BitbucketImport(ctx, params)
+	run.Finished = time.Now().UTC()
+	var report migrations.BitbucketImportReport
+	if extra.HasError() {
+		run.Error = util.StripControl(extra.UserMsg)
+	} else if err := json.Unmarshal([]byte(text), &report); err != nil {
+		return err
+	}
+	run.BitbucketImportReport = report
+	var csvErr error
+	if !extra.HasError() {
+		printBitbucketReport(c.Root().Writer, &report)
+		if path := c.String("csv"); path != "" {
+			csvErr = writeBitbucketCSVFile(path, &report)
+		}
+	}
+	// The import has run: a run report that can't be written is only a warning.
+	if path, err := writeBitbucketRun(reportDir, run); err != nil {
+		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Warning: the run report was not written: %v\n", err)
+	} else if extra.HasError() {
+		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Run report: %s\n", path)
+	} else {
+		printBitbucketSummary(c.Root().Writer, run, path)
+	}
 	if extra.HasError() {
 		return handleCliResponseExtra(extra)
 	}
-	var report migrations.BitbucketImportReport
-	if err := json.Unmarshal([]byte(text), &report); err != nil {
-		return err
-	}
-	printBitbucketReport(c.Root().Writer, &report)
-	if path := c.String("csv"); path != "" {
-		f, err := os.Create(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if err := writeBitbucketCSV(f, &report); err != nil {
-			return err
-		}
+	if csvErr != nil {
+		return csvErr
 	}
 	if report.Blocked {
 		return errors.New("nothing was imported: resolve the conflicts above and run again")
@@ -84,16 +109,29 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 
 func bitbucketImportParams(c *cli.Command, token string) private.BitbucketImportParams {
 	return private.BitbucketImportParams{
-		Doer:         c.String("doer"),
-		Org:          c.String("org"),
-		Server:       c.String("server"),
-		Token:        token,
-		Projects:     c.StringSlice("project"),
-		DryRun:       c.Bool("dry-run"),
-		PullRequests: !c.Bool("no-pull-requests"),
-		KeyExpiry:    c.String("key-expiry"),
-		SkipUnmapped: c.Bool("skip-unmapped"),
+		Doer:          c.String("doer"),
+		Org:           c.String("org"),
+		Server:        c.String("server"),
+		Token:         token,
+		Projects:      c.StringSlice("project"),
+		DryRun:        c.Bool("dry-run"),
+		PullRequests:  !c.Bool("no-pull-requests"),
+		KeyExpiry:     c.String("key-expiry"),
+		SkipUnmapped:  c.Bool("skip-unmapped"),
+		ArchiveSource: c.Bool("archive-source"),
 	}
+}
+
+func writeBitbucketCSVFile(path string, report *migrations.BitbucketImportReport) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := writeBitbucketCSV(f, report); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // bitbucketToken reads the token from the file, or else from BITBUCKET_TOKEN: never from the command line.

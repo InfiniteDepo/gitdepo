@@ -185,6 +185,14 @@ func (g *GiteaLocalUploader) CreateRepo(repo *base.Repository, opts base.Migrate
 	return repo_model.UpdateRepositoryCols(g.ctx, g.repo, "object_format_name")
 }
 
+// openRepo uploads into repo, whose git data was migrated before.
+func (g *GiteaLocalUploader) openRepo(repo *repo_model.Repository) (err error) {
+	g.repo = repo
+	g.sameApp = strings.HasPrefix(repo.OriginalURL, setting.AppURL)
+	g.gitRepo, err = gitrepo.OpenRepository(g.ctx, repo)
+	return err
+}
+
 // Close closes this uploader
 func (g *GiteaLocalUploader) Close() {
 	if g.gitRepo != nil {
