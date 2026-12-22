@@ -35,6 +35,8 @@ type User struct {
 	ID           int64  `json:"id"`
 	Slug         string `json:"slug"`
 	Type         string `json:"type"`
+	// Links is set only by the user endpoints
+	Links map[string][]Link `json:"links,omitempty"`
 }
 
 // PermittedUser is Bitbucket's RestPermittedUser.
@@ -56,8 +58,8 @@ type PermittedGroup struct {
 
 func toUser(ctx *context.APIContext, u *user_model.User) *User {
 	out := &User{Name: u.Name, Active: u.IsActive, DisplayName: u.DisplayName(), ID: u.ID, Slug: u.LowerName, Type: "NORMAL"}
-	// the native API's rule for a signed-in reader
-	if doer := ctx.Doer(); !u.KeepEmailPrivate || doer.ID == u.ID || doer.IsAdmin {
+	// the native API's rule: signed-in readers only
+	if doer := ctx.Doer(); doer != nil && (!u.KeepEmailPrivate || doer.ID == u.ID || doer.IsAdmin) {
 		out.EmailAddress = u.Email
 	}
 	return out

@@ -40,7 +40,7 @@ func (protectBranch *ProtectedBranch) AuditFields() map[string]any {
 		"approvals_whitelist_user_ids": ids(protectBranch.ApprovalsWhitelistUserIDs), "approvals_whitelist_team_ids": ids(protectBranch.ApprovalsWhitelistTeamIDs),
 		"required_approvals": protectBranch.RequiredApprovals, "block_on_rejected_reviews": protectBranch.BlockOnRejectedReviews,
 		"block_on_official_review_requests": protectBranch.BlockOnOfficialReviewRequests, "block_on_outdated_branch": protectBranch.BlockOnOutdatedBranch,
-		"dismiss_stale_approvals": protectBranch.DismissStaleApprovals, "ignore_stale_approvals": protectBranch.IgnoreStaleApprovals,
+		"dismiss_stale_approvals": protectBranch.DismissStaleApprovals, "dismiss_stale_approvals_mode": protectBranch.DismissStaleApprovalsMode, "ignore_stale_approvals": protectBranch.IgnoreStaleApprovals,
 		"ignore_pusher_approvals": protectBranch.IgnorePusherApprovals, "ignore_bot_approvals": protectBranch.IgnoreBotApprovals,
 		"require_signed_commits": protectBranch.RequireSignedCommits, "protected_file_patterns": protectBranch.ProtectedFilePatterns,
 		"unprotected_file_patterns": protectBranch.UnprotectedFilePatterns, "apply_to_admins": protectBranch.ApplyToAdmins,

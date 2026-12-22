@@ -1,0 +1,24 @@
+{{/* the commits a force push or a move of the target branch added to and removed from the pull request */}}
+{{if .comment.AddedCommitsNum}}
+	<div class="timeline-item event rescoped-added">
+		<span class="badge">{{svg "octicon-plus"}}</span>
+		<span class="text grey">{{ctx.Locale.TrN .comment.AddedCommitsNum "repo.pulls.rescoped_added_1" "repo.pulls.rescoped_added_n" .comment.AddedCommitsNum}}</span>
+	</div>
+	{{if .comment.AddedCommits}}
+		{{template "repo/commits_list_small" dict "comment" .comment "root" .root "commits" .comment.AddedCommits "prefix" "added-"}}
+	{{end}}
+{{end}}
+{{if .comment.RemovedCommitsNum}}
+	<div class="timeline-item event rescoped-removed">
+		<span class="badge">{{svg "octicon-dash"}}</span>
+		<span class="text grey">{{ctx.Locale.TrN .comment.RemovedCommitsNum "repo.pulls.rescoped_removed_1" "repo.pulls.rescoped_removed_n" .comment.RemovedCommitsNum}}</span>
+	</div>
+	{{if .comment.RemovedCommits}}
+		{{template "repo/commits_list_small" dict "comment" .comment "root" .root "commits" .comment.RemovedCommits "prefix" "removed-"}}
+	{{end}}
+{{end}}
+{{if .comment.RescopeMore}}
+	<div class="timeline-item event">
+		<span class="text grey">{{ctx.Locale.Tr "repo.pulls.rescoped_more"}}</span>
+	</div>
+{{end}}

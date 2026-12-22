@@ -67,6 +67,7 @@ var hiddenCommentTypeGroups = hiddenCommentTypeGroupsType{
 	},
 	"pull_request_push": {
 		/*29*/ issues_model.CommentTypePullRequestPush,
+		/*54*/ issues_model.CommentTypePullRequestRescoped,
 	},
 	"project": {
 		/*30*/ issues_model.CommentTypeProject,

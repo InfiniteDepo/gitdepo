@@ -189,6 +189,15 @@ func SearchUsers(ctx context.Context, opts *SearchUserOptions) (users []*User, _
 	return users, count, sessQuery.Find(&users)
 }
 
+// FindUsers is SearchUsers without counting: up to take users of the search from skip on, by lower-case name. It
+// ignores ListOptions, OrderBy and GroupByCategory.
+func FindUsers(ctx context.Context, opts *SearchUserOptions, skip, take int) ([]*User, error) {
+	sess := opts.toSearchQueryBase(ctx).OrderBy("`user`.lower_name ASC")
+	defer sess.Close()
+	users := make([]*User, 0, take)
+	return users, sess.Select("`user`.*").Limit(take, skip).Find(&users)
+}
+
 // BuildCanSeeUserCondition creates a condition which can be used to restrict results to users/orgs the actor can see
 func BuildCanSeeUserCondition(actor *User) builder.Cond {
 	// the identity of an organization, project or repository access token is no member of the instance

@@ -1,0 +1,11 @@
+{
+  "canMerge": false,
+  "conflicted": false,
+  "outcome": "CLEAN",
+  "vetoes": [
+    {
+      "summaryMessage": "Not all required reviewers have approved yet",
+      "detailedMessage": "At least 2 approvals are required before this pull request can be merged."
+    }
+  ]
+}

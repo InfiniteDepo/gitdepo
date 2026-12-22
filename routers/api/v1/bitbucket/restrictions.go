@@ -40,11 +40,18 @@ type AccessKey struct {
 	Permission string `json:"permission"`
 }
 
-// SSHKey is Bitbucket's RestSshKey.
+// SSHKey is Bitbucket's RestSshKey. Access keys carry only ID, label and text; the user key endpoints set the rest
+// (toSSHKey).
 type SSHKey struct {
-	ID    int64  `json:"id"`
-	Label string `json:"label"`
-	Text  string `json:"text"`
+	ID                int64  `json:"id"`
+	Label             string `json:"label"`
+	Text              string `json:"text"`
+	AlgorithmType     string `json:"algorithmType,omitempty"`
+	BitLength         int    `json:"bitLength,omitempty"`
+	CreatedDate       int64  `json:"createdDate,omitempty"`
+	ExpiryDays        int64  `json:"expiryDays,omitempty"`
+	Fingerprint       string `json:"fingerprint,omitempty"`
+	LastAuthenticated string `json:"lastAuthenticated,omitempty"`
 }
 
 // exemptions are who a restriction lets through: users, teams (Bitbucket's groups) and deploy keys by public key ID.

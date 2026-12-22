@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
 
@@ -51,4 +52,23 @@ func TestIgnoreBotApprovals(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rejecters, 1)
 	assert.EqualValues(t, 4, rejecters[0].ID)
+}
+
+// A rule that dismisses stale approvals never counts them toward approval rules, code owners or an organization or
+// project rule, whichever approvals it dismisses: code owners mode keeps a stale approval only for the plain required
+// approvals of a repository rule (see GetGrantedApprovalsCount).
+func TestDismissingRuleNeverCountsStaleApprovers(t *testing.T) {
+	f := newApprovalFixture(t)
+	f.review(t, 4, issues_model.ReviewTypeApprove, true)
+	for _, mode := range []string{git_model.DismissApprovalsDiffChanged, git_model.DismissApprovalsAlways, git_model.DismissApprovalsCodeOwners} {
+		for _, pb := range []*git_model.ProtectedBranch{{OrgID: 3}, {RepoID: f.pr.BaseRepoID}} {
+			pb.DismissStaleApprovals, pb.DismissStaleApprovalsMode = true, mode
+			approvers, err := issues_model.ValidReviewers(t.Context(), pb, f.pr, issues_model.ReviewTypeApprove)
+			require.NoError(t, err)
+			assert.Empty(t, approvers, "mode %q, org %d", mode, pb.OrgID)
+		}
+	}
+	approvers, err := issues_model.ValidReviewers(t.Context(), &git_model.ProtectedBranch{RepoID: f.pr.BaseRepoID}, f.pr, issues_model.ReviewTypeApprove)
+	require.NoError(t, err)
+	assert.Len(t, approvers, 1, "a rule that keeps stale approvals counts them")
 }

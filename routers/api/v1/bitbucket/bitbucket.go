@@ -91,6 +91,27 @@ func readJSON(ctx *context.APIContext, v any) bool {
 	return true
 }
 
+// readOptionalJSON reads a request body that may be left out. A body of any other type than JSON answers 415 rather
+// than being skipped, so a field in it (a version) is never ignored; on false it has answered.
+func readOptionalJSON(ctx *context.APIContext, v any) bool {
+	if ctx.Req.ContentLength == 0 || ctx.Req.Body == nil || ctx.Req.Body == http.NoBody {
+		return true
+	}
+	if t := ctx.Req.Header.Get("Content-Type"); t != "" && !strings.HasPrefix(t, "application/json") {
+		ctx.Error(http.StatusUnsupportedMediaType, "", "The request body must be JSON (application/json).")
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(ctx.Req.Body, 64<<10+1))
+	if err == nil && len(data) == 0 {
+		return true
+	}
+	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, v) != nil {
+		ctx.Error(http.StatusBadRequest, "", "The request body is not valid JSON for this endpoint.")
+		return false
+	}
+	return true
+}
+
 func serverError(ctx *context.APIContext, title string, err error) {
 	ctx.Error(http.StatusInternalServerError, title, err)
 }

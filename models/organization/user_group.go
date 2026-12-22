@@ -209,6 +209,10 @@ func GetUserGroupByID(ctx context.Context, id int64) (*UserGroup, error) {
 // GetUserGroupByName returns the user group with the given name (case-insensitive).
 func GetUserGroupByName(ctx context.Context, name string) (*UserGroup, error) {
 	g := &UserGroup{LowerName: strings.ToLower(strings.TrimSpace(name))}
+	// xorm drops an empty field, so an empty name would match the first group
+	if g.LowerName == "" {
+		return nil, ErrUserGroupNotExist{Name: name}
+	}
 	has, err := db.GetEngine(ctx).Get(g)
 	if err != nil {
 		return nil, err

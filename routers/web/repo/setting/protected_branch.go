@@ -399,6 +399,7 @@ func ProtectBranchFromForm(ctx *context.Context, f *forms.ProtectBranchForm, pro
 	protectBranch.IgnoreStaleApprovals = f.IgnoreStaleApprovals
 	protectBranch.IgnorePusherApprovals = f.IgnorePusherApprovals
 	protectBranch.IgnoreBotApprovals = f.IgnoreBotApprovals
+	protectBranch.DismissStaleApprovalsMode = f.DismissStaleApprovalsMode
 	protectBranch.RequireSignedCommits = f.RequireSignedCommits
 	protectBranch.ProtectedFilePatterns = f.ProtectedFilePatterns
 	protectBranch.UnprotectedFilePatterns = f.UnprotectedFilePatterns
@@ -416,6 +417,9 @@ func ProtectBranchFromForm(ctx *context.Context, f *forms.ProtectBranchForm, pro
 	protectBranch.MergeQueueCheckTimeoutMinutes = f.MergeQueueCheckTimeoutMinutes
 	protectBranch.AllowedMergeStyles = f.AllowedMergeStyles
 	protectBranch.DefaultMergeStyle = f.DefaultMergeStyle
+	if !git_model.IsValidDismissApprovalsMode(protectBranch.DismissStaleApprovalsMode) {
+		return opts, ctx.Tr("repo.settings.dismiss_stale_approvals_mode.invalid")
+	}
 	if err := protectBranch.ValidateMergeStyles(); err != nil {
 		return opts, ctx.Tr("repo.settings.merge_styles.invalid")
 	}

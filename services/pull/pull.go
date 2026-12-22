@@ -309,20 +309,17 @@ func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 		return err
 	}
 
+	refreshed := false
 	if mergedParent != nil && isMergedParentHead(ctx, pr, mergedParent, oldMergeBase) {
 		if err := issues_model.MoveReviewsMergeBase(ctx, pr.IssueID, pr.MergeBase); err != nil {
 			log.Error("MoveReviewsMergeBase: %v", err)
 		}
 	} else {
-		staleReviewsOnMergeBaseChange(ctx, doer, pr, oldMergeBase, pr.MergeBase)
+		refreshed = staleReviewsOnMergeBaseChange(ctx, doer, pr, oldMergeBase, pr.MergeBase)
 	}
-	// the approvals that were stale before count on the new base as its rules say
-	if dismiss, err := baseDismissesStale(ctx, pr); err != nil {
-		log.Error("%-v baseDismissesStale: %v", pr, err)
-	} else if dismiss {
-		if err := dismissApprovalReviews(ctx, doer, pr, optional.Some(true)); err != nil {
-			log.Error("DismissApprovalReviews: %v", err)
-		}
+	// the approvals that were stale before count on the new base as its rules say (a refresh already dismissed them)
+	if !refreshed {
+		dismissOnUpdate(ctx, doer, pr, nil, pr.MergeBase, "", nil, false)
 	}
 
 	// Create comment
@@ -443,6 +440,7 @@ func TestPullRequest(ctx context.Context, doer *user_model.User, repoID, olderTh
 		return
 	}
 	for _, pr := range prs {
+		recordTargetRescope(ctx, doer, pr, oldCommitID, newCommitID)
 		divergence, err := GetDiverging(ctx, pr)
 		if ctx.Err() != nil {
 			return // shut down or cancelled: the repositories may be gone, there is nothing left to compare
@@ -526,15 +524,6 @@ func mergeBaseOf(ctx context.Context, pr *issues_model.PullRequest) (string, err
 	return gitRepo.GetMergeBaseSimple(git.BranchPrefix+pr.BaseBranch, pr.GetGitRefName())
 }
 
-// baseDismissesStale reports whether a rule of the base branch of pr dismisses stale approvals.
-func baseDismissesStale(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(rules, func(pb *git_model.ProtectedBranch) bool { return pb.DismissStaleApprovals }), nil
-}
-
 // refreshReviewStaleness recomputes the stale flag of the non-dismissed reviews of pr whose flag is ever read from the
 // diff that review actually saw (review.MergeBase..review.CommitID): a review is fresh only if replaying that change
 // onto the pull request's current merge base yields the current head's tree, so a new head whose tree happens to equal
@@ -549,7 +538,7 @@ func baseDismissesStale(ctx context.Context, pr *issues_model.PullRequest) (bool
 // read by nothing that gates or is displayed, so recomputing it would be pure waste; skipping it also bounds the
 // per-push git work by the reviewers rather than by the comment reviews a reader can create at will. A request review
 // records no merge base, so it still costs no git call.
-func refreshReviewStaleness(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, gitRepo *git.Repository, mergeBase, head string, env []string) {
+func refreshReviewStaleness(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, gitRepo *git.Repository, mergeBase, head string, env []string, headMoved bool) {
 	reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{
 		ListOptions: db.ListOptionsAll,
 		IssueID:     pr.IssueID,
@@ -580,13 +569,7 @@ func refreshReviewStaleness(ctx context.Context, doer *user_model.User, pr *issu
 		}
 	}
 
-	if dismiss, err := baseDismissesStale(ctx, pr); err != nil {
-		log.Error("GetMatchedProtectedBranchRules: %v", err)
-	} else if dismiss {
-		if err := dismissApprovalReviews(ctx, doer, pr, optional.Some(true)); err != nil {
-			log.Error("DismissApprovalReviews: %v", err)
-		}
-	}
+	dismissOnUpdate(ctx, doer, pr, gitRepo, mergeBase, head, env, headMoved)
 }
 
 // isMergedParentHead reports whether commit is the head commit of parent, a pull request that has been merged.
@@ -616,34 +599,34 @@ func isMergedParentHead(ctx context.Context, pr, parent *issues_model.PullReques
 // they stay fresh; their recorded merge base is left untouched so a later head move is still judged against the diff
 // they actually saw. Otherwise (e.g. a retarget onto a base that lacks the pull request's commits) each review's
 // freshness is decided from the diff it saw (see refreshReviewStaleness).
-func staleReviewsOnMergeBaseChange(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, oldMergeBase, newMergeBase string) {
+func staleReviewsOnMergeBaseChange(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, oldMergeBase, newMergeBase string) (refreshed bool) {
 	if oldMergeBase == "" || newMergeBase == "" || oldMergeBase == newMergeBase {
-		return
+		return false
 	}
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		log.Error("%-v LoadBaseRepo: %v", pr, err)
-		return
+		return false
 	}
 	// a merge base that only moved forward takes commits out of the pull request and adds none
 	if _, _, err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(oldMergeBase, newMergeBase).RunStdString(&git.RunOpts{Dir: pr.BaseRepo.RepoPath()}); err == nil {
-		return
+		return false
 	}
-	trees, _, treesErr := git.NewCommand(ctx, "rev-parse").AddDynamicArguments(oldMergeBase+"^{tree}", newMergeBase+"^{tree}").RunStdString(&git.RunOpts{Dir: pr.BaseRepo.RepoPath()})
-	if f := strings.Fields(trees); treesErr == nil && len(f) == 2 && f[0] == f[1] {
-		return
+	if sameTree(ctx, pr.BaseRepo.RepoPath(), oldMergeBase, newMergeBase) {
+		return false
 	}
 	gitRepo, err := git.OpenRepository(ctx, pr.BaseRepo.RepoPath())
 	if err != nil {
 		log.Error("%-v OpenRepository: %v", pr, err)
-		return
+		return false
 	}
 	defer gitRepo.Close()
 	head, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
 	if err != nil {
 		log.Error("%-v GetRefCommitID: %v", pr, err)
-		return
+		return false
 	}
-	refreshReviewStaleness(ctx, doer, pr, gitRepo, newMergeBase, head, nil)
+	refreshReviewStaleness(ctx, doer, pr, gitRepo, newMergeBase, head, nil, false)
+	return true
 }
 
 // ValidatePullRequest refreshes the staleness of the reviews of pr after its head moved to newCommitID, deciding each
@@ -665,7 +648,7 @@ func ValidatePullRequest(ctx context.Context, pr *issues_model.PullRequest, newC
 	if err != nil {
 		log.Error("%-v merge base: %v", pr, err)
 	}
-	refreshReviewStaleness(ctx, doer, pr, testPatchCtx.gitRepo, mergeBase, newCommitID, testPatchCtx.env)
+	refreshReviewStaleness(ctx, doer, pr, testPatchCtx.gitRepo, mergeBase, newCommitID, testPatchCtx.env, true)
 
 	divergence, err := git.GetDivergingCommits(ctx, testPatchCtx.gitRepo.Path, testPatchCtx.baseRev, testPatchCtx.headRev, testPatchCtx.env)
 	if err != nil {

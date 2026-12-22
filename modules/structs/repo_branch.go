@@ -79,6 +79,10 @@ type BranchProtection struct {
 	// Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.
 	IgnoreBotApprovals bool `json:"ignore_bot_approvals"`
 
+	// Which approvals dismiss_stale_approvals dismisses (Bitbucket's "reset approvals when the source branch is updated"): "" the approvals whose diff changed, "always" every approval on any push to the source branch (and those whose diff changed), "code_owners" only the approvals of code owners of a file whose diff changed.
+	// enum: ["","always","code_owners"]
+	DismissStaleApprovalsMode string `json:"dismiss_stale_approvals_mode"`
+
 	// Block merging while code review conversations are unresolved, optionally not counting outdated ones.
 	BlockOnUnresolvedConversations bool `json:"block_on_unresolved_conversations"`
 	IgnoreOutdatedConversations    bool `json:"ignore_outdated_conversations"`
@@ -168,6 +172,10 @@ type CreateBranchProtectionOption struct {
 	// Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.
 	IgnoreBotApprovals bool `json:"ignore_bot_approvals"`
 
+	// Which approvals dismiss_stale_approvals dismisses (Bitbucket's "reset approvals when the source branch is updated"): "" the approvals whose diff changed, "always" every approval on any push to the source branch (and those whose diff changed), "code_owners" only the approvals of code owners of a file whose diff changed.
+	// enum: ["","always","code_owners"]
+	DismissStaleApprovalsMode string `json:"dismiss_stale_approvals_mode"`
+
 	// Block merging while code review conversations are unresolved, optionally not counting outdated ones.
 	BlockOnUnresolvedConversations bool `json:"block_on_unresolved_conversations"`
 	IgnoreOutdatedConversations    bool `json:"ignore_outdated_conversations"`
@@ -237,10 +245,13 @@ type EditBranchProtectionOption struct {
 	IgnoreStaleApprovals          *bool    `json:"ignore_stale_approvals"`
 	IgnorePusherApprovals         *bool    `json:"ignore_pusher_approvals"`
 	IgnoreBotApprovals            *bool    `json:"ignore_bot_approvals"`
-	RequireSignedCommits          *bool    `json:"require_signed_commits"`
-	ProtectedFilePatterns         *string  `json:"protected_file_patterns"`
-	UnprotectedFilePatterns       *string  `json:"unprotected_file_patterns"`
-	ApplyToAdmins                 *bool    `json:"apply_to_admins"`
+	// Which approvals dismiss_stale_approvals dismisses (Bitbucket's "reset approvals when the source branch is updated"): "" the approvals whose diff changed, "always" every approval on any push to the source branch (and those whose diff changed), "code_owners" only the approvals of code owners of a file whose diff changed.
+	// enum: ["","always","code_owners"]
+	DismissStaleApprovalsMode *string `json:"dismiss_stale_approvals_mode"`
+	RequireSignedCommits      *bool   `json:"require_signed_commits"`
+	ProtectedFilePatterns     *string `json:"protected_file_patterns"`
+	UnprotectedFilePatterns   *string `json:"unprotected_file_patterns"`
+	ApplyToAdmins             *bool   `json:"apply_to_admins"`
 
 	// Block merging while code review conversations are unresolved, optionally not counting outdated ones.
 	BlockOnUnresolvedConversations *bool `json:"block_on_unresolved_conversations"`

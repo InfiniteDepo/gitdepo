@@ -330,8 +330,9 @@ func checkStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 			if err := issues_model.DowngradeOfficialReviews(ctx, &check); err != nil {
 				return err
 			}
-			// as changeTargetBranch will: the approvals that are stale now are dismissed if the rules of base say so
-			if dismiss, err := baseDismissesStale(ctx, &check); err != nil {
+			// as changeTargetBranch will: the approvals that are stale now are dismissed if the rules of base say so (in
+			// code owners mode the check dismisses all of them, so it never passes a merge the retarget would refuse)
+			if dismiss, _, err := baseDismissMode(ctx, &check); err != nil {
 				return err
 			} else if dismiss {
 				if err := issues_model.DismissStaleApprovals(ctx, check.IssueID); err != nil {

@@ -253,6 +253,7 @@ func toBranchProtection(ctx context.Context, bp *git_model.ProtectedBranch, read
 		IgnoreStaleApprovals:           bp.IgnoreStaleApprovals,
 		IgnorePusherApprovals:          bp.IgnorePusherApprovals,
 		IgnoreBotApprovals:             bp.IgnoreBotApprovals,
+		DismissStaleApprovalsMode:      bp.DismissStaleApprovalsMode,
 		RequireSignedCommits:           bp.RequireSignedCommits,
 		ProtectedFilePatterns:          bp.ProtectedFilePatterns,
 		UnprotectedFilePatterns:        bp.UnprotectedFilePatterns,

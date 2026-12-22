@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/http"
 
+	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/web/middleware"
@@ -54,10 +55,11 @@ type stateKey struct{}
 // exactly like a missing one, whichever check refused it.
 type state struct {
 	notFound *Errors
-	shaped   bool                  // the handler wrote a body in Bitbucket's shape itself
-	group    *repo_model.RepoGroup // the project of the request (ProjectAssignment) or of its repository (RepoAssignment)
-	key      string                // the Bitbucket key of group, once known
-	project  *projectRequest       // a project create request (ProjectCreateAssignment)
+	shaped   bool                      // the handler wrote a body in Bitbucket's shape itself
+	group    *repo_model.RepoGroup     // the project of the request (ProjectAssignment) or of its repository (RepoAssignment)
+	key      string                    // the Bitbucket key of group, once known
+	project  *projectRequest           // a project create request (ProjectCreateAssignment)
+	pull     *issues_model.PullRequest // the pull request of the request (PullRequestAssignment)
 }
 
 func getState(ctx context.Context) *state {
