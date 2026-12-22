@@ -521,3 +521,175 @@ func checkIfDiffDiffers(t *testing.T, gitRepo *Repository, base, oldCommitID, ne
 	require.NoError(t, err)
 	return gitRepo.CheckIfDiffDiffers(oldMergeBase, oldCommitID, newMergeBase, newCommitID, env)
 }
+
+func TestRescopedCommits(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(t.Context(), tmpDir, false, Sha1ObjectFormat.Name()))
+	gitRepo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	switchTo := func(branch, start string) {
+		t.Helper()
+		require.NoError(t, NewCommand(t.Context(), "switch", "-C").AddDynamicArguments(branch, start).Run(&RunOpts{Dir: tmpDir}))
+	}
+	commit := func(msg string) string {
+		t.Helper()
+		require.NoError(t, NewCommand(t.Context(), "commit", "--allow-empty", "-m").AddDynamicArguments(msg).Run(&RunOpts{Dir: tmpDir}))
+		id, err := gitRepo.GetRefCommitID("HEAD")
+		require.NoError(t, err)
+		return id
+	}
+
+	require.NoError(t, NewCommand(t.Context(), "switch", "-c", "main").Run(&RunOpts{Dir: tmpDir}))
+	base := commit("base")
+	switchTo("feature", base)
+	a := commit("a")
+	b := commit("b")
+	c := commit("c")
+	switchTo("main", base)
+	main2 := commit("main moved")
+	// force push: the feature branch is rebuilt from a, dropping b and c and adding d and e
+	switchTo("feature2", a)
+	d := commit("d")
+	e := commit("e")
+
+	t.Run("Force push", func(t *testing.T) {
+		added, removed, more, err := gitRepo.RescopedCommits(c, e, "main", 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{d, e}, added)
+		assert.Equal(t, []string{b, c}, removed)
+		assert.False(t, more)
+	})
+
+	t.Run("Base commits are left out", func(t *testing.T) {
+		// a rebase onto main: the commits of main are no commits of the pull request
+		switchTo("rebased", main2)
+		a2 := commit("a")
+		added, removed, more, err := gitRepo.RescopedCommits(c, a2, "main", 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{a2}, added)
+		assert.Equal(t, []string{a, b, c}, removed)
+		assert.False(t, more)
+	})
+
+	t.Run("Limit keeps the newest", func(t *testing.T) {
+		added, removed, more, err := gitRepo.RescopedCommits(base, c, "", 2, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{b, c}, added)
+		assert.Empty(t, removed)
+		assert.True(t, more)
+	})
+
+	t.Run("Target moves", func(t *testing.T) {
+		// the pull request feature (a, b, c) into main (base): main takes a and b
+		added, removed, more, err := gitRepo.TargetRescopedCommits(c, base, b, 10, nil)
+		require.NoError(t, err)
+		assert.Empty(t, added)
+		assert.Equal(t, []string{a, b}, removed)
+		assert.False(t, more)
+
+		// and a force push gives them back
+		added, removed, _, err = gitRepo.TargetRescopedCommits(c, b, base, 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{a, b}, added)
+		assert.Empty(t, removed)
+
+		// a move that shares nothing more with the head changes nothing
+		added, removed, _, err = gitRepo.TargetRescopedCommits(c, base, main2, 10, nil)
+		require.NoError(t, err)
+		assert.Empty(t, added)
+		assert.Empty(t, removed)
+	})
+
+	t.Run("Merge base moves", func(t *testing.T) {
+		// the target took a and b: they leave the pull request, nothing is added
+		added, removed, _, err := gitRepo.RescopedCommits(base, b, "", 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{a, b}, added)
+		assert.Empty(t, removed)
+		added, removed, _, err = gitRepo.RescopedCommits(b, base, "", 10, nil)
+		require.NoError(t, err)
+		assert.Empty(t, added)
+		assert.Equal(t, []string{a, b}, removed)
+	})
+}
+
+func TestDiffDiffersPaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(t.Context(), tmpDir, false, Sha1ObjectFormat.Name()))
+	gitRepo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(tmpDir, name)), 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600))
+		require.NoError(t, NewCommand(t.Context(), "add").AddDynamicArguments(name).Run(&RunOpts{Dir: tmpDir}))
+	}
+	commit := func() string {
+		t.Helper()
+		require.NoError(t, NewCommand(t.Context(), "commit", "-m", "x").Run(&RunOpts{Dir: tmpDir}))
+		id, err := gitRepo.GetRefCommitID("HEAD")
+		require.NoError(t, err)
+		return id
+	}
+
+	require.NoError(t, NewCommand(t.Context(), "switch", "-c", "main").Run(&RunOpts{Dir: tmpDir}))
+	write("a.txt", "a")
+	write("docs/b.md", "b")
+	base := commit()
+
+	require.NoError(t, NewCommand(t.Context(), "switch", "-c", "feature").Run(&RunOpts{Dir: tmpDir}))
+	write("a.txt", "a1")
+	reviewed := commit()
+	write("docs/b.md", "b1")
+	head := commit()
+
+	t.Run("Same merge base", func(t *testing.T) {
+		paths, all, err := gitRepo.DiffDiffersPaths(base, reviewed, base, head, nil)
+		require.NoError(t, err)
+		assert.False(t, all)
+		assert.Equal(t, []string{"docs/b.md"}, paths)
+
+		paths, all, err = gitRepo.DiffDiffersPaths(base, head, base, head, nil)
+		require.NoError(t, err)
+		assert.False(t, all)
+		assert.Empty(t, paths)
+	})
+
+	t.Run("Rebased onto a new base", func(t *testing.T) {
+		if CheckGitVersionAtLeast("2.40") != nil {
+			t.Skip("needs merge-tree --merge-base")
+		}
+		require.NoError(t, NewCommand(t.Context(), "switch", "-c", "main-r").AddDynamicArguments(base).Run(&RunOpts{Dir: tmpDir}))
+		write("c.txt", "c")
+		newBase := commit()
+		write("a.txt", "a1")
+		write("docs/b.md", "b1")
+		rebased := commit()
+
+		paths, all, err := gitRepo.DiffDiffersPaths(base, head, newBase, rebased, nil)
+		require.NoError(t, err)
+		assert.False(t, all)
+		assert.Empty(t, paths)
+
+		paths, all, err = gitRepo.DiffDiffersPaths(base, reviewed, newBase, rebased, nil)
+		require.NoError(t, err)
+		assert.False(t, all)
+		assert.Equal(t, []string{"docs/b.md"}, paths)
+	})
+
+	t.Run("Conflict counts every file", func(t *testing.T) {
+		if CheckGitVersionAtLeast("2.40") != nil {
+			t.Skip("needs merge-tree --merge-base")
+		}
+		require.NoError(t, NewCommand(t.Context(), "switch", "main").Run(&RunOpts{Dir: tmpDir}))
+		write("a.txt", "a2")
+		newBase := commit()
+		_, all, err := gitRepo.DiffDiffersPaths(base, reviewed, newBase, head, nil)
+		require.NoError(t, err)
+		assert.True(t, all)
+	})
+}

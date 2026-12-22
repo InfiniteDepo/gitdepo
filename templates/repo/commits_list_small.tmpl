@@ -1,7 +1,8 @@
+{{/* commits: the list to show (default: the comment's commits), prefix: told apart from another list of the comment */}}
 {{$index := 0}}
 <div class="timeline-item commits-list">
-{{range .comment.Commits}}
-	{{$tag := printf "%s-%d" $.comment.HashTag $index}}
+{{range (or .commits .comment.Commits)}}
+	{{$tag := printf "%s-%s%d" $.comment.HashTag (or $.prefix "") $index}}
 	{{$index = Eval $index "+" 1}}
 	<div class="singular-commit" id="{{$tag}}">
 		<span class="badge badge-commit">{{svg "octicon-git-commit"}}</span>

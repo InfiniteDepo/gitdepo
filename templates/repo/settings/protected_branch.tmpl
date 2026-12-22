@@ -244,6 +244,22 @@
 					{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals"}}
 					<span class="help">{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_desc"}}</span>
 				</label>
+				<fieldset class="checkbox-sub-item">
+					<legend>{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_mode"}}</legend>
+					<label>
+						<input name="dismiss_stale_approvals_mode" type="radio" value="" {{if eq .Rule.DismissStaleApprovalsMode ""}}checked{{end}}>
+						{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_mode.diff"}}
+					</label>
+					<label>
+						<input name="dismiss_stale_approvals_mode" type="radio" value="always" {{if eq .Rule.DismissStaleApprovalsMode "always"}}checked{{end}}>
+						{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_mode.always"}}
+					</label>
+					<label>
+						<input name="dismiss_stale_approvals_mode" type="radio" value="code_owners" {{if eq .Rule.DismissStaleApprovalsMode "code_owners"}}checked{{end}}>
+						{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_mode.code_owners"}}
+						<span class="help">{{ctx.Locale.Tr "repo.settings.dismiss_stale_approvals_mode.code_owners_desc"}}</span>
+					</label>
+				</fieldset>
 				<div id="ignore_stale_approvals_box" class="field {{if .Rule.DismissStaleApprovals}}disabled{{end}}">
 					<div class="ui checkbox">
 						<input id="ignore_stale_approvals" name="ignore_stale_approvals" type="checkbox" {{if .Rule.IgnoreStaleApprovals}}checked{{end}}>

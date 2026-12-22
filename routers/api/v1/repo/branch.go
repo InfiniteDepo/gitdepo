@@ -1052,6 +1052,7 @@ func BranchProtectionFromCreateOption(ctx *context.APIContext, owner *user_model
 		IgnoreStaleApprovals:           form.IgnoreStaleApprovals,
 		IgnorePusherApprovals:          form.IgnorePusherApprovals,
 		IgnoreBotApprovals:             form.IgnoreBotApprovals,
+		DismissStaleApprovalsMode:      form.DismissStaleApprovalsMode,
 		RequireSignedCommits:           form.RequireSignedCommits,
 		ProtectedFilePatterns:          form.ProtectedFilePatterns,
 		UnprotectedFilePatterns:        form.UnprotectedFilePatterns,
@@ -1069,6 +1070,10 @@ func BranchProtectionFromCreateOption(ctx *context.APIContext, owner *user_model
 		MergeQueueMaxGroupSize:         form.MergeQueueMaxGroupSize,
 		MergeQueueWaitMinutes:          form.MergeQueueWaitMinutes,
 		MergeQueueCheckTimeoutMinutes:  form.MergeQueueCheckTimeoutMinutes,
+	}
+	if !git_model.IsValidDismissApprovalsMode(pb.DismissStaleApprovalsMode) {
+		ctx.Error(http.StatusUnprocessableEntity, "", "dismiss_stale_approvals_mode must be \"\", \"always\" or \"code_owners\"")
+		return nil, opts, false
 	}
 	if err := pb.ValidateMergeQueue(); err != nil {
 		ctx.Error(http.StatusUnprocessableEntity, "ValidateMergeQueue", err)
@@ -1124,6 +1129,9 @@ func ApplyEditBranchProtectionOption(ctx *context.APIContext, owner *user_model.
 	setIfNotNil(&protectBranch.IgnoreStaleApprovals, form.IgnoreStaleApprovals)
 	setIfNotNil(&protectBranch.IgnorePusherApprovals, form.IgnorePusherApprovals)
 	setIfNotNil(&protectBranch.IgnoreBotApprovals, form.IgnoreBotApprovals)
+	if form.DismissStaleApprovalsMode != nil {
+		protectBranch.DismissStaleApprovalsMode = *form.DismissStaleApprovalsMode
+	}
 	setIfNotNil(&protectBranch.RequireSignedCommits, form.RequireSignedCommits)
 	if form.ProtectedFilePatterns != nil {
 		protectBranch.ProtectedFilePatterns = *form.ProtectedFilePatterns
@@ -1156,6 +1164,10 @@ func ApplyEditBranchProtectionOption(ctx *context.APIContext, owner *user_model.
 		if f.src != nil {
 			*f.dst = *f.src
 		}
+	}
+	if !git_model.IsValidDismissApprovalsMode(protectBranch.DismissStaleApprovalsMode) {
+		ctx.Error(http.StatusUnprocessableEntity, "", "dismiss_stale_approvals_mode must be \"\", \"always\" or \"code_owners\"")
+		return git_model.WhitelistOptions{}, false
 	}
 	if err := protectBranch.ValidateMergeQueue(); err != nil {
 		ctx.Error(http.StatusUnprocessableEntity, "ValidateMergeQueue", err)

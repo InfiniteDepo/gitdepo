@@ -277,6 +277,7 @@ type ProtectBranchForm struct {
 	IgnoreStaleApprovals          bool
 	IgnorePusherApprovals         bool
 	IgnoreBotApprovals            bool
+	DismissStaleApprovalsMode     string
 	RequireSignedCommits          bool
 	ProtectedFilePatterns         string
 	UnprotectedFilePatterns       string

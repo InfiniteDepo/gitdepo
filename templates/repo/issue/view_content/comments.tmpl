@@ -593,7 +593,21 @@
 			</div>
 			{{if not .IsForcePush}}
 				{{template "repo/commits_list_small" dict "comment" . "root" $}}
+			{{else}}
+				{{template "repo/issue/view_content/rescoped_commits" dict "comment" . "root" $}}
 			{{end}}
+		{{else if eq .Type 54}}
+			{{if and .Issue.IsClosed (gt .ID $.LatestCloseCommentID)}}
+				{{continue}}
+			{{end}}
+			<div class="timeline-item event" id="{{.HashTag}}">
+				<span class="badge">{{svg "octicon-git-branch"}}</span>
+				<span class="text grey muted-links">
+					{{template "shared/user/authorlink" .Poster}}
+					{{ctx.Locale.Tr "repo.pulls.rescoped_by_target" .NewRef $createdStr}}
+				</span>
+			</div>
+			{{template "repo/issue/view_content/rescoped_commits" dict "comment" . "root" $}}
 		{{else if eq .Type 30}}
 			{{if not $.UnitProjectsGlobalDisabled}}
 			<div class="timeline-item event" id="{{.HashTag}}">

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
@@ -501,11 +502,15 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 
 // DismissApprovalReviews dismiss all approval reviews because of new commits
 func DismissApprovalReviews(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest) error {
-	return dismissApprovalReviews(ctx, doer, pull, optional.None[bool]())
+	return dismissApprovals(ctx, doer, pull, optional.None[bool](), nil)
 }
 
-// dismissApprovalReviews dismisses the approval reviews of pull, only the stale ones if stale is set.
-func dismissApprovalReviews(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest, stale optional.Option[bool]) error {
+// dismissApprovalReviewsWhere dismisses the approvals of pull for which dismiss returns true.
+func dismissApprovalReviewsWhere(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest, dismiss func(*issues_model.Review) bool) error {
+	return dismissApprovals(ctx, doer, pull, optional.None[bool](), dismiss)
+}
+
+func dismissApprovals(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest, stale optional.Option[bool], dismiss func(*issues_model.Review) bool) error {
 	reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{
 		ListOptions: db.ListOptionsAll,
 		IssueID:     pull.IssueID,
@@ -515,6 +520,9 @@ func dismissApprovalReviews(ctx context.Context, doer *user_model.User, pull *is
 	})
 	if err != nil {
 		return err
+	}
+	if dismiss != nil {
+		reviews = slices.DeleteFunc(reviews, func(r *issues_model.Review) bool { return !dismiss(r) })
 	}
 
 	if err := reviews.LoadIssues(ctx); err != nil {
