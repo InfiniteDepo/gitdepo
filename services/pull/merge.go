@@ -552,24 +552,44 @@ func IsUserAllowedToMerge(ctx context.Context, pr *issues_model.PullRequest, p a
 // matching rule, except the rules exempt (may be nil) returns true for.
 // Returns the failing protected branch rule when `ErrDisallowedToMerge` is returned as error.
 func CheckPullBranchProtections(ctx context.Context, pr *issues_model.PullRequest, skipProtectedFilesCheck bool, exempt func(*git_model.ProtectedBranch) bool) (protectedBranchRule *git_model.ProtectedBranch, err error) {
-	if err = pr.LoadBaseRepo(ctx); err != nil {
-		return nil, fmt.Errorf("LoadBaseRepo: %w", err)
+	var vetoErr error
+	if err := pullBranchProtectionChecks(ctx, pr, skipProtectedFilesCheck, exempt, func(pb *git_model.ProtectedBranch, err error) bool {
+		protectedBranchRule, vetoErr = pb, err
+		return false
+	}); err != nil {
+		return nil, err
+	}
+	return protectedBranchRule, vetoErr
+}
+
+// pullBranchProtectionChecks passes every check of the matching rules (except those exempt returns true for) that
+// blocks the merge of pr to veto, as models.ErrDisallowedToMerge, until veto returns false.
+func pullBranchProtectionChecks(ctx context.Context, pr *issues_model.PullRequest, skipProtectedFilesCheck bool, exempt func(*git_model.ProtectedBranch) bool, veto func(*git_model.ProtectedBranch, error) bool) error {
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return fmt.Errorf("LoadBaseRepo: %w", err)
 	}
 
 	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
-		return nil, fmt.Errorf("LoadProtectedBranch: %v", err)
+		return fmt.Errorf("LoadProtectedBranch: %v", err)
 	}
 	queued := git_model.MergeQueueRule(rules) != nil
 	for _, pb := range rules {
 		if exempt != nil && exempt(pb) {
 			continue
 		}
-		if pb, err := checkPullBranchProtection(ctx, pr, pb, skipProtectedFilesCheck, queued); err != nil {
-			return pb, err
+		goOn := true
+		if err := checkPullBranchProtection(ctx, pr, pb, skipProtectedFilesCheck, queued, func(check, reason string) bool {
+			goOn = veto(pb, models.ErrDisallowedToMerge{Check: check, Reason: reason})
+			return goOn
+		}); err != nil {
+			return err
+		}
+		if !goOn {
+			return nil
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // withPusherNote says why approvals do not count because of who pushed to the pull request.
@@ -599,69 +619,53 @@ func withPusherNote(ctx context.Context, pb *git_model.ProtectedBranch, pr *issu
 	return fmt.Sprintf("%s (%d approvals of users who pushed to this pull request do not count)", reason, len(pushed))
 }
 
-func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest, pb *git_model.ProtectedBranch, skipProtectedFilesCheck, queued bool) (*git_model.ProtectedBranch, error) {
+func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest, pb *git_model.ProtectedBranch, skipProtectedFilesCheck, queued bool, veto func(check, reason string) bool) error {
 	isPass, err := isPullCommitStatusPass(ctx, pr, pb)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if !isPass {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "Not all required status checks successful",
-		}
+	if !isPass && !veto(VetoStatusChecks, "Not all required status checks successful") {
+		return nil
 	}
 
-	if !issues_model.HasEnoughApprovals(ctx, pb, pr) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: withPusherNote(ctx, pb, pr, "Does not have enough approvals"),
-		}
+	if !issues_model.HasEnoughApprovals(ctx, pb, pr) && !veto(VetoApprovals, withPusherNote(ctx, pb, pr, "Does not have enough approvals")) {
+		return nil
 	}
 	statuses, err := EvaluateApprovalRules(ctx, pb, pr)
 	if err != nil {
-		return nil, fmt.Errorf("EvaluateApprovalRules: %w", err)
+		return fmt.Errorf("EvaluateApprovalRules: %w", err)
 	}
 	for _, s := range statuses {
-		if !s.Satisfied {
-			return pb, models.ErrDisallowedToMerge{Reason: withPusherNote(ctx, pb, pr, s.Reason())}
+		if !s.Satisfied && !veto(VetoApprovalRules, withPusherNote(ctx, pb, pr, s.Reason())) {
+			return nil
 		}
 	}
-	if issues_model.MergeBlockedByRejectedReview(ctx, pb, pr) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "There are requested changes",
-		}
+	if issues_model.MergeBlockedByRejectedReview(ctx, pb, pr) && !veto(VetoRequestedChanges, "There are requested changes") {
+		return nil
 	}
-	if issues_model.MergeBlockedByOfficialReviewRequests(ctx, pb, pr) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "There are official review requests",
-		}
+	if issues_model.MergeBlockedByOfficialReviewRequests(ctx, pb, pr) && !veto(VetoReviewRequests, "There are official review requests") {
+		return nil
 	}
 
-	if issues_model.MergeBlockedByOutdatedBranch(pb, pr, queued) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "The head branch is behind the base branch",
-		}
+	if issues_model.MergeBlockedByOutdatedBranch(pb, pr, queued) && !veto(VetoOutdatedBranch, "The head branch is behind the base branch") {
+		return nil
 	}
 
-	if issues_model.MergeBlockedByUnresolvedConversations(ctx, pb, pr) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "There are unresolved conversations",
-		}
+	if issues_model.MergeBlockedByUnresolvedConversations(ctx, pb, pr) && !veto(VetoUnresolvedConversations, "There are unresolved conversations") {
+		return nil
 	}
 
-	if issues_model.MergeBlockedByIncompleteTasks(ctx, pb, pr) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "There are incomplete tasks",
-		}
+	if issues_model.MergeBlockedByIncompleteTasks(ctx, pb, pr) && !veto(VetoIncompleteTasks, "There are incomplete tasks") {
+		return nil
 	}
 
 	if skipProtectedFilesCheck {
-		return nil, nil
+		return nil
 	}
 
 	if pb.MergeBlockedByProtectedFiles(pb.ChangedProtectedFiles(pr.ChangedProtectedFiles)) {
-		return pb, models.ErrDisallowedToMerge{
-			Reason: "Changed protected files",
-		}
+		veto(VetoProtectedFiles, "Changed protected files")
 	}
 
-	return nil, nil
+	return nil
 }

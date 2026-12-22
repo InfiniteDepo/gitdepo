@@ -509,6 +509,15 @@
 				{{end}}
 			{{end}}{{/* end if: pull request status */}}
 
+			{{if .MergeVetoes}}
+				<details class="item merge-vetoes">
+					<summary>{{ctx.Locale.TrPluralString (len .MergeVetoes) "repo.pulls.merge_vetoes" (len .MergeVetoes)}}</summary>
+					<ul>
+						{{range .MergeVetoes}}<li>{{.}}</li>{{end}}
+					</ul>
+				</details>
+			{{end}}
+
 			{{/*
 			Manually Merged is not a well-known feature, it is used to mark a non-mergeable PR (already merged, conflicted) as merged
 			To test it:

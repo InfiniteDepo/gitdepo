@@ -237,6 +237,9 @@ func DeleteIssue(ctx context.Context, doer *user_model.User, gitRepo *git.Reposi
 		if err := gitRepo.RemoveReference(fmt.Sprintf("%s%d/head", git.PullPrefix, issue.PullRequest.Index)); err != nil {
 			return err
 		}
+		if err := gitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, issue.PullRequest.Index)); err != nil {
+			return err
+		}
 	}
 
 	// If the Issue is pinned, we should unpin it before deletion to avoid problems with other pinned Issues

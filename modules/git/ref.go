@@ -4,6 +4,8 @@
 package git
 
 import (
+	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -15,6 +17,9 @@ const (
 	RemotePrefix = "refs/remotes/"
 	// PullPrefix is the base directory of the pull information of git.
 	PullPrefix = "refs/pull/"
+	// PullRequestsPrefix holds Bitbucket's names for pull request heads, refs/pull-requests/<n>/from: symbolic refs to
+	// refs/pull/<n>/head, written by the server only.
+	PullRequestsPrefix = "refs/pull-requests/"
 )
 
 // refNamePatternInvalid is regular expression with unallowed characters in git reference name
@@ -219,4 +224,14 @@ func RefURL(repoURL, ref string) string {
 	default:
 		return repoURL + "/src/commit/" + refName
 	}
+}
+
+// LinkPullRequestRef points refs/pull-requests/<index>/from at refs/pull/<index>/head in the repository at repoPath. As
+// a symbolic ref it follows every update of the pull request head and outlives the head branch, with nothing stored
+// twice.
+func LinkPullRequestRef(ctx context.Context, repoPath string, index int64) error {
+	_, _, err := NewCommand(ctx, "symbolic-ref").
+		AddDynamicArguments(fmt.Sprintf("%s%d/from", PullRequestsPrefix, index), fmt.Sprintf("%s%d/head", PullPrefix, index)).
+		RunStdString(&RunOpts{Dir: repoPath})
+	return err
 }
