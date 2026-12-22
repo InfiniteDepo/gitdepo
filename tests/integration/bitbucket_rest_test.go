@@ -389,6 +389,9 @@ func TestBitbucketREST(t *testing.T) {
 		assert.Empty(t, get(t, owner, base+"/browse/a.txt"+huge, http.StatusOK)["lines"])
 		assert.Empty(t, get(t, owner, base+"/files"+huge, http.StatusOK)["values"])
 		assert.Empty(t, get(t, owner, base+"/compare/changes"+huge+"&from=feature&to=master", http.StatusOK)["values"])
+		for _, path := range []string{base + "/tags" + huge, base + "/commits" + huge, base + "/branches" + huge, "/rest/build-status/1.0/commits/" + head.ID.String() + huge} {
+			assert.Empty(t, get(t, owner, path, http.StatusOK)["values"], path)
+		}
 
 		for _, path := range []string{"/browse/a.txt?at=master", "/browse/nope", "/browse/doc/../x/", "/files/a.txt", "/raw/doc", "/raw/nope"} {
 			_, exception := errorOf(t, get(t, owner, base+path, http.StatusNotFound))
@@ -613,6 +616,15 @@ func TestBitbucketREST(t *testing.T) {
 		unittest.AssertNotExistsBean(t, &git_model.CommitStatus{RepoID: fork.ID})
 		// user10 can write only repo3, so the commit names one repository there
 		post(t, writer10, http.StatusNoContent)
+
+		// an auditor reads the statuses of repositories it is no member of
+		auditor := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 12})
+		assert.Empty(t, get(t, getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository), legacy, http.StatusOK)["values"])
+		auditor.IsAuditor = true
+		require.NoError(t, user_model.UpdateUserCols(ctx, auditor, "is_auditor"))
+		auditorToken := getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository)
+		assert.Equal(t, []any{"legacy"}, field(toMaps(get(t, auditorToken, legacy, http.StatusOK)["values"]), "key"))
+		assert.EqualValues(t, 1, get(t, auditorToken, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
 	})
 
 	t.Run("authentication", func(t *testing.T) {

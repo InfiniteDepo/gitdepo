@@ -267,7 +267,10 @@ func legacyRepos(ctx *context.APIContext, table string, cond builder.Cond, write
 		visible = visible.And(builder.Eq{"`repository`.id": task.RepoID})
 	case doer != nil && doer.IsAccessTokenBot():
 		// an organization, project or repository token: its coverage is decided per repository below
-	case doer != nil && doer.IsAdmin && reducer.AllowAdminOverride():
+	case doer != nil && doer.IsAdmin:
+		// a site admin reaches every repository the token's filter allows
+	case !write && doer != nil && doer.IsAuditor && auth.IsHeldByUser(ctx.Authentication()):
+		// an auditor reads every repository (GetUserRepoReadPermission below), within the token's filter
 	default:
 		visible = visible.And(repo_model.AccessibleRepositoryCondition(doer, unit.TypeCode))
 	}

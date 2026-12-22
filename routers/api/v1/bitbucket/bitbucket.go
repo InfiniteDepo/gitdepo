@@ -46,8 +46,8 @@ func pageParams(ctx *context.APIContext) (start, limit int) {
 	return pageParamsWith(ctx, defaultLimit, maxLimit)
 }
 
-// maxStart caps `start`, so start+limit+1 can't overflow.
-const maxStart = math.MaxInt32
+// maxStart caps `start`, so start+limit+1 fits in 32 bits (git's --count is an int).
+const maxStart = math.MaxInt32 - maxChildren - 1
 
 // pageParamsWith is pageParams with another default and cap.
 func pageParamsWith(ctx *context.APIContext, def, maximum int) (start, limit int) {

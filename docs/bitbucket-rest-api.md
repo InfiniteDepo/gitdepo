@@ -104,9 +104,10 @@ organization is not reachable through this API.
 - `browse` ignores `blame` and `noContent`; `raw` ignores `markup` and serves the file as is.
 - The diff endpoints answer JSON only, never the plain-text diff; `autoSrcPath`, `withComments`, `filter` and
   `avatarSize` are ignored, and `fromRepo` (comparing with a fork) answers `400`.
-- A diff line of an added file has `source` 0. A diff answer holds at most 10,000 lines (Bitbucket's default) of at
-  most 100 files, and a file at most the instance's `[git] MAX_GIT_DIFF_LINES` lines of `MAX_GIT_DIFF_LINE_CHARACTERS`
-  characters; anything cut is marked `truncated`.
+- A diff line of an added file has `source` 0. A diff answer holds at most 10,000 raw lines of `git diff` output,
+  file headers and hunk headers included (Bitbucket counts 10,000 diff lines), of at most 100 files, and a file at
+  most the instance's `[git] MAX_GIT_DIFF_LINES` lines of `MAX_GIT_DIFF_LINE_CHARACTERS` characters; anything cut is
+  marked `truncated`.
 - A page of a file's lines also ends early once it holds 5 MB of text (`nextPageStart` points at the rest).
 
 ## Paging
