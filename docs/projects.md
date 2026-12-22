@@ -104,7 +104,7 @@ Branch permissions and default reviewers name only users that existed when the r
 
 A repository forked in Bitbucket from another imported repository (in this run or an earlier one) becomes a fork of it in gitdepo (`fork`), unless the organization already has a fork of it or the fork is public and its origin private. The head of a pull request from a fork is never fetched from the fork: Bitbucket keeps it in the target repository as `refs/pull-requests/<id>/from`, which the import's clone brings, so the pull request keeps its commits even when the fork isn't imported or no longer exists, and no branch of the fork is added.
 
-A second run matches the users it created by their login and unactivated address (and keeps their keys in step) and reuses the groups, memberships, keys and fork links, so nothing is added twice.
+A second run recognises the users an import created by the record it keeps of them (Bitbucket server and user ID, removed with the user), never by name or address, and keeps their keys in step. It also reuses the groups, memberships, keys and fork links, so nothing is added twice.
 
 ### Resuming, run reports and cutover
 

@@ -21,6 +21,7 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
@@ -137,17 +138,24 @@ func TestBitbucketPeople(t *testing.T) {
 	user2Key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: 1})
 	user9Key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: 3})
 	fresh, fresh2 := newSSHKeyText(t), newSSHKeyText(t)
+	zed := &user_model.User{Name: "zed", Email: "zed@example.com"}
+	require.NoError(t, user_model.AdminCreateUser(ctx, zed, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(true)}))
+	_, err = db.GetEngine(ctx).Where("uid = ?", zed.ID).Cols("is_activated").Update(&user_model.EmailAddress{IsActivated: false})
+	require.NoError(t, err)
 	d := bitbucketDirectoryMock(t, []bitbucketAccount{
-		{Name: "alice", Slug: "alice", EmailAddress: "user2@example.com", Active: true},
-		{Name: "bob", Slug: "bob", EmailAddress: "bob@example.com", DisplayName: "Bob\x1b[2J B", Active: true},
-		{Name: "carol", Slug: "carol", EmailAddress: "carol@example.com", Active: false},
-		{Name: "svc", Slug: "svc", EmailAddress: "svc@example.com", Active: true, Type: "SERVICE"},
-		{Name: "user5", Slug: "user5", EmailAddress: "other@example.com", Active: true},
-		{Name: "bad name", Slug: "bad-name", EmailAddress: "bad@example.com", Active: true},
-		{Name: "renamed", Slug: "renamed", EmailAddress: "renamed@example.com", Active: true},
+		{ID: 101, Name: "alice", Slug: "alice", EmailAddress: "user2@example.com", Active: true},
+		{ID: 102, Name: "bob", Slug: "bob", EmailAddress: "bob@example.com", DisplayName: "Bob\x1b[2J B", Active: true},
+		{ID: 103, Name: "carol", Slug: "carol", EmailAddress: "carol@example.com", Active: false},
+		{ID: 104, Name: "svc", Slug: "svc", EmailAddress: "svc@example.com", Active: true, Type: "SERVICE"},
+		{ID: 105, Name: "user5", Slug: "user5", EmailAddress: "other@example.com", Active: true},
+		{ID: 106, Name: "bad name", Slug: "bad-name", EmailAddress: "bad@example.com", Active: true},
+		{ID: 107, Name: "renamed", Slug: "renamed", EmailAddress: "renamed@example.com", Active: true},
 		// two Bitbucket users claim the site admin's address: neither matches it
-		{Name: "mallory", Slug: "mallory", EmailAddress: "user1@example.com", Active: true},
-		{Name: "mallory2", Slug: "mallory2", EmailAddress: "USER1@example.com", Active: true},
+		{ID: 108, Name: "mallory", Slug: "mallory", EmailAddress: "user1@example.com", Active: true},
+		{ID: 109, Name: "mallory2", Slug: "mallory2", EmailAddress: "USER1@example.com", Active: true},
+
+		// an existing user an admin made without a password, address not confirmed, with the same name and address
+		{ID: 120, Name: "zed", Slug: "zed", EmailAddress: "zed@example.com", Active: true},
 	}, map[string][]string{
 		"existing":  {"alice", "bob", "carol"},
 		"newgroup":  {"bob"},
@@ -160,6 +168,7 @@ func TestBitbucketPeople(t *testing.T) {
 			{ID: 1, Text: user2Key.Content, Label: "mine"},
 			{ID: 2, Text: fresh, Label: "laptop"},
 		},
+		"zed":      {{ID: 10, Text: newSSHKeyText(t)}},
 		"mallory":  {{ID: 3, Text: fresh}},
 		"mallory2": {{ID: 4, Text: fresh}},
 		"bob": {
@@ -188,6 +197,7 @@ func TestBitbucketPeople(t *testing.T) {
 		{"mallory", "skipped email_shared"},
 		{"mallory2", "skipped email_shared"},
 		{"nobody", "skipped no email address in Bitbucket"},
+		{"zed", "skipped email_not_activated"}, // not created by an import: never reused as one
 	} {
 		item, err := p.account(bitbucketAccount{Name: c[0], Active: true})
 		require.NoError(t, err)
@@ -272,7 +282,7 @@ func TestBitbucketPeople(t *testing.T) {
 		"bob key 7":   "skipped listed twice",
 		"bob key 8":   "skipped not a valid public key",
 		"bob key 9":   "planned ",
-	}, keys, "mallory and mallory2 are skipped, so their keys aren't read")
+	}, keys, "mallory, mallory2 and zed are skipped, so their keys aren't read")
 	assert.False(t, report.Blocked)
 
 	// a key without an expiry where the policy requires one blocks the import
@@ -313,6 +323,7 @@ func TestBitbucketPeople(t *testing.T) {
 	unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{OwnerID: created.ID, Content: fresh2})
 	unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{OwnerID: created.ID, Content: fresh})
 	unittest.AssertCount(t, &asymkey_model.PublicKey{Content: fresh}, 1) // bob's only
+	unittest.AssertExistsAndLoadBean(t, &user_model.BitbucketImportUser{Server: d.baseURL.String(), BitbucketID: 102, Slug: "bob", UserID: created.ID})
 
 	// a second plan reuses all of it
 	report = &BitbucketImportReport{}
@@ -324,7 +335,27 @@ func TestBitbucketPeople(t *testing.T) {
 	for _, item := range p.items {
 		assert.NotEqual(t, BitbucketPlanned, item.Status, item.Kind+" "+item.Bitbucket)
 	}
-	assert.Equal(t, "reused "+bitbucketCreatedEarlier, status(p.users["bob"]))
+	assert.Equal(t, "reused "+bitbucketCreatedEarlier, status(p.users["bob"]), "through its bitbucket_import_user row")
+	_, err = p.account(bitbucketAccount{Name: "zed", Active: true})
+	require.NoError(t, err)
+	assert.Equal(t, "skipped email_not_activated", status(p.users["zed"]))
+	assert.Empty(t, unittest.GetCount(t, &asymkey_model.PublicKey{OwnerID: zed.ID}), "zed gets no keys")
+
+	// a row whose user is gone counts for nothing, and a row of another server is not this one's
+	require.NoError(t, db.Insert(ctx, &user_model.BitbucketImportUser{Server: d.baseURL.String(), BitbucketID: 120, UserID: 999999}))
+	require.NoError(t, db.Insert(ctx, &user_model.BitbucketImportUser{Server: "https://other.example.com", BitbucketID: 120, UserID: zed.ID}))
+	p, err = newBitbucketPeople(ctx, d, org, &BitbucketImportReport{}, 0)
+	require.NoError(t, err)
+	item, err := p.account(bitbucketAccount{Name: "zed", Active: true})
+	require.NoError(t, err)
+	assert.Equal(t, "skipped email_not_activated", status(item))
+
+	// without its row, bob isn't recognised either
+	_, err = db.GetEngine(ctx).Where("user_id = ?", created.ID).Delete(new(user_model.BitbucketImportUser))
+	require.NoError(t, err)
+	item, err = p.account(bitbucketAccount{Name: "bob", Active: true})
+	require.NoError(t, err)
+	assert.Equal(t, "skipped email_not_activated", status(item))
 }
 
 func TestBitbucketPeopleWithoutAdmin(t *testing.T) {

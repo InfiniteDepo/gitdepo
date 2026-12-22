@@ -47,8 +47,9 @@ func TestBitbucketImportUsers(t *testing.T) {
 		git("update-server-info")
 
 		page := func(values ...any) map[string]any { return map[string]any{"isLastPage": true, "values": values} }
+		ids := map[string]int{"newbie": 1, "carla": 2, "jdoe": 7, "bbuser4": 4, "user5": 5}
 		account := func(name, email string) map[string]any {
-			return map[string]any{"name": name, "slug": name, "emailAddress": email, "active": true, "type": "NORMAL"}
+			return map[string]any{"id": ids[name], "name": name, "slug": name, "emailAddress": email, "active": true, "type": "NORMAL"}
 		}
 		newKey, _ := newTestSSHKey(t)
 		user2Key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: 1})
@@ -133,6 +134,7 @@ func TestBitbucketImportUsers(t *testing.T) {
 				assert.False(t, u.IsPasswordSet(), name)
 				assert.Equal(t, name+"@example.com", u.Email)
 				assert.False(t, unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: u.ID}).IsActivated, name)
+				unittest.AssertExistsAndLoadBean(t, &user_model.BitbucketImportUser{BitbucketID: int64(ids[name]), Slug: name, UserID: u.ID})
 			}
 			newbie := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "newbie"})
 			carla := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "carla"})

@@ -42,6 +42,7 @@ type bitbucketPermission struct {
 	keyID     int64                // the public key ID of a repository key once it exists
 	dep       *BitbucketImportItem // the user (--import-users) or user group a grant, membership or key needs; the origin of a fork
 	email     string               // of a user to create
+	account   bitbucketAccount     // the Bitbucket user of a user to create
 
 	rule                                *git_model.ProtectedBranch
 	ruleOpts                            git_model.WhitelistOptions
@@ -63,6 +64,7 @@ type bitbucketPermission struct {
 }
 
 type bitbucketAccount struct {
+	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	Slug         string `json:"slug"`
 	EmailAddress string `json:"emailAddress"`

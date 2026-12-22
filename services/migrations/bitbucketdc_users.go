@@ -81,7 +81,8 @@ func (p *bitbucketPeople) merged(bu bitbucketAccount) bitbucketAccount {
 	return bu
 }
 
-// bitbucketCreatedEarlier is how a user created by an earlier --import-users run matches: its address is not activated.
+// bitbucketCreatedEarlier is how a user created by an earlier --import-users run matches: by its bitbucket_import_user
+// row (its address is unactivated, so it never matches by address).
 const bitbucketCreatedEarlier = "created by an earlier import"
 
 // findBitbucketUser finds the gitdepo user of a Bitbucket account for --import-users: the owner of its email address
@@ -109,10 +110,6 @@ func findBitbucketUser(ctx context.Context, a bitbucketAccount) (*user_model.Use
 				return nil, "", err
 			}
 			if !email.IsActivated {
-				// a user an earlier --import-users run created: its primary address, its name, no password, no login source
-				if email.IsPrimary && u.LowerName == strings.ToLower(a.Name) && u.Passwd == "" && u.LoginSource == 0 {
-					return u, bitbucketCreatedEarlier, nil
-				}
 				return nil, "", bitbucketUnmatched("email_not_activated")
 			}
 			return u, "matched by email", nil
@@ -156,7 +153,16 @@ func (p *bitbucketPeople) classify(a bitbucketAccount) (u *user_model.User, how,
 		return nil, "", "bb_inactive", nil
 	case a.Type == "SERVICE":
 		return nil, "", "unmapped: a service account", nil
-	case a.EmailAddress != "" && p.emails[strings.ToLower(a.EmailAddress)] > 1:
+	}
+	if u, err := user_model.GetBitbucketImportedUser(p.ctx, p.d.baseURL.String(), a.ID); err != nil && !user_model.IsErrUserNotExist(err) {
+		return nil, "", "", err
+	} else if err == nil {
+		if !u.IsActive || u.ProhibitLogin {
+			return nil, "", "inactive", nil
+		}
+		return u, bitbucketCreatedEarlier, "", nil
+	}
+	if a.EmailAddress != "" && p.emails[strings.ToLower(a.EmailAddress)] > 1 {
 		return nil, "", "email_shared", nil
 	}
 	u, how, err = findBitbucketUser(p.ctx, a)
@@ -202,7 +208,7 @@ func (p *bitbucketPeople) account(bu bitbucketAccount) (*BitbucketImportItem, er
 		item.Name, item.user = u.Name, u
 		return p.add(item, BitbucketReused, how), nil
 	}
-	item.Name, item.email, item.description = a.Name, a.EmailAddress, util.TruncateRunes(strings.TrimSpace(util.StripControl(a.DisplayName)), 255)
+	item.Name, item.email, item.account, item.description = a.Name, a.EmailAddress, a, util.TruncateRunes(strings.TrimSpace(util.StripControl(a.DisplayName)), 255)
 	for _, other := range p.users {
 		if other != item && other.Status == BitbucketPlanned && strings.EqualFold(other.email, item.email) {
 			return p.add(item, BitbucketSkipped, "another Bitbucket user has the same email address"), nil
@@ -446,8 +452,14 @@ func (p *bitbucketPeople) apply(ctx context.Context, failure func(*BitbucketImpo
 					if err := user_model.AdminCreateUser(ctx, u, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(true)}); err != nil {
 						return err
 					}
-					_, err := db.GetEngine(ctx).Where("uid = ?", u.ID).Cols("is_activated").Update(&user_model.EmailAddress{IsActivated: false})
-					return err
+					if _, err := db.GetEngine(ctx).Where("uid = ?", u.ID).Cols("is_activated").Update(&user_model.EmailAddress{IsActivated: false}); err != nil {
+						return err
+					}
+					// the provenance that lets a later run keep this user's keys in step
+					if item.account.ID <= 0 {
+						return nil
+					}
+					return db.Insert(ctx, &user_model.BitbucketImportUser{Server: p.d.baseURL.String(), BitbucketID: item.account.ID, Slug: item.account.Slug, UserID: u.ID})
 				}); err == nil {
 					item.user = u
 					log.Info("Bitbucket import: created the user %s without a password", u.Name)
