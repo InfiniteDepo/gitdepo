@@ -126,6 +126,7 @@ type Webhook struct {
 	OwnerID                   int64 `xorm:"INDEX"`
 	GroupID                   int64 `xorm:"INDEX NOT NULL DEFAULT 0"` // a project of the organization OwnerID; 0 for its own hooks
 	IsSystemWebhook           bool
+	Name                      string `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"` // a label; only the Bitbucket REST API sets and shows it
 	URL                       string `xorm:"url TEXT"`
 	HTTPMethod                string `xorm:"http_method"`
 	ContentType               HookContentType
@@ -616,7 +617,8 @@ func UpdateWebhook(ctx context.Context, w *Webhook, secretChanged, authorization
 				return err
 			}
 		}
-		_, err = db.GetEngine(ctx).ID(w.ID).AllCols().Update(w)
+		// Nullable: without it an empty header is left out of the update, and a removed header would stay stored
+		_, err = db.GetEngine(ctx).ID(w.ID).AllCols().Nullable("header_authorization_encrypted").Update(w)
 		return err
 	})
 }
