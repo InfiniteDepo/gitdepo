@@ -246,7 +246,6 @@ func servRepoPath(results *private.ServCommandResults) (string, error) {
 	return repo_model.GroupRepoPath(results.OwnerName, results.GroupName, results.RepoName), nil
 }
 
-// servLFSHref returns the LFS endpoint of the repository the server found.
 // servOperationHolder names who holds the git operation slot of this command (see git.AcquireOperation): the deploy
 // key, else the user.
 func servOperationHolder(results *private.ServCommandResults) string {
@@ -265,6 +264,7 @@ func servGitArgs(verb, repoPath string) []string {
 	return []string{repoPath}
 }
 
+// servLFSHref returns the LFS endpoint of the repository the server found.
 func servLFSHref(results *private.ServCommandResults) string {
 	group := ""
 	if results.GroupName != "" {

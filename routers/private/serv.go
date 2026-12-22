@@ -727,7 +727,12 @@ func visibleRepository(ctx *context.PrivateContext, keyID int64, repo *repo_mode
 // answers 200 once it has the slot and keeps it until serv closes the connection. A request that gets no slot in
 // time is answered 503. It releases the slot when the server shuts down, too.
 func ServOperationSlot(ctx *context.PrivateContext) {
-	release, err := git.AcquireOperation(ctx, ctx.FormString("holder"))
+	holder := ctx.FormString("holder")
+	if holder == "" {
+		log.Warn("serv asked for a git operation slot without a holder (an older serv binary?), using serv:unknown")
+		holder = "serv:unknown"
+	}
+	release, err := git.AcquireOperation(ctx, holder)
 	if err != nil {
 		if errors.Is(err, git.ErrServerBusy) {
 			ctx.JSON(http.StatusServiceUnavailable, private.Response{

@@ -114,18 +114,14 @@ func waitError(ctx context.Context) error {
 	return ErrServerBusy
 }
 
-// OperationsFull reports whether every slot is taken right now, without waiting or taking one. Ref discovery uses it
-// to refuse early with a message git shows, so a clone queues only once.
+// OperationsFull reports whether every slot is taken right now, without waiting or taking one (so two callers
+// checking at once never see each other's check). Ref discovery uses it to refuse early with a message git shows, so a
+// clone queues only once.
 func OperationsFull() bool {
 	n := setting.Git.MaxConcurrentOperations
-	if n <= 0 {
+	if n <= 0 || OperationsInFlight.Load() < int64(n) {
 		return false
 	}
-	sem := operationSemaphore(n)
-	if !sem.TryAcquire(1) {
-		OperationsRefused.Add(1)
-		return true
-	}
-	sem.Release(1)
-	return false
+	OperationsRefused.Add(1)
+	return true
 }
