@@ -9,7 +9,6 @@ import (
 	"time"
 
 	asymkey_model "forgejo.org/models/asymkey"
-	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
@@ -24,7 +23,6 @@ import (
 	"forgejo.org/services/branchworkflow"
 	"forgejo.org/services/migrations"
 	"forgejo.org/services/migrations/allowlist"
-	repo_service "forgejo.org/services/repository"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -405,11 +403,12 @@ func TestBitbucketImportRules(t *testing.T) {
 			assert.True(t, found[0], "the imported pull request of api was queued for a check")
 		})
 
-		t.Run("a rule or hook in another shape blocks the run", func(t *testing.T) {
+		t.Run("a stricter rule stays, a hook in another shape blocks the run", func(t *testing.T) {
 			develop := projectRule(t, "develop")
 			_, err := db.Exec(ctx, "UPDATE protected_branch SET require_signed_commits = ? WHERE id = ? AND org_id = ? AND group_id = ?", true, develop.ID, org.ID, group.ID)
 			require.NoError(t, err)
-			assert.Equal(t, migrations.BitbucketConflict, item(t, blocked(t, opts), "rule", "RUL refs/heads/develop").Status)
+			assert.Equal(t, migrations.BitbucketReused, item(t, run(t, opts), "rule", "RUL refs/heads/develop").Status, "an import never lowers a rule")
+			assert.True(t, projectRule(t, "develop").RequireSignedCommits)
 			_, err = db.Exec(ctx, "UPDATE protected_branch SET require_signed_commits = ? WHERE id = ? AND org_id = ? AND group_id = ?", false, develop.ID, org.ID, group.ID)
 			require.NoError(t, err)
 
@@ -419,7 +418,7 @@ func TestBitbucketImportRules(t *testing.T) {
 			_, err = db.Exec(ctx, "UPDATE webhook SET is_active = ? WHERE owner_id = ? AND group_id = ? AND url = ?", true, org.ID, group.ID, "https://hooks.example.com/ci?token="+hookToken+"#frag")
 			require.NoError(t, err)
 
-			assert.False(t, run(t, opts).Blocked, "both are back in shape")
+			assert.False(t, run(t, opts).Blocked, "the hook is back in shape")
 		})
 
 		t.Run("the default branch protection of an imported repository", func(t *testing.T) {
@@ -443,27 +442,18 @@ func TestBitbucketImportRules(t *testing.T) {
 			}
 			assert.False(t, rule(t, "tool").CanPush)
 
-			// an organization owner may not relax it: the imported restriction is skipped
+			// the imported restriction only raises it, which needs no permission to relax it: nobody pushes still, and
+			// merges are now restricted as by Bitbucket's read-only
 			it := item(t, report, "rule", "DBP/app refs/heads/master")
-			assert.Equal(t, migrations.BitbucketSkipped, it.Status)
-			assert.Contains(t, it.Reason, "the default branch protection stays")
-			assert.False(t, rule(t, "app").CanPush)
+			assert.Equal(t, migrations.BitbucketCreated, it.Status, it.Reason)
+			app := rule(t, "app")
+			assert.False(t, app.CanPush)
+			assert.True(t, app.EnableMergeWhitelist)
+			assert.Empty(t, app.MergeWhitelistUserIDs)
 
-			// unless the site lets them: the imported restriction replaces it in place
-			admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
-			require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, true, true))
-			bumpSettingsRevision(t)
-			defer func() {
-				require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, false, false))
-				bumpSettingsRevision(t)
-			}()
 			report = run(t, o)
 			require.False(t, report.Blocked)
-			assert.Equal(t, migrations.BitbucketCreated, item(t, report, "rule", "DBP/app refs/heads/master").Status)
-			app := rule(t, "app")
-			assert.True(t, app.CanPush)
-			assert.True(t, app.EnableWhitelist, "read-only: pushes only through the allowlist")
-			assert.Empty(t, app.WhitelistUserIDs)
+			assert.Equal(t, migrations.BitbucketReused, item(t, report, "rule", "DBP/app refs/heads/master").Status)
 		})
 	})
 }

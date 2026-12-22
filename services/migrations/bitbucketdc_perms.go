@@ -47,7 +47,9 @@ type bitbucketPermission struct {
 	approvals                           []*git_model.ApprovalRule // of a rule: the default reviewer conditions
 	droppedApprovals                    []*git_model.ApprovalRule // of a rule: those left out when it was written
 	carrier                             bool                      // of a rule made only to carry conditions: they go onto the existing rule of its name
-	conditionsKept                      bool                      // of a rule: the existing rule was kept without the conditions
+	approvalsKept                       bool                      // of a rule: the existing rule's approval rules can't take the import's
+	wrote                               bool                      // of a rule: written by the import
+	restrictsDelete, restrictsForcePush bool                      // of a rule: Bitbucket restricts deletes, force pushes
 	approval                            *git_model.ApprovalRule   // of a default reviewer condition: its approval rule
 	hook                                *webhook_model.Webhook
 	branchingModel                      *repo_model.BranchingModel
@@ -676,13 +678,11 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 				item.Reason = "the name is used"
 			}
 		case "rule":
-			err = applyBitbucketRule(ctx, doer, org, owner, item)
-			if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
-				status, err = BitbucketSkipped, nil
-				item.Reason = strings.TrimPrefix(item.Reason+"; the default branch protection stays: only a site admin can relax it", "; ")
-			} else if err == nil && item.conditionsKept {
-				status = BitbucketReused
-				item.Reason = strings.TrimPrefix(item.Reason+"; the conditions don't fit on the existing rule", "; ")
+			if err = applyBitbucketRule(ctx, org, owner, item); err == nil {
+				item.wrote = true
+				if item.partial {
+					status = BitbucketPartial
+				}
 			}
 		case "hook":
 			err = applyBitbucketHook(ctx, org, owner, item)
