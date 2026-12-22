@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
@@ -542,10 +543,20 @@ func importBitbucketBuildStatuses(ctx context.Context, d *BitbucketDataCenterDow
 			item.set(BitbucketFailed, err.Error())
 			return item
 		}
+		// a resumed import copied some of them already: Bitbucket keeps one status per key and commit
+		existing, _, err := git_model.GetLatestCommitStatus(ctx, repo.ID, sha, db.ListOptionsAll)
+		if err != nil {
+			item.set(BitbucketFailed, err.Error())
+			return item
+		}
 		for _, s := range statuses {
 			status := bitbucketCommitStatus(s)
 			if status == nil {
 				left++
+				continue
+			}
+			if slices.ContainsFunc(existing, func(e *git_model.CommitStatus) bool { return e.Context == status.Context }) {
+				created++
 				continue
 			}
 			if err := commitstatus_service.CreateCommitStatus(ctx, repo, doer, sha, status); err != nil {

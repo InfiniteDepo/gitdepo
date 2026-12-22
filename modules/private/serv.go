@@ -93,10 +93,11 @@ func servCommand(ctx context.Context, keyID int64, ownerName, repoName string, m
 }
 
 // ServOperationSlot waits until the server gives this process one of its git operation slots, and holds it until
-// release is called (or the process exits). A busy server answers with status 503 and a message for the user.
-func ServOperationSlot(ctx context.Context) (release func(), extra ResponseExtra) {
+// release is called (or the process exits). holder names who asks (see git.AcquireOperation). A busy server answers
+// with status 503 and a message for the user.
+func ServOperationSlot(ctx context.Context, holder string) (release func(), extra ResponseExtra) {
 	ctx, cancel := context.WithCancel(ctx)
-	req := newInternalRequest(ctx, "/api/internal/serv/slot", "GET").SetTimeout(10*time.Second, 0)
+	req := newInternalRequest(ctx, "/api/internal/serv/slot?holder="+url.QueryEscape(holder), "GET").SetTimeout(10*time.Second, 0)
 	resp, err := req.Response()
 	if err != nil {
 		cancel()

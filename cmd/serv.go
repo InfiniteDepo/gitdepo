@@ -188,6 +188,24 @@ func servRepoPath(results *private.ServCommandResults) (string, error) {
 	return repo_model.GroupRepoPath(results.OwnerName, results.GroupName, results.RepoName), nil
 }
 
+// servOperationHolder names who holds the git operation slot of this command (see git.AcquireOperation): the deploy
+// key, else the user.
+func servOperationHolder(results *private.ServCommandResults) string {
+	if results.DeployKeyKeyID != 0 {
+		return "deploykey:" + strconv.FormatInt(results.DeployKeyKeyID, 10)
+	}
+	return "user:" + strconv.FormatInt(results.UserID, 10)
+}
+
+// servGitArgs are the arguments of the git command: upload-pack ends a transfer idle for [git.timeout] CLONE seconds
+// (protocol v0/v1; v2 has no timeout).
+func servGitArgs(verb, repoPath string) []string {
+	if verb == "git-upload-pack" && setting.Git.Timeout.Clone > 0 {
+		return []string{"--timeout=" + strconv.Itoa(setting.Git.Timeout.Clone), repoPath}
+	}
+	return []string{repoPath}
+}
+
 // servLFSHref returns the LFS endpoint of the repository the server found.
 func servLFSHref(results *private.ServCommandResults) string {
 	group := ""
@@ -363,7 +381,7 @@ func runServ(ctx context.Context, c *cli.Command) error {
 		return fail(ctx, "Invalid repository path", "%v", err)
 	}
 
-	release, extra := private.ServOperationSlot(ctx)
+	release, extra := private.ServOperationSlot(ctx, servOperationHolder(results))
 	if extra.HasError() {
 		if extra.StatusCode == http.StatusServiceUnavailable {
 			return fail(ctx, extra.UserMsg, "")
@@ -381,12 +399,12 @@ func runServ(ctx context.Context, c *cli.Command) error {
 		verbFields := strings.SplitN(verb, "-", 2)
 		if len(verbFields) == 2 {
 			// use git binary with the sub-command part: "C:\...\bin\git.exe", "upload-pack", ...
-			gitcmd = exec.CommandContext(ctx, git.GitExecutable, verbFields[1], repoPath)
+			gitcmd = exec.CommandContext(ctx, git.GitExecutable, append([]string{verbFields[1]}, servGitArgs(verb, repoPath)...)...)
 		}
 	}
 	if gitcmd == nil {
 		// by default, use the verb (it has been checked above by allowedCommands)
-		gitcmd = exec.CommandContext(ctx, gitBinVerb, repoPath)
+		gitcmd = exec.CommandContext(ctx, gitBinVerb, servGitArgs(verb, repoPath)...)
 	}
 
 	process.SetupCancellableCommand(gitcmd)

@@ -163,19 +163,23 @@ func TestBitbucketDataCenterDownloadRepo(t *testing.T) {
 	assert.Equal(t, serverURL+"/scm/migr/test-repo.git", repo.CloneURL)
 	assert.Equal(t, serverURL+"/projects/MIGR/repos/test-repo/browse", repo.OriginalURL)
 
-	// Four pull requests fetched two by two: the cursor pagination runs against real responses.
-	prPage, isEnd, err := downloader.GetPullRequests(1, 2)
-	require.NoError(t, err)
-	assert.False(t, isEnd)
-	require.Len(t, prPage, 2)
-	prs := map[int64]*base.PullRequest{prPage[0].Number: prPage[0], prPage[1].Number: prPage[1]}
-	prPage, isEnd, err = downloader.GetPullRequests(2, 2)
-	require.NoError(t, err)
-	assert.True(t, isEnd)
-	require.Len(t, prPage, 2)
-	prs[prPage[0].Number] = prPage[0]
-	prs[prPage[1].Number] = prPage[1]
-	require.Len(t, prs, 4)
+	// Four pull requests fetched two by two, each page after the first starting one back: the pages overlap, and
+	// the pull requests read twice are handed out once.
+	var numbers []int64
+	prs := map[int64]*base.PullRequest{}
+	for page := 1; ; page++ {
+		prPage, isEnd, err := downloader.GetPullRequests(page, 2)
+		require.NoError(t, err)
+		for _, pr := range prPage {
+			numbers = append(numbers, pr.Number)
+			prs[pr.Number] = pr
+		}
+		if isEnd {
+			assert.Equal(t, 3, page)
+			break
+		}
+	}
+	assert.Equal(t, []int64{1, 2, 3, 4}, numbers)
 
 	open := prs[1]
 	assert.Equal(t, "First feature", open.Title)
@@ -266,11 +270,14 @@ func TestBitbucketDataCenterDownloadRepo(t *testing.T) {
 func TestBitbucketDataCenterDownloadForkPullRequest(t *testing.T) {
 	downloader, _ := newBitbucketDataCenterFixtureDownloader(t)
 
-	prs, _, err := downloader.GetPullRequests(1, 2)
-	require.NoError(t, err)
-	page, _, err := downloader.GetPullRequests(2, 2)
-	require.NoError(t, err)
-	prs = append(prs, page...)
+	var prs []*base.PullRequest
+	for page, isEnd := 1, false; !isEnd; page++ {
+		var prPage []*base.PullRequest
+		var err error
+		prPage, isEnd, err = downloader.GetPullRequests(page, 2)
+		require.NoError(t, err)
+		prs = append(prs, prPage...)
+	}
 
 	var forkPR *base.PullRequest
 	for _, pr := range prs {

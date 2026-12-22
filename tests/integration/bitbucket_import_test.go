@@ -47,6 +47,8 @@ type bitbucketMock struct {
 	bare    string                                                                         // the git data
 	pages   map[string]any                                                                 // REST answers by path below rest/, set before the first request
 	gitHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, slug string) bool] // answers a git request when it returns true
+	// answers a REST request when it returns true; rest is the path after rest/api/1.0
+	restHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, rest []string) bool]
 }
 
 func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string][]string) *bitbucketMock {
@@ -99,6 +101,9 @@ func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string
 			return
 		}
 		rest := parts[3:] // after rest/api/1.0
+		if hook := m.restHook.Load(); hook != nil && parts[1] == "api" && (*hook)(w, r, rest) {
+			return
+		}
 		switch {
 		case len(rest) == 1 && rest[0] == "projects":
 			values := []map[string]string{}
@@ -257,7 +262,7 @@ func TestBitbucketImport(t *testing.T) {
 			require.NoError(t, extra.Error, "a dry run still works")
 		})
 
-		t.Run("a failed repository is deleted and imported by the next run", func(t *testing.T) {
+		t.Run("a repository that fails before its git data is in is deleted, and the next run imports or resumes it", func(t *testing.T) {
 			logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.TRACE)
 			logChecker.Filter(bitbucketTestToken)
 			defer cleanup()
@@ -322,10 +327,18 @@ func TestBitbucketImport(t *testing.T) {
 					_, err = db.GetEngine(db.DefaultContext).Where("repo_id = 99999").Delete(new(repo_model.BitbucketOrigin))
 					require.NoError(t, err)
 					group := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{OwnerID: 3, LowerName: projectName})
-					_, err = repo_model.GetRepositoryByPath(db.DefaultContext, 3, group.Name, "web")
+					web, err := repo_model.GetRepositoryByPath(db.DefaultContext, 3, group.Name, "web")
+					unittest.AssertNotExistsBean(t, &repo_model.BitbucketOrigin{ProjectKey: "PAY", Slug: "web"})
+					if name == "recording the origin fails" {
+						// the last step: the imported repository stays, and the next run resumes it
+						require.NoError(t, err)
+						assert.Contains(t, report.Items[2].Reason, "run the import again to resume it")
+						cursor := unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketImportCursor{RepoID: web.ID})
+						assert.Equal(t, repo_model.BitbucketPhaseStatuses, cursor.Phase)
+						return
+					}
 					assert.True(t, repo_model.IsErrRepoNotExist(err), "the failed repository is gone")
 					assert.NoDirExists(t, repo_model.GroupRepoPath("org3", group.Name, "web"))
-					unittest.AssertNotExistsBean(t, &repo_model.BitbucketOrigin{ProjectKey: "PAY", Slug: "web"})
 				})
 			}
 			assert.True(t, conflictInserted.Load())

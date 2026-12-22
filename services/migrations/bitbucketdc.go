@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"forgejo.org/modules/log"
 	base "forgejo.org/modules/migration"
 	"forgejo.org/modules/structs"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/migrations/allowlist"
 )
 
@@ -76,9 +78,13 @@ type BitbucketDataCenterDownloader struct {
 	project  string
 	repoSlug string
 	token    string
-	// Bitbucket pages with an opaque cursor: GetPullRequests is called with sequential pages,
-	// so the nextPageStart of the previous response is the start of the next one.
+	// Bitbucket pages by offset: GetPullRequests is called with sequential pages and starts each one half the
+	// previous page (as served: the server may cap the limit) before its nextPageStart, so a pull request deleted in
+	// Bitbucket meanwhile doesn't shift one out of reach. prListed, the highest ID handed out, drops the pull
+	// requests read twice.
 	prNextPageStart int
+	prOverlap       int
+	prListed        int64
 }
 
 type bitbucketUser struct {
@@ -244,6 +250,40 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
+// archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later): the only write the
+// importer makes in Bitbucket. On an answer other than success it returns the status and Bitbucket's message.
+func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int, string, error) {
+	u := d.baseURL.JoinPath("rest", "api", "1.0", "projects", key, "repos", slug)
+	req, err := http.NewRequestWithContext(d.ctx, http.MethodPut, u.String(), strings.NewReader(`{"archived":true}`))
+	if err != nil {
+		return 0, "", err
+	}
+	if d.token != "" {
+		req.Header.Set("Authorization", "Bearer "+d.token)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 == 2 {
+		return 0, "", nil
+	}
+	var answer struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer)
+	msg := ""
+	if len(answer.Errors) > 0 {
+		msg = util.TruncateRunes(util.StripControl(answer.Errors[0].Message), 300)
+	}
+	return resp.StatusCode, msg, nil
+}
+
 // GetRepoInfo returns repository information.
 // https://docs.atlassian.com/bitbucket-server/rest/latest/bitbucket-rest.html
 func (d *BitbucketDataCenterDownloader) GetRepoInfo() (*base.Repository, error) {
@@ -326,20 +366,43 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 
 	start := 0
 	if page > 1 {
-		start = d.prNextPageStart
+		start = max(0, d.prNextPageStart-d.prOverlap)
+	}
+	resume := bitbucketResumeFrom(d.ctx)
+	if resume != nil && resume.err != nil {
+		return nil, false, resume.err // the cursor of the previous page wasn't stored
 	}
 	query := url.Values{
 		"state": {"ALL"},
+		"order": {"OLDEST"}, // ascending IDs, so a resumed import continues after the last one it completed
 		"start": {strconv.Itoa(start)},
 		"limit": {strconv.Itoa(perPage)},
 	}
 	if err := d.callAPI(fmt.Sprintf("api/1.0/projects/%s/repos/%s/pull-requests", d.project, d.repoSlug), query, &resp); err != nil {
 		return nil, false, err
 	}
-	d.prNextPageStart = resp.NextPageStart
+
+	if !resp.IsLastPage && resp.NextPageStart <= d.prNextPageStart {
+		return nil, false, fmt.Errorf("pull requests: the next page starts at %d, not after %d", resp.NextPageStart, d.prNextPageStart)
+	}
 
 	prs := make([]*base.PullRequest, 0, len(resp.Values))
+	var notes []bitbucketPRNote
+	seen := d.prListed // read by an earlier page of this run
+	if resume != nil {
+		seen = max(seen, resume.cursor.PullRequest) // imported, with its comments and reviews, by an earlier run
+	}
+	last := seen
+	var prev int64
 	for _, pr := range resp.Values {
+		if pr.ID <= prev {
+			return nil, false, fmt.Errorf("pull request %d listed after %d: the server doesn't list them in ascending order", pr.ID, prev)
+		}
+		prev = pr.ID
+		if pr.ID <= seen {
+			continue
+		}
+		last = pr.ID
 		state := "open"
 		merged := pr.State == "MERGED"
 		var closed, mergedTime *time.Time
@@ -402,11 +465,23 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		}
 		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
 		result.Context = prCtx
-		if notes := bitbucketNotesFrom(d.ctx); notes != nil && (prCtx.tasks > 0 || prCtx.outdated > 0) {
-			notes.add(bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
+		if prCtx.tasks > 0 || prCtx.outdated > 0 {
+			notes = append(notes, bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
 		}
 
 		prs = append(prs, result)
+	}
+	// only after the whole page, so a retried page starts where it did and adds no note twice
+	d.prNextPageStart = resp.NextPageStart
+	d.prOverlap = len(resp.Values) / 2
+	d.prListed = last
+	if resume != nil {
+		resume.last = last
+	}
+	if n := bitbucketNotesFrom(d.ctx); n != nil {
+		for _, note := range notes {
+			n.add(note)
+		}
 	}
 
 	return prs, resp.IsLastPage, nil

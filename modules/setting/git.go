@@ -6,6 +6,7 @@ package setting
 import (
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,8 +29,8 @@ var Git = struct {
 	GCArgs                   []string `ini:"GC_ARGS" delim:" "`
 	PullRequestPushMessage   bool
 	DisablePartialClone      bool
-	MaxConcurrentOperations  int           // clone, fetch and push requests served at once over HTTP and SSH, 0 = no limit
-	OperationQueueTimeout    time.Duration // how long a request over the limit waits for a free slot before it is refused
+	MaxConcurrentOperations  int           `ini:"-"` // clone, fetch and push requests served at once over HTTP and SSH, 0 = no limit
+	OperationQueueTimeout    time.Duration `ini:"-"` // how long a request over the limit waits for a free slot before it is refused
 	Timeout                  struct {
 		Default int
 		Migrate int
@@ -50,7 +51,6 @@ var Git = struct {
 	GCArgs:                   []string{},
 	PullRequestPushMessage:   true,
 	DisablePartialClone:      false,
-	MaxConcurrentOperations:  4 * runtime.NumCPU(),
 	OperationQueueTimeout:    time.Minute,
 	Timeout: struct {
 		Default int
@@ -123,6 +123,8 @@ func loadGitFrom(rootCfg ConfigProvider) {
 		GitConfig.SetOption(key.Name(), key.String())
 	}
 
+	loadGitOperationLimit(sec)
+
 	secCache := rootCfg.Section("git.cache")
 	GitCache.Enabled = secCache.Key("ENABLED").MustBool(false)
 	GitCache.Path = secCache.Key("PATH").MustString("git-cache")
@@ -148,5 +150,30 @@ func loadGitFrom(rootCfg ConfigProvider) {
 		Git.HomePath = filepath.Join(AppDataPath, Git.HomePath)
 	} else {
 		Git.HomePath = filepath.Clean(Git.HomePath)
+	}
+}
+
+// loadGitOperationLimit reads MAX_CONCURRENT_OPERATIONS (default 4 per usable CPU, negative = 0 = no limit) and
+// OPERATION_QUEUE_TIMEOUT (a duration, or a bare number of seconds; at least one second).
+func loadGitOperationLimit(sec ConfigSection) {
+	Git.MaxConcurrentOperations = sec.Key("MAX_CONCURRENT_OPERATIONS").MustInt(4 * runtime.GOMAXPROCS(0))
+	if Git.MaxConcurrentOperations < 0 {
+		log.Warn("[git] MAX_CONCURRENT_OPERATIONS = %d is negative, the limit is off", Git.MaxConcurrentOperations)
+		Git.MaxConcurrentOperations = 0
+	}
+
+	Git.OperationQueueTimeout = time.Minute
+	if raw := strings.TrimSpace(sec.Key("OPERATION_QUEUE_TIMEOUT").String()); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			Git.OperationQueueTimeout = time.Duration(n) * time.Second
+		} else if d, err := time.ParseDuration(raw); err == nil {
+			Git.OperationQueueTimeout = d
+		} else {
+			log.Warn("[git] OPERATION_QUEUE_TIMEOUT = %q is not a duration, using %s", raw, Git.OperationQueueTimeout)
+		}
+	}
+	if Git.OperationQueueTimeout < time.Second {
+		log.Warn("[git] OPERATION_QUEUE_TIMEOUT = %s is below one second, using 1s", Git.OperationQueueTimeout)
+		Git.OperationQueueTimeout = time.Second
 	}
 }

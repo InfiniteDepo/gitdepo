@@ -23,6 +23,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/ratelimit"
@@ -724,9 +725,14 @@ func visibleRepository(ctx *context.PrivateContext, keyID int64, repo *repo_mode
 
 // ServOperationSlot holds one git operation slot (git.AcquireOperation) for `forgejo serv` while it runs git: it
 // answers 200 once it has the slot and keeps it until serv closes the connection. A request that gets no slot in
-// time is answered 503.
+// time is answered 503. It releases the slot when the server shuts down, too.
 func ServOperationSlot(ctx *context.PrivateContext) {
-	release, err := git.AcquireOperation(ctx)
+	holder := ctx.FormString("holder")
+	if holder == "" {
+		log.Warn("serv asked for a git operation slot without a holder (an older serv binary?), using serv:unknown")
+		holder = "serv:unknown"
+	}
+	release, err := git.AcquireOperation(ctx, holder)
 	if err != nil {
 		if errors.Is(err, git.ErrServerBusy) {
 			ctx.JSON(http.StatusServiceUnavailable, private.Response{
@@ -738,5 +744,8 @@ func ServOperationSlot(ctx *context.PrivateContext) {
 	defer release()
 	ctx.Resp.WriteHeader(http.StatusOK)
 	ctx.Resp.Flush()
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-graceful.GetManager().IsShutdown():
+	}
 }
