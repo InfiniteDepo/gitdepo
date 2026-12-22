@@ -2168,6 +2168,9 @@ func TestBitbucketREST(t *testing.T) {
 		assert.Empty(t, names(get(t, reader, "/rest/api/1.0/users?filter=user2@example.com", http.StatusOK)))
 		admin := getUserToken(t, "user1", userScope...)
 		assert.Equal(t, []any{"user2"}, names(get(t, admin, "/rest/api/1.0/users?filter=user2@example.com", http.StatusOK)))
+		// an anonymous caller can't confirm that an address belongs to an account, even a public one
+		assert.Equal(t, []any{"user5"}, names(get(t, reader, "/rest/api/1.0/users?filter=user5@example.com", http.StatusOK)))
+		assert.Empty(t, names(get(t, "", "/rest/api/1.0/users?filter=user5@example.com", http.StatusOK)))
 
 		v := get(t, reader, "/rest/api/1.0/users?filter=user&limit=2", http.StatusOK)
 		page(t, v, "user", "emailAddress")
@@ -2191,7 +2194,11 @@ func TestBitbucketREST(t *testing.T) {
 		assert.Equal(t, "user33", get(t, reader, "/rest/api/1.0/users/user33", http.StatusOK)["name"])
 		assert.Equal(t, "user31", get(t, admin, "/rest/api/1.0/users/user31", http.StatusOK)["name"])
 		// a user the caller can't see answers exactly like a missing one; an organization is no user
-		for _, c := range []struct{ token, slug string }{{reader, "user31"}, {"", "user33"}, {public, "user33"}, {reader, "org3"}, {reader, "nobody"}} {
+		// a private user only to themselves and site administrators, not to the users they follow (user31 follows
+		// user33) or share an organization with
+		assert.Equal(t, "user31", get(t, getUserToken(t, "user31", userScope...), "/rest/api/1.0/users/user31", http.StatusOK)["name"])
+		follower := getUserToken(t, "user33", userScope...)
+		for _, c := range []struct{ token, slug string }{{reader, "user31"}, {follower, "user31"}, {"", "user33"}, {public, "user33"}, {reader, "org3"}, {reader, "nobody"}} {
 			message, exception := errorOf(t, get(t, c.token, "/rest/api/1.0/users/"+c.slug, http.StatusNotFound))
 			assert.Equal(t, "User "+c.slug+" does not exist.", message)
 			assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchUserException", exception)
@@ -2219,6 +2226,17 @@ func TestBitbucketREST(t *testing.T) {
 		text2, _ := newTestSSHKey(t)
 		send(t, "POST", mine, keys, map[string]any{"text": text2, "label": strings.Repeat("l", 256)}, http.StatusBadRequest)
 		send(t, "POST", mine, keys, map[string]any{"text": text2, "expiryDays": -1}, http.StatusBadRequest)
+		send(t, "POST", mine, keys, map[string]any{"text": text2, "expiryDays": 36501}, http.StatusBadRequest)
+		// a default label that another key of the user has, or an SSH2 block (no comment), gets the fingerprint
+		text3, _ := newTestSSHKey(t)
+		v = send(t, "POST", mine, keys, map[string]any{"text": text3 + " me@laptop"}, http.StatusCreated)
+		assert.Equal(t, "SHA256:"+v["fingerprint"].(string), v["label"])
+		send(t, "DELETE", mine, fmt.Sprintf("%s/%v", keys, v["id"]), nil, http.StatusNoContent)
+		text4, _ := newTestSSHKey(t)
+		block := "---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"an SSH2 key\"\n" + strings.Fields(text4)[1] + "\n---- END SSH2 PUBLIC KEY ----\n"
+		v = send(t, "POST", mine, keys, map[string]any{"text": block}, http.StatusCreated)
+		assert.Equal(t, "SHA256:"+v["fingerprint"].(string), v["label"])
+		send(t, "DELETE", mine, fmt.Sprintf("%s/%v", keys, v["id"]), nil, http.StatusNoContent)
 		sendPassword(t, "POST", keys, map[string]any{"text": text2})
 
 		v = get(t, mine, keys+"?limit=1", http.StatusOK)
@@ -2300,6 +2318,55 @@ func TestBitbucketREST(t *testing.T) {
 		assert.Equal(t, []any{"bb-team"}, groupNames("/rest/api/1.0/admin/users/more-members?context=user5"))
 		assert.NotContains(t, groupNames("/rest/api/1.0/admin/users/more-non-members?context=user5"), "bb-team")
 		assert.Empty(t, groupNames(groups+"?start=99999999999999"))
+
+		// a missing or empty group or user name changes nothing (an empty name used to select the first group)
+		memberships := unittest.GetCount(t, &organization.UserGroupUser{})
+		groupCount := unittest.GetCount(t, &organization.UserGroup{})
+		for _, c := range []struct {
+			method, path string
+			body         any
+		}{
+			{"DELETE", groups, nil},
+			{"DELETE", groups + "?name=", nil},
+			{"DELETE", groups + "?name=%20", nil},
+			{"POST", groups + "/remove-user", map[string]any{"context": "", "itemName": "user5"}},
+			{"POST", groups + "/remove-user", map[string]any{"context": "bb-team", "itemName": ""}},
+			{"POST", "/rest/api/1.0/admin/users/remove-group", map[string]any{"context": "user5", "itemName": ""}},
+			{"POST", "/rest/api/1.0/admin/users/remove-group", map[string]any{"itemName": "bb-team"}},
+			{"GET", groups + "/more-members?context=", nil},
+			{"GET", groups + "/more-non-members", nil},
+			{"GET", "/rest/api/1.0/admin/users/more-members?context=", nil},
+		} {
+			send(t, c.method, admin, c.path, c.body, http.StatusNotFound)
+		}
+		// adds drop empty names, so naming no group or no user is a bad request
+		for _, c := range []struct {
+			path string
+			body any
+		}{
+			{groups + "/add-user", map[string]any{"itemName": "user2"}},
+			{groups + "/add-user", map[string]any{"context": " ", "itemName": "user2"}},
+			{groups + "/add-user", map[string]any{"context": "bb-team", "itemName": ""}},
+			{groups + "/add-users", map[string]any{"group": "", "users": []string{"user2"}}},
+			{"/rest/api/1.0/admin/users/add-group", map[string]any{"context": "user2", "itemName": ""}},
+			{"/rest/api/1.0/admin/users/add-group", map[string]any{"context": "", "itemName": "bb-team"}},
+		} {
+			send(t, "POST", admin, c.path, c.body, http.StatusBadRequest)
+		}
+		// empty names in a list are dropped; a list of nothing but empty names names nobody
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/add-groups", map[string]any{"user": "user2", "groups": []string{"", " "}}, http.StatusBadRequest)
+		send(t, "POST", admin, groups+"/add-users", map[string]any{"group": "bb-team", "users": []string{"", " "}}, http.StatusBadRequest)
+		assert.Equal(t, memberships, unittest.GetCount(t, &organization.UserGroupUser{}))
+		assert.Equal(t, groupCount, unittest.GetCount(t, &organization.UserGroup{}))
+
+		// a bulk add that holds an existing member adds the others (one transaction, members skipped)
+		send(t, "POST", admin, groups+"?name=bb-two", nil, http.StatusOK)
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/add-groups", map[string]any{"user": "user5", "groups": []string{"bb-team", "", "bb-two"}}, http.StatusOK)
+		assert.Equal(t, []any{"bb-team", "bb-two"}, groupNames("/rest/api/1.0/admin/users/more-members?context=user5"))
+		// a missing name anywhere in a list adds nobody
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/add-groups", map[string]any{"user": "user4", "groups": []string{"bb-two", "nope"}}, http.StatusNotFound)
+		assert.Equal(t, []any{"bb-team"}, groupNames("/rest/api/1.0/admin/users/more-members?context=user4"))
+		send(t, "DELETE", admin, groups+"?name=bb-two", nil, http.StatusOK)
 
 		send(t, "POST", admin, groups+"/remove-user", map[string]any{"context": "bb-team", "itemName": "user4"}, http.StatusOK)
 		send(t, "POST", admin, groups+"/remove-user", map[string]any{"context": "bb-team", "itemName": "user4"}, http.StatusNotFound)

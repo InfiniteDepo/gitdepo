@@ -4,9 +4,12 @@
 package bitbucket
 
 import (
+	stdCtx "context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"forgejo.org/models"
 	auth_model "forgejo.org/models/auth"
@@ -133,6 +136,11 @@ func AdminListGroups(ctx *context.APIContext) {
 
 // adminGroup loads a user group by name; on false it has answered 404.
 func adminGroup(ctx *context.APIContext, name string) (*organization.UserGroup, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		writeNotFound(ctx, exNoSuchGroup, "No group was named.")
+		return nil, false
+	}
 	g, err := organization.GetUserGroupByName(ctx, name)
 	if organization.IsErrUserGroupNotExist(err) {
 		writeNotFound(ctx, exNoSuchGroup, fmt.Sprintf("Group %s does not exist.", name))
@@ -250,9 +258,15 @@ type membersRequest struct {
 	Groups []string `json:"groups"`
 }
 
+// nonEmpty drops the empty names of a list.
+func nonEmpty(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return strings.TrimSpace(n) == "" })
+}
+
 // addMembers adds every user to every group (each list loaded before anything is added), through the native user
-// group service; already a member is no error.
+// group service, in one transaction: a failure adds nobody. Already a member is no error.
 func addMembers(ctx *context.APIContext, groupNames, userNames []string) {
+	groupNames, userNames = nonEmpty(groupNames), nonEmpty(userNames)
 	if len(groupNames) == 0 || len(userNames) == 0 || len(groupNames) > maxLimit || len(userNames) > maxLimit {
 		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("Name between 1 and %d users and groups.", maxLimit))
 		return
@@ -273,13 +287,25 @@ func addMembers(ctx *context.APIContext, groupNames, userNames []string) {
 		}
 		users = append(users, u)
 	}
-	for _, g := range groups {
-		for _, u := range users {
-			if err := usergroup.AddMember(ctx, g, u); err != nil && !errors.Is(err, usergroup.ErrAlreadyMember) {
-				groupWriteError(ctx, err)
-				return
+	err := db.WithTx(ctx, func(ctx stdCtx.Context) error {
+		for _, g := range groups {
+			for _, u := range users {
+				// AddMember's ErrAlreadyMember would roll the whole transaction back: skip members first
+				if isMember, err := organization.IsUserGroupMember(ctx, g.ID, u.ID); err != nil {
+					return err
+				} else if isMember {
+					continue
+				}
+				if err := usergroup.AddMember(ctx, g, u); err != nil {
+					return err
+				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		groupWriteError(ctx, err)
+		return
 	}
 	ctx.Status(http.StatusOK)
 }

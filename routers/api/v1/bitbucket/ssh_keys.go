@@ -20,6 +20,8 @@ import (
 	"forgejo.org/routers/api/v1/utils"
 	asymkey_service "forgejo.org/services/asymkey"
 	"forgejo.org/services/context"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func toSSHKey(key *asymkey_model.PublicKey) *SSHKey {
@@ -126,8 +128,27 @@ type sshKeyRequest struct {
 	ExpiryDays int    `json:"expiryDays"`
 }
 
-// maxKeyLabel caps a key's label, which is stored as its name.
-const maxKeyLabel = 255
+const (
+	maxKeyLabel   = 255   // caps a key's label, which is stored as its name
+	maxExpiryDays = 36500 // caps expiryDays (100 years)
+)
+
+// defaultKeyLabel is the label of a key added without one: as in Bitbucket, the comment of the checked key line, else
+// (an SSH2 block, whose headers the native check drops, or a comment too long or already naming another key of the
+// owner) the key's fingerprint.
+func defaultKeyLabel(ctx *context.APIContext, ownerID int64, content string) (string, error) {
+	_, comment, _, _, err := ssh.ParseAuthorizedKey([]byte(content))
+	if err != nil {
+		return "", err
+	}
+	if comment = strings.TrimSpace(comment); comment != "" && len(comment) <= maxKeyLabel {
+		taken, err := db.GetEngine(ctx).Exist(&asymkey_model.PublicKey{OwnerID: ownerID, Name: comment})
+		if err != nil || !taken {
+			return comment, err
+		}
+	}
+	return asymkey_model.CalcFingerprint(content)
+}
 
 // AddSSHKey adds an SSH key to the caller, or to the user named by a site administrator, through the native key
 // checks: key validation, the credential expiry policy, the fingerprint check and the audit log.
@@ -145,23 +166,18 @@ func AddSSHKey(ctx *context.APIContext) {
 		repo.HandleCheckKeyStringError(ctx, err)
 		return
 	}
-	// as Bitbucket: the label defaults to the key's comment
 	label := strings.TrimSpace(req.Label)
-	if fields := strings.Fields(req.Text); label == "" && len(fields) > 2 {
-		label = strings.Join(fields[2:], " ")
-	}
 	if label == "" {
-		if label, err = asymkey_model.CalcFingerprint(content); err != nil {
-			repo.HandleCheckKeyStringError(ctx, err)
+		if label, err = defaultKeyLabel(ctx, owner.ID, content); err != nil {
+			serverError(ctx, "defaultKeyLabel", err)
 			return
 		}
-	}
-	if len(label) > maxKeyLabel {
+	} else if len(label) > maxKeyLabel {
 		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("The label is longer than %d bytes.", maxKeyLabel))
 		return
 	}
-	if req.ExpiryDays < 0 {
-		ctx.Error(http.StatusBadRequest, "", "expiryDays must not be negative.")
+	if req.ExpiryDays < 0 || req.ExpiryDays > maxExpiryDays {
+		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("expiryDays must be between 0 and %d.", maxExpiryDays))
 		return
 	}
 	var expiresAt *time.Time

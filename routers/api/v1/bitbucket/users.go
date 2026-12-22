@@ -23,7 +23,8 @@ func toLinkedUser(ctx *context.APIContext, u *user_model.User) *User {
 }
 
 // userSearch is the native user search of the request: individuals the caller can see (public ones only for a
-// token limited to public repositories), matching `filter` by name, full name or a visible email address.
+// token limited to public repositories), matching `filter` by name, full name or, for a signed-in caller, a visible
+// email address (anonymous callers can't confirm that an address belongs to an account).
 func userSearch(ctx *context.APIContext) *user_model.SearchUserOptions {
 	var visible []structs.VisibleType
 	if ctx.PublicOnly() {
@@ -33,7 +34,7 @@ func userSearch(ctx *context.APIContext) *user_model.SearchUserOptions {
 		Actor:         ctx.Doer(),
 		Keyword:       ctx.FormTrim("filter"),
 		Type:          user_model.UserTypeIndividual,
-		SearchByEmail: true,
+		SearchByEmail: ctx.IsSigned(),
 		Visible:       visible,
 	}
 }
@@ -69,7 +70,10 @@ func visibleUser(ctx *context.APIContext, slug string) (*user_model.User, bool) 
 		serverError(ctx, "GetUserByName", err)
 		return nil, false
 	}
-	if err != nil || !u.IsIndividual() || !user_model.IsUserVisibleToViewer(ctx, u, ctx.Doer()) ||
+	// a private user only to themselves and site administrators, as the native profile (individualPermsChecker)
+	private := u != nil && u.Visibility == structs.VisibleTypePrivate &&
+		(ctx.Doer() == nil || (ctx.Doer().ID != u.ID && !ctx.IsUserSiteAdmin()))
+	if err != nil || !u.IsIndividual() || private || !user_model.IsUserVisibleToViewer(ctx, u, ctx.Doer()) ||
 		(ctx.PublicOnly() && u.Visibility != structs.VisibleTypePublic) {
 		writeNotFound(ctx, exNoSuchUser, fmt.Sprintf("User %s does not exist.", slug))
 		return nil, false

@@ -34,6 +34,11 @@ func TestUserGroupCRUD(t *testing.T) {
 
 	_, err = organization.GetUserGroupByName(ctx, "missing")
 	require.True(t, organization.IsErrUserGroupNotExist(err))
+	// xorm drops an empty field: an empty name must not find the first group
+	for _, name := range []string{"", "  "} {
+		_, err = organization.GetUserGroupByName(ctx, name)
+		require.True(t, organization.IsErrUserGroupNotExist(err), "name %q: %v", name, err)
+	}
 	_, err = organization.GetUserGroupByID(ctx, 9999)
 	require.True(t, organization.IsErrUserGroupNotExist(err))
 
