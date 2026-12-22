@@ -359,6 +359,14 @@ func ValidReviewers(ctx context.Context, pb *git_model.ProtectedBranch, pr *Pull
 	// and organization rules decide who approved now, so an approval that code owners mode kept (its reviewer owned
 	// none of the changed files when it went stale) must not count for a rule its reviewer joined since
 	skipStale := reviewType == ReviewTypeApprove && (pb.IgnoreStaleApprovals || pb.DismissStaleApprovals)
+	// approvals are dismissed by the rules of every level together, so a rule of any level that dismisses decides
+	if reviewType == ReviewTypeApprove && !skipStale {
+		rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+		if err != nil {
+			return nil, err
+		}
+		skipStale, _ = git_model.StrictestDismissMode(rules)
+	}
 	// computed once for all reviewers, an error counts no approval
 	var pushers Pushers
 	if reviewType == ReviewTypeApprove && pb.IgnorePusherApprovals {

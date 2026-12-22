@@ -958,25 +958,21 @@ func HasEnoughApprovals(ctx context.Context, protectBranch *git_model.ProtectedB
 }
 
 // countsStaleApprovals reports whether the required approvals of the repository rule protectBranch count stale
-// approvals that were not dismissed: never when it ignores them, and when it dismisses them only while code owners
-// mode applies to the branch, which keeps the stale approvals of reviewers who own none of the changed files (after a
-// switch to another mode they don't count, without dismissing them).
+// approvals that were not dismissed: never when it ignores them, otherwise only while no matching rule of any level
+// dismisses them or code owners mode applies to the branch (the strictest mode of its rules), which keeps the stale
+// approvals of reviewers who own none of the changed files; after a switch to another mode they stop counting,
+// without dismissing them.
 func countsStaleApprovals(ctx context.Context, protectBranch *git_model.ProtectedBranch, pr *PullRequest) (bool, error) {
-	if protectBranch.IgnoreStaleApprovals {
-		return false, nil
-	}
-	if !protectBranch.DismissStaleApprovals {
-		return true, nil
-	}
-	if protectBranch.DismissStaleApprovalsMode != git_model.DismissApprovalsCodeOwners {
+	if protectBranch.IgnoreStaleApprovals ||
+		protectBranch.DismissStaleApprovals && protectBranch.DismissStaleApprovalsMode != git_model.DismissApprovalsCodeOwners {
 		return false, nil
 	}
 	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, err
 	}
-	_, mode := git_model.StrictestDismissMode(rules)
-	return mode == git_model.DismissApprovalsCodeOwners, nil
+	dismiss, mode := git_model.StrictestDismissMode(rules)
+	return !dismiss || mode == git_model.DismissApprovalsCodeOwners, nil
 }
 
 // GetGrantedApprovalsCount returns the number of granted approvals for pr. A granted approval must be authored by a user in an approval whitelist.
