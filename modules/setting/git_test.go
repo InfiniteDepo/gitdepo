@@ -4,7 +4,9 @@
 package setting
 
 import (
+	"runtime"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/test"
 
@@ -71,4 +73,34 @@ func TestGitReflog(t *testing.T) {
 
 	assert.Equal(t, "true", GitConfig.GetOption("core.logAllRefUpdates"))
 	assert.Equal(t, "90", GitConfig.GetOption("gc.reflogExpire"))
+}
+
+func TestGitOperationLimit(t *testing.T) {
+	defer test.MockProtect(&Git)()
+	defer test.MockProtect(&GitConfig)()
+
+	load := func(data string) {
+		cfg, err := NewConfigProviderFromData("[git]\n" + data)
+		require.NoError(t, err)
+		loadGitFrom(cfg)
+	}
+
+	load("")
+	assert.Equal(t, 4*runtime.GOMAXPROCS(0), Git.MaxConcurrentOperations)
+	assert.Equal(t, time.Minute, Git.OperationQueueTimeout)
+
+	load("MAX_CONCURRENT_OPERATIONS = 7\nOPERATION_QUEUE_TIMEOUT = 60")
+	assert.Equal(t, 7, Git.MaxConcurrentOperations)
+	assert.Equal(t, time.Minute, Git.OperationQueueTimeout, "a bare number is seconds")
+
+	load("MAX_CONCURRENT_OPERATIONS = 0\nOPERATION_QUEUE_TIMEOUT = 90s")
+	assert.Equal(t, 0, Git.MaxConcurrentOperations)
+	assert.Equal(t, 90*time.Second, Git.OperationQueueTimeout)
+
+	load("MAX_CONCURRENT_OPERATIONS = -3\nOPERATION_QUEUE_TIMEOUT = 10ms")
+	assert.Equal(t, 0, Git.MaxConcurrentOperations, "negative turns the limit off")
+	assert.Equal(t, time.Second, Git.OperationQueueTimeout, "at least one second")
+
+	load("OPERATION_QUEUE_TIMEOUT = soon")
+	assert.Equal(t, time.Minute, Git.OperationQueueTimeout, "unparsable keeps the default")
 }

@@ -562,12 +562,8 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 		return
 	}
 
-	release, err := git.AcquireOperation(ctx)
-	if err != nil {
-		if errors.Is(err, git.ErrServerBusy) {
-			ctx.Resp.Header().Set("Retry-After", strconv.Itoa(git.OperationRetryAfter))
-			ctx.PlainText(http.StatusServiceUnavailable, "The server is busy, please try again in a moment.")
-		}
+	release := acquireGitOperation(ctx)
+	if release == nil {
 		return
 	}
 	defer release()
@@ -599,7 +595,12 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	if service == "upload-pack" {
 		stdout = counter // only the git command's output is wrapped, never the response writer in middleware
 	}
-	cmd.AddArguments("--stateless-rpc").AddDynamicArguments(h.getRepoDir())
+	cmd.AddArguments("--stateless-rpc")
+	if service == "upload-pack" && setting.Git.Timeout.Clone > 0 {
+		// ends a transfer idle for this long (protocol v0/v1; v2 has no timeout)
+		cmd.AddOptionFormat("--timeout=%d", setting.Git.Timeout.Clone)
+	}
+	cmd.AddDynamicArguments(h.getRepoDir())
 	cmd.SetDescription(fmt.Sprintf("%s %s %s [repo_path: %s]", git.GitExecutable, service, "--stateless-rpc", h.getRepoDir()))
 	if err := cmd.Run(&git.RunOpts{
 		Dir:               h.getRepoDir(),
@@ -620,6 +621,35 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	if service == "upload-pack" {
 		common.RecordGitRead(ctx, h.repo, service, "http", counter.n, h.isWiki, false)
 	}
+}
+
+// acquireGitOperation takes a git operation slot (git.AcquireOperation) and returns its release function, or answers
+// 503 with Retry-After and returns nil when the server is busy (or nil without an answer when the request ended).
+func acquireGitOperation(ctx *context.Context) func() {
+	release, err := git.AcquireOperation(ctx, gitOperationHolder(ctx))
+	if err != nil {
+		if errors.Is(err, git.ErrServerBusy) {
+			refuseBusy(ctx)
+		}
+		return nil
+	}
+	return release
+}
+
+// gitOperationHolder names who holds a git operation slot: the Actions task, the signed-in user, else the client IP.
+func gitOperationHolder(ctx *context.Context) string {
+	if has, taskID := ctx.Authentication.ActionsTaskID().Get(); has {
+		return "task:" + strconv.FormatInt(taskID, 10)
+	}
+	if ctx.Doer != nil {
+		return "user:" + strconv.FormatInt(ctx.Doer.ID, 10)
+	}
+	return "ip:" + common.ClientIP(ctx.Req).String()
+}
+
+func refuseBusy(ctx *context.Context) {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(git.OperationRetryAfter))
+	ctx.PlainText(http.StatusServiceUnavailable, "The server is busy, please try again in a moment.")
 }
 
 // countingWriter counts the bytes written through it.
@@ -684,6 +714,13 @@ func GetInfoRefs(ctx *context.Context) {
 	service := getServiceType(ctx)
 	cmd, err := prepareGitCmdWithAllowedService(ctx, service)
 	if err == nil {
+		// git shows the text of a refusal only at this step (a refused POST is just "RPC failed; HTTP 503"), so a full
+		// server refuses here, and the "server is busy" message reaches the user, e.g. in a CI job log.
+		// It doesn't queue (the POST that follows does), so a clone waits only once.
+		if git.OperationsFull() {
+			refuseBusy(ctx)
+			return
+		}
 		if protocol := ctx.Req.Header.Get("Git-Protocol"); protocol != "" && safeGitProtocolHeader.MatchString(protocol) {
 			h.environ = append(h.environ, "GIT_PROTOCOL="+protocol)
 		}
