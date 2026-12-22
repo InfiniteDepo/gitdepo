@@ -139,7 +139,7 @@ Events map to native events; an event gitdepo has none for answers `400`, as doe
 
 A native event delivers every Bitbucket event that maps to it, so `events` reads back all of them: a webhook created
 with `pr:opened` lists the five pull request events. A webhook made in gitdepo lists the events it has a Bitbucket
-key for.
+key for; an update keeps its branch filter.
 
 ## Projects and repositories
 

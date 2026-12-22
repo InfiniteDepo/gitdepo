@@ -758,6 +758,35 @@ func TestBitbucketREST(t *testing.T) {
 		edit(t, writer, "a.txt", map[string]string{"content": "a2", "branch": "feature", "sourceCommitId": head.ID.String()}, false, http.StatusOK)
 		assert.Equal(t, "a2", content("feature", "a.txt"))
 
+		// a file deleted since sourceCommitId is a conflict, never created again
+		edit(t, writer, "gone.txt", map[string]string{"content": "g", "branch": "feature"}, false, http.StatusOK)
+		before, err := gitRepo.GetBranchCommitID("feature")
+		require.NoError(t, err)
+		_, err = files_service.ChangeRepoFiles(ctx, repo3, admin, &files_service.ChangeRepoFilesOptions{
+			Files: []*files_service.ChangeRepoFile{{Operation: "delete", TreePath: "gone.txt"}}, OldBranch: "feature", LastCommitID: before,
+		})
+		require.NoError(t, err)
+		message, _ = errorOf(t, edit(t, writer, "gone.txt", map[string]string{"content": "g2", "branch": "feature", "sourceCommitId": before}, false, http.StatusConflict))
+		assert.Contains(t, message, "deleted")
+		commit, err := gitRepo.GetBranchCommit("feature")
+		require.NoError(t, err)
+		_, err = commit.GetTreeEntryByPath("gone.txt")
+		require.Error(t, err, "not created again")
+
+		// content above [repository.upload] FILE_MAX_SIZE is refused before the body is read in full
+		func() {
+			defer test.MockVariableValue(&setting.Repository.Upload.FileMaxSize, 1)()
+			_, exception = errorOf(t, edit(t, writer, "big.txt", map[string]string{"content": strings.Repeat("x", 3<<20), "branch": "feature"}, false, http.StatusRequestEntityTooLarge))
+			assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+			errorOf(t, edit(t, writer, "big.txt", map[string]string{"content": strings.Repeat("x", 3<<19), "branch": "feature"}, false, http.StatusRequestEntityTooLarge))
+		}()
+
+		// a new branch name is checked as the branch create checks it
+		for _, name := range []string{"bad..name", "-dash", strings.Repeat("b", 101)} {
+			errorOf(t, edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": name, "sourceBranch": "feature"}, false, http.StatusBadRequest))
+			assert.False(t, gitRepo.IsBranchExist(name), name)
+		}
+
 		// sourceBranch creates the branch
 		edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": "edits", "sourceBranch": "feature"}, false, http.StatusOK)
 		assert.Equal(t, "c", content("edits", "c.txt"))
@@ -904,6 +933,15 @@ func TestBitbucketREST(t *testing.T) {
 		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
 		assert.Equal(t, "a-webhook-secret", w.Secret, "kept when the configuration is left out")
 		assert.False(t, w.HasPushEvent())
+		// an update keeps the branch filter set in gitdepo
+		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
+		w.BranchFilter = "release/*"
+		require.NoError(t, w.UpdateEvent())
+		require.NoError(t, webhook_model.UpdateWebhook(ctx, w, false, false))
+		send(t, "PUT", writer, one, map[string]any{"events": []string{"repo:refs_changed"}}, http.StatusOK)
+		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
+		assert.Equal(t, "release/*", w.BranchFilter)
+		assert.True(t, w.HasPushEvent())
 		send(t, "PUT", writer, one, map[string]any{"configuration": map[string]any{"secret": ""}, "credentials": map[string]any{}}, http.StatusOK)
 		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
 		assert.Empty(t, w.Secret)

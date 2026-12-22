@@ -194,7 +194,7 @@ func TestAuditWebhooks(t *testing.T) {
 	data = auditData(t, repoOne(t, since, "repo.webhook.updated", repo))
 	assert.Equal(t, true, data["url_changed"])
 	assert.Equal(t, false, data["secret_changed"])
-	assert.Equal(t, true, data["authorization_changed"], "a PATCH without a header clears it")
+	assert.Equal(t, false, data["authorization_changed"], "a PATCH without a header keeps it")
 	assert.Nil(t, data["before"], "the origin is unchanged")
 	w := unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
 	since = auditMaxID(t)

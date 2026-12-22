@@ -137,7 +137,11 @@ func (req *webhookRequest) apply(ctx *context.APIContext, w *webhook_model.Webho
 				return false, nil, false
 			}
 		}
-		w.HookEvent = &webhook_module.HookEvent{ChooseEvents: true, HookEvents: events}
+		filter := ""
+		if w.HookEvent != nil {
+			filter = w.BranchFilter
+		}
+		w.HookEvent = &webhook_module.HookEvent{ChooseEvents: true, HookEvents: events, BranchFilter: filter}
 		if err := w.UpdateEvent(); err != nil {
 			serverError(ctx, "UpdateEvent", err)
 			return false, nil, false

@@ -23,6 +23,7 @@ import (
 func BitbucketRoutes() *web.Route {
 	m := web.NewRoute()
 	m.Use(bitbucket.ErrorShape)
+	m.Use(bitbucket.LimitEditBody)
 	m.Use(shared.Middlewares()...)
 
 	// as the native branch create: write access, not archived, within the owner's quota

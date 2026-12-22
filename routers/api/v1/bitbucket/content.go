@@ -34,6 +34,7 @@ func EditFile(ctx *context.APIContext) {
 		ctx.Error(http.StatusForbidden, "", "The repository is a mirror.")
 		return
 	}
+	// the body was limited by LimitEditBody before anything read the form
 	treePath := treePathParam(ctx)
 	branch, source := branchName(ctx.FormString("branch")), branchName(ctx.FormString("sourceBranch"))
 	sourceCommitID := ctx.FormTrim("sourceCommitId")
@@ -47,17 +48,21 @@ func EditFile(ctx *context.APIContext) {
 	}
 	if source == "" {
 		source = branch
+	} else if source != branch && !validNewBranchName(branch) {
+		// a new branch: the checks of the branch create
+		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("'%s' is not a valid branch name.", branch))
+		return
+	}
+	// the native API's write check, on the branch the commit lands on
+	permissions.ReqRepoBranchWriter(ctx, branch)
+	if ctx.Written() {
+		return
 	}
 	content, ok := editContent(ctx)
 	if !ok {
 		return
 	}
 	defer content.Close()
-	// the native API's write check, on the branch the commit lands on
-	permissions.ReqRepoBranchWriter(ctx, branch)
-	if ctx.Written() {
-		return
-	}
 
 	file := &files_service.ChangeRepoFile{Operation: "create", TreePath: treePath, ContentReader: content}
 	if !r.IsEmpty {
@@ -65,33 +70,33 @@ func EditFile(ctx *context.APIContext) {
 		if !ok {
 			return
 		}
-		if _, err := head.GetTreeEntryByPath(treePath); err == nil {
-			if sourceCommitID == "" {
-				ctx.Error(http.StatusConflict, "", fmt.Sprintf("The file '%s' already exists; send the sourceCommitId it was edited at.", treePath))
-				return
-			}
-			file.Operation = "update"
-		} else if !git.IsErrNotExist(err) {
-			serverError(ctx, "GetTreeEntryByPath", err)
+		atHead, ok := treeEntry(ctx, head, treePath)
+		if !ok {
 			return
 		}
+		var atSource *git.TreeEntry
 		if sourceCommitID != "" {
 			commit, ok := getCommit(ctx, sourceCommitID)
 			if !ok {
 				return
 			}
-			// the file as the edit saw it: the service refuses the commit if the file is no longer that blob
-			if file.Operation == "update" {
-				entry, err := commit.GetTreeEntryByPath(treePath)
-				if git.IsErrNotExist(err) {
-					ctx.Error(http.StatusConflict, "", fmt.Sprintf("The file '%s' has been added since commit %s.", treePath, sourceCommitID))
-					return
-				} else if err != nil {
-					serverError(ctx, "GetTreeEntryByPath", err)
-					return
-				}
-				file.SHA = entry.ID.String()
+			if atSource, ok = treeEntry(ctx, commit, treePath); !ok {
+				return
 			}
+		}
+		switch {
+		case atHead != nil && sourceCommitID == "":
+			ctx.Error(http.StatusConflict, "", fmt.Sprintf("The file '%s' already exists; send the sourceCommitId it was edited at.", treePath))
+			return
+		case atHead != nil && atSource == nil:
+			ctx.Error(http.StatusConflict, "", fmt.Sprintf("The file '%s' has been added since commit %s.", treePath, sourceCommitID))
+			return
+		case atHead == nil && atSource != nil:
+			ctx.Error(http.StatusConflict, "", fmt.Sprintf("The file '%s' has been deleted since commit %s.", treePath, sourceCommitID))
+			return
+		case atHead != nil:
+			// the file as the edit saw it: the service refuses the commit if the file is no longer that blob
+			file.Operation, file.SHA = "update", atSource.ID.String()
 		}
 	}
 	message := ctx.FormString("message")
@@ -118,6 +123,35 @@ func EditFile(ctx *context.APIContext) {
 		return
 	}
 	ctx.JSON(http.StatusOK, toCommit(commit))
+}
+
+// validNewBranchName applies the native branch create's name checks (GitRefName, MaxSize(100), not reserved, no
+// leading "-").
+func validNewBranchName(name string) bool {
+	return git.IsValidRefPattern(name) && len(name) <= 100 && !git.IsReservedRefName(name) && !strings.HasPrefix(name, "-")
+}
+
+// treeEntry is the entry of the path at the commit, nil if there is none; on false it has answered.
+func treeEntry(ctx *context.APIContext, commit *git.Commit, treePath string) (*git.TreeEntry, bool) {
+	entry, err := commit.GetTreeEntryByPath(treePath)
+	if git.IsErrNotExist(err) {
+		return nil, true
+	} else if err != nil {
+		serverError(ctx, "GetTreeEntryByPath", err)
+		return nil, false
+	}
+	return entry, true
+}
+
+// LimitEditBody caps the body of a file edit at [repository.upload] FILE_MAX_SIZE plus 1 MiB for the other fields. It
+// runs before any middleware reads the form, so a larger body is refused (413) without being read in full.
+func LimitEditBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPut && strings.Contains(req.URL.Path, "/browse/") {
+			req.Body = http.MaxBytesReader(w, req.Body, setting.Repository.Upload.FileMaxSize<<20+1<<20)
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 // editContent opens the multipart `content` (a file or a plain field), at most [repository.upload] FILE_MAX_SIZE.
