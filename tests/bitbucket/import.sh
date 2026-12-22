@@ -81,7 +81,7 @@ done
 api() { curl -sfS -H "Authorization: token $api_token" -H 'Content-Type: application/json' "$@"; }
 api -X POST "http://127.0.0.1:$port/api/v1/orgs" -d '{"username": "imported"}' > /dev/null
 
-# the import; the merge strategy configuration and the unmapped branch permissions must not fail it
+# the import; the strategies, conditions and branch permissions gitdepo doesn't map must not fail it
 status=0
 gd admin bitbucket-import --server "$bitbucket" --org imported --doer importer --token-file "$token_file" \
   --skip-unmapped --csv "$out/report.csv" > "$out/report.txt" || status=$?
@@ -99,11 +99,15 @@ expect() {
 expect '^repository +created +PRJ/api -> imported/platform-team/api'
 expect '^repository +created +OPS/deploy -> imported/operations/deploy'
 expect '^pull_request +partial +PRJ/api #1 .*1 task\(s\) imported as comments.*1 outdated inline comment\(s\)'
-expect '^default_reviewers +skipped +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\).*: unmapped$'
-expect '^default_reviewers +skipped +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: dave, 0 approval\(s\).*: unmapped$'
-expect '^required_builds +skipped +PRJ/api required builds [0-9]+: ci-build on branch main.*: unmapped$'
-expect '^merge_strategies +skipped +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash.*: unmapped$'
-expect '^merge_checks +skipped +PRJ/api merge checks: 1 approval\(s\), no "needs work", all tasks resolved.*: unmapped$'
+# mapped onto the branch rules, merge styles and commit statuses, with what was left out in the reason
+expect '^default_reviewers +partial +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\) -> main .*: reviewers dropped: carol \(no_user\)$'
+expect '^default_reviewers +partial +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: alice, dave, 0 approval\(s\) -> \{release/\*,\*\*/release/\*\} .*: reviewers dropped: dave \(no_user\)$'
+expect '^required_builds +created +PRJ/api required builds [0-9]+: ci-build on branch main -> main '
+expect '^required_builds +skipped +PRJ/api required builds [0-9]+: release-build on branch release/1.0 .*: unmapped: the branch rule \{release/\*,\*\*/release/\*\} could match the same branches'
+expect '^merge_strategies +partial +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash -> merge styles merge, rebase-merge, squash, default squash .*: unmapped: the merge strategy "ff" is not supported'
+expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-only, default rebase-ff-only \(from the project\) -> merge styles rebase, default rebase .*: unmapped: the merge strategy "ff" is not supported'
+expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
+expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
 expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
 if grep -E '^(repository|project) +(failed|conflict)' "$out/report.txt"; then
   failed=1
@@ -128,6 +132,39 @@ if outdated != [("old.txt",)]:
     errors.append("the outdated comment on old.txt")
 if errors:
     print("::error::missing in the imported pull request: " + ", ".join(errors))
+    sys.exit(1)
+EOF
+
+# the branch rule of main holds the default reviewers, the required build and the merge checks; the merge styles and
+# the build statuses are the repository's
+python3 -I - "$work/gitdepo.db" << 'EOF' || failed=1
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+repo = "SELECT id FROM repository WHERE lower_name = 'api' AND group_name = 'platform-team'"
+errors = []
+rule = db.execute(f"""SELECT id, enable_status_check, status_check_contexts, required_approvals, block_on_rejected_reviews,
+                      block_on_incomplete_tasks, block_on_official_review_requests FROM protected_branch
+                      WHERE repo_id = ({repo}) AND branch_name = 'main'""").fetchone()
+print("rule main:", rule)
+if not rule or rule[1:] != (1, '["ci-build"]', 1, 1, 1, 1):
+    errors.append("the required build and merge checks on main")
+else:
+    approvals = db.execute("""SELECT approval_rule.required_count, `user`.lower_name FROM approval_rule, json_each(approval_rule.user_i_ds)
+                              JOIN `user` ON `user`.id = json_each.value WHERE protected_branch_id = ? AND request_reviews = 1""", (rule[0],)).fetchall()
+    print("default reviewers of main:", approvals)
+    if approvals != [(1, "bob")]:
+        errors.append("the default reviewers of main")
+cfg = json.loads(db.execute(f"SELECT config FROM repo_unit WHERE repo_id = ({repo}) AND type = 3").fetchone()[0])
+styles = sorted(k for k in ("AllowMerge", "AllowRebase", "AllowRebaseMerge", "AllowSquash", "AllowFastForwardOnly") if cfg.get(k))
+print("merge styles:", styles, "default", cfg.get("DefaultMergeStyle"))
+if styles != ["AllowMerge", "AllowRebaseMerge", "AllowSquash"] or cfg.get("DefaultMergeStyle") != "squash":
+    errors.append("the merge styles")
+statuses = sorted(db.execute(f"SELECT context, state FROM commit_status WHERE repo_id = ({repo})").fetchall())
+print("commit statuses:", statuses)
+if statuses != [("ci-build", "pending"), ("ci-build", "success"), ("lint", "failure")]:
+    errors.append("the build statuses")
+if errors:
+    print("::error::not imported as expected: " + ", ".join(errors))
     sys.exit(1)
 EOF
 exit $failed

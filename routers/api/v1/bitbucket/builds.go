@@ -22,20 +22,15 @@ import (
 	api "forgejo.org/modules/structs"
 	"forgejo.org/services/auth"
 	"forgejo.org/services/context"
+	"forgejo.org/services/migrations"
 	commitstatus_service "forgejo.org/services/repository/commitstatus"
 
 	"xorm.io/builder"
 )
 
-// Bitbucket's build states and the commit status states they are stored as. Every state reads back as itself; a
-// skipped status (no Bitbucket state) reads as SUCCESSFUL, since gitdepo's merge checks let it through.
-var buildStates = map[string]api.CommitStatusState{
-	"SUCCESSFUL": api.CommitStatusSuccess,
-	"FAILED":     api.CommitStatusFailure,
-	"INPROGRESS": api.CommitStatusPending,
-	"CANCELLED":  api.CommitStatusError,
-	"UNKNOWN":    api.CommitStatusWarning,
-}
+// buildStates are Bitbucket's build states and the commit status states they are stored as. Every state reads back as
+// itself; a skipped status (no Bitbucket state) reads as SUCCESSFUL, since gitdepo's merge checks let it through.
+var buildStates = migrations.BitbucketBuildStates
 
 func buildState(s api.CommitStatusState) string {
 	for k, v := range buildStates {

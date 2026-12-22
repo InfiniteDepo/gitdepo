@@ -63,7 +63,7 @@ const (
 // BitbucketImportItem is a project, repository, permission or key of an import. Text from the Bitbucket server is
 // stripped of control characters.
 type BitbucketImportItem struct {
-	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks" or "pull_request"
+	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks", "pull_request" or "build_statuses"
 	Bitbucket string `json:"bitbucket"`        // KEY, KEY/slug, a user or group name, "KEY key 1", ...
 	Name      string `json:"name"`             // the path, team, login, user group or key name in gitdepo
 	Target    string `json:"target,omitempty"` // the team, repository or project a grant or key lands on
@@ -79,6 +79,7 @@ type BitbucketImportItem struct {
 	NewWeb    string `json:"new_web,omitempty"`
 
 	key, slug, groupName, description string
+	defaultBranch                     string // of a repository
 	group                             *repo_model.RepoGroup
 	repo                              *repo_model.Repository
 	repos                             []*BitbucketImportItem
@@ -425,6 +426,9 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			ritem.NewHTTP, ritem.NewSSH, ritem.NewWeb = migrated.CloneLink().HTTPS, migrated.CloneLink().SSH, migrated.HTMLURL()
 			ritem.set(BitbucketCreated, "")
 			addBitbucketPRNotes(report, ritem, notes)
+			if item := importBitbucketBuildStatuses(ctx, d, doer, migrated, ritem); item != nil {
+				report.Items = append(report.Items, item)
+			}
 		}
 		applyBitbucketPermissions(ctx, doer, org, item, failure)
 	}

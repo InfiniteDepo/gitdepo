@@ -6,8 +6,9 @@
 Usage: seed.py BASE_URL TOKEN_FILE
 
 Creates users, a group, two projects with repositories, branches and tags, pull requests (open with general, inline,
-outdated comments, a task and reviewers in every state; merged; declined), default reviewers, required builds, branch
-permissions, a merge strategy configuration with ids gitdepo doesn't map, and a webhook. Writes an access token of
+outdated comments, a task and reviewers in every state; merged; declined), default reviewers, required builds, merge
+checks, branch permissions, merge strategy configurations of a repository and of a project with ids gitdepo doesn't
+map, build statuses and a webhook. Writes an access token of
 the system admin to TOKEN_FILE for the importer.
 
 The passwords below belong to the disposable instance the CI job starts and throws away; they protect nothing.
@@ -122,6 +123,8 @@ def main():
         admin.call("POST", f"/rest/api/1.0/projects/{key}/repos", {"name": slug, "scmId": "git", "defaultBranch": "main"})
     api = "/rest/api/1.0/projects/PRJ/repos/api"
     admin.call("PUT", api + "/permissions/users" + q(permission="REPO_WRITE", name="alice"))
+    admin.call("PUT", api + "/permissions/users" + q(permission="REPO_WRITE", name="bob"))
+    admin.call("PUT", "/rest/api/1.0/projects/PRJ/permissions/users" + q(permission="PROJECT_WRITE", name="alice"))
 
     # content: main, feature branches, an annotated and a lightweight tag
     work = tempfile.mkdtemp()
@@ -188,10 +191,13 @@ def main():
     admin.call("POST", "/rest/default-reviewers/1.0/projects/PRJ/repos/api/condition", {
         "reviewers": [{"id": ids["bob"]}, {"id": ids["carol"]}], "sourceMatcher": any_ref, "targetMatcher": main_branch, "requiredApprovals": 1})
     admin.call("POST", "/rest/default-reviewers/1.0/projects/PRJ/condition", {
-        "reviewers": [{"id": ids["dave"]}], "sourceMatcher": any_ref,
+        "reviewers": [{"id": ids["alice"]}, {"id": ids["dave"]}], "sourceMatcher": any_ref,
         "targetMatcher": {"id": "release/*", "type": {"id": "PATTERN"}}, "requiredApprovals": 0})
     admin.call("POST", "/rest/required-builds/latest/projects/PRJ/repos/api/condition", {
         "buildParentKeys": ["ci-build"], "refMatcher": main_branch})
+    # release/1.0 is also a release/* branch, whose rule gitdepo would no longer apply to it: reported, not mapped
+    admin.call("POST", "/rest/required-builds/latest/projects/PRJ/repos/api/condition", {
+        "buildParentKeys": ["release-build"], "refMatcher": {"id": "refs/heads/release/1.0", "type": {"id": "BRANCH"}}})
     restrictions = "/rest/branch-permissions/2.0/projects/PRJ/repos/api/restrictions"
     admin.call("POST", restrictions, {"type": "fast-forward-only", "matcher": main_branch, "users": [], "groups": []})
     admin.call("POST", restrictions, {"type": "no-deletes", "matcher": main_branch, "users": [], "groups": []})
@@ -200,9 +206,17 @@ def main():
     admin.call("POST", restrictions, {"type": "no-deletes", "matcher": {"id": "HOTFIX", "type": {"id": "MODEL_CATEGORY"}}, "users": [], "groups": []})
     admin.call("POST", "/rest/branch-permissions/2.0/projects/OPS/restrictions", {"type": "no-deletes", "matcher": main_branch, "users": [], "groups": []})
     admin.call("POST", api + "/settings/pull-requests", {
-        "requiredApprovers": 1, "needsWork": True, "requiredAllTasksComplete": True, "mergeConfig": {
+        "requiredApprovers": 1, "requiredAllApprovers": True, "needsWork": True, "requiredAllTasksComplete": True, "mergeConfig": {
         "defaultStrategy": {"id": "squash"},
         "strategies": [{"id": s} for s in ("no-ff", "squash", "ff", "squash-ff-only", "rebase-no-ff")]}})
+    # OPS/deploy inherits its project's merge strategies
+    admin.call("POST", "/rest/api/1.0/projects/OPS/settings/pull-requests/git", {"mergeConfig": {
+        "defaultStrategy": {"id": "rebase-ff-only"}, "strategies": [{"id": "rebase-ff-only"}, {"id": "ff"}]}})
+    # build statuses of the main branch and of the open pull request's head
+    main_head = admin.call("GET", api + "/branches/default")["latestCommit"]
+    pr_head = admin.call("GET", prp)["fromRef"]["latestCommit"]
+    for sha, key, state in ((main_head, "ci-build", "SUCCESSFUL"), (main_head, "lint", "FAILED"), (pr_head, "ci-build", "INPROGRESS")):
+        admin.call("POST", f"{api}/commits/{sha}/builds", {"key": key, "state": state, "name": key, "url": f"https://ci.example.com/{key}/{sha[:8]}"})
     admin.call("POST", api + "/webhooks", {"name": "ci", "url": "https://ci.example.com/hook", "active": True,
                                            "events": ["repo:refs_changed", "pr:opened", "pr:merged"]})
     print(f"seeded {BASE}: projects PRJ and OPS, pull requests {pr['id']}, {merged['id']} and {declined['id']}")

@@ -44,8 +44,14 @@ type bitbucketPermission struct {
 	rule                                *git_model.ProtectedBranch
 	ruleOpts                            git_model.WhitelistOptions
 	pushKeys, deleteKeys, forcePushKeys []*BitbucketImportItem
+	approvals                           []*git_model.ApprovalRule // of a rule: the default reviewer conditions
 	hook                                *webhook_model.Webhook
 	branchingModel                      *repo_model.BranchingModel
+
+	rules        []*BitbucketImportItem // of a default reviewer condition, required build or merge check: its rules
+	partial      bool                   // mapped with parts left out
+	mergeStyles  []repo_model.MergeStyle
+	defaultStyle repo_model.MergeStyle
 }
 
 type bitbucketAccount struct {
@@ -237,16 +243,36 @@ func planBitbucketPermissions(ctx context.Context, d *BitbucketDataCenterDownloa
 	return p.planRulesAndHooks(project, "projects/"+project.key)
 }
 
-// planRulesAndHooks plans the branch rules and the webhooks of a project or repository, after its keys, and lists
-// its pull request settings gitdepo doesn't import.
+// planRulesAndHooks plans the branch rules (with the pull request conditions on them) and the webhooks of a project or
+// repository, after its keys, and the merge styles of a repository.
 func (p *bitbucketPlanner) planRulesAndHooks(owner *BitbucketImportItem, path string) error {
-	if err := p.planRules(owner, "branch-permissions/2.0/"+path+"/restrictions"); err != nil {
+	settings := &bitbucketPRSettings{}
+	if owner.Kind == "repository" {
+		if err := p.d.callAPI("api/1.0/"+path+"/settings/pull-requests", nil, settings); err != nil && !errors.Is(err, errBitbucketNotFound) {
+			return err
+		}
+		if owner.repo != nil {
+			owner.defaultBranch = owner.repo.DefaultBranch
+		} else {
+			var branch struct {
+				DisplayID string `json:"displayId"`
+			}
+			if err := p.d.callAPI("api/1.0/"+path+"/branches/default", nil, &branch); err != nil && !errors.Is(err, errBitbucketNotFound) {
+				return err
+			}
+			owner.defaultBranch = branch.DisplayID
+		}
+	}
+	if err := p.planRules(owner, path, settings); err != nil {
 		return err
 	}
 	if err := p.planHooks(owner, "api/1.0/"+path+"/webhooks"); err != nil {
 		return err
 	}
-	return p.planPullRequestSettings(owner, path)
+	if owner.Kind == "repository" {
+		return p.planMergeStrategies(owner, settings.MergeConfig)
+	}
+	return nil
 }
 
 // plan plans the user and group grants of a project or repository, and its repository keys.
@@ -581,8 +607,10 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 		parent := item.parent
 		var owner *BitbucketImportItem // the project or repository the grant needs
 		switch item.Kind {
-		case "team", "collaborator", "key", "rule", "hook", "branching_model":
+		case "team", "collaborator", "key", "rule", "hook", "branching_model", "merge_strategies":
 			owner = parent
+		case "default_reviewers", "required_builds", "merge_checks":
+			continue // they take the outcome of their rules, after them
 		}
 		if owner != nil && owner.group == nil && owner.repo == nil {
 			item.set(BitbucketSkipped, "its "+owner.Kind+" was not imported")
@@ -651,6 +679,12 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 			}
 		case "hook":
 			err = applyBitbucketHook(ctx, org, owner, item)
+		case "merge_strategies":
+			if err = applyBitbucketMergeStyles(ctx, owner.repo, item); errors.Is(err, errBitbucketNoPullRequests) {
+				status, err, item.Reason = BitbucketSkipped, nil, err.Error()
+			} else if err == nil && item.partial {
+				status = BitbucketPartial
+			}
 		case "branching_model":
 			err = branchworkflow.SetRepoModel(ctx, owner.repo, item.branchingModel)
 			switch {
@@ -666,4 +700,5 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 		}
 		item.Status = status
 	}
+	finishConditions(project.perms)
 }
