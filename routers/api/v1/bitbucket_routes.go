@@ -114,6 +114,19 @@ func BitbucketRoutes() *web.Route {
 							m.Combo("/participants/{userSlug}").Put(append(prWrite, reqPullUnlockedOrCanWrite, bitbucket.SetParticipantStatus)...).
 								Delete(append(prWrite, bitbucket.RemoveParticipant)...)
 							m.Combo("/approve", append(prWrite, reqPullUnlockedOrCanWrite)...).Post(bitbucket.Approve).Delete(bitbucket.Unapprove)
+							m.Get("/activities", bitbucket.ListActivities)
+							m.Post("/comments", append(prWrite, reqPullUnlockedOrCanWrite, bitbucket.CreateComment)...)
+							m.Combo("/comments/{commentId}").Get(bitbucket.GetComment).
+								Put(append(prWrite, bitbucket.UpdateComment)...).
+								Delete(append(prWrite, bitbucket.DeleteComment)...)
+							m.Group("", func() {
+								m.Get("/changes", bitbucket.PullChanges)
+								m.Get("/commits", bitbucket.PullCommits)
+								m.Get("/diff", bitbucket.PullDiff)
+								m.Get("/diff/*", bitbucket.PullDiff)
+							}, common.RateLimitAPIHeavy)
+							m.Combo("/merge").Get(bitbucket.GetMergeStatus).
+								Post(append(prWrite, context.EnforceQuotaAPI(quota_model.LimitSubjectSizeGitAll, context.QuotaTargetRepo), bitbucket.MergePullRequest)...)
 						}, bitbucket.PullRequestAssignment)
 					}, mustAllowPulls(), reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
 					m.Group("/webhooks", func() {

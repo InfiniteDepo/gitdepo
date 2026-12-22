@@ -689,6 +689,11 @@ func queryVersion(ctx *context.APIContext) (*int64, bool) {
 			return nil, false
 		}
 	}
+	return formVersion(ctx, body.Version)
+}
+
+// formVersion is the `version` parameter of the request, else fallback.
+func formVersion(ctx *context.APIContext, fallback *int64) (*int64, bool) {
 	if v := ctx.FormString("version"); v != "" {
 		n, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -697,7 +702,7 @@ func queryVersion(ctx *context.APIContext) (*int64, bool) {
 		}
 		return &n, true
 	}
-	return body.Version, true
+	return fallback, true
 }
 
 // UpdatePullRequest changes the title, description, target branch, draft state and reviewers (the list replaces the

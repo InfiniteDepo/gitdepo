@@ -1035,23 +1035,30 @@ func MergePullRequest(ctx *context.APIContext) {
 		}
 		return
 	}
+	if MergePull(ctx, pr, form) {
+		ctx.Status(http.StatusOK)
+	}
+}
 
+// MergePull merges pr of ctx's repository as form says, with the native API's checks. It returns true when pr was
+// merged and the caller answers; on false it has answered (an error, or a merge scheduled or queued).
+func MergePull(ctx *context.APIContext, pr *issues_model.PullRequest, form *forms.MergePullRequestForm) bool {
 	if err := pr.LoadHeadRepo(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadHeadRepo", err)
-		return
+		return false
 	}
 
 	if err := pr.LoadIssue(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadIssue", err)
-		return
+		return false
 	}
 	pr.Issue.Repo = ctx.Repo().Repository
 
 	if ctx.IsSigned() {
 		// Update issue-user.
-		if err = activities_model.SetIssueReadBy(ctx, pr.Issue.ID, ctx.Doer().ID); err != nil {
+		if err := activities_model.SetIssueReadBy(ctx, pr.Issue.ID, ctx.Doer().ID); err != nil {
 			ctx.Error(http.StatusInternalServerError, "ReadBy", err)
-			return
+			return false
 		}
 	}
 
@@ -1069,18 +1076,18 @@ func MergePullRequest(ctx *context.APIContext) {
 	scheduledAfter, giveUpAfter, err := form.ScheduleTimeStamps()
 	if err != nil {
 		ctx.Error(http.StatusUnprocessableEntity, "ScheduledAfter", err)
-		return
+		return false
 	}
 
 	// a branch with a merge queue merges only through it; a merge when checks succeed joins it when they do
 	queueRule, err := mergequeue.Rule(ctx, pr)
 	if err != nil {
 		ctx.InternalServerError(err)
-		return
+		return false
 	}
 	if queueRule != nil && (!form.MergeWhenChecksSucceed || manuallyMerged) {
 		ctx.Error(http.StatusMethodNotAllowed, "Merge", "the base branch requires a merge queue: add the pull request to it with POST .../pulls/{index}/merge-queue")
-		return
+		return false
 	}
 
 	// start with merging by checking
@@ -1106,7 +1113,7 @@ func MergePullRequest(ctx *context.APIContext) {
 		} else {
 			ctx.InternalServerError(err)
 		}
-		return
+		return false
 	}
 
 	// handle manually-merged mark
@@ -1114,17 +1121,17 @@ func MergePullRequest(ctx *context.APIContext) {
 		if err := pull_service.MergedManually(ctx, pr, ctx.Doer(), ctx.Repo().GitRepo, form.MergeCommitID); err != nil {
 			if models.IsErrInvalidMergeStyle(err) {
 				ctx.Error(http.StatusUnprocessableEntity, "Invalid merge style", mergeStyleError(err, repo_model.MergeStyle(form.Do)))
-				return
+				return false
 			}
 			if strings.Contains(err.Error(), "Wrong commit ID") {
 				ctx.JSON(http.StatusConflict, err)
-				return
+				return false
 			}
 			ctx.Error(http.StatusInternalServerError, "Manually-Merged", err)
-			return
+			return false
 		}
 		ctx.Status(http.StatusOK)
-		return
+		return false
 	}
 
 	if len(form.Do) == 0 {
@@ -1136,10 +1143,10 @@ func MergePullRequest(ctx *context.APIContext) {
 		allowed, err := mergeforward.MaySkip(ctx, ctx.Doer(), ctx.Repo().Permission, ctx.Repo().Repository, pr.BaseBranch)
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "MaySkip", err)
-			return
+			return false
 		} else if !allowed {
 			ctx.Error(http.StatusForbidden, "MergeForward", "not allowed to merge without merging forward")
-			return
+			return false
 		}
 		mergeCtx = pull_service.WithoutMergeForward(ctx)
 	}
@@ -1149,7 +1156,7 @@ func MergePullRequest(ctx *context.APIContext) {
 		message, _, err = pull_service.GetDefaultMergeMessage(ctx, ctx.Repo().GitRepo, pr, repo_model.MergeStyle(form.Do))
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "GetDefaultMergeMessage", err)
-			return
+			return false
 		}
 	}
 
@@ -1163,19 +1170,19 @@ func MergePullRequest(ctx *context.APIContext) {
 		if err != nil {
 			if pull_model.IsErrAlreadyScheduledToAutoMerge(err) || models.IsErrSHADoesNotMatch(err) {
 				ctx.Error(http.StatusConflict, "ScheduleAutoMerge", err)
-				return
+				return false
 			}
 			ctx.Error(http.StatusInternalServerError, "ScheduleAutoMerge", err)
-			return
+			return false
 		} else if scheduled {
 			// nothing more to do ...
 			ctx.Status(http.StatusCreated)
-			return
+			return false
 		}
 	}
 	if queueRule != nil {
 		addToMergeQueue(ctx, form, pr)
-		return
+		return false
 	}
 
 	if err := pull_service.Merge(mergeCtx, pr, ctx.Doer(), ctx.Repo().GitRepo, repo_model.MergeStyle(form.Do), form.HeadCommitID, message, false); err != nil {
@@ -1207,14 +1214,14 @@ func MergePullRequest(ctx *context.APIContext) {
 		} else {
 			ctx.Error(http.StatusInternalServerError, "Merge", err)
 		}
-		return
+		return false
 	}
 	log.Trace("Pull request merged: %d", pr.ID)
 
 	alwaysDelete, err := branchworkflow.IsAlways(ctx, ctx.Repo().Repository)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "IsAlways", err)
-		return
+		return false
 	}
 	if form.DeleteBranchAfterMerge || alwaysDelete {
 		var headRepo *git.Repository
@@ -1224,7 +1231,7 @@ func MergePullRequest(ctx *context.APIContext) {
 			headRepo, err = gitrepo.OpenRepository(ctx, pr.HeadRepo)
 			if err != nil {
 				ctx.ServerError(fmt.Sprintf("OpenRepository[%s]", pr.HeadRepo.FullName()), err)
-				return
+				return false
 			}
 			defer headRepo.Close()
 		}
@@ -1235,8 +1242,7 @@ func MergePullRequest(ctx *context.APIContext) {
 				if !form.DeleteBranchAfterMerge {
 					// deletion was forced by the setting: a kept branch never fails the merge
 					log.Info("Head branch of %-v kept after merge: %v", pr, err)
-					ctx.Status(http.StatusOK)
-					return
+					return true
 				}
 			}
 			switch {
@@ -1257,13 +1263,13 @@ func MergePullRequest(ctx *context.APIContext) {
 				// the pull request is merged: a failed cleanup is not a server error
 				log.Error("DeleteBranchAfterMerge %-v: %v", pr, err)
 				ctx.Resp.Header().Set("X-Branch-Kept", "failed")
-				ctx.Status(http.StatusOK)
+				return true
 			}
-			return
+			return false
 		}
 	}
 
-	ctx.Status(http.StatusOK)
+	return true
 }
 
 func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption) (*repo_model.Repository, *git.Repository, *git.CompareInfo, string, string) {

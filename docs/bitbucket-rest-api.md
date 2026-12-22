@@ -77,10 +77,17 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `DELETE {R}/pull-requests/{id}/participants/{userSlug}` | Withdraws a reviewer's pending review request; `204`. |
 | `PUT {R}/pull-requests/{id}/participants/{userSlug}` | Sets your own `status`: `APPROVED`, `NEEDS_WORK` or `UNAPPROVED`; `{userSlug}` must be you. |
 | `POST`, `DELETE {R}/pull-requests/{id}/approve` | Approves, or withdraws your approval (`UNAPPROVED`). |
+| `GET {R}/pull-requests/{id}/merge` | Whether you may merge the pull request with the target branch's default merge style: `canMerge`, `conflicted`, `outcome` (`CLEAN`, `CONFLICTED` or `UNKNOWN` while the check runs) and `vetoes`, one per native merge check that blocks it. |
+| `POST {R}/pull-requests/{id}/merge` | Merges through the native merge: `strategyId` (see [Merge strategies](#merge-strategies); the target branch's default style if left out), `message` (its first line is the title), `version` (as a parameter or in the body) checked when given. A merge the checks block answers `409` with `PullRequestMergeVetoedException` and the `vetoes`; a pull request that isn't open `409` with `IllegalPullRequestStateException`. Answers the merged pull request. |
+| `GET {R}/pull-requests/{id}/activities` | What happened, newest first, ending with `OPENED`: comments (`COMMENTED`), reviews (`APPROVED`, `REVIEWED` for "needs work", `UNAPPROVED` for a dismissal), `DECLINED`, `REOPENED`, `MERGED`, `RESCOPED` (a push to the source branch) and `UPDATED` (title, target branch, review requests). |
+| `POST {R}/pull-requests/{id}/comments` | Comments (`text`): on the pull request; on a line of its diff with `anchor` (`path`, `line`; `fileType` `FROM` or `lineType` `REMOVED` for the old side); or as a reply to a comment on a line with `parent` (`id`). `201`. |
+| `GET {R}/pull-requests/{id}/comments/{commentId}` | One comment. |
+| `PUT {R}/pull-requests/{id}/comments/{commentId}` | Changes the `text`; `version` is required, and a comment changed since answers `409` (`CommentOutOfDateException`). |
+| `DELETE {R}/pull-requests/{id}/comments/{commentId}` | Deletes a comment; `version`, if given, must be its current one. `204`. |
+| `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its source branch's head compared with the merge base, as on its Files changed tab. Same fields as the commit endpoints. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Not served yet: pull request merges, comments, activities and diffs (in
-progress), users, SSH keys and the admin endpoints (`/admin/...`).
+points at the gitdepo API (`/api/swagger`). Not served yet: users, SSH keys and the admin endpoints (`/admin/...`).
 
 `/rest/build-status/latest/...`, `/rest/branch-utils/latest/...`, `/rest/git/latest/...`,
 `/rest/default-reviewers/latest/...` and `/rest/required-builds/1.0/...` are the same as their `1.0` (or `latest`) paths,
@@ -231,8 +238,25 @@ statuses through reviews.
 
 Reading pull requests needs read access to the code and pull requests; changes need what the native API needs (the
 author or write access to pull requests for the title, description, target branch and state; for reviewers the
-native review request rules; anyone who may read them for their own review status) and an access token with the
-`write:repository` scope.
+native review request rules; anyone who may read them for their own review status and for comments, unless the
+conversation is locked; the poster or write access to pull requests to change or delete a comment; the native merge
+checks for a merge) and an access token with the `write:repository` scope.
+
+### Merge strategies
+
+A merge's `strategyId` maps to a merge style, which the target branch's rules must allow:
+
+| `strategyId` | gitdepo merge style |
+| --- | --- |
+| `no-ff` | Merge (always a merge commit) |
+| `ff-only` | Fast-forward only |
+| `squash` | Squash |
+| `rebase-no-ff` | Rebase, then a merge commit |
+| `rebase-ff-only` | Rebase |
+| `ff`, `squash-ff-only` | None: `400`, naming the strategy to use instead |
+
+A merge veto's `summaryMessage` names the native check (for example "Work in progress", "Approvals", "Status
+checks") and its `detailedMessage` is the reason the gitdepo merge box shows.
 
 ## Projects and repositories
 
@@ -310,6 +334,14 @@ organization is not reachable through this API.
   until you review again. Removing a reviewer who already reviewed withdraws nothing: their review stays, and they
   stay a reviewer; a `PUT` list that leaves them out only withdraws pending requests. Group (team) review requests
   are not shown.
+- Pull request comments: a reply is only possible to a comment on a line (gitdepo threads only those), a comment on a
+  whole file (`anchor` without `line`) answers `400`, and a comment's `comments` (its replies) is always empty: replies
+  show as comments of their own in `activities`. Comments have no `severity` (always `NORMAL`) and no tasks; `state` is
+  `RESOLVED` for a resolved conversation. There is no `GET …/comments` list (use `activities`). Comments of a pending
+  (unsubmitted) review are not shown to anyone.
+- Pull request merges: `autoSubject` and `autoMerge` are ignored, and a target branch that requires a merge queue
+  answers `405` (add the pull request to the queue in gitdepo). The diff, changes and commits endpoints ignore `sinceId` and
+  `untilId`, and `withComments`. An activity's `id` is the gitdepo timeline entry; `OPENED` has `id` 0.
 - A comment in the body of `decline` is ignored.
 
 ## Paging

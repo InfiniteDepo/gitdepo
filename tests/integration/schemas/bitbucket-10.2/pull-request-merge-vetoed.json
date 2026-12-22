@@ -1,0 +1,16 @@
+{
+  "errors": [
+    {
+      "context": null,
+      "message": "Merging the pull request has been vetoed.",
+      "exceptionName": "com.atlassian.bitbucket.pull.PullRequestMergeVetoedException",
+      "conflicted": false,
+      "vetoes": [
+        {
+          "summaryMessage": "Not all required reviewers have approved yet",
+          "detailedMessage": "At least 2 approvals are required before this pull request can be merged."
+        }
+      ]
+    }
+  ]
+}

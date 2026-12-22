@@ -133,6 +133,8 @@ func commitRange(ctx *context.APIContext, kind string) (base, head string, ok bo
 		}
 		base, ok = commitBase(ctx, c, ctx.FormString("since"))
 		return base, c.ID.String(), ok
+	case "pull":
+		return pullRange(ctx)
 	}
 	if r := ctx.FormString("fromRepo"); r != "" {
 		ctx.Error(http.StatusBadRequest, "", "fromRepo is not supported: compare commits of one repository.")
@@ -150,12 +152,34 @@ func commitRange(ctx *context.APIContext, kind string) (base, head string, ok bo
 	if !ok {
 		return "", "", false
 	}
-	base = to.ID.String()
-	if mb, _, err := git.NewCommand(ctx, "merge-base").AddDynamicArguments(base, from.ID.String()).
+	return mergeBase(ctx, to.ID.String(), from.ID.String()), from.ID.String(), true
+}
+
+// mergeBase is the merge base of base and head, base itself when they have none.
+func mergeBase(ctx *context.APIContext, base, head string) string {
+	if mb, _, err := git.NewCommand(ctx, "merge-base").AddDynamicArguments(base, head).
 		RunStdString(&git.RunOpts{Dir: ctx.Repo().GitRepo.Path}); err == nil {
-		base = strings.TrimSpace(mb)
+		return strings.TrimSpace(mb)
 	}
-	return base, from.ID.String(), true
+	return base
+}
+
+// pullRange is what the pull request of the request changes: its head (refs/pull/N/head) from its merge base.
+func pullRange(ctx *context.APIContext) (base, head string, ok bool) {
+	pr := Pull(ctx)
+	head, err := ctx.Repo().GitRepo.GetRefCommitID(pr.GetGitRefName())
+	if err != nil {
+		serverError(ctx, "GetRefCommitID", err)
+		return "", "", false
+	}
+	if pr.MergeBase != "" {
+		return pr.MergeBase, head, true
+	}
+	to, ok := getCommit(ctx, pr.BaseBranch)
+	if !ok {
+		return "", "", false
+	}
+	return mergeBase(ctx, to.ID.String(), head), head, true
 }
 
 // diffPaths is the path of a diff endpoint plus its srcPath, so a rename into the path is found.
@@ -478,6 +502,20 @@ func CommitDiff(ctx *context.APIContext) { writeDiff(ctx, "commit") }
 
 // RepoDiff answers the diff between `since` and `until`, optionally of one path.
 func RepoDiff(ctx *context.APIContext) { writeDiff(ctx, "repo") }
+
+// PullDiff answers the diff of the pull request of the request.
+func PullDiff(ctx *context.APIContext) { writeDiff(ctx, "pull") }
+
+// PullChanges lists the files the pull request of the request changes.
+func PullChanges(ctx *context.APIContext) { listChanges(ctx, "pull") }
+
+// PullCommits lists the commits of the pull request of the request, newest first.
+func PullCommits(ctx *context.APIContext) {
+	base, head, ok := pullRange(ctx)
+	if ok {
+		listCommits(ctx, head, base)
+	}
+}
 
 // CompareDiff answers what `from` changes compared with `to`, optionally of one path.
 func CompareDiff(ctx *context.APIContext) { writeDiff(ctx, "compare") }
