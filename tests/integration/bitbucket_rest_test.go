@@ -13,10 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
@@ -29,6 +31,7 @@ import (
 	"forgejo.org/routers/api/v1/bitbucket"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
+	"forgejo.org/services/usergroup"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -173,6 +176,33 @@ func TestBitbucketREST(t *testing.T) {
 		e := v["errors"].([]any)[0].(map[string]any)
 		return e["message"].(string), e["exceptionName"].(string)
 	}
+
+	send := func(t *testing.T, method, token, path string, body any, status int) map[string]any {
+		t.Helper()
+		req := NewRequestWithJSON(t, method, path, body)
+		if token != "" {
+			req.AddTokenAuth(token)
+		}
+		resp := MakeRequest(t, req, status)
+		if resp.Body.Len() == 0 {
+			return nil
+		}
+		var v map[string]any
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v), resp.Body.String())
+		return v
+	}
+	// sendPassword sends a request with the password, which no write accepts
+	sendPassword := func(t *testing.T, method, path string, body any) {
+		t.Helper()
+		req := NewRequestWithJSON(t, method, path, body)
+		req.SetBasicAuth("user2", userPassword)
+		var v map[string]any
+		require.NoError(t, json.Unmarshal(MakeRequest(t, req, http.StatusUnauthorized).Body.Bytes(), &v))
+		message, exception := errorOf(t, v)
+		assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+		assert.Contains(t, message, "access token")
+	}
+	writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
 
 	t.Run("application properties", func(t *testing.T) {
 		for _, version := range []string{"1.0", "latest"} {
@@ -481,20 +511,6 @@ func TestBitbucketREST(t *testing.T) {
 		base := "/rest/api/1.0/projects/PLAT/repos/repo3/commits/"
 		writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeReadOrganization)
 		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
-		send := func(t *testing.T, method, token, path string, body any, status int) map[string]any {
-			t.Helper()
-			req := NewRequestWithJSON(t, method, path, body)
-			if token != "" {
-				req.AddTokenAuth(token)
-			}
-			resp := MakeRequest(t, req, status)
-			if resp.Body.Len() == 0 {
-				return nil
-			}
-			var v map[string]any
-			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v), resp.Body.String())
-			return v
-		}
 		build := map[string]any{"key": "ci", "state": "SUCCESSFUL", "url": "https://ci.example.org/1", "name": "CI", "description": "unit tests", "ref": "refs/heads/feature"}
 		send(t, "POST", writer, base+"feature/builds", build, http.StatusNoContent)
 		v := get(t, owner, base+head.ID.String()+"/builds?key=ci", http.StatusOK)
@@ -627,6 +643,258 @@ func TestBitbucketREST(t *testing.T) {
 		assert.EqualValues(t, 2, get(t, auditorToken, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
 	})
 
+	t.Run("branch-utils", func(t *testing.T) {
+		utils := "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches"
+		v := send(t, "POST", writer, utils, map[string]any{"name": "topic", "startPoint": head.ID.String()}, http.StatusCreated)
+		bitbucketShape(t, "branch", bitbucketExample(t, "branch"), v)
+		assert.Equal(t, "refs/heads/topic", v["id"])
+		assert.Equal(t, head.ID.String(), v["latestCommit"])
+		assert.Equal(t, false, v["isDefault"])
+		_, exception := errorOf(t, send(t, "POST", writer, utils, map[string]any{"name": "topic"}, http.StatusConflict))
+		assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+		// the core API's create, from a ref name; the start point defaults to the default branch
+		v = send(t, "POST", writer, "/rest/api/1.0/projects/PLAT/repos/repo3/branches",
+			map[string]any{"name": "refs/heads/topic2", "startPoint": "refs/heads/feature", "message": "ignored"}, http.StatusOK)
+		assert.Equal(t, "topic2", v["displayId"])
+		assert.Equal(t, head.ID.String(), send(t, "POST", writer, utils, map[string]any{"name": "topic3"}, http.StatusCreated)["latestCommit"])
+		errorOf(t, send(t, "POST", writer, utils, map[string]any{"name": "bad..name"}, http.StatusBadRequest))
+		errorOf(t, send(t, "POST", writer, utils, map[string]any{"name": ""}, http.StatusBadRequest))
+		_, exception = errorOf(t, send(t, "POST", writer, utils, map[string]any{"name": "x", "startPoint": "nope"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+
+		// writes need write access, the write scope and an access token
+		send(t, "POST", owner, utils, map[string]any{"name": "x"}, http.StatusForbidden)
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		send(t, "POST", otherWriter, utils, map[string]any{"name": "x"}, http.StatusNotFound)
+		send(t, "DELETE", otherWriter, utils, map[string]any{"name": "topic"}, http.StatusNotFound)
+		sendPassword(t, "POST", utils, map[string]any{"name": "x"})
+		sendPassword(t, "DELETE", utils, map[string]any{"name": "topic"})
+
+		exists := func(name string) bool {
+			return gitRepo.IsBranchExist(name)
+		}
+		send(t, "DELETE", writer, utils, map[string]any{"name": "topic", "dryRun": true}, http.StatusNoContent)
+		assert.True(t, exists("topic"))
+		send(t, "DELETE", writer, utils, map[string]any{"name": "topic", "endPoint": head.Parents[0].String()}, http.StatusConflict)
+		send(t, "DELETE", writer, utils, map[string]any{"name": "refs/heads/topic", "endPoint": head.ID.String()}, http.StatusNoContent)
+		assert.False(t, exists("topic"))
+		_, exception = errorOf(t, send(t, "DELETE", writer, utils, map[string]any{"name": "topic"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchBranchException", exception)
+		message, _ := errorOf(t, send(t, "DELETE", writer, utils, map[string]any{"name": "feature"}, http.StatusBadRequest))
+		assert.Contains(t, message, "default branch")
+
+		// a protected branch is refused, also in a dry run
+		require.NoError(t, git_model.UpdateProtectBranch(ctx, repo3, &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "topic*"}, git_model.WhitelistOptions{}))
+		for _, dry := range []bool{true, false} {
+			message, _ = errorOf(t, send(t, "DELETE", writer, utils, map[string]any{"name": "topic2", "dryRun": dry}, http.StatusForbidden))
+			assert.Contains(t, message, "protected")
+		}
+		assert.True(t, exists("topic2"))
+		require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "topic*"}).ID, false))
+		for _, name := range []string{"topic2", "topic3"} {
+			send(t, "DELETE", writer, utils, map[string]any{"name": name}, http.StatusNoContent)
+		}
+	})
+
+	t.Run("repository search", func(t *testing.T) {
+		search := func(token, query string) []any {
+			t.Helper()
+			return field(page(t, get(t, token, "/rest/api/1.0/repos"+query, http.StatusOK), "repository", "description"), "slug")
+		}
+		assert.Equal(t, []any{"repo3", "repo5", "site", "web"}, search(owner, ""))
+		assert.Equal(t, []any{"site", "web"}, search(other, ""))
+		assert.Equal(t, []any{"site", "web"}, search("", ""))
+		assert.Equal(t, []any{"repo3", "repo5"}, search(owner, "?name=REPO"))
+		assert.Equal(t, []any{"repo3", "site", "web"}, search(owner, "?projectkey=plat"))
+		assert.Equal(t, []any{"web"}, search(owner, "?projectkey=ORG3~PLATFORM&name=we"))
+		assert.Equal(t, []any{}, search(owner, "?projectkey=NOPE"))
+		assert.Equal(t, []any{"repo5"}, search(owner, "?projectname=HID"))
+		assert.Equal(t, []any{"site", "web"}, search(owner, "?visibility=public"))
+		assert.Equal(t, []any{"repo3", "repo5"}, search(owner, "?visibility=private"))
+		assert.Equal(t, []any{}, search(owner, "?archived=ARCHIVED"))
+		assert.Equal(t, []any{"repo3", "repo5", "site", "web"}, search(owner, "?archived=all&state=AVAILABLE"))
+		assert.Equal(t, []any{}, search(owner, "?state=INITIALISING"))
+		assert.Equal(t, []any{"repo3", "repo5", "site", "web"}, search(owner, "?permission=REPO_ADMIN"))
+		assert.Equal(t, []any{"site", "web"}, search(other, "?permission=REPO_READ"))
+		assert.Equal(t, []any{}, search(other, "?permission=REPO_WRITE"))
+		assert.Equal(t, []any{}, search("", "?permission=REPO_READ"))
+		// with a permission, every value of the page is checked: pages may be short, nextPageStart counts candidates
+		v := get(t, other, "/rest/api/1.0/repos?permission=REPO_WRITE&limit=1", http.StatusOK)
+		assert.Equal(t, false, v["isLastPage"])
+		assert.EqualValues(t, 1, v["nextPageStart"])
+		assert.EqualValues(t, 100, get(t, owner, "/rest/api/1.0/repos?permission=REPO_READ&limit=500", http.StatusOK)["limit"])
+		v = get(t, owner, "/rest/api/1.0/repos?limit=2&start=1", http.StatusOK)
+		assert.Equal(t, []any{"repo5", "site"}, field(page(t, v, "repository", "description"), "slug"))
+		assert.EqualValues(t, 3, v["nextPageStart"])
+		for _, query := range []string{"?visibility=x", "?archived=x", "?state=OFFLINE", "?permission=PROJECT_READ"} {
+			errorOf(t, get(t, owner, "/rest/api/1.0/repos"+query, http.StatusBadRequest))
+		}
+	})
+
+	t.Run("project and repository administration", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, true)()
+		bumpSettingsRevision(t)
+		v := send(t, "POST", writer, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~TOOLS", "name": "Tools", "description": "Tooling"}, http.StatusCreated)
+		bitbucketShape(t, "project", bitbucketExample(t, "project"), v)
+		assert.Equal(t, "ORG3~TOOLS", v["key"])
+		assert.Equal(t, "Tools", v["name"])
+		assert.Equal(t, "Tooling", v["description"])
+		send(t, "POST", writer, "/rest/api/1.0/projects", map[string]any{"key": "org3~tools"}, http.StatusConflict)
+		for _, bad := range []map[string]any{{"key": "TOOLS"}, {"key": "NOORG~X"}, {"key": "ORG3~X", "name": "Y"}, {}} {
+			errorOf(t, send(t, "POST", writer, "/rest/api/1.0/projects", bad, http.StatusBadRequest))
+		}
+		// an organization owner's write, with the write scope and an access token
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		send(t, "POST", otherWriter, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~MINE"}, http.StatusForbidden)
+		send(t, "POST", owner, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~MINE"}, http.StatusForbidden)
+		sendPassword(t, "POST", "/rest/api/1.0/projects", map[string]any{"key": "ORG3~MINE"})
+		repoLimited := getUserToken(t, "user2", append([]auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository}, auth_model.AccessTokenScopePublicOnly)...)
+		send(t, "POST", repoLimited, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~MINE"}, http.StatusForbidden)
+
+		// the key follows the name: 201 says it changed
+		v = send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS", map[string]any{"description": "Tools and scripts"}, http.StatusOK)
+		assert.Equal(t, "Tools and scripts", v["description"])
+		assert.Equal(t, "ORG3~TOOLS", v["key"])
+		v = send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS", map[string]any{"name": "devtools", "key": "ORG3~DEVTOOLS"}, http.StatusCreated)
+		assert.Equal(t, "ORG3~DEVTOOLS", v["key"])
+		errorOf(t, send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", map[string]any{"key": "OTHER"}, http.StatusBadRequest))
+		send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS", map[string]any{}, http.StatusNotFound)
+		send(t, "PUT", otherWriter, "/rest/api/1.0/projects/ORG3~DEVTOOLS", map[string]any{"description": "x"}, http.StatusNotFound)
+		send(t, "PUT", otherWriter, "/rest/api/1.0/projects/PLAT", map[string]any{"description": "x"}, http.StatusForbidden)
+		sendPassword(t, "DELETE", "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil)
+
+		// a repository in the project, with the default branch protection the organization's new repositories get
+		repos := "/rest/api/1.0/projects/ORG3~DEVTOOLS/repos"
+		v = send(t, "POST", writer, repos, map[string]any{"name": "cli", "scmId": "git", "description": "The CLI", "defaultBranch": "main"}, http.StatusCreated)
+		bitbucketShape(t, "repository", bitbucketExample(t, "repository"), v)
+		assert.Equal(t, "cli", v["slug"])
+		assert.Equal(t, false, v["public"])
+		assert.Equal(t, "ORG3~DEVTOOLS", v["project"].(map[string]any)["key"])
+		cli := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: int64(v["id"].(float64))})
+		assert.Equal(t, "devtools", cli.GroupName)
+		rule := unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{RepoID: cli.ID, RuleName: "main"})
+		assert.True(t, rule.DefaultBranchProtection)
+		send(t, "POST", writer, repos, map[string]any{"name": "CLI"}, http.StatusConflict)
+		errorOf(t, send(t, "POST", writer, repos, map[string]any{"name": "bad name!"}, http.StatusBadRequest))
+		errorOf(t, send(t, "POST", writer, repos, map[string]any{"name": "hg", "scmId": "hg"}, http.StatusBadRequest))
+		send(t, "POST", otherWriter, "/rest/api/1.0/projects/PLAT/repos", map[string]any{"name": "mine"}, http.StatusForbidden)
+		sendPassword(t, "POST", repos, map[string]any{"name": "mine"})
+
+		// update: name, description, visibility; a project key moves it within the organization
+		path := repos + "/cli"
+		v = send(t, "PUT", writer, path, map[string]any{"name": "cli2", "description": "The new CLI", "public": true}, http.StatusCreated)
+		assert.Equal(t, "cli2", v["slug"])
+		assert.Equal(t, "The new CLI", v["description"])
+		assert.Equal(t, true, v["public"])
+		path = repos + "/cli2"
+		assert.Equal(t, false, send(t, "PUT", writer, path, map[string]any{"public": false}, http.StatusCreated)["public"])
+		v = send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "plat"}}, http.StatusCreated)
+		assert.Equal(t, "PLAT", v["project"].(map[string]any)["key"])
+		path = "/rest/api/1.0/projects/PLAT/repos/cli2"
+		v = send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "ORG3~DEVTOOLS"}}, http.StatusCreated)
+		assert.Equal(t, "ORG3~DEVTOOLS", v["project"].(map[string]any)["key"])
+		path = repos + "/cli2"
+		errorOf(t, send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "NOPE"}}, http.StatusBadRequest))
+		sendPassword(t, "PUT", path, map[string]any{"description": "x"})
+		send(t, "PUT", owner, path, map[string]any{"description": "x"}, http.StatusForbidden)
+
+		// a project with repositories can't be deleted
+		send(t, "DELETE", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusConflict)
+		sendPassword(t, "DELETE", path, nil)
+		send(t, "DELETE", otherWriter, path, nil, http.StatusNotFound)
+		send(t, "DELETE", writer, path, nil, http.StatusAccepted)
+		send(t, "GET", writer, path, nil, http.StatusNotFound)
+		// the test configuration has no trash, so the repository is gone for good
+		send(t, "DELETE", otherWriter, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNotFound)
+		send(t, "DELETE", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNoContent)
+		send(t, "GET", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNotFound)
+	})
+
+	t.Run("permissions", func(t *testing.T) {
+		require.NoError(t, usergroup.CreateGroup(ctx, &organization.UserGroup{Name: "devs"}))
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		grants := func(t *testing.T, path, element string) []string {
+			t.Helper()
+			out := []string{}
+			for _, v := range page(t, get(t, writer, path, http.StatusOK), element, "emailAddress") {
+				var name string
+				if u, ok := v["user"].(map[string]any); ok {
+					name = u["name"].(string)
+				} else {
+					name = v["group"].(map[string]any)["name"].(string)
+				}
+				out = append(out, name+" "+v["permission"].(string))
+			}
+			return out
+		}
+		members := func(t *testing.T, team string) []string {
+			t.Helper()
+			tm := unittest.AssertExistsAndLoadBean(t, &organization.Team{OrgID: 3, LowerName: team})
+			users, err := organization.GetTeamMembers(ctx, &organization.SearchMembersOptions{TeamID: tm.ID})
+			require.NoError(t, err)
+			out := []string{}
+			for _, u := range users {
+				out = append(out, u.Name)
+			}
+			return out
+		}
+
+		// project users: members of the project's team of that mode, as the importer creates it
+		project := "/rest/api/1.0/projects/PLAT/permissions/"
+		send(t, "PUT", writer, project+"users?name=user4&permission=PROJECT_WRITE", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"user4"}, members(t, "platform-write"))
+		assert.Equal(t, []string{"user4 PROJECT_WRITE"}, grants(t, project+"users", "permitted-user"))
+		send(t, "PUT", writer, project+"users?name=user4&permission=PROJECT_READ", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"user4"}, members(t, "platform-read"))
+		assert.Empty(t, members(t, "platform-write"))
+		assert.Equal(t, []string{"user4 PROJECT_READ"}, grants(t, project+"users?filter=USER", "permitted-user"))
+		assert.Empty(t, grants(t, project+"users?filter=nobody", "permitted-user"))
+		// project groups: links of the user group to that team; admin is granted as write, as by the importer
+		send(t, "PUT", writer, project+"groups?name=devs&permission=PROJECT_ADMIN", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"devs PROJECT_WRITE"}, grants(t, project+"groups", "permitted-group"))
+		send(t, "DELETE", writer, project+"groups?name=DEVS", nil, http.StatusNoContent)
+		assert.Empty(t, grants(t, project+"groups", "permitted-group"))
+		send(t, "DELETE", writer, project+"users?name=user4", nil, http.StatusNoContent)
+		assert.Empty(t, grants(t, project+"users", "permitted-user"))
+
+		_, exception := errorOf(t, send(t, "PUT", writer, project+"users?name=nobody&permission=PROJECT_READ", nil, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchUserException", exception)
+		_, exception = errorOf(t, send(t, "PUT", writer, project+"groups?name=nobody&permission=PROJECT_READ", nil, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchGroupException", exception)
+		for _, query := range []string{"users?name=user4&permission=REPO_READ", "users?name=user4", "users?permission=PROJECT_READ"} {
+			errorOf(t, send(t, "PUT", writer, project+query, nil, http.StatusBadRequest))
+		}
+		// a team of the grant's name with another shape is never used
+		require.NoError(t, models.NewTeam(ctx, &organization.Team{OrgID: 3, Name: "hidden-read", AccessMode: perm.AccessModeRead}))
+		errorOf(t, send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~HIDDEN/permissions/users?name=user4&permission=PROJECT_READ", nil, http.StatusConflict))
+		// an organization owner's business, with an access token
+		send(t, "GET", otherWriter, project+"users", nil, http.StatusForbidden)
+		send(t, "PUT", otherWriter, project+"users?name=user5&permission=PROJECT_WRITE", nil, http.StatusForbidden)
+		send(t, "PUT", owner, project+"users?name=user5&permission=PROJECT_WRITE", nil, http.StatusForbidden)
+		sendPassword(t, "PUT", project+"users?name=user5&permission=PROJECT_WRITE", nil)
+
+		// repository users: collaborators
+		repository := "/rest/api/1.0/projects/PLAT/repos/repo3/permissions/"
+		send(t, "PUT", writer, repository+"users?name=user4&name=user10&permission=REPO_WRITE", nil, http.StatusNoContent)
+		// user2 is a collaborator in the fixtures
+		assert.Equal(t, []string{"user10 REPO_WRITE", "user2 REPO_WRITE", "user4 REPO_WRITE"}, grants(t, repository+"users", "permitted-user"))
+		send(t, "PUT", writer, repository+"users?name=user4&permission=REPO_READ", nil, http.StatusNoContent)
+		assert.Equal(t, perm.AccessModeRead, unittest.AssertExistsAndLoadBean(t, &repo_model.Collaboration{RepoID: 3, UserID: 4}).Mode)
+		send(t, "DELETE", writer, repository+"users?name=user4&name=user10", nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &repo_model.Collaboration{RepoID: 3, UserID: 4})
+		// repository groups: a team holding only the repository
+		send(t, "PUT", writer, repository+"groups?name=devs&permission=REPO_READ", nil, http.StatusNoContent)
+		assert.Contains(t, grants(t, repository+"groups", "permitted-group"), "devs REPO_READ")
+		team := unittest.AssertExistsAndLoadBean(t, &organization.Team{OrgID: 3, LowerName: "platform-repo3-read"})
+		unittest.AssertExistsAndLoadBean(t, &organization.TeamRepo{TeamID: team.ID, RepoID: 3})
+		send(t, "DELETE", writer, repository+"groups?name=devs", nil, http.StatusNoContent)
+		assert.NotContains(t, grants(t, repository+"groups", "permitted-group"), "devs REPO_READ")
+		errorOf(t, send(t, "PUT", writer, repository+"users?name=user4&permission=PROJECT_READ", nil, http.StatusBadRequest))
+		send(t, "GET", otherWriter, repository+"users", nil, http.StatusNotFound)
+		send(t, "PUT", owner, repository+"users?name=user4&permission=REPO_READ", nil, http.StatusForbidden)
+		sendPassword(t, "PUT", repository+"users?name=user4&permission=REPO_READ", nil)
+	})
+
 	t.Run("authentication", func(t *testing.T) {
 		path := "/rest/api/1.0/projects/PLAT/repos/repo3"
 		// Basic with a token as the password, as Bitbucket clients send it
@@ -655,7 +923,7 @@ func TestBitbucketREST(t *testing.T) {
 	})
 
 	t.Run("not supported", func(t *testing.T) {
-		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches", "/rest/api/1.0/dashboard/pull-requests"} {
+		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches/info/" + head.ID.String(), "/rest/api/1.0/dashboard/pull-requests"} {
 			message, exception := errorOf(t, get(t, owner, path, http.StatusNotFound))
 			assert.Contains(t, message, "not supported by gitdepo", path)
 			assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)

@@ -144,11 +144,11 @@ func readBuildStatus(ctx *context.APIContext, legacy bool) (*git_model.CommitSta
 	return &git_model.CommitStatus{State: state, TargetURL: req.URL, Description: req.Description, Context: req.Key}, true
 }
 
-// TokenOnly refuses build status writes made with a password or through the reverse proxy: a browser can send those
-// by itself, an access token it never does.
+// TokenOnly refuses writes made with a password or through the reverse proxy: a browser can send those by itself, an
+// access token it never does.
 func TokenOnly(ctx *context.APIContext) {
 	if a := ctx.Authentication(); a.IsPasswordAuthentication() || a.IsReverseProxyAuthentication() {
-		ctx.Error(http.StatusUnauthorized, "", "Build statuses can only be written with an access token.")
+		ctx.Error(http.StatusUnauthorized, "", "Writes through the Bitbucket REST API need an access token.")
 	}
 }
 

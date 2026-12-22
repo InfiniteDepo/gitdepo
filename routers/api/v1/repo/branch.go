@@ -390,7 +390,7 @@ func CreateBranch(ctx *context.APIContext) {
 			ctx.Error(http.StatusUnprocessableEntity, "", "The branch name is reserved.")
 		} else if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 			ctx.Error(http.StatusUnprocessableEntity, "", refused.Text(ctx.Locale))
-		} else if message := protectedBranchRefusal(err); message != "" {
+		} else if message := ProtectedBranchRefusal(err); message != "" {
 			ctx.Error(http.StatusForbidden, "", message)
 		} else {
 			ctx.Error(http.StatusInternalServerError, "CreateNewBranchFromCommit", err)
@@ -1249,9 +1249,9 @@ func approvalRulesFromAPI(ctx *context.APIContext, owner *user_model.User, rules
 	return resolved, err == nil
 }
 
-// protectedBranchRefusal returns the hook's message if err is a push that a protected branch rule refused, else "".
+// ProtectedBranchRefusal returns the hook's message if err is a push that a protected branch rule refused, else "".
 // Other rejected pushes (hook errors, a ref that can't be updated) are no refusal.
-func protectedBranchRefusal(err error) string {
+func ProtectedBranchRefusal(err error) string {
 	rejected, ok := err.(*git.ErrPushRejected)
 	if !ok {
 		return ""

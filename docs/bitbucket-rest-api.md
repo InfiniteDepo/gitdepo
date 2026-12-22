@@ -16,10 +16,22 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | --- | --- |
 | `GET /rest/api/1.0/application-properties` | `version` `10.2.11`, `displayName` `gitdepo`. Anonymous callers get it unless the site requires sign-in to view (`[service] REQUIRE_SIGNIN_VIEW`), as for the rest of the API. |
 | `GET /rest/api/1.0/projects` | The projects you can see, by name. `name` narrows them by name. |
+| `POST /rest/api/1.0/projects` | Creates a project (`key`, optional `name` and `description`); `201`. The key must be `ORG~PROJECT`, naming the organization; `name`, if given, must be the part after `~` in any case. Needs an organization owner. |
 | `GET {P}` | One project. |
+| `PUT {P}` | Renames the project (`name`) or changes its `description`; `200`, or `201` when the key changed with the name. A `key` in the request must be the key the project has afterwards. |
+| `DELETE {P}` | Deletes a project that holds no repositories; `204`, `409` otherwise. |
 | `GET {P}/repos` | The repositories of the project you can see, by slug. |
+| `POST {P}/repos` | Creates a repository in the project (`name`; optional `description`, `public`, `defaultBranch`; `scmId` must be `git`); `201`. Private unless `public` is true. Needs the right to create repositories in the organization. |
+| `GET /rest/api/1.0/repos` | Searches the repositories in projects you can see, by slug: `name` and `projectname` (case-insensitive substrings), `projectkey`, `visibility` (`public`, `private`), `archived` (`ACTIVE` by default, `ARCHIVED`, `ALL`), `state` (`AVAILABLE`, `INITIALISING`, `INITIALISATION_FAILED`) and `permission` (`REPO_READ`, `REPO_WRITE`, `REPO_ADMIN`). |
 | `GET {R}` | One repository, with its `http` and `ssh` clone links. |
+| `PUT {R}` | Changes `name`, `description`, `public` or `archived` through the native repository edit, and moves the repository to another project of its organization when `project.key` names one; `201`. Needs repository admin (a move: an organization owner). |
+| `DELETE {R}` | Deletes the repository (into the trash, if the instance keeps one); `202`. Needs the native API's right to delete it. |
+| `GET`, `PUT`, `DELETE {P}/permissions/users` and `{P}/permissions/groups` | Lists, grants (`name`, repeatable, and `permission` `PROJECT_READ`, `PROJECT_WRITE` or `PROJECT_ADMIN`; `204`) and revokes (`name`; `204`) project permissions of users and user groups. `filter` narrows the list by name. Needs an organization owner. |
+| `GET`, `PUT`, `DELETE {R}/permissions/users` and `{R}/permissions/groups` | The same for a repository (`REPO_READ`, `REPO_WRITE`, `REPO_ADMIN`). Needs repository admin; groups need an organization owner. |
 | `GET {R}/branches` | The branches, by name; `orderBy=MODIFICATION` puts the newest commit first; `filterText` narrows them by name. |
+| `POST {R}/branches` | Creates a branch (`name`, `startPoint`: a commit ID or ref, the default branch if left out); `200`. |
+| `POST /rest/branch-utils/1.0/projects/{projectKey}/repos/{repositorySlug}/branches` | Creates a branch, as `POST {R}/branches`; `201`. |
+| `DELETE /rest/branch-utils/1.0/projects/{projectKey}/repos/{repositorySlug}/branches` | Deletes a branch (`name`; `endPoint`, the commit it must still be at; `dryRun` checks without deleting); `204`. The default branch answers `400`, a protected branch `403`, a branch that moved past `endPoint` `409`. |
 | `GET {R}/branches/default` | The default branch; `204` for an empty repository, `404` if the configured default branch doesn't exist. |
 | `GET {R}/default-branch` | The configured default branch (`id`, `displayId`, `type`), which may not exist yet. |
 | `GET {R}/tags` | The tags, by name (or newest first with `orderBy=MODIFICATION`); `filterText` narrows them. `hash` is the tag object of an annotated tag and is left out for a lightweight one. |
@@ -45,10 +57,35 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `POST /rest/build-status/1.0/commits/stats` | The counts for up to 100 commits, keyed by commit ID. A read: `read:repository` is enough, and read-only maintenance allows it. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Later releases add editing a file (`PUT {R}/browse/{path}`); pull
-requests; creating, moving and deleting projects and repositories; permissions; `branch-utils`; and repository search.
+points at the gitdepo API (`/api/swagger`). Later releases add editing a file (`PUT {R}/browse/{path}`), pull
+requests, setting the default branch and tag writes.
 
-`/rest/build-status/latest/...` is the same as `/rest/build-status/1.0/...`.
+`/rest/build-status/latest/...` and `/rest/branch-utils/latest/...` are the same as their `1.0` paths.
+
+## Writes
+
+Every write goes through the native service the gitdepo API and web use, with their checks: branch creation and
+deletion through the branch service, so branch protection (the [default branch protection](default-branch-protection.md)
+included), the branching model and the pre-receive hook apply as for a push; project and repository changes through
+the project and repository services, so names, organization policies, quotas, archived organizations and read-only
+maintenance refuse them as on the native API.
+
+Permissions map to gitdepo's own, as `admin bitbucket-import` maps them, so an import and later API calls agree:
+
+| Bitbucket | gitdepo |
+| --- | --- |
+| A user's project permission | Membership of the team `<project>-read` or `<project>-write` (Code and pull requests at that access, linked to the project, so it covers every repository in it), created on the first grant |
+| A group's project permission | A link of the user group of that name (Site administration → User groups) to that team |
+| A user's repository permission | Collaborator of the repository at that access |
+| A group's repository permission | A link of the user group to the team `<project>-<repo>-read` or `-write`, which holds only the repository |
+
+`PROJECT_ADMIN` and `REPO_ADMIN` are granted as write, as the importer does: administering stays with organization
+owners and repository admins. A grant replaces the user's or group's other grant on the same project or repository;
+a membership through a user group is the group's grant and stays when a user's grant is revoked. A team of one of
+these names with any other shape (other units or access, more repositories, another project) is never used: the grant
+answers `409`. Where the instance adds team members by invitation, a project grant sends one. A list shows the
+explicit grants: members of teams linked to the project, collaborators, user groups linked to such teams, each at the
+highest access.
 
 ## Build statuses
 
@@ -109,6 +146,17 @@ organization is not reachable through this API.
   most the instance's `[git] MAX_GIT_DIFF_LINES` lines of `MAX_GIT_DIFF_LINE_CHARACTERS` characters; anything cut is
   marked `truncated`.
 - A page of a file's lines also ends early once it holds 5 MB of text (`nextPageStart` points at the rest).
+- A project key is `ORG~PROJECT` (or the imported one) and can't be chosen freely; creating a project with any other
+  key answers `400`. A repository's slug is its name in lower case: a name gitdepo doesn't accept answers `400`
+  instead of being turned into a slug.
+- `PUT {R}` moves a repository only within its organization, and ignores `forkable` and `defaultBranch`;
+  `DELETE {R}` deletes at once instead of scheduling the deletion.
+- Permissions: admin grants are stored as write (see [Writes](#writes)); a project's default permission and the
+  global permissions (`/admin/permissions`) are not supported.
+- Branch creation ignores `message`, and a branch name is checked as the native API checks it (at most 100
+  characters).
+- Repository search with `permission` checks each repository of the page, so a page can hold fewer than `limit`
+  values (follow `nextPageStart`), and `limit` is at most 100 there; `name` and `projectname` match substrings.
 
 ## Paging
 
@@ -127,9 +175,12 @@ one that doesn't exist: the same `404` and body (`Project KEY does not exist.` w
 `Repository KEY/slug does not exist.` with `NoSuchRepositoryException`). Branches, tags, commits, files,
 diffs and reading build statuses need read access to the repository's code.
 
-Build status writes need write access to the code (deleting one needs repository admin), the `write:repository` scope
-and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication answer
-`401`, since a browser can send those by itself. They go through the native permission checks for each repository, so a
+Writes need the write scope of their category (`write:organization` for projects and their permissions,
+`write:repository` for repositories, branches, permissions in them and build statuses; creating a repository needs
+both) and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication
+answer `401`, since a browser can send those by itself. Writes to a project, and repository moves, also refuse a token
+limited to public or specific repositories, as the native project endpoints do. Build status writes need write
+access to the code (deleting one needs repository admin). They go through the native permission checks for each repository, so a
 token limited to public or specific repositories, a job token (its own repository only) and archived organizations
 behave as in the native API. Diffs, changes, compare, `files` and `POST …/commits/stats` count against the heavy
 rate-limit class (`[rate_limit.heavy]`), like the native diff endpoints.

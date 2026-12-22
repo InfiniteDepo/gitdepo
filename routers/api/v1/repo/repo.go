@@ -664,43 +664,8 @@ func Edit(ctx *context.APIContext) {
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 
-	opts := *web.GetForm(ctx).(*api.EditRepoOption)
-
-	// refuse before anything is saved
-	if opts.DefaultDeleteBranchAfterMerge != nil {
-		eff, err := branchworkflow.GetEffective(ctx, ctx.Repo().Repository)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "GetEffective", err)
-			return
-		}
-		if eff.Locked && *opts.DefaultDeleteBranchAfterMerge != (eff.Mode >= repo_model.DeleteBranchDefaultOn) {
-			ctx.Error(http.StatusForbidden, "DefaultDeleteBranchAfterMerge", "enforced by the organization")
-			return
-		}
-	}
-
-	if !unitsAvailable(ctx, opts) {
+	if !ApplyEdit(ctx, *web.GetForm(ctx).(*api.EditRepoOption)) {
 		return
-	}
-
-	if err := updateBasicProperties(ctx, opts); err != nil {
-		return
-	}
-
-	if err := updateRepoUnits(ctx, ctx.Repo().Owner.Name, ctx.Repo().Repository, opts); err != nil {
-		return
-	}
-
-	if opts.Archived != nil {
-		if err := updateRepoArchivedState(ctx, opts); err != nil {
-			return
-		}
-	}
-
-	if opts.MirrorInterval != nil || opts.EnablePrune != nil || opts.MirrorBranchFilter != nil || opts.MirrorTagFilter != nil {
-		if err := updateMirror(ctx, opts); err != nil {
-			return
-		}
 	}
 
 	repo, err := repo_model.GetRepositoryByID(ctx, ctx.Repo().Repository.ID)
@@ -712,6 +677,47 @@ func Edit(ctx *context.APIContext) {
 	apiRepo := convert.ToRepo(ctx, repo, ctx.Repo().Permission)
 	addMirrorFilters(ctx, apiRepo)
 	ctx.JSON(http.StatusOK, apiRepo)
+}
+
+// ApplyEdit applies a repository edit with Edit's checks; on false it has answered the refusal.
+func ApplyEdit(ctx *context.APIContext, opts api.EditRepoOption) bool {
+	// refuse before anything is saved
+	if opts.DefaultDeleteBranchAfterMerge != nil {
+		eff, err := branchworkflow.GetEffective(ctx, ctx.Repo().Repository)
+		if err != nil {
+			ctx.Error(http.StatusInternalServerError, "GetEffective", err)
+			return false
+		}
+		if eff.Locked && *opts.DefaultDeleteBranchAfterMerge != (eff.Mode >= repo_model.DeleteBranchDefaultOn) {
+			ctx.Error(http.StatusForbidden, "DefaultDeleteBranchAfterMerge", "enforced by the organization")
+			return false
+		}
+	}
+
+	if !unitsAvailable(ctx, opts) {
+		return false
+	}
+
+	if err := updateBasicProperties(ctx, opts); err != nil {
+		return false
+	}
+
+	if err := updateRepoUnits(ctx, ctx.Repo().Owner.Name, ctx.Repo().Repository, opts); err != nil {
+		return false
+	}
+
+	if opts.Archived != nil {
+		if err := updateRepoArchivedState(ctx, opts); err != nil {
+			return false
+		}
+	}
+
+	if opts.MirrorInterval != nil || opts.EnablePrune != nil || opts.MirrorBranchFilter != nil || opts.MirrorTagFilter != nil {
+		if err := updateMirror(ctx, opts); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // Convert converts a mirror to a normal repo

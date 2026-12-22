@@ -24,6 +24,8 @@ const (
 	exNoSuchBranch  = "com.atlassian.bitbucket.repository.NoSuchBranchException"
 	exNoSuchTag     = "com.atlassian.bitbucket.repository.NoSuchTagException"
 	exNoSuchCommit  = "com.atlassian.bitbucket.commit.NoSuchCommitException"
+	exNoSuchUser    = "com.atlassian.bitbucket.user.NoSuchUserException"
+	exNoSuchGroup   = "com.atlassian.bitbucket.user.NoSuchGroupException"
 	exValidation    = "com.atlassian.bitbucket.validation.ArgumentValidationException"
 	exRateLimited   = "com.atlassian.bitbucket.throttle.ResourceBusyException"
 	exServerError   = "com.atlassian.bitbucket.ServiceException"
@@ -52,7 +54,9 @@ type stateKey struct{}
 type state struct {
 	notFound *Errors
 	shaped   bool                  // the handler wrote a body in Bitbucket's shape itself
-	group    *repo_model.RepoGroup // the project of the repository (RepoAssignment)
+	group    *repo_model.RepoGroup // the project of the request (ProjectAssignment) or of its repository (RepoAssignment)
+	key      string                // the Bitbucket key of group, once known
+	project  *projectRequest       // a project create request (ProjectCreateAssignment)
 }
 
 func getState(ctx context.Context) *state {
