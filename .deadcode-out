@@ -290,6 +290,8 @@ forgejo.org/services/notify
 	UnregisterNotifier
 
 forgejo.org/services/pull
+	MergeStyleOfBitbucketStrategy
+	BitbucketStrategyOfMergeStyle
 	DismissApprovalReviews
 
 forgejo.org/services/repository
