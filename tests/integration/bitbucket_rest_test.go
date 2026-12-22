@@ -617,14 +617,14 @@ func TestBitbucketREST(t *testing.T) {
 		// user10 can write only repo3, so the commit names one repository there
 		post(t, writer10, http.StatusNoContent)
 
-		// an auditor reads the statuses of repositories it is no member of
+		// an auditor reads the statuses of every repository, also user2's private repo2
 		auditor := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 12})
 		assert.Empty(t, get(t, getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository), legacy, http.StatusOK)["values"])
 		auditor.IsAuditor = true
 		require.NoError(t, user_model.UpdateUserCols(ctx, auditor, "is_auditor"))
 		auditorToken := getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository)
-		assert.Equal(t, []any{"legacy"}, field(toMaps(get(t, auditorToken, legacy, http.StatusOK)["values"]), "key"))
-		assert.EqualValues(t, 1, get(t, auditorToken, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
+		assert.ElementsMatch(t, []any{"legacy", "elsewhere"}, field(toMaps(get(t, auditorToken, legacy, http.StatusOK)["values"]), "key"))
+		assert.EqualValues(t, 2, get(t, auditorToken, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
 	})
 
 	t.Run("authentication", func(t *testing.T) {
