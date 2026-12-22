@@ -39,7 +39,10 @@ type bitbucketPermission struct {
 	team      *organization.Team
 	content   string // the public key
 	expires   timeutil.TimeStamp
-	keyID     int64 // the public key ID of a repository key once it exists
+	keyID     int64                // the public key ID of a repository key once it exists
+	dep       *BitbucketImportItem // the user (--import-users) or user group a grant, membership or key needs; the origin of a fork
+	email     string               // of a user to create
+	account   bitbucketAccount     // the Bitbucket user of a user to create
 
 	rule                                *git_model.ProtectedBranch
 	ruleOpts                            git_model.WhitelistOptions
@@ -61,9 +64,13 @@ type bitbucketPermission struct {
 }
 
 type bitbucketAccount struct {
+	ID           int64  `json:"id"`
 	Name         string `json:"name"`
+	Slug         string `json:"slug"`
 	EmailAddress string `json:"emailAddress"`
+	DisplayName  string `json:"displayName"`
 	Active       bool   `json:"active"`
+	Type         string `json:"type"` // NORMAL or SERVICE
 }
 
 type bitbucketUserGrant struct {
@@ -79,14 +86,8 @@ type bitbucketGroupGrant struct {
 }
 
 type bitbucketAccessKey struct {
-	Key struct {
-		ID          int64  `json:"id"`
-		Text        string `json:"text"`
-		Label       string `json:"label"`
-		CreatedDate int64  `json:"createdDate"` // milliseconds
-		ExpiryDays  int64  `json:"expiryDays"`
-	} `json:"key"`
-	Permission string `json:"permission"`
+	Key        bitbucketSSHKey `json:"key"`
+	Permission string          `json:"permission"`
 }
 
 // bitbucketAccess maps a Bitbucket permission to the access it gets: read stays read, and admin becomes write because
@@ -196,6 +197,7 @@ type bitbucketPlanner struct {
 	teams     map[string]*BitbucketImportItem // the teams of the whole run, by lower-case name
 
 	skipUnmapped bool
+	people       *bitbucketPeople                                        // with --import-users and an admin token
 	keys         map[*BitbucketImportItem]map[int64]*BitbucketImportItem // the keys of a project or repository by Bitbucket key ID
 	members      map[int64]bool                                          // users the plan makes org members
 	writers      map[*BitbucketImportItem]map[int64]bool                 // users the plan lets write a project's or repository's code
@@ -216,9 +218,9 @@ func (p *bitbucketPlanner) unmapped(owner *BitbucketImportItem, what string) {
 
 // planBitbucketPermissions plans, without writing, the teams, members, user group links, collaborators and deploy
 // keys of a project and its repositories.
-func planBitbucketPermissions(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, report *BitbucketImportReport, project *BitbucketImportItem, keyExpiry timeutil.TimeStamp, teams map[string]*BitbucketImportItem, skipUnmapped bool) error {
+func planBitbucketPermissions(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, report *BitbucketImportReport, project *BitbucketImportItem, keyExpiry timeutil.TimeStamp, teams map[string]*BitbucketImportItem, skipUnmapped bool, people *bitbucketPeople) error {
 	p := &bitbucketPlanner{
-		ctx: ctx, d: d, org: org, report: report, project: project, keyExpiry: keyExpiry, teams: teams, skipUnmapped: skipUnmapped, keys: map[*BitbucketImportItem]map[int64]*BitbucketImportItem{},
+		ctx: ctx, d: d, org: org, report: report, project: project, keyExpiry: keyExpiry, teams: teams, skipUnmapped: skipUnmapped, people: people, keys: map[*BitbucketImportItem]map[int64]*BitbucketImportItem{},
 		members: map[int64]bool{}, writers: map[*BitbucketImportItem]map[int64]bool{},
 	}
 	if err := p.plan(project, "api/1.0/projects/"+project.key); err != nil {
@@ -286,6 +288,9 @@ func (p *bitbucketPlanner) plan(owner *BitbucketImportItem, endpoint string) err
 	if owner.public {
 		p.unmapped(owner, owner.Bitbucket+" public")
 	}
+	if err := p.planAccessTokens(owner, strings.TrimPrefix(endpoint, "api/1.0/")); err != nil {
+		return err
+	}
 	users, err := callAPIPaged[bitbucketUserGrant](p.d, endpoint+"/permissions/users")
 	if err != nil {
 		return err
@@ -311,20 +316,34 @@ func (p *bitbucketPlanner) plan(owner *BitbucketImportItem, endpoint string) err
 			continue
 		}
 		item := &BitbucketImportItem{Kind: "group", Bitbucket: util.StripControl(g.Group.Name), Target: p.teamName(owner, mode), Access: mode.String()}
-		group, err := organization.GetUserGroupByName(p.ctx, g.Group.Name)
-		if organization.IsErrUserGroupNotExist(err) || (err == nil && group.Name != g.Group.Name) {
-			p.add(item, BitbucketSkipped, "no user group") // and no team for it
-			continue
-		} else if err != nil {
-			return err
+		var group *organization.UserGroup
+		if p.people != nil {
+			gitem, err := p.people.group(g.Group.Name)
+			if err != nil {
+				return err
+			}
+			if gitem.Status != BitbucketPlanned && gitem.userGroup == nil {
+				p.add(item, BitbucketSkipped, gitem.Reason) // and no team for it
+				continue
+			}
+			group, item.dep = gitem.userGroup, gitem
+		} else {
+			var err error
+			group, err = organization.GetUserGroupByName(p.ctx, g.Group.Name)
+			if organization.IsErrUserGroupNotExist(err) || (err == nil && group.Name != g.Group.Name) {
+				p.add(item, BitbucketSkipped, "no user group") // and no team for it
+				continue
+			} else if err != nil {
+				return err
+			}
 		}
 		team, err := p.planTeam(owner, mode)
 		if err != nil {
 			return err
 		}
-		item.Name, item.userGroup, item.parent = group.Name, group, team
+		item.Name, item.userGroup, item.parent = util.StripControl(g.Group.Name), group, team
 		status := BitbucketPlanned
-		if team.team != nil {
+		if team.team != nil && group != nil {
 			if linked, err := organization.IsUserGroupLinkedToTeam(p.ctx, group.ID, team.team.ID); err != nil {
 				return err
 			} else if linked {
@@ -408,12 +427,32 @@ func (p *bitbucketPlanner) planUser(owner *BitbucketImportItem, g bitbucketUserG
 		}
 		item.Kind, item.Target, item.parent = "member", team.Name, team
 	}
-	u, err := matchBitbucketUser(p.ctx, g.User)
-	if unmatched, ok := errors.AsType[bitbucketUnmatched](err); ok {
-		p.add(item, BitbucketSkipped, string(unmatched))
-		return nil
-	} else if err != nil {
-		return err
+	var u *user_model.User
+	if p.people != nil {
+		account, err := p.people.account(g.User)
+		if err != nil {
+			return err
+		}
+		if account.user == nil && account.Status != BitbucketPlanned {
+			p.add(item, BitbucketSkipped, account.Reason)
+			return nil
+		}
+		if account.user == nil {
+			// created by this run: no membership, block or collaboration to check yet
+			item.Name, item.dep = account.Name, account
+			p.add(item, BitbucketPlanned, note)
+			return nil
+		}
+		u = account.user
+	} else {
+		var err error
+		u, err = matchBitbucketUser(p.ctx, g.User)
+		if unmatched, ok := errors.AsType[bitbucketUnmatched](err); ok {
+			p.add(item, BitbucketSkipped, string(unmatched))
+			return nil
+		} else if err != nil {
+			return err
+		}
 	}
 	item.Name, item.user = u.Name, u
 	if blocked, err := u.TwoFactorBlocked(p.ctx, p.org.AsUser()); err != nil {
@@ -625,6 +664,24 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 		if (item.Kind == "member" || item.Kind == "group") && parent.team == nil {
 			item.set(BitbucketSkipped, "its team was not created")
 			continue
+		}
+		// what --import-users creates before the projects: the user group of a link, the user of a grant
+		if dep := item.dep; dep != nil && item.Kind == "group" {
+			if item.userGroup == nil {
+				item.userGroup = dep.userGroup
+			}
+			if item.userGroup == nil {
+				item.set(BitbucketSkipped, "its user group was not created")
+				continue
+			}
+		} else if dep != nil {
+			if item.user == nil {
+				item.user = dep.user
+			}
+			if item.user == nil {
+				item.set(BitbucketSkipped, "its user was not created")
+				continue
+			}
 		}
 
 		var err error

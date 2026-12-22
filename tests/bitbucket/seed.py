@@ -8,7 +8,8 @@ Usage: seed.py BASE_URL TOKEN_FILE
 Creates users, a group, two projects with repositories, branches and tags, pull requests (open with general, inline,
 outdated comments, a task and reviewers in every state; merged; declined), default reviewers, required builds, merge
 checks, branch permissions, merge strategy configurations of a repository and of a project with ids gitdepo doesn't
-map, build statuses and a webhook. Writes an access token of
+map, build statuses, a webhook, a fork in another project, a pull request from a personal fork and a project access
+token. Writes an access token of
 the system admin to TOKEN_FILE for the importer.
 
 The passwords below belong to the disposable instance the CI job starts and throws away; they protect nothing.
@@ -219,7 +220,21 @@ def main():
         admin.call("POST", f"{api}/commits/{sha}/builds", {"key": key, "state": state, "name": key, "url": f"https://ci.example.com/{key}/{sha[:8]}"})
     admin.call("POST", api + "/webhooks", {"name": "ci", "url": "https://ci.example.com/hook", "active": True,
                                            "events": ["repo:refs_changed", "pr:opened", "pr:merged"]})
-    print(f"seeded {BASE}: projects PRJ and OPS, pull requests {pr['id']}, {merged['id']} and {declined['id']}")
+    # forks: OPS/api-fork of PRJ/api (both imported: a fork link), and alice's personal fork with a pull request into
+    # PRJ/api (not imported: its head comes with PRJ/api's refs/pull-requests/<id>/from), and a project access token
+    # (reported as unmapped, never copied)
+    admin.call("POST", api, {"name": "api-fork", "project": {"key": "OPS"}})
+    alice.call("POST", api, {"name": "api"})
+    git(d, "checkout", "-q", "-b", "feature/fork", "main")
+    commit(d, {"fork.txt": "from a fork\n"}, "Work in a fork")
+    alice_token = alice.call("PUT", "/rest/access-tokens/1.0/users/alice", {"name": "fork-push", "permissions": ["REPO_WRITE"]})["token"]
+    push(d, alice_token, f"{BASE}/scm/~alice/api.git", "feature/fork")
+    fork_pr = alice.call("POST", api + "/pull-requests", {
+        "title": "From a fork",
+        "fromRef": {"id": "refs/heads/feature/fork", "repository": {"slug": "api", "project": {"key": "~ALICE"}}},
+        "toRef": {"id": "refs/heads/main", "repository": {"slug": "api", "project": {"key": "PRJ"}}}})
+    admin.call("PUT", "/rest/access-tokens/1.0/projects/PRJ", {"name": "ci-token", "permissions": ["PROJECT_READ"]})
+    print(f"seeded {BASE}: projects PRJ and OPS, pull requests {pr['id']}, {merged['id']}, {declined['id']} and {fork_pr['id']} (from a fork)")
 
 
 main()

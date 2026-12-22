@@ -32,6 +32,7 @@ func BitbucketImport(ctx *app_context.PrivateContext) {
 		KeyExpiry:     params.KeyExpiry,
 		SkipUnmapped:  params.SkipUnmapped,
 		ArchiveSource: params.ArchiveSource,
+		ImportUsers:   params.ImportUsers,
 	}
 	token := params.Token
 	params.Token = ""

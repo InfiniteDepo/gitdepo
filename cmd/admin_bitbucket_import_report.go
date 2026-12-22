@@ -30,6 +30,7 @@ type bitbucketRun struct {
 	Projects      []string  `json:"projects,omitempty"`
 	DryRun        bool      `json:"dry_run"`
 	ArchiveSource bool      `json:"archive_source"`
+	ImportUsers   bool      `json:"import_users"`
 	Error         string    `json:"error,omitempty"` // the run stopped before its report
 	migrations.BitbucketImportReport
 	Summary bitbucketCounts `json:"summary"` // of this run

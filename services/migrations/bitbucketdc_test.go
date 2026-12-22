@@ -293,8 +293,8 @@ func TestBitbucketDataCenterDownloadForkPullRequest(t *testing.T) {
 	assert.Equal(t, "feature/fork", forkPR.Head.Ref)
 	assert.Equal(t, "test-repo", forkPR.Head.RepoName)
 	assert.True(t, strings.HasPrefix(forkPR.Head.OwnerName, "~"))
-	assert.Contains(t, forkPR.Head.CloneURL, "/scm/~")
-	assert.True(t, strings.HasSuffix(forkPR.Head.CloneURL, "/test-repo.git"))
+	assert.Empty(t, forkPR.Head.CloneURL, "the head comes with the target's refs/pull-requests/4/from, not from the fork")
+	assert.NotEmpty(t, forkPR.Head.SHA)
 	assert.True(t, forkPR.EnsuredSafe)
 }
 
@@ -424,8 +424,8 @@ func TestBitbucketDataCenterGetRepoInfoWithoutHTTPCloneLink(t *testing.T) {
 	assert.Contains(t, err.Error(), "HTTP(S) SCM hosting")
 }
 
-// TestBitbucketDataCenterURLsFromServer: the clone, browse and fork head URLs come from the server the migration was
-// started with, never from the hrefs of the API.
+// TestBitbucketDataCenterURLsFromServer: the clone and browse URLs come from the server the migration was started with,
+// never from the hrefs of the API, and a fork's head is not fetched from the fork.
 func TestBitbucketDataCenterURLsFromServer(t *testing.T) {
 	t.Cleanup(test.MockVariableValueWithReset(&setting.Migrations.AllowLocalNetworks, true, func() { require.NoError(t, allowlist.Init()) }))
 
@@ -460,8 +460,10 @@ func TestBitbucketDataCenterURLsFromServer(t *testing.T) {
 	prs, _, err := downloader.GetPullRequests(1, 10)
 	require.NoError(t, err)
 	require.Len(t, prs, 2)
-	assert.Equal(t, server.URL+"/ctx/scm/~jdoe/myrepo.git", prs[0].Head.CloneURL)
-	assert.Empty(t, prs[1].Head.CloneURL, "no clone URL from a key or slug that isn't a plain name")
+	// a fork's head is never fetched from the fork: it comes with the target's refs/pull-requests/<id>/from
+	assert.Empty(t, prs[0].Head.CloneURL)
+	assert.Empty(t, prs[1].Head.CloneURL)
+	assert.Equal(t, "~JDOE", prs[0].Head.OwnerName, "still a fork pull request")
 }
 
 // TestBitbucketDataCenterRedirects: the REST client follows a redirect only within the server's origin.

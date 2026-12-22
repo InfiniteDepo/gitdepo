@@ -538,3 +538,13 @@ func TestLastUsableAdmin(t *testing.T) {
 func ownCtx() context.Context {
 	return audit_model.WithActor(db.DefaultContext, &audit_model.Actor{Type: audit_model.ActorUser, ID: 1, Name: "user1", Credential: audit_model.Credential{Type: audit_model.CredentialSession}})
 }
+
+func TestDeleteUserRemovesBitbucketImportRow(t *testing.T) {
+	defer unittest.OverrideFixtures("services/user/TestDeleteUser")()
+	require.NoError(t, unittest.PrepareTestDatabase())
+	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 8})
+	require.NoError(t, db.Insert(db.DefaultContext, &user_model.BitbucketImportUser{Server: "https://bb.example.com", BitbucketID: 8, UserID: user.ID}))
+
+	require.NoError(t, DeleteUser(db.DefaultContext, user, false))
+	unittest.AssertNotExistsBean(t, &user_model.BitbucketImportUser{UserID: user.ID})
+}

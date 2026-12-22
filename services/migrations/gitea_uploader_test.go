@@ -1107,3 +1107,35 @@ func TestGiteaUploaderWithAvatar(t *testing.T) {
 		})
 	}
 }
+
+func TestGiteaUploadKeepLocalPullHead(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: repo.OwnerID})
+	uploader := NewGiteaLocalUploader(t.Context(), user, user.Name, repo.Name)
+	uploader.repo = repo
+	sha, _, err := git.NewCommand(t.Context(), "rev-parse", "refs/heads/master").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+	require.NoError(t, err)
+	sha = strings.TrimSpace(sha)
+	head := func(n int64) string {
+		out, _, _ := git.NewCommand(t.Context(), "rev-parse", "--verify", "--quiet").AddDynamicArguments(fmt.Sprintf("refs/pull/%d/head", n)).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+		return strings.TrimSpace(out)
+	}
+
+	uploader.keepLocalPullHead(&base.PullRequest{Number: 1001, Head: base.PullRequestBranch{SHA: sha}})
+	assert.Equal(t, sha, head(1001), "a local commit becomes the head")
+
+	uploader.keepLocalPullHead(&base.PullRequest{Number: 1002, Head: base.PullRequestBranch{SHA: strings.Repeat("1", len(sha))}})
+	assert.Empty(t, head(1002), "an unknown commit leaves the head unknown")
+
+	// a failing update-ref is logged and the migration goes on
+	require.NoError(t, os.MkdirAll(filepath.Join(repo.RepoPath(), "refs", "pull", "1003"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(repo.RepoPath(), "refs", "pull", "1003", "head.lock"), nil, 0o644))
+	lc, cleanup := test.NewLogChecker(log.DEFAULT, log.ERROR)
+	defer cleanup()
+	lc.Filter("unable to set the head of PR #1003")
+	uploader.keepLocalPullHead(&base.PullRequest{Number: 1003, Head: base.PullRequestBranch{SHA: sha}})
+	filtered, _ := lc.Check(5 * time.Second)
+	assert.Equal(t, []bool{true}, filtered)
+	assert.Empty(t, head(1003))
+}

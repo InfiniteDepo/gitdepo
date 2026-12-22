@@ -177,7 +177,7 @@ func (p *bitbucketPlanner) planConditions(s *bitbucketRuleSet, path string, sett
 		var users []int64
 		var dropped, notes []string
 		for _, bu := range c.Reviewers {
-			u, err := matchBitbucketUser(p.ctx, bu)
+			u, err := p.matchUser(bu)
 			if unmatched, ok := errors.AsType[bitbucketUnmatched](err); ok {
 				dropped = append(dropped, util.StripControl(bu.Name)+" ("+string(unmatched)+")")
 				continue
