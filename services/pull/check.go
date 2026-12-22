@@ -170,8 +170,10 @@ func mergeChecks(stdCtx context.Context, doer *user_model.User, perm *access_mod
 
 		goOn := true
 		if err := pullBranchProtectionChecks(ctx, pr, false, exempt, func(_ *git_model.ProtectedBranch, err error) bool {
-			// when doing Auto Merge (Scheduled Merge After Checks Succeed), skip the branch protection check
-			if mergeCheckType == MergeCheckTypeAuto {
+			// when doing Auto Merge (Scheduled Merge After Checks Succeed), skip the branch protection check, but not a
+			// missing head branch, which no check can fix
+			var disallowed models.ErrDisallowedToMerge
+			if mergeCheckType == MergeCheckTypeAuto && !(errors.As(err, &disallowed) && disallowed.Check == VetoHeadBranchMissing) {
 				return true
 			}
 			goOn = veto(err)

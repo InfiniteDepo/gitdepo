@@ -116,8 +116,14 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 	_, _, err = git.NewCommand(t.Context(), "config", "--add").AddDynamicArguments("remote."+mirrors[0].RemoteName+".fetch", "+refs/*:refs/*").RunStdString(&git.RunOpts{Dir: srcRepo.RepoPath()})
 	require.NoError(t, err)
 
+	// the source has a pull request, so refs/pull-requests/2/from, which a gitdepo target refuses: it isn't sent
+	require.NoError(t, git.LinkPullRequestRef(t.Context(), srcRepo.RepoPath(), 2))
+
 	ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
 	assert.True(t, ok)
+	out, _, err := git.NewCommand(t.Context(), "for-each-ref", "--format=%(refname)", "refs/pull-requests/").RunStdString(&git.RunOpts{Dir: mirrorRepo.RepoPath()})
+	require.NoError(t, err)
+	assert.Empty(t, out, "branches and tags only")
 	_, _, err = git.NewCommand(t.Context(), "config", "--get-all").AddDynamicArguments("remote." + mirrors[0].RemoteName + ".fetch").RunStdString(&git.RunOpts{Dir: srcRepo.RepoPath()})
 	require.True(t, git.IsErrorExitCode(err, 1), "sync must remove legacy fetch refspecs")
 

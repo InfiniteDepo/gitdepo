@@ -5,49 +5,68 @@ package doctor
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
+	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+
+	"xorm.io/builder"
 )
 
-// missingPullRequestRefs returns the indexes of the pull requests of the repository at dir whose refs/pull/<n>/head
-// has no refs/pull-requests/<n>/from pointing at it.
-func missingPullRequestRefs(ctx context.Context, dir string) ([]string, error) {
+// pullRequestRefs returns the pull requests of repo whose refs/pull/<n>/head exists but whose
+// refs/pull-requests/<n>/from is missing or a symbolic ref elsewhere (missing), and those where it is a regular ref
+// (regular), which the doctor leaves alone.
+func pullRequestRefs(ctx context.Context, repo *repo_model.Repository) (missing, regular []int64, err error) {
+	var indexes []int64
+	if err := db.GetEngine(ctx).Table("pull_request").Where("base_repo_id = ?", repo.ID).Cols("index").Find(&indexes); err != nil {
+		return nil, nil, err
+	}
+	if len(indexes) == 0 {
+		return nil, nil, nil
+	}
 	out, _, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname) %(symref)").
-		AddDynamicArguments(git.PullPrefix, git.PullRequestsPrefix).RunStdString(&git.RunOpts{Dir: dir})
+		AddDynamicArguments(git.PullPrefix, git.PullRequestsPrefix).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var heads []string
-	linked := map[string]bool{}
+	refs := map[string]string{} // ref → symref target, "" for a regular ref
 	for line := range strings.SplitSeq(out, "\n") {
-		ref, target, _ := strings.Cut(line, " ")
-		if n, ok := strings.CutPrefix(ref, git.PullPrefix); ok && strings.HasSuffix(n, "/head") {
-			heads = append(heads, strings.TrimSuffix(n, "/head"))
-		} else if n, ok := strings.CutPrefix(ref, git.PullRequestsPrefix); ok && target == git.PullPrefix+strings.TrimSuffix(n, "/from")+"/head" {
-			linked[strings.TrimSuffix(n, "/from")] = true
+		if ref, target, ok := strings.Cut(line, " "); ok {
+			refs[ref] = target
 		}
 	}
-	var missing []string
-	for _, n := range heads {
-		if !linked[n] {
-			missing = append(missing, n)
+	for _, index := range indexes {
+		n := strconv.FormatInt(index, 10)
+		head := git.PullPrefix + n + "/head"
+		if _, ok := refs[head]; !ok {
+			continue
+		}
+		switch target, ok := refs[git.PullRequestsPrefix+n+"/from"]; {
+		case ok && target == "":
+			regular = append(regular, index)
+		case target != head:
+			missing = append(missing, index)
 		}
 	}
-	return missing, nil
+	return missing, regular, nil
 }
 
 // checkPullRequestRefs gives every pull request whose refs/pull/<n>/head exists its refs/pull-requests/<n>/from,
-// which pull requests from before #654 only get on their next push.
+// which pull requests from before #654 only get on their next push. Mirrors are left alone: they fetch their refs.
 func checkPullRequestRefs(ctx context.Context, logger log.Logger, autofix bool) error {
-	numRepos, numMissing := 0, 0
-	if err := iterateRepositories(ctx, func(repo *repo_model.Repository) error {
-		missing, err := missingPullRequestRefs(ctx, repo.RepoPath())
+	numRepos, numMissing, numLinked, numFailed := 0, 0, 0, 0
+	if err := db.Iterate(ctx, builder.Eq{"is_mirror": false}, func(ctx context.Context, repo *repo_model.Repository) error {
+		missing, regular, err := pullRequestRefs(ctx, repo)
 		if err != nil {
-			logger.Warn("%s: unable to list pull request refs: %v", repo.FullName(), err)
+			numFailed++
+			logger.Warn("%s: unable to read pull request refs: %v", repo.FullName(), err)
 			return nil
+		}
+		for _, index := range regular {
+			logger.Warn("%s: %s%d/from is a regular ref, left as it is", repo.FullName(), git.PullRequestsPrefix, index)
 		}
 		if len(missing) == 0 {
 			return nil
@@ -58,12 +77,13 @@ func checkPullRequestRefs(ctx context.Context, logger log.Logger, autofix bool) 
 			logger.Info("%s: %d pull requests have no %s<n>/from", repo.FullName(), len(missing), git.PullRequestsPrefix)
 			return nil
 		}
-		for _, n := range missing {
-			if _, _, err := git.NewCommand(ctx, "symbolic-ref").
-				AddDynamicArguments(git.PullRequestsPrefix+n+"/from", git.PullPrefix+n+"/head").
-				RunStdString(&git.RunOpts{Dir: repo.RepoPath()}); err != nil {
-				return err
+		for _, index := range missing {
+			if err := git.LinkPullRequestRef(ctx, repo.RepoPath(), index); err != nil {
+				numFailed++
+				logger.Warn("%s: unable to link pull request %d: %v", repo.FullName(), index, err)
+				return nil
 			}
+			numLinked++
 		}
 		return nil
 	}); err != nil {
@@ -71,9 +91,9 @@ func checkPullRequestRefs(ctx context.Context, logger log.Logger, autofix bool) 
 		return err
 	}
 	if autofix {
-		logger.Info("Linked %d pull request refs in %d repositories.", numMissing, numRepos)
-	} else if numMissing > 0 {
-		logger.Warn("%d pull requests in %d repositories have no %s<n>/from; run with --fix to link them.", numMissing, numRepos, git.PullRequestsPrefix)
+		logger.Info("Linked %d of %d missing pull request refs in %d repositories; %d repositories failed.", numLinked, numMissing, numRepos, numFailed)
+	} else if numMissing > 0 || numFailed > 0 {
+		logger.Warn("%d pull requests in %d repositories have no %s<n>/from, %d repositories failed; run with --fix to link them.", numMissing, numRepos, git.PullRequestsPrefix, numFailed)
 	}
 	return nil
 }

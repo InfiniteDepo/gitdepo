@@ -69,7 +69,10 @@ func MergeVetoes(ctx context.Context, doer *user_model.User, perm *access_model.
 		}
 		return true
 	})
-	return vetoes, err
+	if err != nil {
+		return nil, err // never a partial list
+	}
+	return vetoes, nil
 }
 
 func vetoOf(err error) Veto {

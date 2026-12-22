@@ -13,6 +13,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/setting"
@@ -227,8 +228,38 @@ func TestPullMergeCheck(t *testing.T) {
 			assert.False(t, check.CanMerge)
 			assert.Contains(t, checks(check), "head_branch_missing")
 
+			// neither a merge nor a merge when checks succeed
+			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/pmc/pulls/2/merge", &forms.MergePullRequestForm{Do: "merge"}).AddTokenAuth(token)
+			MakeRequest(t, req, http.StatusMethodNotAllowed)
+			req = NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/pmc/pulls/2/merge", &forms.MergePullRequestForm{Do: "merge", MergeWhenChecksSucceed: true}).AddTokenAuth(token)
+			MakeRequest(t, req, http.StatusMethodNotAllowed)
+			pr2, err := issues_model.GetPullRequestByIndex(db.DefaultContext, repo.ID, 2)
+			require.NoError(t, err)
+			exists, _, err := pull_model.GetScheduledMergeByPullID(db.DefaultContext, pr2.ID)
+			require.NoError(t, err)
+			assert.False(t, exists, "no auto merge scheduled")
+
 			resp = session.MakeRequest(t, NewRequest(t, "GET", "/user2/pmc/pulls/2"), http.StatusOK)
 			assert.Contains(t, NewHTMLParser(t, resp.Body).Find(".merge-vetoes").Text(), "The head branch does not exist.")
+		})
+
+		t.Run("a check that fails with an error leaves the list out", func(t *testing.T) {
+			// the status check rule above reads the pull request head, which is gone from disk after the vetoes before it
+			doGitCreateBranch(dir, "broken")(t)
+			doGitAddSomeCommits(dir, "broken")(t)
+			_, err := gitPush(t, dir, "origin", "broken")
+			require.NoError(t, err)
+			api2("POST", "/pulls", &api.CreatePullRequestOption{Head: "broken", Base: repo.DefaultBranch, Title: "broken"}, http.StatusCreated)
+			require.Eventually(t, func() bool {
+				pr, err := issues_model.GetPullRequestByIndex(db.DefaultContext, repo.ID, 3)
+				return err == nil && pr.Status != issues_model.PullRequestStatusChecking && !pullTaskRunning()
+			}, 15*time.Second, 50*time.Millisecond)
+			_, err = repoGit("update-ref", "-d", "refs/pull/3/head")
+			require.NoError(t, err)
+
+			// user5 may not merge: that veto comes first, the error after it
+			resp := loginUser(t, "user5").MakeRequest(t, NewRequest(t, "GET", "/user2/pmc/pulls/3"), http.StatusOK)
+			assert.Zero(t, NewHTMLParser(t, resp.Body).Find(".merge-vetoes").Length(), "no partial list")
 		})
 	})
 }
