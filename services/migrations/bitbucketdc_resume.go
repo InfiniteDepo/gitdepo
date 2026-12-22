@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	admin_model "forgejo.org/models/admin"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
@@ -118,6 +119,10 @@ func planBitbucketResume(ctx context.Context, org *organization.Organization, gr
 	if origin, err := repo_model.GetBitbucketOrigin(ctx, repo.ID); err != nil || origin != nil {
 		return "", err
 	}
+	// a migration task's repository is the task's, also when it migrates the same Bitbucket repository
+	if _, err := admin_model.GetMigratingTask(ctx, repo.ID); !admin_model.IsErrTaskDoesNotExist(err) {
+		return "", err
+	}
 	ritem.repo, ritem.cursor = repo, cursor
 	return "", nil
 }
@@ -159,6 +164,11 @@ func importBitbucketRepository(ctx context.Context, doer *user_model.User, org *
 			Status:         repo_model.RepositoryBeingMigrated,
 		})
 		if err != nil {
+			if cursor.RepoID == 0 { // names no repository: nothing to resume
+				if derr := repo_model.DeleteBitbucketImportCursor(context.WithoutCancel(ctx), cursor.ID); derr != nil {
+					err = fmt.Errorf("%w; deleting its import cursor failed too: %w", err, derr)
+				}
+			}
 			failure(ritem, err)
 			return
 		}

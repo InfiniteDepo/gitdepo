@@ -55,6 +55,12 @@ func StartBitbucketImportCursor(ctx context.Context, server, key, slug string) (
 	})
 }
 
+// DeleteBitbucketImportCursor deletes the cursor with the ID.
+func DeleteBitbucketImportCursor(ctx context.Context, id int64) error {
+	_, err := db.GetEngine(ctx).ID(id).Delete(new(BitbucketImportCursor))
+	return err
+}
+
 // UpdateBitbucketImportCursor stores the cursor's repository, phase and pull request.
 func UpdateBitbucketImportCursor(ctx context.Context, c *BitbucketImportCursor) error {
 	_, err := db.GetEngine(ctx).ID(c.ID).Cols("repo_id", "phase", "pull_request").Update(c)

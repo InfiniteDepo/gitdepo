@@ -63,9 +63,13 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	params := bitbucketImportParams(c, token)
+	reportDir := c.String("report-dir")
+	if err := checkBitbucketReportDir(reportDir); err != nil {
+		return fmt.Errorf("--report-dir: %w", err)
+	}
 	run := &bitbucketRun{
-		Started: time.Now().UTC(), Server: params.Server, Org: params.Org, Doer: params.Doer, Projects: params.Projects,
-		DryRun: params.DryRun, ArchiveSource: params.ArchiveSource,
+		Started: time.Now().UTC(), Server: util.SanitizeCredentialURLs(params.Server), Org: params.Org, Doer: params.Doer,
+		Projects: params.Projects, DryRun: params.DryRun, ArchiveSource: params.ArchiveSource,
 	}
 	text, extra := private.BitbucketImport(ctx, params)
 	run.Finished = time.Now().UTC()
@@ -76,27 +80,26 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	run.BitbucketImportReport = report
-	path, err := writeBitbucketRun(c.String("report-dir"), run)
-	if extra.HasError() {
-		if err == nil {
-			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Run report: %s\n", path)
+	var csvErr error
+	if !extra.HasError() {
+		printBitbucketReport(c.Root().Writer, &report)
+		if path := c.String("csv"); path != "" {
+			csvErr = writeBitbucketCSVFile(path, &report)
 		}
+	}
+	// The import has run: a run report that can't be written is only a warning.
+	if path, err := writeBitbucketRun(reportDir, run); err != nil {
+		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Warning: the run report was not written: %v\n", err)
+	} else if extra.HasError() {
+		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Run report: %s\n", path)
+	} else {
+		printBitbucketSummary(c.Root().Writer, run, path)
+	}
+	if extra.HasError() {
 		return handleCliResponseExtra(extra)
 	}
-	if err != nil {
-		return fmt.Errorf("writing the run report: %w", err)
-	}
-	printBitbucketReport(c.Root().Writer, &report)
-	printBitbucketSummary(c.Root().Writer, run, path)
-	if path := c.String("csv"); path != "" {
-		f, err := os.Create(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		if err := writeBitbucketCSV(f, &report); err != nil {
-			return err
-		}
+	if csvErr != nil {
+		return csvErr
 	}
 	if report.Blocked {
 		return errors.New("nothing was imported: resolve the conflicts above and run again")
@@ -117,6 +120,18 @@ func bitbucketImportParams(c *cli.Command, token string) private.BitbucketImport
 		SkipUnmapped:  c.Bool("skip-unmapped"),
 		ArchiveSource: c.Bool("archive-source"),
 	}
+}
+
+func writeBitbucketCSVFile(path string, report *migrations.BitbucketImportReport) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	if err := writeBitbucketCSV(f, report); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // bitbucketToken reads the token from the file, or else from BITBUCKET_TOKEN: never from the command line.

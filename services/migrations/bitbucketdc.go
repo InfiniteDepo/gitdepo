@@ -78,9 +78,13 @@ type BitbucketDataCenterDownloader struct {
 	project  string
 	repoSlug string
 	token    string
-	// Bitbucket pages with an opaque cursor: GetPullRequests is called with sequential pages,
-	// so the nextPageStart of the previous response is the start of the next one.
+	// Bitbucket pages by offset: GetPullRequests is called with sequential pages and starts each one half the
+	// previous page (as served: the server may cap the limit) before its nextPageStart, so a pull request deleted in
+	// Bitbucket meanwhile doesn't shift one out of reach. prListed, the highest ID handed out, drops the pull
+	// requests read twice.
 	prNextPageStart int
+	prOverlap       int
+	prListed        int64
 }
 
 type bitbucketUser struct {
@@ -362,7 +366,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 
 	start := 0
 	if page > 1 {
-		start = d.prNextPageStart
+		start = max(0, d.prNextPageStart-d.prOverlap)
 	}
 	resume := bitbucketResumeFrom(d.ctx)
 	if resume != nil && resume.err != nil {
@@ -378,21 +382,27 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		return nil, false, err
 	}
 
-	prs := make([]*base.PullRequest, 0, len(resp.Values))
-	var last int64
-	if resume != nil {
-		last = resume.last
+	if !resp.IsLastPage && resp.NextPageStart <= d.prNextPageStart {
+		return nil, false, fmt.Errorf("pull requests: the next page starts at %d, not after %d", resp.NextPageStart, d.prNextPageStart)
 	}
+
+	prs := make([]*base.PullRequest, 0, len(resp.Values))
+	var notes []bitbucketPRNote
+	seen := d.prListed // read by an earlier page of this run
+	if resume != nil {
+		seen = max(seen, resume.cursor.PullRequest) // imported, with its comments and reviews, by an earlier run
+	}
+	last := seen
+	var prev int64
 	for _, pr := range resp.Values {
-		if resume != nil {
-			if pr.ID <= resume.cursor.PullRequest {
-				continue // imported, with its comments and reviews, by an earlier run
-			}
-			if pr.ID <= last {
-				return nil, false, fmt.Errorf("pull request %d listed after %d: the server doesn't list them in ascending order", pr.ID, last)
-			}
-			last = pr.ID
+		if pr.ID <= prev {
+			return nil, false, fmt.Errorf("pull request %d listed after %d: the server doesn't list them in ascending order", pr.ID, prev)
 		}
+		prev = pr.ID
+		if pr.ID <= seen {
+			continue
+		}
+		last = pr.ID
 		state := "open"
 		merged := pr.State == "MERGED"
 		var closed, mergedTime *time.Time
@@ -455,16 +465,23 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		}
 		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
 		result.Context = prCtx
-		if notes := bitbucketNotesFrom(d.ctx); notes != nil && (prCtx.tasks > 0 || prCtx.outdated > 0) {
-			notes.add(bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
+		if prCtx.tasks > 0 || prCtx.outdated > 0 {
+			notes = append(notes, bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
 		}
 
 		prs = append(prs, result)
 	}
-	// only after the whole page, so a retried page starts where it did
+	// only after the whole page, so a retried page starts where it did and adds no note twice
 	d.prNextPageStart = resp.NextPageStart
+	d.prOverlap = len(resp.Values) / 2
+	d.prListed = last
 	if resume != nil {
 		resume.last = last
+	}
+	if n := bitbucketNotesFrom(d.ctx); n != nil {
+		for _, note := range notes {
+			n.add(note)
+		}
 	}
 
 	return prs, resp.IsLastPage, nil

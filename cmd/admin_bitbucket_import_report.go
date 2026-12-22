@@ -74,6 +74,16 @@ func bitbucketTotals(runs []*bitbucketRun) (bitbucketCounts, int) {
 
 var unsafeFileChars = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
+// checkBitbucketReportDir checks that dir is a directory a report can be written to, before the import runs.
+func checkBitbucketReportDir(dir string) error {
+	f, err := os.CreateTemp(dir, ".bitbucket-import-check-*")
+	if err != nil {
+		return err
+	}
+	_ = f.Close()
+	return os.Remove(f.Name())
+}
+
 // writeBitbucketRun writes the run's report as a new file in dir, never replacing one, with the totals of every run
 // from the same server into the same organization whose report is in dir. It returns the file.
 func writeBitbucketRun(dir string, run *bitbucketRun) (string, error) {

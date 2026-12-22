@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	admin_model "forgejo.org/models/admin"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
@@ -226,17 +227,26 @@ func TestBitbucketImportResume(t *testing.T) {
 			group := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{OwnerID: 3, LowerName: "resume"})
 			_, err = repo_model.StartBitbucketImportCursor(db.DefaultContext, server.URL, "RES", "lib")
 			require.NoError(t, err)
-			_, err = repo_service.CreateRepositoryDirectly(audit_model.WithSystem(db.DefaultContext, "test"), unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}),
+			lib, err := repo_service.CreateRepositoryDirectly(audit_model.WithSystem(db.DefaultContext, "test"), unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}),
 				unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3}), repo_service.CreateRepoOptions{
 					Name: "lib", GroupID: group.ID, OriginalURL: server.URL + "/projects/RES/repos/lib/browse",
 					GitServiceType: structs.BitbucketDataCenterService, IsPrivate: true, Status: repo_model.RepositoryBeingMigrated,
 				})
 			require.NoError(t, err)
 
+			// a repository a migration task fills is never taken over, even one of the same Bitbucket repository
+			task := &admin_model.Task{RepoID: lib.ID, Type: structs.TaskTypeMigrateRepo, Status: structs.TaskStatusRunning, DoerID: 1, OwnerID: 3}
+			require.NoError(t, db.Insert(db.DefaultContext, task))
+			report, err := migrations.ImportBitbucket(ctx, "user1", "org3", migrations.BitbucketImportOptions{Server: server.URL, Token: bitbucketTestToken, Projects: []string{"RES"}, DryRun: true})
+			require.NoError(t, err)
+			assert.Equal(t, migrations.BitbucketConflict, statuses(report)["repository RES/lib"])
+			_, err = db.DeleteByID[admin_model.Task](db.DefaultContext, task.ID)
+			require.NoError(t, err)
+
 			interruptAt.Store(0)
 			resumed := opts
 			resumed.ArchiveSource = true
-			report, err := migrations.ImportBitbucket(ctx, "user1", "org3", resumed)
+			report, err = migrations.ImportBitbucket(ctx, "user1", "org3", resumed)
 			require.NoError(t, err)
 			assert.False(t, report.Blocked)
 			item := statuses(report)
@@ -259,7 +269,7 @@ func TestBitbucketImportResume(t *testing.T) {
 			svc = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: svc.ID})
 			assert.Equal(t, repo_model.RepositoryReady, svc.Status)
 			assert.Equal(t, want, bitbucketPullRequestDump(t, svc), "the same pull requests, comments, reviews and refs as an import in one go")
-			lib, err := repo_model.GetRepositoryByPath(db.DefaultContext, 3, "resume", "lib")
+			lib, err = repo_model.GetRepositoryByPath(db.DefaultContext, 3, "resume", "lib")
 			require.NoError(t, err)
 			assert.Equal(t, want, bitbucketPullRequestDump(t, lib))
 			for _, repo := range []*repo_model.Repository{svc, lib} {
@@ -274,6 +284,22 @@ func TestBitbucketImportResume(t *testing.T) {
 			})
 			slices.Sort(written)
 			assert.Equal(t, []string{"PUT projects/RES/repos/lib", "PUT projects/RES/repos/svc"}, written, "archiving is the only write in Bitbucket")
+		})
+
+		t.Run("a repository that can't be created leaves no cursor", func(t *testing.T) {
+			org := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+			require.NoError(t, user_model.UpdateUserCols(audit_model.WithSystem(db.DefaultContext, "test"), &user_model.User{ID: 3, MaxRepoCreation: org.NumRepos}, "max_repo_creation"))
+			defer func() {
+				require.NoError(t, user_model.UpdateUserCols(audit_model.WithSystem(db.DefaultContext, "test"), &user_model.User{ID: 3, MaxRepoCreation: org.MaxRepoCreation}, "max_repo_creation"))
+				repos["RES"] = []string{"lib", "svc"}
+			}()
+			repos["RES"] = []string{"lib", "new", "svc"}
+			report, err := migrations.ImportBitbucket(ctx, "user2", "org3", opts)
+			require.NoError(t, err)
+			assert.Equal(t, migrations.BitbucketFailed, statuses(report)["repository RES/new"])
+			cursor, err := repo_model.GetBitbucketImportCursor(db.DefaultContext, server.URL, "RES", "new")
+			require.NoError(t, err)
+			assert.Nil(t, cursor, "a cursor naming no repository would resume nothing")
 		})
 
 		t.Run("a run after the import reuses everything and writes nothing", func(t *testing.T) {

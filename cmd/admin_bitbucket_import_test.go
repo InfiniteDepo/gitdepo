@@ -137,3 +137,16 @@ func TestBitbucketRunReports(t *testing.T) {
 	assert.Contains(t, out.String(), "All 2 run(s)", "the summary printed with the second run")
 	assert.Contains(t, out.String(), "  repository         2 created, 1 reused\n")
 }
+
+func TestBitbucketReportDirCheck(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, checkBitbucketReportDir(dir))
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the check leaves nothing behind")
+
+	require.Error(t, checkBitbucketReportDir(filepath.Join(dir, "missing")))
+	file := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	require.Error(t, checkBitbucketReportDir(file), "a file is no directory")
+}
