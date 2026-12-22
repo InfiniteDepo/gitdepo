@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"forgejo.org/modules/log"
 	base "forgejo.org/modules/migration"
 	"forgejo.org/modules/structs"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/migrations/allowlist"
 )
 
@@ -244,13 +246,13 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
-// archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later). It returns the status
-// of an answer other than success; the only write the importer makes in Bitbucket.
-func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int, error) {
+// archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later): the only write the
+// importer makes in Bitbucket. On an answer other than success it returns the status and Bitbucket's message.
+func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int, string, error) {
 	u := d.baseURL.JoinPath("rest", "api", "1.0", "projects", key, "repos", slug)
 	req, err := http.NewRequestWithContext(d.ctx, http.MethodPut, u.String(), strings.NewReader(`{"archived":true}`))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if d.token != "" {
 		req.Header.Set("Authorization", "Bearer "+d.token)
@@ -259,13 +261,23 @@ func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		return resp.StatusCode, fmt.Errorf("PUT %s: unexpected status %d", u.Path, resp.StatusCode)
+	if resp.StatusCode/100 == 2 {
+		return 0, "", nil
 	}
-	return 0, nil
+	var answer struct {
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&answer)
+	msg := ""
+	if len(answer.Errors) > 0 {
+		msg = util.TruncateRunes(util.StripControl(answer.Errors[0].Message), 300)
+	}
+	return resp.StatusCode, msg, nil
 }
 
 // GetRepoInfo returns repository information.

@@ -169,7 +169,8 @@ if errors:
 EOF
 
 # a second run, as after an interruption, resumes: everything is reused, nothing is imported twice, and with
-# --archive-source the imported Bitbucket repositories become read-only (the token has REPO_ADMIN)
+# --archive-source the imported Bitbucket repositories become read-only where Bitbucket allows it (the token has
+# REPO_ADMIN; Bitbucket refuses to archive PRJ/api, which has an open pull request: a warning, not a failure)
 count_pulls() { python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM issue").fetchone()[0])' "$work/gitdepo.db"; }
 pulls=$(count_pulls)
 status=0
@@ -177,7 +178,8 @@ gd admin bitbucket-import --server "$bitbucket" --org imported --doer importer -
   --skip-unmapped --archive-source --report-dir "$out" > "$out/rerun.txt" || status=$?
 cat "$out/rerun.txt"
 [ "$status" = 0 ] || { echo "the second run failed ($status)" >&2; exit 1; }
-for re in '^repository +reused +PRJ/api ' '^repository +reused +OPS/deploy ' '^archive +created +PRJ/api ' '^archive +created +OPS/deploy ' '^All 2 run\(s\)'; do
+for re in '^repository +reused +PRJ/api ' '^repository +reused +OPS/deploy ' '^archive +created +OPS/deploy ' \
+  '^archive +skipped +PRJ/api .*Bitbucket refused to archive it \(status 403\): .*open pull request' '^All 2 run\(s\)'; do
   grep -qE "$re" "$out/rerun.txt" || { echo "::error::the second run has no line matching: $re"; failed=1; }
 done
 if grep -E '^(repository|project) +(created|resumed|failed|conflict)' "$out/rerun.txt"; then
@@ -186,13 +188,13 @@ if grep -E '^(repository|project) +(created|resumed|failed|conflict)' "$out/reru
 fi
 [ "$(count_pulls)" = "$pulls" ] || { echo "::error::the second run changed the number of pull requests"; failed=1; }
 [ "$(ls "$out"/bitbucket-import-imported-*.json | wc -l)" = 2 ] || { echo "::error::expected one JSON report per run"; failed=1; }
-python3 -I - "$bitbucket" << 'EOF' || failed=1
-import base64, json, sys, urllib.request
-auth = base64.b64encode(b"admin:admin").decode()
-for path in ("PRJ/repos/api", "OPS/repos/deploy"):
-    req = urllib.request.Request(f"{sys.argv[1]}/rest/api/1.0/projects/{path}", headers={"Authorization": "Basic " + auth})
-    if not json.load(urllib.request.urlopen(req)).get("archived"):
-        print(f"::error::{path} is not archived in Bitbucket")
+python3 -I - "$bitbucket" "$token_file" << 'EOF' || failed=1
+import json, sys, urllib.request
+token = open(sys.argv[2]).read().strip()
+for path, want in (("OPS/repos/deploy", True), ("PRJ/repos/api", False)):
+    req = urllib.request.Request(f"{sys.argv[1]}/rest/api/1.0/projects/{path}", headers={"Authorization": "Bearer " + token})
+    if json.load(urllib.request.urlopen(req)).get("archived", False) != want:
+        print(f"::error::{path} should {'' if want else 'not '}be archived in Bitbucket")
         sys.exit(1)
 EOF
 exit $failed

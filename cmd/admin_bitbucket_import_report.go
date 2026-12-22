@@ -55,7 +55,7 @@ func countBitbucketItems(items []*migrations.BitbucketImportItem) bitbucketCount
 	return c
 }
 
-// bitbucketTotals counts the latest status of every item, by its kind, Bitbucket name and target, over the runs in
+// bitbucketTotals counts the latest status of every item, by its kind, names and target, over the runs in
 // order; dry runs change nothing and are left out.
 func bitbucketTotals(runs []*bitbucketRun) (bitbucketCounts, int) {
 	latest := map[string]*migrations.BitbucketImportItem{}
@@ -66,7 +66,7 @@ func bitbucketTotals(runs []*bitbucketRun) (bitbucketCounts, int) {
 		}
 		n++
 		for _, item := range run.Items {
-			latest[item.Kind+"\x00"+item.Bitbucket+"\x00"+item.Target] = item
+			latest[item.Kind+"\x00"+item.Bitbucket+"\x00"+item.Name+"\x00"+item.Target] = item
 		}
 	}
 	return countBitbucketItems(slices.Collect(maps.Values(latest))), n

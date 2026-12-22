@@ -116,6 +116,15 @@ func TestBitbucketRunReports(t *testing.T) {
 	assert.Equal(t, bitbucketCounts{"project": {"reused": 1}, "repository": {"created": 2, "reused": 1}, "rule": {"partial": 1}}, second.Totals)
 	assert.Equal(t, 2, second.Runs)
 
+	// items without a Bitbucket name (teams) are told apart by their name in gitdepo
+	team := func(name string) *migrations.BitbucketImportItem {
+		return &migrations.BitbucketImportItem{Kind: "team", Name: name, Target: "org3/pay", Status: "created"}
+	}
+	third := run(at.Add(2*time.Minute), "org3", false, team("pay-read"), team("pay-write"))
+	_, err = writeBitbucketRun(dir, third)
+	require.NoError(t, err)
+	assert.Equal(t, 2, third.Totals["team"]["created"])
+
 	b, err := os.ReadFile(filepath.Join(dir, "bitbucket-import-org3-20261222T100000Z.json"))
 	require.NoError(t, err)
 	var stored bitbucketRun
@@ -125,6 +134,6 @@ func TestBitbucketRunReports(t *testing.T) {
 
 	var out bytes.Buffer
 	printBitbucketSummary(&out, second, path)
-	assert.Contains(t, out.String(), "All 2 run(s)")
+	assert.Contains(t, out.String(), "All 2 run(s)", "the summary printed with the second run")
 	assert.Contains(t, out.String(), "  repository         2 created, 1 reused\n")
 }
