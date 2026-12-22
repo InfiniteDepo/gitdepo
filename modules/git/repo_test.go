@@ -119,6 +119,46 @@ func TestCloneCredentials(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+func TestAuthorizationHeaderEnv(t *testing.T) {
+	from, err := url.Parse("https://user:pw@bitbucket.example.com:8443/scm/proj/repo.git")
+	require.NoError(t, err)
+
+	envs := authorizationHeaderEnv([]string{"HOME=/h", "GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=a.b"}, from, "Bearer tok")
+	assert.Equal(t, []string{
+		"HOME=/h",
+		"GIT_CONFIG_KEY_0=a.b",
+		"GIT_CONFIG_KEY_2=http.https://bitbucket.example.com:8443/.extraHeader",
+		"GIT_CONFIG_VALUE_2=Authorization: Bearer tok",
+		"GIT_CONFIG_COUNT=3",
+	}, envs)
+
+	envs = authorizationHeaderEnv([]string{"HOME=/h"}, from, "Bearer tok")
+	assert.Equal(t, []string{
+		"HOME=/h",
+		"GIT_CONFIG_KEY_0=http.https://bitbucket.example.com:8443/.extraHeader",
+		"GIT_CONFIG_VALUE_0=Authorization: Bearer tok",
+		"GIT_CONFIG_COUNT=1",
+	}, envs)
+
+	local, err := url.Parse("/srv/repo.git")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"HOME=/h"}, authorizationHeaderEnv([]string{"HOME=/h"}, local, "Bearer tok"))
+}
+
+// TestCloneAuthorizationHeader checks that git sends the header to the clone URL's origin.
+func TestCloneAuthorizationHeader(t *testing.T) {
+	var got []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		got = append(got, req.Header.Get("Authorization"))
+		http.Error(w, "nope", http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	require.Error(t, Clone(t.Context(), server.URL+"/scm/proj/repo.git", t.TempDir(), CloneRepoOptions{AuthorizationHeader: "Bearer tok"}))
+	require.NotEmpty(t, got)
+	assert.Equal(t, "Bearer tok", got[0])
+}
+
 func TestInitRepositoryWithNoTemplates(t *testing.T) {
 	tests := []struct {
 		name string // description of this test case

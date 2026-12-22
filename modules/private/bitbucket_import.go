@@ -14,7 +14,6 @@ type BitbucketImportParams struct {
 	Doer         string
 	Org          string
 	Server       string
-	Username     string
 	Token        string
 	Projects     []string
 	DryRun       bool

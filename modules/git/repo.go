@@ -122,11 +122,38 @@ type CloneRepoOptions struct {
 	Filter               string
 	SkipTLSVerify        bool
 	ProhibitHTTPRedirect bool
+	// AuthorizationHeader, e.g. "Bearer <token>", is sent with every HTTP request to the origin of the clone URL. It is
+	// passed in the environment, so it never shows in the process list.
+	AuthorizationHeader string
 }
 
 // Clone clones original repository to target path.
 func Clone(ctx context.Context, from, to string, opts CloneRepoOptions) error {
 	return CloneWithArgs(ctx, globalCommandArgs, from, to, opts)
+}
+
+// authorizationHeaderEnv adds an Authorization header for the origin (scheme and host) of from to the git config of
+// envs, after any GIT_CONFIG_COUNT entries already there, so git never sends it to another host. Not for other schemes.
+func authorizationHeaderEnv(envs []string, from *url.URL, header string) []string {
+	if from.Scheme != "http" && from.Scheme != "https" {
+		return envs
+	}
+	count := 0
+	kept := make([]string, 0, len(envs)+3)
+	for _, env := range envs {
+		if value, ok := strings.CutPrefix(env, "GIT_CONFIG_COUNT="); ok {
+			if n, err := strconv.Atoi(value); err == nil && n > 0 {
+				count = n
+			}
+			continue
+		}
+		kept = append(kept, env)
+	}
+	origin := (&url.URL{Scheme: from.Scheme, Host: from.Host}).String()
+	return append(kept,
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.%s/.extraHeader", count, origin),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=Authorization: %s", count, header),
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1))
 }
 
 // CloneWithArgs original repository to target path.
@@ -183,6 +210,9 @@ func CloneWithArgs(ctx context.Context, args TrustedCmdArgs, from, to string, op
 	}
 	if opts.ProhibitHTTPRedirect {
 		cmd.AddArguments("-c", "http.followRedirects=false")
+	}
+	if opts.AuthorizationHeader != "" && parsedFromURL != nil {
+		envs = authorizationHeaderEnv(envs, parsedFromURL, opts.AuthorizationHeader)
 	}
 
 	cmd.SetDescription(fmt.Sprintf("clone branch %s from %s to %s (shared: %t, mirror: %t, depth: %d)", opts.Branch, sanitizedFrom, to, opts.Shared, opts.Mirror, opts.Depth))

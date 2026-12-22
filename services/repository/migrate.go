@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/migration"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	mirror_service "forgejo.org/services/mirror"
@@ -64,6 +65,12 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 		return repo, fmt.Errorf("Failed to remove %s: %w", repoPath, err)
 	}
 
+	var authorization string
+	if opts.GitServiceType == structs.BitbucketDataCenterService && opts.AuthToken != "" && !opts.Mirror && !opts.LFS {
+		// Bitbucket Data Center 10 refuses Basic authentication by default, also for git: send the token as a bearer.
+		// A pull mirror or LFS keeps the token in the URL (FormatCloneURL), since they reuse that URL later.
+		authorization = "Bearer " + opts.AuthToken
+	}
 	if err = git.Clone(ctx, opts.CloneAddr, repoPath, git.CloneRepoOptions{
 		Mirror:        true,
 		Quiet:         true,
@@ -72,6 +79,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 		// CloneAddr would have passed IsMigrateURLAllowed, but any redirection URL may not. Prohibit redirects in order
 		// to protect against SSRF risks.
 		ProhibitHTTPRedirect: true,
+		AuthorizationHeader:  authorization,
 	}); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return repo, fmt.Errorf("Clone timed out. Consider increasing [git.timeout] MIGRATE in app.ini. Underlying Error: %w", err)

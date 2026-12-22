@@ -237,12 +237,16 @@ func planBitbucketPermissions(ctx context.Context, d *BitbucketDataCenterDownloa
 	return p.planRulesAndHooks(project, "projects/"+project.key)
 }
 
-// planRulesAndHooks plans the branch rules and the webhooks of a project or repository, after its keys.
+// planRulesAndHooks plans the branch rules and the webhooks of a project or repository, after its keys, and lists
+// its pull request settings gitdepo doesn't import.
 func (p *bitbucketPlanner) planRulesAndHooks(owner *BitbucketImportItem, path string) error {
 	if err := p.planRules(owner, "branch-permissions/2.0/"+path+"/restrictions"); err != nil {
 		return err
 	}
-	return p.planHooks(owner, "api/1.0/"+path+"/webhooks")
+	if err := p.planHooks(owner, "api/1.0/"+path+"/webhooks"); err != nil {
+		return err
+	}
+	return p.planPullRequestSettings(owner, path)
 }
 
 // plan plans the user and group grants of a project or repository, and its repository keys.

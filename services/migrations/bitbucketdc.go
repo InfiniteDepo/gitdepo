@@ -156,19 +156,23 @@ func (d *BitbucketDataCenterDownloader) LogString() string {
 	return fmt.Sprintf("<BitbucketDataCenterDownloader %s %s/%s>", d.baseURL, d.project, d.repoSlug)
 }
 
-// FormatCloneURL injects credentials into the clone URL; the token is the Basic-auth password,
-// with the account username for user tokens or "x-token-auth" for project/repository tokens.
+// FormatCloneURL injects credentials into the clone URL. A token goes in only for a pull mirror or LFS, which keep
+// using the URL (stored mirror address, LFS endpoint): as the Basic-auth password, with the account username for user
+// tokens or "x-token-auth" for project/repository tokens, which Bitbucket 10 accepts only when the server allows
+// token Basic authentication. A plain import sends the token as a bearer instead (MigrateRepositoryGitData).
 func (d *BitbucketDataCenterDownloader) FormatCloneURL(opts base.MigrateOptions, remoteAddr string) (string, error) {
 	u, err := url.Parse(remoteAddr)
 	if err != nil {
 		return "", err
 	}
 	if opts.AuthToken != "" {
-		user := opts.AuthUsername
-		if user == "" {
-			user = "x-token-auth"
+		if opts.Mirror || opts.LFS {
+			user := opts.AuthUsername
+			if user == "" {
+				user = "x-token-auth"
+			}
+			u.User = url.UserPassword(user, opts.AuthToken)
 		}
-		u.User = url.UserPassword(user, opts.AuthToken)
 	} else if opts.AuthUsername != "" {
 		u.User = url.UserPassword(opts.AuthUsername, opts.AuthPassword)
 	}
@@ -311,6 +315,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 			Author      struct {
 				User bitbucketUser `json:"user"`
 			} `json:"author"`
+			Reviewers  []bitbucketReviewer `json:"reviewers"`
 			Properties struct {
 				MergeCommit struct {
 					ID string `json:"id"`
@@ -395,7 +400,11 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		if err != nil {
 			return nil, false, err
 		}
+		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
 		result.Context = prCtx
+		if notes := bitbucketNotesFrom(d.ctx); notes != nil && (prCtx.tasks > 0 || prCtx.outdated > 0) {
+			notes.add(bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
+		}
 
 		prs = append(prs, result)
 	}
@@ -408,6 +417,53 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 type bitbucketPRContext struct {
 	comments []*base.Comment
 	reviews  []*base.Review
+	tasks    int // tasks (blocker comments), imported as plain comments
+	outdated int // inline comments Bitbucket marks outdated (orphaned)
+}
+
+// bitbucketReviewer is a reviewer of a pull request with their current status: APPROVED, NEEDS_WORK or UNAPPROVED.
+type bitbucketReviewer struct {
+	User   bitbucketUser `json:"user"`
+	Status string        `json:"status"`
+}
+
+// reconcileReviewers makes the reviews match the reviewers' current status, which the activity stream doesn't
+// always show (a reviewer added without acting, an approval reset by a push): an unapproved reviewer keeps no
+// approval or change request and, on an open pull request, gets a review request; an approving or "needs work"
+// reviewer whose latest review says otherwise gets one in that state, dated at the pull request's last update.
+func (p *bitbucketPRContext) reconcileReviewers(prID int64, reviewers []bitbucketReviewer, open bool, updated time.Time) {
+	for _, r := range reviewers {
+		state := ""
+		switch r.Status {
+		case "APPROVED":
+			state = base.ReviewStateApproved
+		case "NEEDS_WORK":
+			state = base.ReviewStateChangesRequested
+		}
+		isVerdict := func(review *base.Review) bool {
+			return review.ReviewerID == r.User.ID && (review.State == base.ReviewStateApproved || review.State == base.ReviewStateChangesRequested)
+		}
+		latest := -1
+		for i, review := range p.reviews {
+			if isVerdict(review) {
+				latest = i
+			}
+		}
+		switch {
+		case state == "":
+			// unapproved: no earlier approval or request for changes may survive
+			p.reviews = slices.DeleteFunc(p.reviews, isVerdict)
+		case latest < 0 || p.reviews[latest].State != state:
+			p.reviews = append(p.reviews, &base.Review{
+				IssueIndex: prID, ReviewerID: r.User.ID, ReviewerName: r.User.Name, State: state, CreatedAt: updated,
+			})
+		}
+		if state == "" && open {
+			p.reviews = append(p.reviews, &base.Review{
+				IssueIndex: prID, ReviewerID: r.User.ID, ReviewerName: r.User.Name, State: base.ReviewStateRequestReview, CreatedAt: updated,
+			})
+		}
+	}
 }
 
 type bitbucketComment struct {
@@ -416,6 +472,7 @@ type bitbucketComment struct {
 	Author      bitbucketUser      `json:"author"`
 	CreatedDate int64              `json:"createdDate"`
 	UpdatedDate int64              `json:"updatedDate"`
+	Severity    string             `json:"severity"` // BLOCKER for a task
 	Comments    []bitbucketComment `json:"comments"`
 }
 
@@ -424,6 +481,9 @@ type bitbucketComment struct {
 func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, replyTo int64, seen map[int64]bool) {
 	if !seen[c.ID] {
 		seen[c.ID] = true
+		if c.Severity == "BLOCKER" {
+			p.tasks++
+		}
 		comment := &base.Comment{
 			IssueIndex:  prID,
 			Index:       c.ID,
@@ -446,7 +506,7 @@ func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, re
 
 // addInlineThread converts an inline (diff-anchored) comment thread into a single review;
 // every comment carries its own author so replies keep their attribution.
-func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, treePath string, line, extraLines int64, commitID string, seen map[int64]bool) {
+func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, treePath string, line, extraLines int64, commitID string, outdated bool, seen map[int64]bool) {
 	// The uploader drops code comments without a diff hunk and rebuilds the displayed patch
 	// from git; Bitbucket anchors carry no hunk text, so provide a minimal valid header.
 	hunkLine := max(line, -line, 1)
@@ -465,6 +525,9 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 	collect = func(cc bitbucketComment) {
 		if !seen[cc.ID] {
 			seen[cc.ID] = true
+			if cc.Severity == "BLOCKER" {
+				p.tasks++
+			}
 			review.Comments = append(review.Comments, &base.ReviewComment{
 				ID:              cc.ID,
 				Content:         cc.Text,
@@ -473,6 +536,7 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 				ExtraLinesCount: extraLines,
 				CommitID:        commitID,
 				DiffHunk:        diffHunk,
+				Invalidated:     outdated,
 				PosterID:        cc.Author.ID,
 				PosterName:      cc.Author.Name,
 				CreatedAt:       time.UnixMilli(cc.CreatedDate),
@@ -487,6 +551,9 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 
 	if len(review.Comments) > 0 {
 		p.reviews = append(p.reviews, review)
+		if outdated {
+			p.outdated++
+		}
 	}
 }
 
@@ -502,6 +569,7 @@ type bitbucketActivity struct {
 		Line     int64  `json:"line"`
 		FileType string `json:"fileType"` // FROM (old file) or TO (new file)
 		ToHash   string `json:"toHash"`
+		Orphaned bool   `json:"orphaned"` // outdated: the anchored line is no longer in the diff
 		// Present when the comment spans a line range (Bitbucket 9.2+); Line is then the last line.
 		MultilineMarker *struct {
 			StartLine int64 `json:"startLine"`
@@ -585,7 +653,7 @@ func (d *BitbucketDataCenterDownloader) fetchPullRequestActivities(prID int64) (
 				if act.CommentAnchor.FileType == "FROM" {
 					line = -line
 				}
-				prCtx.addInlineThread(prID, *act.Comment, act.CommentAnchor.Path, line, extraLines, act.CommentAnchor.ToHash, seen)
+				prCtx.addInlineThread(prID, *act.Comment, act.CommentAnchor.Path, line, extraLines, act.CommentAnchor.ToHash, act.CommentAnchor.Orphaned, seen)
 			} else {
 				prCtx.addCommentThread(prID, *act.Comment, 0, seen)
 			}
