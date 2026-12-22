@@ -198,7 +198,7 @@ func HookPostReceive(ctx *app_context.PrivateContext) {
 	}
 
 	// handle pull request merging, a pull request action should push at least 1 commit
-	if opts.PushTrigger == repo_module.PushTriggerPRMergeToBase || opts.PushTrigger == repo_module.PushTriggerMergeQueue {
+	if opts.PushTrigger == private.PushTriggerPRMergeToBase || opts.PushTrigger == private.PushTriggerMergeQueue {
 		handlePullRequestMerging(ctx, opts, repoID, updates)
 		if ctx.Written() {
 			return

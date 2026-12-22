@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 
+	asymkey_model "forgejo.org/models/asymkey"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	"forgejo.org/models/perm"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/private"
@@ -264,7 +266,7 @@ func TestIPAllowlistGitAndSSH(t *testing.T) {
 		require.NoError(t, err)
 
 		// AC5: internal calls (on their own listener) are never blocked
-		_, _, err = private.ServNoCommand(t.Context(), 1)
+		_, _, err = private.ServNoCommand[asymkey_model.PublicKey, user_model.User](t.Context(), 1)
 		require.NoError(t, err)
 
 		// SSH: serv refuses blocked and unknown client addresses, with the message git shows on stderr

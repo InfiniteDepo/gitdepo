@@ -28,7 +28,7 @@ func TestAPIPrivateNoServ(t *testing.T) {
 	onApplicationRun(t, func(*testing.T, *url.URL) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		key, user, err := private.ServNoCommand(ctx, 1)
+		key, user, err := private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, 1)
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), user.ID)
 		assert.Equal(t, "user2", user.Name)
@@ -38,7 +38,7 @@ func TestAPIPrivateNoServ(t *testing.T) {
 		deployKey, err := asymkey_model.AddDeployKey(ctx, 1, "test-deploy", "sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBGXEEzWmm1dxb+57RoK5KVCL0w2eNv9cqJX2AGGVlkFsVDhOXHzsadS3LTK4VlEbbrDMJdoti9yM8vclA8IeRacAAAAEc3NoOg== nocomment", false, 0)
 		require.NoError(t, err)
 
-		key, user, err = private.ServNoCommand(ctx, deployKey.KeyID)
+		key, user, err = private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, deployKey.KeyID)
 		require.NoError(t, err)
 		assert.Empty(t, user)
 		assert.Equal(t, deployKey.KeyID, key.ID)
@@ -183,7 +183,7 @@ func TestAPIPrivateServAndNoServWithRequiredTwoFactor(t *testing.T) {
 
 			// Can push to a repo
 			_, extra := private.ServCommand(ctx, pubKey.ID, user.Name, repo.Name, perm.AccessModeWrite, "", "git-upload-pack", "")
-			_, _, err = private.ServNoCommand(ctx, pubKey.ID)
+			_, _, err = private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, pubKey.ID)
 			if servAllowed {
 				require.NoError(t, extra.Error)
 				require.NoError(t, err)

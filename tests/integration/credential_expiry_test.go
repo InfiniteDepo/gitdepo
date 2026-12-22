@@ -66,7 +66,7 @@ func TestCredentialExpiryServ(t *testing.T) {
 			key, err := asymkey_model.AddPublicKey(audit_model.WithSystem(ctx, "test"), 2, "expired-laptop", content, 0, past)
 			require.NoError(t, err)
 
-			_, _, err = private.ServNoCommand(ctx, key.ID)
+			_, _, err = private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, key.ID)
 			require.Error(t, err)
 
 			// Refused even for a read of a public repository.
@@ -84,7 +84,7 @@ func TestCredentialExpiryServ(t *testing.T) {
 			key, err := asymkey_model.AddPublicKey(audit_model.WithSystem(ctx, "test"), 2, "valid-laptop", content, 0, future)
 			require.NoError(t, err)
 
-			_, _, err = private.ServNoCommand(ctx, key.ID)
+			_, _, err = private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, key.ID)
 			require.NoError(t, err)
 
 			results, extra := private.ServCommand(ctx, key.ID, "user2", "repo1", perm.AccessModeWrite, "", "git-receive-pack", "")

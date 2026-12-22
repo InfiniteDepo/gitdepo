@@ -9,6 +9,9 @@ forgejo.org/cmd/forgejo
 	ContextSetStdout
 	ContextSetStdin
 
+forgejo.org/cmd/hook
+	NewApp
+
 forgejo.org/models
 	IsErrMergeDivergingFastForwardOnly
 

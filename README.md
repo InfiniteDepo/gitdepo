@@ -42,7 +42,7 @@ make build        # frontend and backend
 ./gitea web       # then open http://localhost:3000 for the installer
 ```
 
-The binary is still called `gitea`. Settings go in `app.ini`; [`custom/conf/app.example.ini`](custom/conf/app.example.ini) lists every key.
+The binary is still called `gitea`; `make build` also builds `gitea-hook`, a small binary that the git hooks run on every push. Keep it next to `gitea` (without it the hooks run `gitea`, which is slower; a `gitea-hook` of another build is ignored). Settings go in `app.ini`; [`custom/conf/app.example.ini`](custom/conf/app.example.ini) lists every key.
 
 ### Install on Kubernetes
 

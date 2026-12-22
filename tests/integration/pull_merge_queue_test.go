@@ -25,7 +25,6 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/private"
-	repo_module "forgejo.org/modules/repository"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
 	webhook_module "forgejo.org/modules/webhook"
@@ -156,7 +155,7 @@ jobs:
 			require.NoError(t, err)
 			extra := private.HookPreReceive(t.Context(), repo.ID, private.HookOptions{
 				OldCommitIDs: []string{mainTip()}, NewCommitIDs: []string{head}, RefFullNames: []git.RefName{git.RefNameFromBranch("main")},
-				UserID: owner.ID, UserName: owner.Name, PullRequestID: pr.ID, PushTrigger: repo_module.PushTriggerPRMergeToBase,
+				UserID: owner.ID, UserName: owner.Name, PullRequestID: pr.ID, PushTrigger: private.PushTriggerPRMergeToBase,
 			})
 			require.Error(t, extra.Error)
 			assert.Contains(t, extra.UserMsg, "requires a merge queue")

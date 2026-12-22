@@ -11,24 +11,23 @@ import (
 	"strings"
 	"time"
 
-	asymkey_model "forgejo.org/models/asymkey"
 	"forgejo.org/models/perm"
-	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/timeutil"
 )
 
-// KeyAndOwner is the response from ServNoCommand
-type KeyAndOwner struct {
-	Key   *asymkey_model.PublicKey `json:"key"`
-	Owner *user_model.User         `json:"user"`
+// KeyAndOwner is the response from ServNoCommand: K is asymkey_model.PublicKey and U user_model.User. They are type
+// parameters so that this package doesn't import the models, which the lean hook binary (cmd/gitdepo-hook) can't link.
+type KeyAndOwner[K, U any] struct {
+	Key   *K `json:"key"`
+	Owner *U `json:"user"`
 }
 
 // ServNoCommand returns information about the provided key
-func ServNoCommand(ctx context.Context, keyID int64) (*asymkey_model.PublicKey, *user_model.User, error) {
+func ServNoCommand[K, U any](ctx context.Context, keyID int64) (*K, *U, error) {
 	reqURL := fmt.Sprintf("/api/internal/serv/none/%d", keyID)
 	req := newInternalRequest(ctx, reqURL, "GET")
-	keyAndOwner, extra := requestJSONResp(req, &KeyAndOwner{})
+	keyAndOwner, extra := requestJSONResp(req, &KeyAndOwner[K, U]{})
 	if extra.HasError() {
 		return nil, nil, extra.Error
 	}
