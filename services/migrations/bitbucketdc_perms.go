@@ -26,7 +26,6 @@ import (
 	"forgejo.org/modules/util"
 	"forgejo.org/services/authz"
 	"forgejo.org/services/branchworkflow"
-	repo_service "forgejo.org/services/repository"
 	"forgejo.org/services/usergroup"
 )
 
@@ -594,25 +593,11 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 		status := BitbucketCreated
 		switch item.Kind {
 		case "team":
-			team := &organization.Team{OrgID: org.ID, Name: item.Name, AccessMode: item.mode, Units: []*organization.TeamUnit{
-				{OrgID: org.ID, Type: unit.TypeCode, AccessMode: item.mode},
-				{OrgID: org.ID, Type: unit.TypePullRequests, AccessMode: item.mode},
-			}}
-			err = db.WithTx(ctx, func(ctx context.Context) error {
-				if err := models.NewTeam(ctx, team); err != nil {
-					return err
-				}
-				if owner.Kind == "project" {
-					return repo_service.LinkTeamToRepoGroup(ctx, doer, org, team.ID, owner.group.ID)
-				}
-				if err := models.AddRepository(ctx, team, owner.repo); err != nil {
-					return err
-				}
-				return organization.RecordTeamRepo(ctx, "org.team.repo_added", team, owner.repo)
-			})
-			if err == nil {
-				item.team = team
+			var repo *repo_model.Repository
+			if owner.Kind != "project" {
+				repo = owner.repo
 			}
+			item.team, err = createBitbucketTeam(ctx, doer, org, item.Name, item.mode, owner.group, repo)
 		case "member":
 			err = models.AddTeamMemberByCooptation(ctx, parent.team, item.user.ID, doer.ID)
 			if organization.IsErrUserNoVerifiedDomainEmail(err) {
