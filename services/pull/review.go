@@ -502,12 +502,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 
 // DismissApprovalReviews dismiss all approval reviews because of new commits
 func DismissApprovalReviews(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest) error {
-	return dismissApprovalReviews(ctx, doer, pull, optional.None[bool]())
-}
-
-// dismissApprovalReviews dismisses the approval reviews of pull, only the stale ones if stale is set.
-func dismissApprovalReviews(ctx context.Context, doer *user_model.User, pull *issues_model.PullRequest, stale optional.Option[bool]) error {
-	return dismissApprovals(ctx, doer, pull, stale, nil)
+	return dismissApprovals(ctx, doer, pull, optional.None[bool](), nil)
 }
 
 // dismissApprovalReviewsWhere dismisses the approvals of pull for which dismiss returns true.
