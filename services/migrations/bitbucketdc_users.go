@@ -35,7 +35,9 @@ type bitbucketPeople struct {
 	d         *BitbucketDataCenterDownloader
 	report    *BitbucketImportReport
 	keyExpiry timeutil.TimeStamp
+	org       *organization.Organization
 	directory map[string]bitbucketAccount     // every Bitbucket user, by lower-case name
+	emails    map[string]int                  // how many Bitbucket users have each lower-case email address
 	users     map[string]*BitbucketImportItem // by lower-case Bitbucket name
 	groups    map[string]*BitbucketImportItem // by Bitbucket group name
 	keys      map[string]*BitbucketImportItem // planned user keys by content
@@ -50,7 +52,7 @@ func bitbucketDirectoryUnavailable(reason string) *BitbucketImportItem {
 
 // newBitbucketPeople loads Bitbucket's user directory. Without admin rights in Bitbucket it adds a skipped item to the
 // report and returns errBitbucketDenied.
-func newBitbucketPeople(ctx context.Context, d *BitbucketDataCenterDownloader, report *BitbucketImportReport, keyExpiry timeutil.TimeStamp) (*bitbucketPeople, error) {
+func newBitbucketPeople(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, report *BitbucketImportReport, keyExpiry timeutil.TimeStamp) (*bitbucketPeople, error) {
 	accounts, err := callAPIPaged[bitbucketAccount](d, "api/1.0/admin/users")
 	if errors.Is(err, errBitbucketDenied) || errors.Is(err, errBitbucketNotFound) {
 		report.Items = append(report.Items, bitbucketDirectoryUnavailable("the token has no admin rights in Bitbucket"))
@@ -59,11 +61,14 @@ func newBitbucketPeople(ctx context.Context, d *BitbucketDataCenterDownloader, r
 		return nil, err
 	}
 	p := &bitbucketPeople{
-		ctx: ctx, d: d, report: report, keyExpiry: keyExpiry, directory: make(map[string]bitbucketAccount, len(accounts)),
+		ctx: ctx, d: d, org: org, report: report, keyExpiry: keyExpiry, directory: make(map[string]bitbucketAccount, len(accounts)), emails: map[string]int{},
 		users: map[string]*BitbucketImportItem{}, groups: map[string]*BitbucketImportItem{}, keys: map[string]*BitbucketImportItem{},
 	}
 	for _, a := range accounts {
 		p.directory[strings.ToLower(a.Name)] = a
+		if a.EmailAddress != "" {
+			p.emails[strings.ToLower(a.EmailAddress)]++
+		}
 	}
 	return p, nil
 }
@@ -75,6 +80,9 @@ func (p *bitbucketPeople) merged(bu bitbucketAccount) bitbucketAccount {
 	}
 	return bu
 }
+
+// bitbucketCreatedEarlier is how a user created by an earlier --import-users run matches: its address is not activated.
+const bitbucketCreatedEarlier = "created by an earlier import"
 
 // findBitbucketUser finds the gitdepo user of a Bitbucket account for --import-users: the owner of its email address
 // (an activated address of an active individual allowed to sign in), else, only when Bitbucket has no email for it,
@@ -101,6 +109,10 @@ func findBitbucketUser(ctx context.Context, a bitbucketAccount) (*user_model.Use
 				return nil, "", err
 			}
 			if !email.IsActivated {
+				// a user an earlier --import-users run created: its primary address, its name, no password, no login source
+				if email.IsPrimary && u.LowerName == strings.ToLower(a.Name) && u.Passwd == "" && u.LoginSource == 0 {
+					return u, bitbucketCreatedEarlier, nil
+				}
 				return nil, "", bitbucketUnmatched("email_not_activated")
 			}
 			return u, "matched by email", nil
@@ -136,6 +148,42 @@ func (p *bitbucketPeople) add(item *BitbucketImportItem, status, reason string) 
 	return item
 }
 
+// classify decides what --import-users does with a Bitbucket account: the gitdepo user it matched and how, or why it
+// is skipped; neither means the user can be created.
+func (p *bitbucketPeople) classify(a bitbucketAccount) (u *user_model.User, how, skip string, err error) {
+	switch {
+	case !a.Active:
+		return nil, "", "bb_inactive", nil
+	case a.Type == "SERVICE":
+		return nil, "", "unmapped: a service account", nil
+	case a.EmailAddress != "" && p.emails[strings.ToLower(a.EmailAddress)] > 1:
+		return nil, "", "email_shared", nil
+	}
+	u, how, err = findBitbucketUser(p.ctx, a)
+	if unmatched, ok := errors.AsType[bitbucketUnmatched](err); ok && unmatched != "no_user" {
+		return nil, "", string(unmatched), nil
+	} else if !ok && err != nil {
+		return nil, "", "", err
+	}
+	if u != nil {
+		return u, how, "", nil
+	}
+	switch {
+	case a.EmailAddress == "":
+		return nil, "", "no email address in Bitbucket", nil
+	case user_model.IsUsableUsername(a.Name) != nil:
+		return nil, "", "the name isn't a usable login", nil
+	case validation.ValidateEmailForAdmin(a.EmailAddress) != nil:
+		return nil, "", "the email address is refused", nil
+	}
+	if ok, _, err := user_model.CanClaimUsername(p.ctx, a.Name, 0); err != nil {
+		return nil, "", "", err
+	} else if !ok {
+		return nil, "", "the name was released by a rename and can't be claimed yet", nil
+	}
+	return nil, "", "", nil
+}
+
 // account plans the gitdepo user of a Bitbucket account once: matched (reused), created (planned) or skipped.
 func (p *bitbucketPeople) account(bu bitbucketAccount) (*BitbucketImportItem, error) {
 	a := p.merged(bu)
@@ -144,29 +192,15 @@ func (p *bitbucketPeople) account(bu bitbucketAccount) (*BitbucketImportItem, er
 	}
 	item := &BitbucketImportItem{Kind: "user", Bitbucket: util.StripControl(a.Name)}
 	p.users[strings.ToLower(a.Name)] = item
+	u, how, skip, err := p.classify(a)
 	switch {
-	case !a.Active:
-		return p.add(item, BitbucketSkipped, "bb_inactive"), nil
-	case a.Type == "SERVICE":
-		return p.add(item, BitbucketSkipped, "unmapped: a service account"), nil
-	}
-	u, how, err := findBitbucketUser(p.ctx, a)
-	if unmatched, ok := errors.AsType[bitbucketUnmatched](err); ok && unmatched != "no_user" {
-		return p.add(item, BitbucketSkipped, string(unmatched)), nil
-	} else if !ok && err != nil {
+	case err != nil:
 		return nil, err
-	}
-	if u != nil {
+	case skip != "":
+		return p.add(item, BitbucketSkipped, skip), nil
+	case u != nil:
 		item.Name, item.user = u.Name, u
 		return p.add(item, BitbucketReused, how), nil
-	}
-	switch {
-	case a.EmailAddress == "":
-		return p.add(item, BitbucketSkipped, "no email address in Bitbucket"), nil
-	case user_model.IsUsableUsername(a.Name) != nil:
-		return p.add(item, BitbucketSkipped, "the name isn't a usable login"), nil
-	case validation.ValidateEmailForAdmin(a.EmailAddress) != nil:
-		return p.add(item, BitbucketSkipped, "the email address is refused"), nil
 	}
 	item.Name, item.email, item.description = a.Name, a.EmailAddress, util.TruncateRunes(strings.TrimSpace(util.StripControl(a.DisplayName)), 255)
 	for _, other := range p.users {
@@ -210,7 +244,7 @@ var validUserGroupName = regexp.MustCompile(`^[\w.-]{1,255}$`)
 
 // group plans the user group of a Bitbucket group once (reused when one of exactly that name exists, else created),
 // and the memberships of its Bitbucket members. A group that gives its members a site role (site or organization
-// admin, auditor) gets no members from an import.
+// admin, auditor, organization creation) or is linked to teams of other organizations gets no members from an import.
 func (p *bitbucketPeople) group(name string) (*BitbucketImportItem, error) {
 	if item, ok := p.groups[name]; ok {
 		return item, nil
@@ -230,9 +264,19 @@ func (p *bitbucketPeople) group(name string) (*BitbucketImportItem, error) {
 	} else {
 		item.userGroup = group
 		p.add(item, BitbucketReused, "")
-		if group.GrantsSiteAdmin || group.GrantsOrgAdmin || group.GrantsAuditor {
+		if group.GrantsSiteAdmin || group.GrantsOrgAdmin || group.GrantsAuditor || group.GrantsCreateOrganization {
 			item.Reason = "members not imported: the user group gives a site role"
 			return item, nil
+		}
+		links, err := organization.GetUserGroupTeams(p.ctx, group.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range links {
+			if l.Team.OrgID != p.org.ID {
+				item.Reason = "members not imported: the user group is used elsewhere"
+				return item, nil
+			}
 		}
 	}
 
@@ -275,13 +319,15 @@ type bitbucketSSHKey struct {
 	ExpiryDays  int64  `json:"expiryDays"`
 }
 
-// planKeys plans the SSH keys of every matched or created user, through the native key checks; a key another user or a
-// deploy key already holds is skipped.
+// planKeys plans the SSH keys of the users an import creates (in this run or an earlier one), through the native key
+// checks; a key another user or a deploy key already holds is skipped. The keys of an existing user are reported and
+// never added: Bitbucket doesn't verify email addresses, so a match by email doesn't prove whose keys they are.
 func (p *bitbucketPeople) planKeys() error {
 	for _, account := range p.items {
 		if account.Kind != "user" || (account.user == nil && account.Status != BitbucketPlanned) {
 			continue
 		}
+		existing := account.Status == BitbucketReused && account.Reason != bitbucketCreatedEarlier
 		name := account.Bitbucket
 		if a, ok := p.directory[strings.ToLower(name)]; ok && a.Slug != "" {
 			name = a.Slug
@@ -293,6 +339,11 @@ func (p *bitbucketPeople) planKeys() error {
 			return err
 		}
 		for _, k := range keys {
+			if existing {
+				p.add(&BitbucketImportItem{Kind: "ssh_key", Bitbucket: util.StripControl(fmt.Sprintf("%s key %d", account.Bitbucket, k.ID)), Target: account.Name},
+					BitbucketSkipped, "existing user: keys not changed")
+				continue
+			}
 			if err := p.planKey(account, k); err != nil {
 				return err
 			}
@@ -389,7 +440,15 @@ func (p *bitbucketPeople) apply(ctx context.Context, failure func(*BitbucketImpo
 			switch kind {
 			case "user":
 				u := &user_model.User{Name: item.Name, Email: item.email, FullName: item.description}
-				if err = user_model.AdminCreateUser(ctx, u, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(true)}); err == nil {
+				// the address is Bitbucket's, never verified: it stays unactivated (a password reset still reaches it,
+				// but it passes no verified-domain gate and links no SSO account by email)
+				if err = db.WithTx(ctx, func(ctx context.Context) error {
+					if err := user_model.AdminCreateUser(ctx, u, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(true)}); err != nil {
+						return err
+					}
+					_, err := db.GetEngine(ctx).Where("uid = ?", u.ID).Cols("is_activated").Update(&user_model.EmailAddress{IsActivated: false})
+					return err
+				}); err == nil {
 					item.user = u
 					log.Info("Bitbucket import: created the user %s without a password", u.Name)
 				}
@@ -425,20 +484,32 @@ func (p *bitbucketPeople) apply(ctx context.Context, failure func(*BitbucketImpo
 }
 
 // matchUser finds the gitdepo user of a Bitbucket user named in a branch permission or default reviewer condition: an
-// existing user only, as --import-users matches them when it runs, else as matchBitbucketUser.
+// existing user only, as --import-users decides for it (or would), else as matchBitbucketUser.
 func (p *bitbucketPlanner) matchUser(bu bitbucketAccount) (*user_model.User, error) {
 	if p.people == nil {
 		return matchBitbucketUser(p.ctx, bu)
 	}
 	a := p.people.merged(bu)
-	if !a.Active {
-		return nil, bitbucketUnmatched("bb_inactive")
+	if item, ok := p.people.users[strings.ToLower(a.Name)]; ok {
+		switch {
+		case item.user != nil:
+			return item.user, nil
+		case item.Status == BitbucketPlanned:
+			return nil, bitbucketUnmatched("created by this run")
+		default:
+			return nil, bitbucketUnmatched(item.Reason)
+		}
 	}
-	u, _, err := findBitbucketUser(p.ctx, a)
-	if account, ok := p.people.users[strings.ToLower(a.Name)]; ok && account.Status == BitbucketPlanned {
-		return nil, bitbucketUnmatched("created by this run")
+	u, _, skip, err := p.people.classify(a)
+	switch {
+	case err != nil:
+		return nil, err
+	case skip != "":
+		return nil, bitbucketUnmatched(skip)
+	case u == nil:
+		return nil, bitbucketUnmatched("no_user")
 	}
-	return u, err
+	return u, nil
 }
 
 // planAccessTokens reports the HTTP access tokens of a project or repository: never copied.
@@ -497,6 +568,10 @@ func planBitbucketForks(ctx context.Context, server string, org *organization.Or
 			continue
 		}
 		item.Target, item.dep = origin.Name, origin
+		if ritem.repo != nil && origin.repo != nil && !ritem.repo.IsPrivate && origin.repo.IsPrivate {
+			item.set(BitbucketSkipped, bitbucketPublicForkOfPrivate)
+			continue
+		}
 		if ritem.repo != nil && origin.repo != nil && ritem.repo.IsFork {
 			if ritem.repo.ForkID == origin.repo.ID {
 				item.set(BitbucketReused, "")
@@ -529,15 +604,25 @@ func applyBitbucketForks(ctx context.Context, report *BitbucketImportReport, fai
 	}
 }
 
-// linkBitbucketFork makes the repository a fork of origin, unless it is a fork already or its owner has a fork of
-// origin (one fork per owner, as a fork made in gitdepo).
+// bitbucketPublicForkOfPrivate is why a public repository isn't linked as a fork of a private one: a fork link shows
+// the origin on the fork's page.
+const bitbucketPublicForkOfPrivate = "the fork is public and its origin is private"
+
+// linkBitbucketFork makes the repository a fork of origin, unless it is a fork already, its owner has a fork of origin
+// (one fork per owner, as a fork made in gitdepo) or it is public while origin is private.
 func linkBitbucketFork(ctx context.Context, fork, origin *repo_model.Repository) (status, reason string, err error) {
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		repo, err := repo_model.GetRepositoryByID(ctx, fork.ID)
 		if err != nil {
 			return err
 		}
+		originNow, err := repo_model.GetRepositoryByID(ctx, origin.ID)
+		if err != nil {
+			return err
+		}
 		switch {
+		case !repo.IsPrivate && originNow.IsPrivate && !(repo.IsFork && repo.ForkID == origin.ID):
+			status, reason = BitbucketSkipped, bitbucketPublicForkOfPrivate
 		case repo.IsFork && repo.ForkID == origin.ID:
 			status = BitbucketReused
 		case repo.IsFork:

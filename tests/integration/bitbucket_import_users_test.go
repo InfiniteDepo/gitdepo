@@ -115,7 +115,7 @@ func TestBitbucketImportUsers(t *testing.T) {
 			assert.Equal(t, "planned ", status(report, "user_group", "bb-team"))
 			assert.Equal(t, "planned ", status(report, "group_member", "bb-team: carla"))
 			assert.Equal(t, "planned ", status(report, "ssh_key", "newbie key 1"))
-			assert.Equal(t, "skipped belongs to another user", status(report, "ssh_key", "bbuser4 key 2"))
+			assert.Equal(t, "skipped existing user: keys not changed", status(report, "ssh_key", "bbuser4 key 2"), "an existing user's keys are never added")
 			assert.Equal(t, "skipped unmapped: access tokens are never copied, create gitdepo tokens instead", status(report, "access_token", "USR token ci-token"))
 			assert.Equal(t, "planned ", status(report, "fork", "USR/fork forked from USR/api"))
 		})
@@ -132,6 +132,7 @@ func TestBitbucketImportUsers(t *testing.T) {
 				u := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: name})
 				assert.False(t, u.IsPasswordSet(), name)
 				assert.Equal(t, name+"@example.com", u.Email)
+				assert.False(t, unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: u.ID}).IsActivated, name)
 			}
 			newbie := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "newbie"})
 			carla := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "carla"})
@@ -171,9 +172,6 @@ func TestBitbucketImportUsers(t *testing.T) {
 			assert.Equal(t, 1, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: api.ID}).NumForks)
 
 			// the fork pull request's head is the fork's commit, without a branch of the fork
-			dbg, _ := exec.Command("git", "-C", api.RepoPath(), "for-each-ref").CombinedOutput()
-			ct, _ := exec.Command("git", "-C", api.RepoPath(), "cat-file", "-t", forkHead).CombinedOutput()
-			t.Log("DEBUG", master, forkHead, string(ct), string(dbg))
 			out, err := exec.Command("git", "-C", api.RepoPath(), "rev-parse", "refs/pull/1/head").CombinedOutput()
 			require.NoError(t, err, string(out))
 			assert.Equal(t, forkHead, strings.TrimSpace(string(out)))
@@ -205,7 +203,8 @@ func TestBitbucketImportUsers(t *testing.T) {
 					assert.Contains(t, []string{migrations.BitbucketReused, migrations.BitbucketSkipped}, item.Status, "%s %s", item.Kind, item.Bitbucket)
 				}
 			}
-			assert.Equal(t, "reused matched by email", status(report, "user", "newbie"))
+			assert.Equal(t, "reused created by an earlier import", status(report, "user", "newbie"))
+			assert.Equal(t, "reused ", status(report, "ssh_key", "newbie key 1"), "the keys of a user the import created stay in step")
 		})
 	})
 }

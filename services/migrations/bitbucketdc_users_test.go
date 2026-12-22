@@ -17,11 +17,13 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/migrations/allowlist"
 
 	"github.com/stretchr/testify/assert"
@@ -110,9 +112,27 @@ func TestBitbucketPeople(t *testing.T) {
 	ctx := db.DefaultContext
 	require.NoError(t, organization.InsertUserGroup(ctx, &organization.UserGroup{Name: "existing"}))
 	require.NoError(t, organization.InsertUserGroup(ctx, &organization.UserGroup{Name: "admins", GrantsSiteAdmin: true}))
+	require.NoError(t, organization.InsertUserGroup(ctx, &organization.UserGroup{Name: "creators", GrantsCreateOrganization: true}))
+	require.NoError(t, organization.InsertUserGroup(ctx, &organization.UserGroup{Name: "here"}))
+	require.NoError(t, organization.InsertUserGroup(ctx, &organization.UserGroup{Name: "elsewhere"}))
 	existing, err := organization.GetUserGroupByName(ctx, "existing")
 	require.NoError(t, err)
 	require.NoError(t, organization.InsertUserGroupMember(ctx, existing.ID, 2, 0))
+	org := unittest.AssertExistsAndLoadBean(t, &organization.Organization{ID: 3})
+	for name, teamID := range map[string]int64{"here": 2, "elsewhere": 1} {
+		group, err := organization.GetUserGroupByName(ctx, name)
+		require.NoError(t, err)
+		require.NoError(t, organization.InsertUserGroupTeam(ctx, group.ID, unittest.AssertExistsAndLoadBean(t, &organization.Team{ID: teamID}), 0))
+	}
+	// the import goes to org 3; "elsewhere" is linked to the Owners team of org 3 and a team of org 17
+	other := unittest.AssertExistsAndLoadBean(t, &organization.Team{OrgID: 17}, "org_id = 17")
+	elsewhere, err := organization.GetUserGroupByName(ctx, "elsewhere")
+	require.NoError(t, err)
+	require.NoError(t, organization.InsertUserGroupTeam(ctx, elsewhere.ID, other, 0))
+
+	// a login released by a rename is held for its cooldown
+	defer test.MockVariableValue(&setting.Service.UsernameCooldownPeriod, 3)()
+	require.NoError(t, db.Insert(ctx, &user_model.Redirect{LowerName: "renamed", RedirectUserID: 2, CreatedUnix: timeutil.TimeStampNow()}))
 
 	user2Key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: 1})
 	user9Key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: 3})
@@ -124,27 +144,35 @@ func TestBitbucketPeople(t *testing.T) {
 		{Name: "svc", Slug: "svc", EmailAddress: "svc@example.com", Active: true, Type: "SERVICE"},
 		{Name: "user5", Slug: "user5", EmailAddress: "other@example.com", Active: true},
 		{Name: "bad name", Slug: "bad-name", EmailAddress: "bad@example.com", Active: true},
-		{Name: "dup", Slug: "dup", EmailAddress: "BOB@example.com", Active: true},
+		{Name: "renamed", Slug: "renamed", EmailAddress: "renamed@example.com", Active: true},
+		// two Bitbucket users claim the site admin's address: neither matches it
+		{Name: "mallory", Slug: "mallory", EmailAddress: "user1@example.com", Active: true},
+		{Name: "mallory2", Slug: "mallory2", EmailAddress: "USER1@example.com", Active: true},
 	}, map[string][]string{
-		"existing": {"alice", "bob", "carol"},
-		"newgroup": {"bob"},
-		"admins":   {"bob"},
+		"existing":  {"alice", "bob", "carol"},
+		"newgroup":  {"bob"},
+		"admins":    {"bob"},
+		"creators":  {"bob"},
+		"here":      {"bob"},
+		"elsewhere": {"bob"},
 	}, map[string][]bitbucketSSHKey{
-		"alice": {
-			{ID: 1, Text: user2Key.Content, Label: "mine"}, // alice is user2, who has it: reused
-			{ID: 2, Text: user9Key.Content},                // another user's
-			{ID: 3, Text: fresh, Label: "laptop"},
-			{ID: 4, Text: "not a key"},
+		"alice": { // alice is user2, an existing user: none of these is added
+			{ID: 1, Text: user2Key.Content, Label: "mine"},
+			{ID: 2, Text: fresh, Label: "laptop"},
 		},
+		"mallory":  {{ID: 3, Text: fresh}},
+		"mallory2": {{ID: 4, Text: fresh}},
 		"bob": {
-			{ID: 5, Text: fresh},  // alice's above: another user's
-			{ID: 6, Text: fresh2}, // a new user's new key
-			{ID: 7, Text: fresh2}, // twice
+			{ID: 5, Text: user9Key.Content}, // another user's
+			{ID: 6, Text: fresh2},           // a new user's new key
+			{ID: 7, Text: fresh2},           // twice
+			{ID: 8, Text: "not a key"},
+			{ID: 9, Text: fresh, Label: "laptop"},
 		},
 	})
 
 	report := &BitbucketImportReport{}
-	p, err := newBitbucketPeople(ctx, d, report, 0)
+	p, err := newBitbucketPeople(ctx, d, org, report, 0)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 
@@ -156,7 +184,9 @@ func TestBitbucketPeople(t *testing.T) {
 		{"svc", "skipped unmapped: a service account"},
 		{"user5", "skipped name_taken"},
 		{"bad name", "skipped the name isn't a usable login"},
-		{"dup", "skipped another Bitbucket user has the same email address"},
+		{"renamed", "skipped the name was released by a rename and can't be claimed yet"},
+		{"mallory", "skipped email_shared"},
+		{"mallory2", "skipped email_shared"},
 		{"nobody", "skipped no email address in Bitbucket"},
 	} {
 		item, err := p.account(bitbucketAccount{Name: c[0], Active: true})
@@ -169,6 +199,24 @@ func TestBitbucketPeople(t *testing.T) {
 	again, err := p.account(bitbucketAccount{Name: "BOB", Active: true})
 	require.NoError(t, err)
 	assert.Same(t, bob, again, "one item per user")
+
+	// rules and default reviewers follow the same decisions
+	planner := &bitbucketPlanner{ctx: ctx, people: p}
+	for name, reason := range map[string]string{"svc": "unmapped: a service account", "mallory": "email_shared", "bob": "created by this run", "user5": "name_taken"} {
+		u, err := planner.matchUser(bitbucketAccount{Name: name, Active: true})
+		assert.Nil(t, u, name)
+		assert.Equal(t, bitbucketUnmatched(reason), err, name)
+	}
+	u, err := planner.matchUser(bitbucketAccount{Name: "alice", Active: true})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, u.ID)
+	// not planned yet: decided the same way, without adding it to the plan
+	d2 := p.directory["svc"]
+	delete(p.users, "svc")
+	_, err = planner.matchUser(d2)
+	assert.Equal(t, bitbucketUnmatched("unmapped: a service account"), err)
+	assert.NotContains(t, p.users, "svc")
+	p.users["svc"] = &BitbucketImportItem{Status: BitbucketSkipped, Reason: "unmapped: a service account"}
 
 	// groups: the same name maps to the user group; members only for a group without a site role
 	g, err := p.group("existing")
@@ -186,6 +234,15 @@ func TestBitbucketPeople(t *testing.T) {
 	g, err = p.group("admins")
 	require.NoError(t, err)
 	assert.Equal(t, "reused members not imported: the user group gives a site role", status(g))
+	g, err = p.group("creators")
+	require.NoError(t, err)
+	assert.Equal(t, "reused members not imported: the user group gives a site role", status(g))
+	g, err = p.group("elsewhere")
+	require.NoError(t, err)
+	assert.Equal(t, "reused members not imported: the user group is used elsewhere", status(g))
+	g, err = p.group("here")
+	require.NoError(t, err)
+	assert.Equal(t, "reused ", status(g), "linked to the target organization only")
 	members := map[string]string{}
 	for _, item := range p.items {
 		if item.Kind == "group_member" {
@@ -197,6 +254,7 @@ func TestBitbucketPeople(t *testing.T) {
 		"existing: bob":   "planned ", // created first
 		"existing: carol": "skipped bb_inactive",
 		"newgroup: bob":   "planned ",
+		"here: bob":       "planned ",
 	}, members)
 
 	require.NoError(t, p.planKeys())
@@ -207,22 +265,22 @@ func TestBitbucketPeople(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]string{
-		"alice key 1": "reused ",
-		"alice key 2": "skipped belongs to another user",
-		"alice key 3": "planned ",
-		"alice key 4": "skipped not a valid public key",
+		"alice key 1": "skipped existing user: keys not changed",
+		"alice key 2": "skipped existing user: keys not changed",
 		"bob key 5":   "skipped belongs to another user",
 		"bob key 6":   "planned ",
 		"bob key 7":   "skipped listed twice",
-	}, keys)
+		"bob key 8":   "skipped not a valid public key",
+		"bob key 9":   "planned ",
+	}, keys, "mallory and mallory2 are skipped, so their keys aren't read")
 	assert.False(t, report.Blocked)
 
 	// a key without an expiry where the policy requires one blocks the import
 	defer test.MockVariableValue(&setting.SSHKeyExpiry.Required, true)()
 	report = &BitbucketImportReport{}
-	p, err = newBitbucketPeople(ctx, d, report, 0)
+	p, err = newBitbucketPeople(ctx, d, org, report, 0)
 	require.NoError(t, err)
-	_, err = p.account(bitbucketAccount{Name: "alice", Active: true})
+	_, err = p.account(bitbucketAccount{Name: "bob", Active: true})
 	require.NoError(t, err)
 	require.NoError(t, p.planKeys())
 	assert.True(t, report.Blocked)
@@ -230,7 +288,7 @@ func TestBitbucketPeople(t *testing.T) {
 	// apply: the user, the group, the memberships and the keys, once
 	defer test.MockVariableValue(&setting.SSHKeyExpiry.Required, false)()
 	report = &BitbucketImportReport{}
-	p, err = newBitbucketPeople(ctx, d, report, 0)
+	p, err = newBitbucketPeople(ctx, d, org, report, 0)
 	require.NoError(t, err)
 	_, err = p.group("newgroup")
 	require.NoError(t, err)
@@ -243,16 +301,22 @@ func TestBitbucketPeople(t *testing.T) {
 	assert.False(t, created.IsPasswordSet(), "no password")
 	assert.True(t, created.IsActive)
 	assert.Equal(t, "bob@example.com", created.Email)
+	email := unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: created.ID})
+	assert.False(t, email.IsActivated, "Bitbucket's address is not verified")
+	_, err = user_model.GetUserByEmail(ctx, "bob@example.com")
+	assert.True(t, user_model.IsErrUserNotExist(err), "no lookup by activated address finds it")
 	newgroup, err := organization.GetUserGroupByName(ctx, "newgroup")
 	require.NoError(t, err)
 	isMember, err := organization.IsUserGroupMember(ctx, newgroup.ID, created.ID)
 	require.NoError(t, err)
 	assert.True(t, isMember)
 	unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{OwnerID: created.ID, Content: fresh2})
+	unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{OwnerID: created.ID, Content: fresh})
+	unittest.AssertCount(t, &asymkey_model.PublicKey{Content: fresh}, 1) // bob's only
 
 	// a second plan reuses all of it
 	report = &BitbucketImportReport{}
-	p, err = newBitbucketPeople(ctx, d, report, 0)
+	p, err = newBitbucketPeople(ctx, d, org, report, 0)
 	require.NoError(t, err)
 	_, err = p.group("newgroup")
 	require.NoError(t, err)
@@ -260,7 +324,7 @@ func TestBitbucketPeople(t *testing.T) {
 	for _, item := range p.items {
 		assert.NotEqual(t, BitbucketPlanned, item.Status, item.Kind+" "+item.Bitbucket)
 	}
-	assert.Equal(t, "reused matched by email", status(p.users["bob"]))
+	assert.Equal(t, "reused "+bitbucketCreatedEarlier, status(p.users["bob"]))
 }
 
 func TestBitbucketPeopleWithoutAdmin(t *testing.T) {
@@ -272,10 +336,24 @@ func TestBitbucketPeopleWithoutAdmin(t *testing.T) {
 	u, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	report := &BitbucketImportReport{}
-	p, err := newBitbucketPeople(t.Context(), newBitbucketDataCenterDownloader(t.Context(), u, "", "", "tok"), report, 0)
+	p, err := newBitbucketPeople(t.Context(), newBitbucketDataCenterDownloader(t.Context(), u, "", "", "tok"), nil, report, 0)
 	require.ErrorIs(t, err, errBitbucketDenied)
 	assert.Nil(t, p)
 	require.Len(t, report.Items, 1)
 	assert.Equal(t, BitbucketSkipped, report.Items[0].Status)
 	assert.Equal(t, "the token has no admin rights in Bitbucket", report.Items[0].Reason)
+}
+
+func TestLinkBitbucketForkVisibility(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := db.DefaultContext
+	public := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	private := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 2})
+	require.False(t, public.IsPrivate)
+	require.True(t, private.IsPrivate)
+
+	status, reason, err := linkBitbucketFork(ctx, public, private)
+	require.NoError(t, err)
+	assert.Equal(t, BitbucketSkipped+" "+bitbucketPublicForkOfPrivate, status+" "+reason)
+	assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}).IsFork)
 }

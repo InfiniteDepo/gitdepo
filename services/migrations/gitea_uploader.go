@@ -692,7 +692,8 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 		// 1. Is there a head clone URL available?
 		// 2. Is there a head ref available?
 		if pr.Head.CloneURL == "" || pr.Head.Ref == "" {
-			return head, g.keepLocalPullHead(pr)
+			g.keepLocalPullHead(pr)
+			return head, nil
 		}
 
 		// 3. We need to create a remote for this clone url
@@ -719,7 +720,8 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 			}
 		}
 		if !ok {
-			return head, g.keepLocalPullHead(pr)
+			g.keepLocalPullHead(pr)
+			return head, nil
 		}
 
 		// 4. Check if we already have this ref?
@@ -735,7 +737,8 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 				for g.gitRepo.IsBranchExist(localRef) {
 					if i > 5 {
 						// ... We tried, we really tried but this is just a seriously unfriendly repo
-						return head, g.keepLocalPullHead(pr)
+						g.keepLocalPullHead(pr)
+						return head, nil
 					}
 					// OK just try some uuids!
 					localRef = git.SanitizeRefPattern("head-pr-" + strconv.FormatInt(pr.Number, 10) + uuid.New().String())
@@ -751,7 +754,8 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 			_, _, err = git.NewCommand(g.ctx, "-c", "http.followRedirects=false", "fetch", "--no-tags").AddDashesAndList(remote, fetchArg).RunStdString(&git.RunOpts{Dir: g.repo.RepoPath()})
 			if err != nil {
 				log.Error("Fetch branch from %s failed: %v", pr.Head.CloneURL, err)
-				return head, g.keepLocalPullHead(pr)
+				g.keepLocalPullHead(pr)
+				return head, nil
 			}
 			g.prHeadCache[pr.Head.CloneURL+":"+pr.Head.Ref] = localRef
 			head = localRef
@@ -807,18 +811,22 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 
 // keepLocalPullHead points the head ref of a fork pull request whose head wasn't fetched from the fork at its head
 // commit, when the repository already has it (Bitbucket keeps a fork pull request's head in the target repository as
-// refs/pull-requests/<n>/from, which the mirror clone fetched). The head branch stays unknown: it is the fork's.
-func (g *GiteaLocalUploader) keepLocalPullHead(pr *base.PullRequest) error {
+// refs/pull-requests/<n>/from, which the mirror clone fetched). The head branch stays unknown: it is the fork's. A
+// failure is logged, as for a closed pull request's head, so the migration goes on.
+func (g *GiteaLocalUploader) keepLocalPullHead(pr *base.PullRequest) {
 	if pr.Head.SHA == "" {
-		return nil
+		return
 	}
 	if _, _, err := git.NewCommand(g.ctx, "rev-list", "--quiet", "-1").AddDynamicArguments(pr.Head.SHA).RunStdString(&git.RunOpts{Dir: g.repo.RepoPath()}); err != nil {
-		return nil //nolint:nilerr // the repository doesn't have the commit: the head stays unknown, as before
+		return // the repository doesn't have the commit: the head stays unknown, as before
 	}
 	if _, _, err := git.NewCommand(g.ctx, "update-ref", "--no-deref").AddDynamicArguments(pr.GetGitRefName(), pr.Head.SHA).RunStdString(&git.RunOpts{Dir: g.repo.RepoPath()}); err != nil {
-		return err
+		log.Error("unable to set the head of PR #%d in %s/%s. Error: %v", pr.Number, g.repoOwner, g.repoName, err)
+		return
 	}
-	return git.LinkPullRequestRef(g.ctx, g.repo.RepoPath(), pr.Number)
+	if err := git.LinkPullRequestRef(g.ctx, g.repo.RepoPath(), pr.Number); err != nil {
+		log.Error("unable to link the Bitbucket ref of PR #%d in %s/%s. Error: %v", pr.Number, g.repoOwner, g.repoName, err)
+	}
 }
 
 func (g *GiteaLocalUploader) newPullRequest(pr *base.PullRequest) (*issues_model.PullRequest, error) {

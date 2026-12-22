@@ -240,7 +240,7 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 	report := &BitbucketImportReport{}
 	var people *bitbucketPeople
 	if opts.ImportUsers {
-		if people, err = newBitbucketPeople(ctx, d, report, keyExpiry); errors.Is(err, errBitbucketDenied) {
+		if people, err = newBitbucketPeople(ctx, d, org, report, keyExpiry); errors.Is(err, errBitbucketDenied) {
 			people = nil // reported: permissions go to existing users and groups only
 		} else if err != nil {
 			return nil, err
