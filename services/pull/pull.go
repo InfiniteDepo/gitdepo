@@ -190,18 +190,13 @@ func ChangeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 	return changeTargetBranch(ctx, pr, doer, targetBranch, true, nil)
 }
 
-// changeTargetBranch does the work of ChangeTargetBranch. The system retarget after a branch is deleted
-// or merged must not be refused by the title rule, so it passes checkTitleRule false. mergedParent is the pull request
-// of a stack that was based on and has been merged: when pr was made against its head commit, the reviews of pr stay
-// fresh although its merge base moves to a commit they never saw.
-func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, targetBranch string, checkTitleRule bool, mergedParent *issues_model.PullRequest) (err error) {
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+// CheckTargetBranch runs the refusals of ChangeTargetBranch that need no git work (closed, merged, title rule), so a
+// caller can refuse before it claims the version of the pull request. pr.Issue must be loaded.
+func CheckTargetBranch(ctx context.Context, pr *issues_model.PullRequest, targetBranch string) error {
+	return checkTargetBranch(ctx, pr, targetBranch, true)
+}
 
-	// Current target branch is already the same
-	if pr.BaseBranch == targetBranch {
-		return nil
-	}
-
+func checkTargetBranch(ctx context.Context, pr *issues_model.PullRequest, targetBranch string, checkTitleRule bool) error {
 	if pr.Issue.IsClosed {
 		return issues_model.ErrIssueIsClosed{
 			ID:     pr.Issue.ID,
@@ -229,6 +224,24 @@ func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 		if err := issue_service.CheckPRTitleRule(ctx, pr.BaseRepo, targetBranch, pr.Issue.Title, false); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// changeTargetBranch does the work of ChangeTargetBranch. The system retarget after a branch is deleted
+// or merged must not be refused by the title rule, so it passes checkTitleRule false. mergedParent is the pull request
+// of a stack that was based on and has been merged: when pr was made against its head commit, the reviews of pr stay
+// fresh although its merge base moves to a commit they never saw.
+func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, targetBranch string, checkTitleRule bool, mergedParent *issues_model.PullRequest) (err error) {
+	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+
+	// Current target branch is already the same
+	if pr.BaseBranch == targetBranch {
+		return nil
+	}
+
+	if err := checkTargetBranch(ctx, pr, targetBranch, checkTitleRule); err != nil {
+		return err
 	}
 
 	// Check if branches are equal
@@ -286,6 +299,9 @@ func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 	// a review counts only if its reviewer is an official reviewer for the new base branch
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		if err := pr.UpdateColsIfNotMerged(ctx, "merge_base", "status", "conflicted_files", "changed_protected_files", "base_branch", "commits_ahead", "commits_behind"); err != nil {
+			return err
+		}
+		if err := pr.BumpVersion(ctx); err != nil {
 			return err
 		}
 		return issues_model.DowngradeOfficialReviews(ctx, pr)

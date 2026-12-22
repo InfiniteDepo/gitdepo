@@ -22935,6 +22935,9 @@
           "404": {
             "$ref": "#/responses/notFound"
           },
+          "409": {
+            "$ref": "#/responses/error"
+          },
           "422": {
             "$ref": "#/responses/validationError"
           }
@@ -22990,6 +22993,9 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
           },
           "422": {
             "$ref": "#/responses/validationError"
@@ -34577,6 +34583,11 @@
           },
           "x-go-name": "ForcePushAllowlistUsernames"
         },
+        "ignore_bot_approvals": {
+          "description": "Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.",
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
+        },
         "ignore_outdated_conversations": {
           "type": "boolean",
           "x-go-name": "IgnoreOutdatedConversations"
@@ -35612,6 +35623,11 @@
           },
           "x-go-name": "ForcePushAllowlistUsernames"
         },
+        "ignore_bot_approvals": {
+          "description": "Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.",
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
+        },
         "ignore_outdated_conversations": {
           "type": "boolean",
           "x-go-name": "IgnoreOutdatedConversations"
@@ -36448,6 +36464,11 @@
             "type": "string"
           },
           "x-go-name": "ForcePushAllowlistUsernames"
+        },
+        "ignore_bot_approvals": {
+          "description": "Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.",
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
         },
         "ignore_outdated_conversations": {
           "type": "boolean",
@@ -38094,6 +38115,10 @@
           },
           "x-go-name": "ForcePushAllowlistUsernames"
         },
+        "ignore_bot_approvals": {
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
+        },
         "ignore_outdated_conversations": {
           "type": "boolean",
           "x-go-name": "IgnoreOutdatedConversations"
@@ -38659,6 +38684,10 @@
           },
           "x-go-name": "ForcePushAllowlistUsernames"
         },
+        "ignore_bot_approvals": {
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
+        },
         "ignore_outdated_conversations": {
           "type": "boolean",
           "x-go-name": "IgnoreOutdatedConversations"
@@ -38933,6 +38962,12 @@
         "unset_due_date": {
           "type": "boolean",
           "x-go-name": "RemoveDeadline"
+        },
+        "version": {
+          "description": "The version of the pull request the change is based on. If set and the pull request has changed since, the\nrequest is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that\nis refused for another reason after this check (for example 422) may still have moved the version on.",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Version"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -41982,6 +42017,11 @@
           },
           "x-go-name": "ForcePushAllowlistUsernames"
         },
+        "ignore_bot_approvals": {
+          "description": "Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.",
+          "type": "boolean",
+          "x-go-name": "IgnoreBotApprovals"
+        },
         "ignore_outdated_conversations": {
           "type": "boolean",
           "x-go-name": "IgnoreOutdatedConversations"
@@ -43101,6 +43141,12 @@
         },
         "user": {
           "$ref": "#/definitions/User"
+        },
+        "version": {
+          "description": "Version moves on with every change of the title, description, target branch, reviewers or state; send it back\nas `version` to refuse a change made on an outdated copy",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Version"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -43311,6 +43357,12 @@
             "type": "string"
           },
           "x-go-name": "TeamReviewers"
+        },
+        "version": {
+          "description": "The version of the pull request the change is based on. If set and the pull request has changed since, the\nrequest is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that\nis refused for another reason after this check (for example 422) may still have moved the version on.",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Version"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"

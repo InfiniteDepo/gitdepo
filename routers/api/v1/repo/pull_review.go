@@ -792,6 +792,8 @@ func CreateReviewRequests(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/error"
 
 	opts := web.GetForm(ctx).(*api.PullReviewRequestOptions)
 	apiReviewRequest(ctx, *opts, true)
@@ -835,6 +837,8 @@ func DeleteReviewRequests(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/error"
 	opts := web.GetForm(ctx).(*api.PullReviewRequestOptions)
 	apiReviewRequest(ctx, *opts, false)
 }
@@ -901,6 +905,12 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 
 		reviewers = append(reviewers, reviewer)
 	}
+
+	release, ok := claimPullVersion(ctx, pr, opts.Version)
+	if !ok {
+		return
+	}
+	defer release()
 
 	var reviews []*issues_model.Review
 	if isAdd {

@@ -21,6 +21,7 @@ import {initCommentContent, initMarkupContent} from '../markup/content.js';
 import {initCompReactionSelector} from './comp/ReactionSelector.js';
 import {initRepoSettingBranches} from './repo-settings.js';
 import {initRepoPullRequestMergeForm} from './repo-issue-pr-form.js';
+import {updatePullVersion} from './pull-version.js';
 import {initRepoPullRequestCommitStatus, initRepoPullStackDialog} from './repo-issue-pr-status.js';
 import {hideElem, showElem} from '../utils/dom.js';
 import {getComboMarkdownEditor, initComboMarkdownEditor} from './comp/ComboMarkdownEditor.js';
@@ -347,6 +348,7 @@ async function onEditContent(event) {
         return;
       }
       editContentZone.setAttribute('data-content-version', data.contentVersion);
+      updatePullVersion(data.version);
       if (!data.content) {
         renderContent.innerHTML = document.getElementById('no-content').innerHTML;
         rawContent.textContent = '';

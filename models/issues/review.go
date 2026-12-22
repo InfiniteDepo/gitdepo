@@ -320,6 +320,16 @@ func isOfficialReviewerTeamOf(ctx context.Context, pb *git_model.ProtectedBranch
 	return slices.Contains(pb.ApprovalsWhitelistTeamIDs, team.ID)
 }
 
+// FindBotApprovers returns the bot accounts whose approval of the issue stands, not dismissed, by name.
+func FindBotApprovers(ctx context.Context, issueID int64) ([]*user_model.User, error) {
+	var bots []*user_model.User
+	err := db.GetEngine(ctx).Where("type = ?", user_model.UserTypeBot).
+		In("id", builder.Select("reviewer_id").From("review").
+			Where(builder.Eq{"issue_id": issueID, "type": ReviewTypeApprove, "official": true, "dismissed": false})).
+		OrderBy("lower_name").Find(&bots)
+	return bots, err
+}
+
 // FindTokenApproverIDs returns the identities of access tokens (see user_model.AccessTokenBotID) whose approval of the
 // issue stands, not dismissed.
 func FindTokenApproverIDs(ctx context.Context, issueID int64) ([]int64, error) {
@@ -370,7 +380,7 @@ func ValidReviewers(ctx context.Context, pb *git_model.ProtectedBranch, pr *Pull
 		} else if err != nil {
 			return nil, err
 		}
-		if !u.IsActive || u.ProhibitLogin {
+		if !u.IsActive || u.ProhibitLogin || reviewType == ReviewTypeApprove && pb.IgnoreBotApprovals && u.IsBot() {
 			continue
 		}
 		if write, err := access_model.HasAccessUnit(ctx, u, pr.BaseRepo, unit.TypeCode, perm.AccessModeWrite); err != nil {
@@ -878,6 +888,9 @@ func AddReviewRequest(ctx context.Context, issue *Issue, reviewer, doer *user_mo
 		return nil, err
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -927,6 +940,9 @@ func RemoveReviewRequest(ctx context.Context, issue *Issue, reviewer, doer *user
 		}
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -1031,6 +1047,9 @@ func AddTeamReviewRequest(ctx context.Context, issue *Issue, reviewer *organizat
 		return nil, err
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -1087,6 +1106,9 @@ func RemoveTeamReviewRequest(ctx context.Context, issue *Issue, reviewer *organi
 		}
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	if doer == nil {
 		return nil, committer.Commit()
 	}

@@ -440,9 +440,9 @@ func RenameBranch(ctx context.Context, repo *repo_model.Repository, from, to str
 		}
 	}
 
-	// 4. Update all not merged pull request base branch name
+	// 4. Update all not merged pull request base branch name, a change of their target that moves their version on
 	_, err = sess.Table("pull_request").Where("base_repo_id=? AND base_branch=? AND has_merged=?",
-		repo.ID, from, false).
+		repo.ID, from, false).SetExpr("version", "version + 1").
 		Update(map[string]any{"base_branch": to})
 	if err != nil {
 		return err

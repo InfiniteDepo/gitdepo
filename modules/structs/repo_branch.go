@@ -76,6 +76,9 @@ type BranchProtection struct {
 	// Do not count approvals of users who pushed to the pull request: commit authors and committers, and whoever pushed to its head branch (Update branch and web edits included). Applies to required approvals, approval rules and code owners.
 	IgnorePusherApprovals bool `json:"ignore_pusher_approvals"`
 
+	// Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.
+	IgnoreBotApprovals bool `json:"ignore_bot_approvals"`
+
 	// Block merging while code review conversations are unresolved, optionally not counting outdated ones.
 	BlockOnUnresolvedConversations bool `json:"block_on_unresolved_conversations"`
 	IgnoreOutdatedConversations    bool `json:"ignore_outdated_conversations"`
@@ -162,6 +165,9 @@ type CreateBranchProtectionOption struct {
 	// Do not count approvals of users who pushed to the pull request: commit authors and committers, and whoever pushed to its head branch (Update branch and web edits included). Applies to required approvals, approval rules and code owners.
 	IgnorePusherApprovals bool `json:"ignore_pusher_approvals"`
 
+	// Count only approvals from humans: approvals of bot accounts and of organization, project and repository access tokens do not count. Applies to required approvals, approval rules and code owners.
+	IgnoreBotApprovals bool `json:"ignore_bot_approvals"`
+
 	// Block merging while code review conversations are unresolved, optionally not counting outdated ones.
 	BlockOnUnresolvedConversations bool `json:"block_on_unresolved_conversations"`
 	IgnoreOutdatedConversations    bool `json:"ignore_outdated_conversations"`
@@ -230,6 +236,7 @@ type EditBranchProtectionOption struct {
 	DismissStaleApprovals         *bool    `json:"dismiss_stale_approvals"`
 	IgnoreStaleApprovals          *bool    `json:"ignore_stale_approvals"`
 	IgnorePusherApprovals         *bool    `json:"ignore_pusher_approvals"`
+	IgnoreBotApprovals            *bool    `json:"ignore_bot_approvals"`
 	RequireSignedCommits          *bool    `json:"require_signed_commits"`
 	ProtectedFilePatterns         *string  `json:"protected_file_patterns"`
 	UnprotectedFilePatterns       *string  `json:"unprotected_file_patterns"`

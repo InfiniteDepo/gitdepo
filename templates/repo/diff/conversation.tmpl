@@ -32,6 +32,20 @@
 		</div>
 	{{end}}
 	<div id="code-comments-{{(index  .comments 0).ID}}" class="field comment-code-cloud {{if $resolved}}tw-hidden{{end}}">
+		{{if $invalid}}
+			{{/* the code the comment was made on: its line number may now point at other code, or at nothing */}}
+			{{with CommentMustAsDiff ctx (index .comments 0)}}
+				{{$file := index .Files 0}}
+				<div class="outdated-diff file-body file-code code-view code-diff code-diff-unified unicode-escaped tw-border tw-border-secondary tw-rounded tw-mb-2 {{TabSizeClass $.Editorconfig $file.Name}}">
+					<table>
+						<tbody>
+							{{/* without the page's data: no comment buttons or expanders in a diff that is no longer the code */}}
+							{{template "repo/diff/section_unified" dict "file" $file "root" (dict)}}
+						</tbody>
+					</table>
+				</div>
+			{{end}}
+		{{end}}
 		<div class="comment-list">
 			<ui class="ui comments">
 				{{template "repo/diff/comments" dict "root" $ "comments" .comments}}

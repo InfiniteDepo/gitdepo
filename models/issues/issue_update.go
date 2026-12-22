@@ -97,6 +97,9 @@ func doChangeIssueStatus(ctx context.Context, issue *Issue, doer *user_model.Use
 	if err := UpdateIssueCols(ctx, issue, "is_closed", "closed_unix"); err != nil {
 		return nil, err
 	}
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 
 	// Update issue count of labels
 	if err := issue.LoadLabels(ctx); err != nil {
@@ -159,6 +162,9 @@ func ChangeIssueTitle(ctx context.Context, issue *Issue, doer *user_model.User, 
 	issue.Title, _ = util.SplitStringAtByteN(issue.Title, 255)
 	if err = UpdateIssueCols(ctx, issue, "name"); err != nil {
 		return fmt.Errorf("updateIssueCols: %w", err)
+	}
+	if err = bumpPullRequestVersion(ctx, issue); err != nil {
+		return err
 	}
 
 	if err = issue.LoadRepo(ctx); err != nil {
@@ -287,6 +293,9 @@ func ChangeIssueContent(ctx context.Context, issue *Issue, doer *user_model.User
 	}
 	if affected == 0 {
 		return ErrIssueAlreadyChanged
+	}
+	if err = bumpPullRequestVersion(ctx, issue); err != nil {
+		return err
 	}
 
 	historyDate := timeutil.TimeStampNow()

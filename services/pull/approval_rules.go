@@ -474,7 +474,7 @@ func eligibleOwners(ctx context.Context, pb *git_model.ProtectedBranch, pr *issu
 	}
 	eligible, checked := 0, 0
 	for _, u := range candidates {
-		if u.ID == pr.Issue.PosterID || pushers[u.ID] || !u.IsActive || u.ProhibitLogin {
+		if u.ID == pr.Issue.PosterID || pushers[u.ID] || !u.IsActive || u.ProhibitLogin || pb.IgnoreBotApprovals && u.IsBot() {
 			continue
 		}
 		// the count only explains a shortfall, so a huge team can't make every merge-box view a query per member

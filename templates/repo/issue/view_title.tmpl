@@ -22,7 +22,7 @@
 		</div>
 	</div>
 	{{if $canEditIssueTitle}}
-	<div class="ui form issue-title tw-hidden" id="issue-title-editor">
+	<div class="ui form issue-title tw-hidden" id="issue-title-editor"{{if .Issue.IsPull}} data-version="{{.Issue.PullRequest.Version}}"{{end}}>
 		<div class="ui input tw-flex-1">
 			<input value="{{.Issue.Title}}" data-old-title="{{.Issue.Title}}" maxlength="245" autocomplete="off" class="js-quick-submit">
 		</div>

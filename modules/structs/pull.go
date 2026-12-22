@@ -68,6 +68,9 @@ type PullRequest struct {
 
 	PinOrder int   `json:"pin_order"`
 	Flow     int64 `json:"flow"`
+	// Version moves on with every change of the title, description, target branch, reviewers or state; send it back
+	// as `version` to refuse a change made on an outdated copy
+	Version int64 `json:"version"`
 }
 
 // PRBranchInfo information about a branch
@@ -114,6 +117,10 @@ type EditPullRequestOption struct {
 	Deadline            *time.Time `json:"due_date"`
 	RemoveDeadline      *bool      `json:"unset_due_date"`
 	AllowMaintainerEdit *bool      `json:"allow_maintainer_edit"`
+	// The version of the pull request the change is based on. If set and the pull request has changed since, the
+	// request is refused with 409 Conflict: fetch the pull request again and retry with its version. A request that
+	// is refused for another reason after this check (for example 422) may still have moved the version on.
+	Version *int64 `json:"version"`
 }
 
 // ChangedFile store information about files affected by the pull request
