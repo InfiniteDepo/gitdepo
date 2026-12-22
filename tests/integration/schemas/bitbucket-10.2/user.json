@@ -1,0 +1,10 @@
+{
+  "name": "jcitizen",
+  "emailAddress": "jane@example.com",
+  "active": true,
+  "displayName": "Jane Citizen",
+  "id": 101,
+  "slug": "jcitizen",
+  "type": "NORMAL",
+  "links": {"self": [{"href": "https://bitbucket.example.org/users/jcitizen"}]}
+}

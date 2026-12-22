@@ -1,0 +1,16 @@
+{
+  "name": "jcitizen",
+  "emailAddress": "jane@example.com",
+  "active": true,
+  "displayName": "Jane Citizen",
+  "id": 101,
+  "slug": "jcitizen",
+  "type": "NORMAL",
+  "links": {"self": [{"href": "https://bitbucket.example.org/users/jcitizen"}]},
+  "directoryName": "Bitbucket Internal Directory",
+  "deletable": true,
+  "mutableDetails": true,
+  "mutableGroups": true,
+  "createdTimestamp": 1368145580548,
+  "lastAuthenticationTimestamp": 1368145580548
+}

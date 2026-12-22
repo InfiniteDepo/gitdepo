@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"forgejo.org/models"
+	asymkey_model "forgejo.org/models/asymkey"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -2147,6 +2148,185 @@ func TestBitbucketREST(t *testing.T) {
 		// a token limited to public repositories sees only those
 		public := getUserToken(t, "user2", append(slices.Clone(readScopes), auth_model.AccessTokenScopePublicOnly)...)
 		assert.Equal(t, []any{"site", "web"}, field(page(t, get(t, public, "/rest/api/1.0/projects/PLAT/repos", http.StatusOK), "repository", "description"), "slug"))
+	})
+
+	t.Run("users", func(t *testing.T) {
+		userScope := []auth_model.AccessTokenScope{auth_model.AccessTokenScopeReadUser}
+		reader := getUserToken(t, "user5", userScope...)
+		names := func(v map[string]any) []any {
+			return field(page(t, v, "user", "emailAddress"), "name")
+		}
+		// visible users only: user31 is private, user33 limited (signed-in users only)
+		visible := names(get(t, reader, "/rest/api/1.0/users?filter=user3", http.StatusOK))
+		assert.Contains(t, visible, "user33")
+		assert.NotContains(t, visible, "user31")
+		assert.NotContains(t, visible, "org3")
+		assert.NotContains(t, names(get(t, "", "/rest/api/1.0/users?filter=user3", http.StatusOK)), "user33")
+		public := getUserToken(t, "user5", auth_model.AccessTokenScopeReadUser, auth_model.AccessTokenScopePublicOnly)
+		assert.NotContains(t, names(get(t, public, "/rest/api/1.0/users?filter=user3", http.StatusOK)), "user33")
+		// a private email address matches nobody's filter but the user's own and an admin's
+		assert.Empty(t, names(get(t, reader, "/rest/api/1.0/users?filter=user2@example.com", http.StatusOK)))
+		admin := getUserToken(t, "user1", userScope...)
+		assert.Equal(t, []any{"user2"}, names(get(t, admin, "/rest/api/1.0/users?filter=user2@example.com", http.StatusOK)))
+
+		v := get(t, reader, "/rest/api/1.0/users?filter=user&limit=2", http.StatusOK)
+		page(t, v, "user", "emailAddress")
+		assert.EqualValues(t, 2, v["nextPageStart"])
+		v = get(t, reader, "/rest/api/1.0/users?start=99999999999999", http.StatusOK)
+		assert.Empty(t, page(t, v, "user"))
+		assert.Equal(t, true, v["isLastPage"])
+		for _, filter := range []string{"permission=REPO_READ", "permission.1=REPO_READ", "group=devs"} {
+			errorOf(t, get(t, reader, "/rest/api/1.0/users?"+filter, http.StatusBadRequest))
+		}
+		// the native token scopes apply
+		get(t, owner, "/rest/api/1.0/users", http.StatusForbidden)
+
+		v = get(t, reader, "/rest/api/latest/users/user5", http.StatusOK)
+		bitbucketShape(t, "user", bitbucketExample(t, "user"), v)
+		assert.Equal(t, "user5@example.com", v["emailAddress"])
+		assert.Equal(t, setting.AppURL+"user5", v["links"].(map[string]any)["self"].([]any)[0].(map[string]any)["href"])
+		// the native API's email rule: user2 keeps it private, anonymous callers see none
+		assert.NotContains(t, get(t, reader, "/rest/api/1.0/users/USER2", http.StatusOK), "emailAddress")
+		assert.NotContains(t, get(t, "", "/rest/api/1.0/users/user5", http.StatusOK), "emailAddress")
+		assert.Equal(t, "user33", get(t, reader, "/rest/api/1.0/users/user33", http.StatusOK)["name"])
+		assert.Equal(t, "user31", get(t, admin, "/rest/api/1.0/users/user31", http.StatusOK)["name"])
+		// a user the caller can't see answers exactly like a missing one; an organization is no user
+		for _, c := range []struct{ token, slug string }{{reader, "user31"}, {"", "user33"}, {public, "user33"}, {reader, "org3"}, {reader, "nobody"}} {
+			message, exception := errorOf(t, get(t, c.token, "/rest/api/1.0/users/"+c.slug, http.StatusNotFound))
+			assert.Equal(t, "User "+c.slug+" does not exist.", message)
+			assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchUserException", exception)
+		}
+	})
+
+	t.Run("ssh keys", func(t *testing.T) {
+		keys := "/rest/ssh/1.0/keys"
+		mine := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteUser)
+		other := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteUser)
+		text, _ := newTestSSHKey(t)
+		v := send(t, "POST", mine, keys, map[string]any{"text": text + " me@laptop", "expiryDays": 30}, http.StatusCreated)
+		bitbucketShape(t, "key", bitbucketExample(t, "ssh-key"), v, "lastAuthenticated")
+		assert.Equal(t, "me@laptop", v["label"])
+		assert.Equal(t, "ED25519", v["algorithmType"])
+		assert.EqualValues(t, 30, v["expiryDays"])
+		id := int64(v["id"].(float64))
+		key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: id, OwnerID: 5})
+		assert.Equal(t, strings.TrimPrefix(key.Fingerprint, "SHA256:"), v["fingerprint"])
+		assert.NotZero(t, key.ExpiresUnix)
+
+		// the native checks: key content, duplicates, labels
+		send(t, "POST", mine, keys, map[string]any{"text": "ssh-ed25519 not-a-key"}, http.StatusUnprocessableEntity)
+		send(t, "POST", mine, keys, map[string]any{"text": text, "label": "again"}, http.StatusUnprocessableEntity)
+		text2, _ := newTestSSHKey(t)
+		send(t, "POST", mine, keys, map[string]any{"text": text2, "label": strings.Repeat("l", 256)}, http.StatusBadRequest)
+		send(t, "POST", mine, keys, map[string]any{"text": text2, "expiryDays": -1}, http.StatusBadRequest)
+		sendPassword(t, "POST", keys, map[string]any{"text": text2})
+
+		v = get(t, mine, keys+"?limit=1", http.StatusOK)
+		assert.Equal(t, []any{float64(id)}, field(page(t, v, "ssh-key", "lastAuthenticated"), "id"))
+		assert.EqualValues(t, id, get(t, mine, fmt.Sprintf("%s/%d", keys, id), http.StatusOK)["id"])
+		assert.EqualValues(t, id, get(t, mine, fmt.Sprintf("%s?user=user5", keys), http.StatusOK)["values"].([]any)[0].(map[string]any)["id"])
+		assert.Empty(t, page(t, get(t, mine, keys+"?start=99999999999999", http.StatusOK), "ssh-key"))
+
+		// another user's key answers like a missing one; another user's keys are a site administrator's
+		hidden := get(t, other, fmt.Sprintf("%s/%d", keys, id), http.StatusNotFound)
+		missing := get(t, other, keys+"/99999", http.StatusNotFound)
+		message, _ := errorOf(t, missing)
+		assert.Equal(t, "SSH key 99999 does not exist.", message)
+		assert.Equal(t, missing["errors"].([]any)[0].(map[string]any)["exceptionName"], hidden["errors"].([]any)[0].(map[string]any)["exceptionName"])
+		send(t, "DELETE", other, fmt.Sprintf("%s/%d", keys, id), nil, http.StatusNotFound)
+		get(t, other, keys+"?user=user5", http.StatusForbidden)
+		send(t, "POST", other, keys+"?user=user5", map[string]any{"text": text2}, http.StatusForbidden)
+		send(t, "DELETE", other, keys+"?user=user5", nil, http.StatusForbidden)
+		// an administrator needs a token of the admin scope for them
+		adminUser := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteUser)
+		get(t, adminUser, keys+"?user=user5", http.StatusForbidden)
+		get(t, adminUser, fmt.Sprintf("%s/%d", keys, id), http.StatusForbidden)
+		adminFull := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteUser, auth_model.AccessTokenScopeWriteAdmin)
+		assert.Len(t, page(t, get(t, adminFull, keys+"?userName=user5", http.StatusOK), "ssh-key", "lastAuthenticated"), 1)
+		v = send(t, "POST", adminFull, keys+"?user=user5", map[string]any{"text": text2, "label": "added by admin"}, http.StatusCreated)
+		unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{ID: int64(v["id"].(float64)), OwnerID: 5})
+		get(t, adminFull, keys+"?user=nobody", http.StatusNotFound)
+		get(t, adminFull, keys+"?user=org3", http.StatusNotFound)
+
+		send(t, "DELETE", mine, fmt.Sprintf("%s/%d", keys, id), nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &asymkey_model.PublicKey{ID: id})
+		get(t, mine, fmt.Sprintf("%s/%d", keys, id), http.StatusNotFound)
+		send(t, "DELETE", adminFull, keys+"?user=user5", nil, http.StatusNoContent)
+		assert.Empty(t, page(t, get(t, mine, keys, http.StatusOK), "ssh-key"))
+		// a token without the user scope can't reach them
+		get(t, owner, keys, http.StatusForbidden)
+	})
+
+	t.Run("admin", func(t *testing.T) {
+		admin := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
+		notAdmin := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteAdmin)
+		for _, path := range []string{"/rest/api/1.0/admin/users", "/rest/api/1.0/admin/groups"} {
+			_, exception := errorOf(t, get(t, notAdmin, path, http.StatusForbidden))
+			assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+			get(t, writer, path, http.StatusForbidden)
+		}
+		send(t, "POST", notAdmin, "/rest/api/1.0/admin/groups?name=nope", nil, http.StatusForbidden)
+
+		users := page(t, get(t, admin, "/rest/api/1.0/admin/users?filter=user2@example.com", http.StatusOK), "detailed-user")
+		require.Len(t, users, 1)
+		assert.Equal(t, "user2@example.com", users[0]["emailAddress"])
+		assert.Equal(t, "gitdepo internal directory", users[0]["directoryName"])
+		assert.Equal(t, true, users[0]["deletable"])
+		// private users too
+		assert.Equal(t, []any{"user31"}, field(page(t, get(t, admin, "/rest/api/1.0/admin/users?filter=user31", http.StatusOK), "detailed-user", "lastAuthenticationTimestamp"), "name"))
+		v := get(t, admin, "/rest/api/1.0/admin/users?start=99999999999999", http.StatusOK)
+		assert.Empty(t, page(t, v, "detailed-user"))
+
+		groups := "/rest/api/1.0/admin/groups"
+		v = send(t, "POST", admin, groups+"?name=bb-team", nil, http.StatusOK)
+		bitbucketShape(t, "group", bitbucketExample(t, "detailed-group"), v)
+		send(t, "POST", admin, groups+"?name=BB-team", nil, http.StatusConflict)
+		send(t, "POST", admin, groups+"?name=bad%20name", nil, http.StatusBadRequest)
+		send(t, "POST", admin, groups, nil, http.StatusBadRequest)
+		assert.Equal(t, []any{"bb-team"}, field(page(t, get(t, admin, groups+"?filter=bb", http.StatusOK), "detailed-group"), "name"))
+
+		send(t, "POST", admin, groups+"/add-user", map[string]any{"context": "bb-team", "itemName": "user5"}, http.StatusOK)
+		send(t, "POST", admin, groups+"/add-users", map[string]any{"group": "bb-team", "users": []string{"user4", "user5"}}, http.StatusOK)
+		memberNames := func(path string) []any {
+			return field(page(t, get(t, admin, path, http.StatusOK), "detailed-user", "lastAuthenticationTimestamp"), "name")
+		}
+		assert.Equal(t, []any{"user4", "user5"}, memberNames(groups+"/more-members?context=bb-team"))
+		assert.Equal(t, []any{"user5"}, memberNames(groups+"/more-members?context=bb-team&filter=5"))
+		assert.NotContains(t, memberNames(groups+"/more-non-members?context=bb-team&filter=user"), "user5")
+		assert.Contains(t, memberNames(groups+"/more-non-members?context=bb-team&filter=user"), "user2")
+		groupNames := func(path string) []any {
+			return field(page(t, get(t, admin, path, http.StatusOK), "detailed-group"), "name")
+		}
+		assert.Equal(t, []any{"bb-team"}, groupNames("/rest/api/1.0/admin/users/more-members?context=user5"))
+		assert.NotContains(t, groupNames("/rest/api/1.0/admin/users/more-non-members?context=user5"), "bb-team")
+		assert.Empty(t, groupNames(groups+"?start=99999999999999"))
+
+		send(t, "POST", admin, groups+"/remove-user", map[string]any{"context": "bb-team", "itemName": "user4"}, http.StatusOK)
+		send(t, "POST", admin, groups+"/remove-user", map[string]any{"context": "bb-team", "itemName": "user4"}, http.StatusNotFound)
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/remove-group", map[string]any{"context": "user5", "itemName": "bb-team"}, http.StatusOK)
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/add-group", map[string]any{"context": "user4", "itemName": "bb-team"}, http.StatusOK)
+		send(t, "POST", admin, "/rest/api/1.0/admin/users/add-groups", map[string]any{"user": "user2", "groups": []string{"bb-team"}}, http.StatusOK)
+		assert.Equal(t, []any{"user2", "user4"}, memberNames(groups+"/more-members?context=bb-team"))
+		_, exception := errorOf(t, send(t, "POST", admin, groups+"/add-user", map[string]any{"context": "bb-team", "itemName": "nobody"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchUserException", exception)
+		_, exception = errorOf(t, send(t, "POST", admin, groups+"/add-user", map[string]any{"context": "nope", "itemName": "user5"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchGroupException", exception)
+		send(t, "POST", admin, groups+"/add-users", map[string]any{"group": "bb-team", "users": []string{}}, http.StatusBadRequest)
+		get(t, admin, groups+"/more-members?context=nope", http.StatusNotFound)
+		get(t, admin, "/rest/api/1.0/admin/users/more-members?context=org3", http.StatusNotFound)
+
+		v = send(t, "DELETE", admin, groups+"?name=bb-team", nil, http.StatusOK)
+		assert.Equal(t, "bb-team", v["name"])
+		unittest.AssertNotExistsBean(t, &organization.UserGroup{LowerName: "bb-team"})
+		send(t, "DELETE", admin, groups+"?name=bb-team", nil, http.StatusNotFound)
+
+		// creating, changing and deleting users is the native admin API's
+		for _, method := range []string{"POST", "PUT", "DELETE"} {
+			message, _ := errorOf(t, send(t, method, admin, "/rest/api/1.0/admin/users?name=x", nil, http.StatusNotFound))
+			assert.Contains(t, message, "not supported by gitdepo")
+		}
+		message, _ := errorOf(t, send(t, "PUT", admin, "/rest/api/1.0/admin/users/credentials", nil, http.StatusNotFound))
+		assert.Contains(t, message, "not supported by gitdepo")
 	})
 
 	t.Run("not supported", func(t *testing.T) {
