@@ -140,6 +140,26 @@ func TestPullMergeCheck(t *testing.T) {
 			assert.Contains(t, doc.Find(".merge-vetoes summary").Text(), "2 checks block this merge")
 		})
 
+		t.Run("the merge box shows each check once", func(t *testing.T) {
+			rules := []*api.ApprovalRule{{Name: "first", RequiredCount: 1, Usernames: []string{"user4"}}, {Name: "second", RequiredCount: 1, Usernames: []string{"user4"}}}
+			api2("PATCH", "/branch_protections/"+repo.DefaultBranch, &api.EditBranchProtectionOption{ApprovalRules: rules}, http.StatusOK)
+			defer api2("PATCH", "/branch_protections/"+repo.DefaultBranch, &api.EditBranchProtectionOption{ApprovalRules: []*api.ApprovalRule{}}, http.StatusOK)
+
+			ruleVetoes := 0
+			for _, c := range checks(mergeCheck(token)) {
+				if c == "approval_rules" {
+					ruleVetoes++
+				}
+			}
+			assert.Equal(t, 2, ruleVetoes, "the API lists each rule")
+
+			resp := session.MakeRequest(t, NewRequest(t, "GET", "/user2/pmc/pulls/1"), http.StatusOK)
+			doc := NewHTMLParser(t, resp.Body)
+			var items []string
+			doc.Find(".merge-vetoes li").Each(func(_ int, s *goquery.Selection) { items = append(items, s.Text()) })
+			assert.Equal(t, []string{"Not enough approvals.", "An approval rule is not satisfied.", "A reviewer requested changes (needs work)."}, items)
+		})
+
 		t.Run("refs/pull-requests/<n>/from follows a push and outlives the branch", func(t *testing.T) {
 			doGitAddSomeCommits(dir, "feature")(t)
 			_, err := gitPush(t, dir, "origin", "feature")
@@ -183,6 +203,32 @@ func TestPullMergeCheck(t *testing.T) {
 			after, err = repoGit("rev-parse", "refs/pull/1/head")
 			require.NoError(t, err)
 			assert.Equal(t, before, after)
+		})
+
+		t.Run("a missing head branch under a status check rule is a veto", func(t *testing.T) {
+			// an open pull request whose branch is gone without the server closing it (deleted on disk)
+			doGitCreateBranch(dir, "gone")(t)
+			doGitAddSomeCommits(dir, "gone")(t)
+			_, err := gitPush(t, dir, "origin", "gone")
+			require.NoError(t, err)
+			api2("POST", "/pulls", &api.CreatePullRequestOption{Head: "gone", Base: repo.DefaultBranch, Title: "gone"}, http.StatusCreated)
+			require.Eventually(t, func() bool {
+				pr, err := issues_model.GetPullRequestByIndex(db.DefaultContext, repo.ID, 2)
+				return err == nil && pr.Status != issues_model.PullRequestStatusChecking && !pullTaskRunning()
+			}, 15*time.Second, 50*time.Millisecond)
+			_, err = repoGit("update-ref", "-d", "refs/heads/gone")
+			require.NoError(t, err)
+
+			yes := true
+			api2("PATCH", "/branch_protections/"+repo.DefaultBranch, &api.EditBranchProtectionOption{EnableStatusCheck: &yes, StatusCheckContexts: []string{"ci"}}, http.StatusOK)
+			resp := MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/user2/pmc/pulls/2/merge-check").AddTokenAuth(token), http.StatusOK)
+			var check api.PullMergeCheck
+			DecodeJSON(t, resp, &check)
+			assert.False(t, check.CanMerge)
+			assert.Contains(t, checks(check), "head_branch_missing")
+
+			resp = session.MakeRequest(t, NewRequest(t, "GET", "/user2/pmc/pulls/2"), http.StatusOK)
+			assert.Contains(t, NewHTMLParser(t, resp.Body).Find(".merge-vetoes").Text(), "The head branch does not exist.")
 		})
 	})
 }

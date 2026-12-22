@@ -29,6 +29,7 @@ const (
 	VetoNotMergeable            = "not_mergeable"
 	VetoChecking                = "checking"
 	VetoStatusChecks            = "status_checks"
+	VetoHeadBranchMissing       = "head_branch_missing"
 	VetoApprovals               = "approvals"
 	VetoApprovalRules           = "approval_rules"
 	VetoRequestedChanges        = "requested_changes" // Bitbucket's "needs work"

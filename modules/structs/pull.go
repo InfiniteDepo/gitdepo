@@ -154,7 +154,7 @@ type PullMergeCheck struct {
 // PullMergeVeto is a check that blocks the merge of a pull request
 type PullMergeVeto struct {
 	// Check names the check
-	// enum: merged,closed,permission,work_in_progress,title_rule,merge_style,not_mergeable,checking,status_checks,approvals,approval_rules,requested_changes,review_requests,outdated_branch,unresolved_conversations,incomplete_tasks,protected_files,signing,dependencies
+	// enum: merged,closed,permission,work_in_progress,title_rule,merge_style,not_mergeable,checking,status_checks,head_branch_missing,approvals,approval_rules,requested_changes,review_requests,outdated_branch,unresolved_conversations,incomplete_tasks,protected_files,signing,dependencies
 	Check string `json:"check"`
 	// Message says why, in English
 	Message string `json:"message"`

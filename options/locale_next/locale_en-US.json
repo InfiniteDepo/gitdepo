@@ -4853,6 +4853,7 @@
 	"repo.pulls.veto.not_mergeable": "The pull request has conflicts or has not been checked yet.",
 	"repo.pulls.veto.checking": "The pull request is being checked for conflicts.",
 	"repo.pulls.veto.status_checks": "Not all required status checks are successful.",
+	"repo.pulls.veto.head_branch_missing": "The head branch does not exist.",
 	"repo.pulls.veto.approvals": "Not enough approvals.",
 	"repo.pulls.veto.approval_rules": "An approval rule is not satisfied.",
 	"repo.pulls.veto.requested_changes": "A reviewer requested changes (needs work).",

@@ -113,6 +113,11 @@ func (ref RefName) IsPull() bool {
 	return strings.HasPrefix(string(ref), PullPrefix) && strings.IndexByte(string(ref)[len(PullPrefix):], '/') > -1
 }
 
+// IsPullRequests returns whether ref is under refs/pull-requests/ (Bitbucket's names for pull request heads).
+func (ref RefName) IsPullRequests() bool {
+	return strings.HasPrefix(string(ref), PullRequestsPrefix)
+}
+
 func (ref RefName) IsFor() bool {
 	return strings.HasPrefix(string(ref), ForPrefix)
 }

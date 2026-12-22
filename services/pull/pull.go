@@ -148,10 +148,10 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 		return nil
 	}); err != nil {
 		// cleanup: this will only remove the reference, the real commit will be clean up when next GC
-		if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
-			log.Error("RemoveReference: %v", err1)
-		}
+		// the symbolic ref first, so a failure can't leave it dangling
 		if err1 := baseGitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, pr.Index)); err1 != nil {
+			log.Error("RemoveReference: %v", err1)
+		} else if err1 := baseGitRepo.RemoveReference(pr.GetGitRefName()); err1 != nil {
 			log.Error("RemoveReference: %v", err1)
 		}
 		return err

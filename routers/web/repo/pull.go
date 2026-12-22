@@ -1498,6 +1498,8 @@ func mergeVetoText(ctx *context.Context, check string) template.HTML {
 		return ctx.Tr("repo.pulls.veto.checking")
 	case pull_service.VetoStatusChecks:
 		return ctx.Tr("repo.pulls.veto.status_checks")
+	case pull_service.VetoHeadBranchMissing:
+		return ctx.Tr("repo.pulls.veto.head_branch_missing")
 	case pull_service.VetoApprovals:
 		return ctx.Tr("repo.pulls.veto.approvals")
 	case pull_service.VetoApprovalRules:

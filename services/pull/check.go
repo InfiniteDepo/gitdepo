@@ -43,6 +43,7 @@ var (
 	ErrIsChecking            = errors.New("cannot merge while conflict checking is in progress")
 	ErrNotMergeableState     = errors.New("not in mergeable state")
 	ErrDependenciesLeft      = errors.New("is blocked by an open dependency")
+	ErrHeadBranchMissing     = errors.New("head branch does not exist, can not merge")
 )
 
 // AddToTaskQueue adds itself to pull request test task queue.

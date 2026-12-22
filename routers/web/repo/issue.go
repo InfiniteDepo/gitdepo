@@ -2154,14 +2154,17 @@ func ViewIssue(ctx *context.Context) {
 
 		// every check that blocks the doer's merge, as GET .../pulls/{index}/merge-check lists them
 		if ctx.Doer != nil && !pull.HasMerged && !issue.IsClosed {
+			// the list only adds to the merge box: a check that fails with an error leaves it out, never the page
 			vetoes, err := pull_service.MergeVetoes(ctx, ctx.Doer, &ctx.Repo.Permission, pull, mergeStyle)
 			if err != nil {
-				ctx.ServerError("MergeVetoes", err)
-				return
+				log.Error("MergeVetoes for %-v: %v", pull, err)
 			}
-			texts := make([]template.HTML, len(vetoes))
+			var texts []template.HTML
 			for i, v := range vetoes {
-				texts[i] = mergeVetoText(ctx, v.Check)
+				// one line per check: the API lists each rule's own message, the box only names the check
+				if !slices.ContainsFunc(vetoes[:i], func(w pull_service.Veto) bool { return w.Check == v.Check }) {
+					texts = append(texts, mergeVetoText(ctx, v.Check))
+				}
 			}
 			ctx.Data["MergeVetoes"] = texts
 		}

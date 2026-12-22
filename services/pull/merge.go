@@ -6,6 +6,7 @@ package pull
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -621,10 +622,13 @@ func withPusherNote(ctx context.Context, pb *git_model.ProtectedBranch, pr *issu
 
 func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest, pb *git_model.ProtectedBranch, skipProtectedFilesCheck, queued bool, veto func(check, reason string) bool) error {
 	isPass, err := isPullCommitStatusPass(ctx, pr, pb)
-	if err != nil {
+	if errors.Is(err, ErrHeadBranchMissing) {
+		if !veto(VetoHeadBranchMissing, "The head branch does not exist") {
+			return nil
+		}
+	} else if err != nil {
 		return err
-	}
-	if !isPass && !veto(VetoStatusChecks, "Not all required status checks successful") {
+	} else if !isPass && !veto(VetoStatusChecks, "Not all required status checks successful") {
 		return nil
 	}
 
