@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -122,27 +121,15 @@ func subcmdHookPackObjects() *cli.Command {
 func runHookPackObjects(ctx context.Context, c *cli.Command) error {
 	ctx, cancel := InstallSignals(ctx)
 	defer cancel()
-	// a client that went away must not stop a build others may be reading along with
+	// a client that went away ends this reader with a write error, which frees its share of the build
 	signal.Ignore(syscall.SIGPIPE)
 
-	var opts packcache.Options
-	flags := flag.NewFlagSet("pack-objects", flag.ContinueOnError)
-	flags.StringVar(&opts.Dir, "dir", "", "")
-	flags.Int64Var(&opts.MaxSize, "max-size", 0, "")
-	flags.DurationVar(&opts.MaxAge, "max-age", 0, "")
-	flags.StringVar(&opts.Git, "git", "git", "")
-	if err := flags.Parse(c.Args().Slice()); err != nil {
-		return err
-	}
-	if opts.Dir == "" {
-		return errors.New("missing --dir")
-	}
 	repoID, _ := strconv.ParseInt(os.Getenv(private.EnvRepoID), 10, 64)
-	repoDir, err := os.Getwd() // upload-pack runs pack-objects in the repository
+	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return cli.Exit("", 1)
 	}
-	if err := packcache.Serve(ctx, opts, repoID, repoDir, flags.Args(), os.Stdin, os.Stdout, os.Stderr); err != nil {
+	if err := packcache.Main(ctx, []string{exe, "hook", "pack-objects"}, c.Args().Slice(), repoID); err != nil {
 		return cli.Exit("", 1) // pack-objects has written its own error to stderr, the client sees it
 	}
 	return nil

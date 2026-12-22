@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	auth_model "forgejo.org/models/auth"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/setting"
+	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 
 	"github.com/stretchr/testify/assert"
@@ -23,7 +25,8 @@ import (
 )
 
 // The pack cache ([git.cache]) over git HTTP: a repeated clone is served from the cache, a push makes new entries,
-// a user who may not read the repository gets nothing, and with the cache off nothing changes.
+// a user who may not read the repository gets nothing, deleting a repository removes its packs, and with the cache
+// off nothing changes.
 func TestGitPackCache(t *testing.T) {
 	cacheDir := t.TempDir()
 	defer test.MockVariableValue(&setting.GitCache.Enabled, true)()
@@ -81,6 +84,21 @@ func TestGitPackCache(t *testing.T) {
 			after := stats()
 			assert.Equal(t, before.Misses+1, after.Misses, "the cached pack is not served after the push")
 			assert.Equal(t, before.Hits, after.Hits)
+		})
+
+		t.Run("repository delete purges", func(t *testing.T) {
+			ctx := NewAPITestContext(t, "user2", "pack-cache-delete", auth_model.AccessTokenScopeWriteUser, auth_model.AccessTokenScopeWriteRepository)
+			var created api.Repository
+			doAPICreateRepository(ctx, nil, git.Sha1ObjectFormat, func(t *testing.T, r api.Repository) { created = r })(t)
+			r, _ := url.Parse(u.String())
+			r.Path = "/user2/pack-cache-delete.git"
+			r.User = url.UserPassword("user2", userPassword)
+			require.NoError(t, git.Clone(t.Context(), r.String(), filepath.Join(t.TempDir(), "clone"), git.CloneRepoOptions{Bare: true}))
+			dir := filepath.Join(cacheDir, strconv.FormatInt(created.ID, 10))
+			require.DirExists(t, dir)
+
+			doAPIDeleteRepository(ctx)(t)
+			assert.NoDirExists(t, dir)
 		})
 
 		t.Run("cache off", func(t *testing.T) {

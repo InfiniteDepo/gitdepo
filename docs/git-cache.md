@@ -7,7 +7,7 @@ When many clients clone or fetch the same repository at once (a CI fleet startin
 ```ini
 [git.cache]
 ENABLED = true
-; on local disk: a local SSD, or a pod's emptyDir. Relative paths are under APP_DATA_PATH.
+; on local disk apart from the repositories: a local SSD, or a pod's emptyDir. Relative paths are under APP_DATA_PATH.
 PATH = /var/cache/gitdepo/git
 ; least recently used packs are removed above this; a larger pack is served but not kept
 MAX_SIZE = 10 GiB
@@ -19,16 +19,21 @@ The cache is off by default. It needs `flock(2)`, so it stays off on Windows.
 
 ## How it works
 
-- gitdepo checks the caller's permission first, then starts `git upload-pack` with `uploadpack.packObjectsHook` set to `gitea-hook hook pack-objects` (the small hook binary, or `gitea hook pack-objects` without it). git reads that setting only from the command line or environment, never from a repository's config, and gitdepo sets it only for the upload-pack runs it starts for HTTP and SSH clients.
+- gitdepo checks the caller's permission first, then starts `git upload-pack` with `uploadpack.packObjectsHook` set to the script `hooks/pack-objects-hook` in gitdepo's git home, which runs `gitea-hook hook pack-objects` (the small hook binary, or `gitea hook pack-objects` without it). The server writes the script at start, with the other hook scripts, after it checked which hook binary to use, so `serv` (started for every SSH request) doesn't check it again. git reads `uploadpack.packObjectsHook` only from the command line or environment, never from a repository's config, and gitdepo sets it only for the upload-pack runs it starts for HTTP and SSH clients.
 - A cached pack is keyed by the request (pack-objects' arguments, the wants, haves, shallow and filter lines, and the capabilities that turn into arguments), the repository's directory and its state: every ref (`git for-each-ref`) and the names of its packs. Any push, ref update or repack makes new keys, so an old pack is never served.
-- The first request of a key builds the pack into `<key>.tmp` while holding `<key>.lock`. Identical requests that arrive meanwhile read the file as it grows. The file is synced and renamed to `<key>.pack` only when pack-objects succeeded.
-- Later requests read `<key>.pack` from disk. Its modification time is its last use: the eviction after each build removes packs unused for `MAX_AGE`, then the least recently used ones until the cache is under `MAX_SIZE`.
-- Each node keeps its own cache in `PATH/<repository ID>/`; nothing is shared between nodes or pods. The directory is only written and read by the hook, mode 0700, and never served over HTTP.
+- The first request of a key starts a builder, a process of its own session, which runs pack-objects in its own process group and writes the pack only to `<key>.tmp` while holding `<key>.lock`. Every request of the key, the first one included, reads the file as it grows and sends it to its own client, so a slow client only slows itself, and a client that goes away (its upload-pack's process group gets a signal) doesn't stop the build for the others.
+- Each request reading a key holds a shared lock on `<key>.readers`. When no request reads a build any more, the builder stops pack-objects and drops the file.
+- The file's mode records how the build ended, on the file itself, so a request that has it open learns it even after the file was renamed, removed or evicted: 0400 when the pack is complete, 0200 when the build was given up (pack-objects failed, the cache disk refused a write, nobody read it any more). A request that hasn't sent anything yet runs pack-objects itself when a build is given up.
+- A complete pack is synced and renamed to `<key>.pack`, unless it is larger than `MAX_SIZE`: then it is served to the requests reading it and removed afterwards.
+- Each node runs at most as many builds at once as it has CPUs (`GOMAXPROCS`). A request beyond that runs pack-objects itself, uncached, as without the cache.
+- Later requests read `<key>.pack` from disk. Its modification time is its last use. The eviction, at the server's start, after each build and on hits at most once a minute, removes packs unused for `MAX_AGE`, then the least recently used ones until the packs and the builds in progress together are under `MAX_SIZE`; a build in progress is never removed, so the disk can hold `MAX_SIZE` plus the builds running at that moment.
+- Each node keeps its own cache in `PATH/<repository ID>/`; nothing is shared between nodes or pods. The directory is only written and read by the hook, mode 0700, and never served over HTTP. Put `PATH` on local disk, apart from the repositories, so a full cache disk can't stop pushes.
+- Deleting or transferring a repository removes its cached packs and its directory on the node that handles the request (a transfer moves the repository's directory, which is part of the key). Other nodes' packs of it are never served again and age out.
 
 ## Crashes and restarts
 
-- A build that is killed leaves only a `.tmp` file, which is never served. Its lock is released with the process, so the next identical request builds the pack again, and the eviction (at every start of the server and after each build) removes the leftover.
-- A request that was reading along with a build that failed gets an error once it has sent part of the pack (git reports it and the client can retry); if it hadn't sent anything yet, it builds the pack itself.
+- A builder that is killed leaves only a `.tmp` file, which is never served. Its lock is released with the process, so requests reading along see the build ended without a complete pack; the next identical request builds the pack again, and the eviction removes the leftover.
+- A request that was reading along with a build that failed gets an error once it has sent part of the pack (git reports it and the client can retry); if it hadn't sent anything yet, it runs pack-objects itself.
 - A pack is synced before it is renamed into place, so the packs left from before a restart are complete and are served.
 
 ## Metrics
@@ -50,7 +55,7 @@ gitea admin git-cache purge                       # every cached pack of this no
 gitea admin git-cache purge --repo owner/repo     # one repository (owner/project/repo in a project)
 ```
 
-Run it on each node (each pod). Builds in progress are left alone: they are of the repository's current state. A purge is never needed for correctness, since any change to the repository gives new keys.
+Run it on each node (each pod). Builds in progress are left alone: they are of the repository's current state. A purge only removes files, so it can run as another OS user than the server. It is never needed for correctness, since any change to the repository gives new keys.
 
 ## Repacking
 
@@ -68,7 +73,7 @@ SCHEDULE = @every 72h
 
 | | Clones per second |
 |---|---|
-| Cache off | 16.5 to 16.6 |
+| Cache off | 15.9 to 16.6 |
 | Cache on, empty (one build, 31 requests reading along) | 39.8 |
 | Cache on, pack on disk | 129 to 161 |
 

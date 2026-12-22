@@ -30,6 +30,7 @@ import (
 	vulnerability_model "forgejo.org/models/vulnerability"
 	"forgejo.org/models/webhook"
 	actions_module "forgejo.org/modules/actions"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
@@ -420,6 +421,7 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 	// Remove repository files.
 	repoPath := repo.RepoPath()
 	system_model.RemoveAllWithNotice(ctx, "Delete repository files", repoPath)
+	git.PurgePackCache(repo.ID)
 
 	// Remove wiki files
 	if repo.HasWiki() {

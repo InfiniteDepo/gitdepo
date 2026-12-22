@@ -8,10 +8,15 @@
 //
 // An entry is keyed by the request (pack-objects' arguments and input: wants, haves, shallow and filter lines), the
 // repository's directory and its state (every ref and the pack set), so any push gives new keys and a stale pack is
-// never served. The first request of a key builds the pack into <key>.tmp while holding <key>.lock; identical
-// requests arriving meanwhile read the file as it grows. The file is synced and renamed to <key>.pack only when
-// pack-objects succeeded, so a crash never leaves a partial entry to serve. Entries are removed least recently used
-// first above MaxSize, and when unused for MaxAge.
+// never served.
+//
+// The first request of a key starts a builder: a separate process in its own session (Build), so that no client's
+// cancel stops it, holding <key>.lock and one of the node's build slots. It runs pack-objects into <key>.tmp only,
+// so the build runs at disk speed whoever reads it. Every request, the one that started it included, reads the file
+// as it grows, holding a shared lock of <key>.readers; a build nobody reads any more stops. The builder marks the
+// file itself when it ends: mode 0400 when complete (then renamed to <key>.pack, unless larger than MaxSize), 0200
+// when it failed or stopped. So readers never depend on the file's name, and a crash never leaves anything to serve.
+// Entries are removed least recently used first above MaxSize, and when unused for MaxAge.
 package packcache
 
 import (
@@ -27,33 +32,50 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Options are the cache's settings, from [git.cache].
 type Options struct {
 	Dir     string        // the cache directory, on local disk
-	MaxSize int64         // bytes of complete entries kept, 0 = no limit
+	MaxSize int64         // bytes of entries kept, 0 = no limit
 	MaxAge  time.Duration // entries unused for longer are removed, 0 = no limit
 	Git     string        // the git executable
+
+	// Builder returns the command that runs Build for the entry at base and pack-objects' args: the hook itself.
+	Builder func(base string, args []string) *exec.Cmd
 }
 
 const (
-	packExt  = ".pack"
-	tmpExt   = ".tmp"
-	lockExt  = ".lock"
-	pollWait = 10 * time.Millisecond
+	packExt    = ".pack"
+	tmpExt     = ".tmp"
+	lockExt    = ".lock"
+	readersExt = ".readers"
+	pollWait   = 10 * time.Millisecond
+
+	modeComplete  = 0o400 // the builder wrote the whole pack
+	modeAbandoned = 0o200 // the build failed or stopped: never complete
+
+	readerCheck   = 100 * time.Millisecond // how often a builder checks that someone still reads its pack
+	evictInterval = time.Minute            // eviction after hits runs at most this often
 )
 
-// errBuildFailed means the build a request was reading along with failed after some of it was sent.
-var errBuildFailed = errors.New("the shared pack build failed")
+var (
+	// errBuildFailed means the build a request was reading failed after some of it was sent.
+	errBuildFailed = errors.New("the shared pack build failed")
+	// errAbandoned means the build failed; a request that sent nothing yet runs pack-objects itself.
+	errAbandoned = errors.New("the shared pack build was abandoned")
+	errNoSlot    = errors.New("no free build slot")
+)
 
 // Serve runs pack-objects for the repository in repoDir: args are the hook's arguments (`git [options] pack-objects
-// ...`). It answers from a complete entry, reads along with an identical build in progress, or builds the pack itself
-// and stores it. Without a repository ID it runs pack-objects without the cache.
+// ...`). It answers from a complete entry, reads along with an identical build in progress, or starts the build and
+// reads it. Without a repository ID, a builder or a free build slot it runs pack-objects without the cache.
 func Serve(ctx context.Context, opts Options, repoID int64, repoDir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if !isPackObjects(args) {
 		return fmt.Errorf("not a pack-objects command: %q", args)
@@ -62,67 +84,84 @@ func Serve(ctx context.Context, opts Options, repoID int64, repoDir string, args
 	if err != nil {
 		return err
 	}
-	run := func(out io.Writer) error {
+	run := func() error {
 		cmd := exec.CommandContext(ctx, opts.Git, args[1:]...)
 		cmd.Dir = repoDir
 		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stdout = out
+		cmd.Stdout = stdout
 		cmd.Stderr = stderr
 		return cmd.Run()
 	}
-	if repoID <= 0 {
-		return run(stdout)
+	if repoID <= 0 || opts.Builder == nil {
+		return run()
 	}
 	key, err := requestKey(ctx, opts.Git, repoDir, args, input)
 	if err != nil {
-		return run(stdout)
+		return run()
 	}
 	dir := filepath.Join(opts.Dir, strconv.FormatInt(repoID, 10))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return run(stdout)
+		return run()
 	}
-	e := entry{base: filepath.Join(dir, key), maxAge: opts.MaxAge}
+	e := entry{base: filepath.Join(dir, key), opts: opts}
 
 	for {
 		if served, err := e.serveComplete(stdout); served {
 			count(opts.Dir, statHits)
+			maybeEvict(opts)
 			return err
 		}
-		lock, err := tryLock(e.base+lockExt, true)
+		// registered as a reader before a build can start, so the builder never sees an empty room
+		readers, err := lockPath(e.base+readersExt, false, true, true)
 		if err != nil {
-			return run(stdout)
+			return run()
 		}
-		if lock != nil {
-			served, err := e.serveComplete(stdout)
-			if served {
-				lock.Close()
+		build, err := lockPath(e.base+lockExt, true, false, true)
+		if err != nil {
+			readers.Close()
+			return run()
+		}
+		var f *os.File
+		if build != nil {
+			if served, err := e.serveComplete(stdout); served {
+				build.Close()
+				readers.Close()
 				count(opts.Dir, statHits)
 				return err
 			}
-			err = e.build(run, stdout, opts.MaxSize)
-			lock.Close()
+			f, err = e.startBuild(build, repoDir, args, input) // the builder holds the lock now
+			if err != nil {
+				readers.Close()
+				return run()
+			}
 			count(opts.Dir, statMisses)
-			Evict(opts)
-			return err
+		} else {
+			f, err = os.Open(e.base + tmpExt)
+			if errors.Is(err, fs.ErrNotExist) {
+				readers.Close()
+				time.Sleep(pollWait) // not created yet, or just completed
+				continue
+			} else if err != nil { // marked abandoned (unreadable), or worse
+				readers.Close()
+				return run()
+			}
 		}
-		// another request is building this pack: read along
-		f, err := os.Open(e.base + tmpExt)
-		if errors.Is(err, fs.ErrNotExist) {
-			time.Sleep(pollWait) // not created yet, or just completed
-			continue
-		} else if err != nil {
-			return run(stdout)
-		}
-		sent, err := e.follow(ctx, f, stdout)
+		sent, err := follow(ctx, f, e.base+lockExt, stdout)
 		f.Close()
+		readers.Close()
 		if err == nil {
-			count(opts.Dir, statHits)
+			if build == nil {
+				count(opts.Dir, statHits)
+			}
 			return nil
 		}
-		if sent > 0 || !errors.Is(err, errBuildFailed) {
-			return err
+		if errors.Is(err, errAbandoned) {
+			if sent == 0 {
+				return run()
+			}
+			return errBuildFailed
 		}
-		// the build failed before this request sent anything: try again, maybe as the builder
+		return err
 	}
 }
 
@@ -139,8 +178,8 @@ func isPackObjects(args []string) bool {
 }
 
 type entry struct {
-	base   string // <dir>/<key>
-	maxAge time.Duration
+	base string // <dir>/<repo ID>/<key>
+	opts Options
 }
 
 // serveComplete sends the complete entry, if there is one that isn't too old, and marks it used.
@@ -155,7 +194,7 @@ func (e entry) serveComplete(stdout io.Writer) (bool, error) {
 		return false, nil
 	}
 	now := time.Now()
-	if e.maxAge > 0 && now.Sub(fi.ModTime()) > e.maxAge {
+	if e.opts.MaxAge > 0 && now.Sub(fi.ModTime()) > e.opts.MaxAge {
 		_ = os.Remove(e.base + packExt)
 		return false, nil
 	}
@@ -164,40 +203,57 @@ func (e entry) serveComplete(stdout io.Writer) (bool, error) {
 	return true, err
 }
 
-// build runs pack-objects into <key>.tmp and the caller's stdout, and stores the entry if it succeeded. A failure
-// to write the file (a full disk) never fails the caller's request, nor does a caller that stopped reading stop the
-// build, which others may be reading along.
-func (e entry) build(run func(io.Writer) error, stdout io.Writer, maxSize int64) error {
+// startBuild starts the builder with the build lock (held by the caller), a build slot, the new <key>.tmp and the
+// request's input, and returns <key>.tmp opened for reading.
+func (e entry) startBuild(build *os.File, repoDir string, args []string, input []byte) (*os.File, error) {
+	defer build.Close()
+	slot := takeSlot(e.opts.Dir)
+	if slot == nil {
+		return nil, errNoSlot
+	}
+	defer slot.Close()
+
 	tmp := e.base + tmpExt
-	_ = os.Remove(tmp) // left by a build that crashed: readers of that file see a new file at the name and give up
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return run(stdout)
-	}
-	tee := &teeWriter{file: f, out: stdout}
-	err = run(tee)
-	if err == nil && tee.fileErr == nil && (maxSize <= 0 || tee.n <= maxSize) {
-		if err = f.Sync(); err == nil {
-			if err = f.Close(); err == nil {
-				if err = os.Rename(tmp, e.base+packExt); err == nil {
-					return tee.outErr
-				}
-			}
-		}
-		_ = os.Remove(tmp)
-		return tee.outErr
-	}
-	f.Close()
+	_ = os.Chmod(tmp, modeAbandoned) // left by a builder that crashed: its readers give up
 	_ = os.Remove(tmp)
+	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return tee.outErr
+	defer w.Close()
+	r, err := os.Open(tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	// the input is a file, never a pipe that this process feeds: a builder must never read a cut request
+	in, err := os.CreateTemp(e.opts.Dir, "input-")
+	if err == nil {
+		_ = os.Remove(in.Name())
+		defer in.Close()
+		if _, err = in.Write(input); err == nil {
+			_, err = in.Seek(0, io.SeekStart)
+		}
+	}
+	if err == nil {
+		cmd := e.opts.Builder(e.base, args)
+		cmd.Dir = repoDir
+		cmd.Stdin = in
+		cmd.ExtraFiles = []*os.File{w, build, slot} // fds 3, 4, 5 of the builder: BuildFile, and its locks
+		detach(cmd)
+		if err = cmd.Start(); err == nil {
+			go func() { _ = cmd.Wait() }()
+			return r, nil
+		}
+	}
+	r.Close()
+	_ = os.Remove(tmp)
+	return nil, err
 }
 
-// follow sends the build in progress in f as it grows, until the builder renamed it into place (complete) or
-// released its lock without doing so (failed).
-func (e entry) follow(ctx context.Context, f *os.File, stdout io.Writer) (int64, error) {
+// follow sends the build in f as it grows, until the builder marks the file complete or abandoned, or its lock is
+// released without either (it crashed).
+func follow(ctx context.Context, f *os.File, lock string, stdout io.Writer) (int64, error) {
 	var sent int64
 	buf := make([]byte, 64*1024)
 	for {
@@ -214,17 +270,24 @@ func (e entry) follow(ctx context.Context, f *os.File, stdout io.Writer) (int64,
 		if err != io.EOF {
 			return sent, err
 		}
-		if e.isComplete(f) {
+		state := fileMode(f)
+		if state != modeComplete && state != modeAbandoned {
+			// nobody holds the build lock (or a cleanup removed it): the builder is gone without marking the file
+			if l, err := lockPath(lock, false, false, false); l != nil || errors.Is(err, fs.ErrNotExist) {
+				if l != nil {
+					l.Close()
+				}
+				if state = fileMode(f); state != modeComplete {
+					state = modeAbandoned
+				}
+			}
+		}
+		switch state {
+		case modeComplete: // the builder wrote all of it before marking it
 			n, err := io.Copy(stdout, f)
 			return sent + n, err
-		}
-		if lock, _ := tryLock(e.base+lockExt, false); lock != nil {
-			lock.Close()
-			if e.isComplete(f) { // renamed just before the lock was released
-				n, err := io.Copy(stdout, f)
-				return sent + n, err
-			}
-			return sent, errBuildFailed
+		case modeAbandoned:
+			return sent, errAbandoned
 		}
 		select {
 		case <-ctx.Done():
@@ -234,35 +297,141 @@ func (e entry) follow(ctx context.Context, f *os.File, stdout io.Writer) (int64,
 	}
 }
 
-// isComplete reports whether f, opened as <key>.tmp, is now the entry: the builder renames it only after writing it all.
-func (e entry) isComplete(f *os.File) bool {
+func fileMode(f *os.File) os.FileMode {
 	fi, err := f.Stat()
 	if err != nil {
-		return false
+		return modeAbandoned
 	}
-	done, err := os.Stat(e.base + packExt)
-	return err == nil && os.SameFile(fi, done)
+	return fi.Mode().Perm()
 }
 
-type teeWriter struct {
-	file            *os.File
-	out             io.Writer
-	n               int64
-	fileErr, outErr error
+// BuildFile is the builder's <key>.tmp, opened for writing by the process that started it.
+func BuildFile() *os.File {
+	return os.NewFile(3, "build")
 }
 
-func (t *teeWriter) Write(p []byte) (int, error) {
-	if t.fileErr == nil {
-		_, t.fileErr = t.file.Write(p)
+// failWrite lets the tests fail the builder's writes to the cache disk.
+var failWrite func(written int64) error
+
+// Build is the builder: it runs pack-objects with args into out (BuildFile), in the current directory, and marks
+// out complete or abandoned. It stops when nobody reads the pack any more.
+func Build(ctx context.Context, opts Options, base string, args []string, stdin io.Reader, out *os.File) error {
+	keepFromChildren(3, 4, 5) // the build file, the build lock and the slot stay with this process only
+	abandon := func() {
+		_ = out.Chmod(modeAbandoned)
+		_ = os.Remove(base + tmpExt)
 	}
-	if t.outErr == nil {
-		_, t.outErr = t.out.Write(p)
+	if !isPackObjects(args) {
+		abandon()
+		return fmt.Errorf("not a pack-objects command: %q", args)
 	}
-	t.n += int64(len(p))
-	if t.fileErr != nil && t.outErr != nil {
-		return 0, t.outErr
+	cmd := exec.Command(opts.Git, args[1:]...)
+	cmd.Stdin = stdin
+	ownGroup(cmd)
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		abandon()
+		return err
 	}
-	return len(p), nil
+	if err := cmd.Start(); err != nil {
+		abandon()
+		return err
+	}
+
+	var (
+		mu        sync.Mutex
+		stopped   bool
+		emptyRoom *os.File // the readers lock, held until the file is marked abandoned
+	)
+	stop := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if !stopped {
+			stopped = true
+			killGroup(cmd)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(readerCheck)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				stop()
+				return
+			case <-ticker.C:
+				if l, _ := lockPath(base+readersExt, true, false, true); l != nil {
+					mu.Lock()
+					emptyRoom = l
+					mu.Unlock()
+					stop()
+					return
+				}
+			}
+		}
+	}()
+
+	var n int64
+	buf := make([]byte, 256*1024)
+	var copyErr error
+	for {
+		k, rerr := pipe.Read(buf)
+		if k > 0 {
+			if failWrite != nil {
+				copyErr = failWrite(n)
+			}
+			if copyErr == nil {
+				_, copyErr = out.Write(buf[:k])
+			}
+			n += int64(k)
+			if copyErr != nil {
+				stop()
+				break
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	close(done)
+	mu.Lock()
+	defer mu.Unlock()
+	if emptyRoom != nil {
+		defer emptyRoom.Close()
+	}
+	if stopped || copyErr != nil || waitErr != nil {
+		abandon()
+		return errors.Join(errAbandoned, copyErr, waitErr)
+	}
+	if err := out.Sync(); err != nil {
+		abandon()
+		return err
+	}
+	if err := out.Chmod(modeComplete); err != nil {
+		abandon()
+		return err
+	}
+	if opts.MaxSize > 0 && n > opts.MaxSize {
+		_ = os.Remove(base + tmpExt) // served to its readers, not kept
+	} else if err := os.Rename(base+tmpExt, base+packExt); err != nil {
+		_ = os.Remove(base + tmpExt)
+	}
+	Evict(opts)
+	return nil
+}
+
+// takeSlot takes one of the node's GOMAXPROCS build slots, or returns nil when all are taken.
+func takeSlot(dir string) *os.File {
+	for i := range runtime.GOMAXPROCS(0) {
+		if l, _ := lockPath(filepath.Join(dir, "slot-"+strconv.Itoa(i)+lockExt), true, false, true); l != nil {
+			return l
+		}
+	}
+	return nil
 }
 
 // requestKey hashes everything the pack depends on: the request, the repository and its state.
@@ -298,9 +467,10 @@ func requestKey(ctx context.Context, git, repoDir string, args []string, input [
 }
 
 type entryInfo struct {
-	path string
-	size int64
-	used time.Time
+	path     string
+	size     int64
+	used     time.Time
+	building bool // a .tmp: counted, never evicted
 }
 
 func listEntries(dir string) ([]entryInfo, error) {
@@ -312,28 +482,41 @@ func listEntries(dir string) ([]entryInfo, error) {
 			}
 			return err
 		}
-		if d.IsDir() || !strings.HasSuffix(path, packExt) {
+		building := strings.HasSuffix(path, tmpExt)
+		if d.IsDir() || !building && !strings.HasSuffix(path, packExt) {
 			return nil
 		}
 		fi, err := d.Info()
 		if err != nil {
 			return nil // removed meanwhile
 		}
-		entries = append(entries, entryInfo{path: path, size: fi.Size(), used: fi.ModTime()})
+		entries = append(entries, entryInfo{path: path, size: fi.Size(), used: fi.ModTime(), building: building})
 		return nil
 	})
 	return entries, err
 }
 
-// Evict removes the entries unused for longer than MaxAge, then the least recently used ones until the complete
-// entries take at most MaxSize, and files a crashed build left. A request reading an entry keeps its open file.
+// maybeEvict runs Evict if it hasn't run for evictInterval.
+func maybeEvict(opts Options) {
+	if fi, err := os.Stat(filepath.Join(opts.Dir, "evict"+lockExt)); err == nil && time.Since(fi.ModTime()) < evictInterval {
+		return
+	}
+	Evict(opts)
+}
+
+// Evict removes the entries unused for longer than MaxAge, then the least recently used ones until the entries and
+// the builds in progress take at most MaxSize, and the files of builds that crashed. A request reading an entry
+// keeps its open file.
 func Evict(opts Options) {
-	lock, err := tryLock(filepath.Join(opts.Dir, "evict"+lockExt), true)
+	path := filepath.Join(opts.Dir, "evict"+lockExt)
+	lock, err := lockPath(path, true, false, true)
 	if err != nil || lock == nil {
 		return // another process is evicting
 	}
 	defer lock.Close()
-	removeStale(opts.Dir)
+	now := time.Now()
+	_ = os.Chtimes(path, now, now)
+	removeStale(opts.Dir, opts.Dir)
 	entries, err := listEntries(opts.Dir)
 	if err != nil {
 		return
@@ -345,7 +528,10 @@ func Evict(opts Options) {
 	}
 	var evicted uint64
 	for _, e := range entries {
-		tooOld := opts.MaxAge > 0 && time.Since(e.used) > opts.MaxAge
+		if e.building {
+			continue
+		}
+		tooOld := opts.MaxAge > 0 && now.Sub(e.used) > opts.MaxAge
 		if !tooOld && (opts.MaxSize <= 0 || total <= opts.MaxSize) {
 			continue
 		}
@@ -359,28 +545,36 @@ func Evict(opts Options) {
 	}
 }
 
-// removeStale removes the temporary files and locks of builds that no process holds: a crash left them.
-func removeStale(dir string) {
+// removeStale removes the temporary files and the locks of keys that no process builds or reads: a crash left the
+// temporary files, the locks are left by every build. It only locks existing files.
+func removeStale(root, dir string) {
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, lockExt) || filepath.Dir(path) == filepath.Clean(dir) {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, lockExt) || filepath.Dir(path) == filepath.Clean(root) {
 			return nil
 		}
 		base := strings.TrimSuffix(path, lockExt)
-		lock, err := tryLock(path, true)
-		if err != nil || lock == nil {
+		build, err := lockPath(path, true, false, false)
+		if err != nil || build == nil {
 			return nil // a build is running
 		}
-		_ = os.Remove(base + tmpExt)
-		if _, err := os.Stat(base + packExt); errors.Is(err, fs.ErrNotExist) {
-			_ = os.Remove(path)
+		defer build.Close()
+		readers, err := lockPath(base+readersExt, true, false, false)
+		if err == nil && readers == nil || err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil // someone is reading, or about to build
 		}
-		lock.Close()
+		if readers != nil {
+			defer readers.Close()
+			_ = os.Remove(base + readersExt)
+		}
+		_ = os.Chmod(base+tmpExt, modeAbandoned)
+		_ = os.Remove(base + tmpExt)
+		_ = os.Remove(path)
 		return nil
 	})
 }
 
 // Purge removes the complete entries of one repository (repoID > 0) or of all. Builds in progress are left alone:
-// they are of the repository's current state.
+// they are of the repository's current state. It only removes files, so any OS user may run it.
 func Purge(opts Options, repoID int64) (int, error) {
 	dir := opts.Dir
 	if repoID > 0 {
@@ -392,14 +586,30 @@ func Purge(opts Options, repoID int64) (int, error) {
 	}
 	removed := 0
 	for _, e := range entries {
+		if e.building {
+			continue
+		}
 		if err := os.Remove(e.path); err == nil {
 			removed++
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return removed, err
 		}
 	}
-	removeStale(dir)
 	return removed, nil
+}
+
+// PurgeRepo removes a repository's entries, its leftover files and, once empty, its directory: the repository was
+// deleted or its directory moved, so no request will use them again.
+func PurgeRepo(opts Options, repoID int64) error {
+	if _, err := Purge(opts, repoID); err != nil {
+		return err
+	}
+	dir := filepath.Join(opts.Dir, strconv.FormatInt(repoID, 10))
+	removeStale(opts.Dir, dir)
+	if entries, err := os.ReadDir(dir); err == nil && len(entries) == 0 {
+		return os.Remove(dir)
+	}
+	return nil
 }
 
 // Stats are the cache's counters, kept across processes in <dir>/stats, and its current content.
@@ -426,9 +636,11 @@ func GetStats(dir string) Stats {
 	}
 	entries, _ := listEntries(dir)
 	for _, e := range entries {
-		s.Bytes += e.size
+		if !e.building {
+			s.Bytes += e.size
+			s.Entries++
+		}
 	}
-	s.Entries = len(entries)
 	return s
 }
 
@@ -452,33 +664,38 @@ func add(dir string, stat int, n uint64) {
 	_, _ = f.WriteAt(b, 0)
 }
 
-// tryLock takes an exclusive or shared lock of path without waiting: nil if another process holds a conflicting one.
-func tryLock(path string, exclusive bool) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o600)
-	if err != nil {
-		return nil, err
+// lockPath takes an exclusive or shared lock of path, waiting or not: nil, nil if it doesn't wait and another
+// process holds a conflicting lock. Without create, a missing file is fs.ErrNotExist. A lock of a file that is no
+// longer at path counts for nothing (removeStale unlinks lock files while holding them), so it locks again.
+func lockPath(path string, exclusive, wait, create bool) (*os.File, error) {
+	flags := os.O_RDONLY
+	if create {
+		flags |= os.O_CREATE
 	}
-	if err := lockFile(f, exclusive, false); err != nil {
+	for {
+		f, err := os.OpenFile(path, flags, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := lockFile(f, exclusive, wait); err != nil {
+			f.Close()
+			if errors.Is(err, errLocked) {
+				return nil, nil //nolint:nilnil // nil, nil = held by another process
+			}
+			return nil, err
+		}
+		fi, err := f.Stat()
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		now, err := os.Stat(path)
+		if err == nil && os.SameFile(fi, now) {
+			return f, nil
+		}
 		f.Close()
-		if errors.Is(err, errLocked) {
-			return nil, nil //nolint:nilnil // nil, nil = held by another process
-		}
-		return nil, err
-	}
-	// removeStale unlinks a lock file while holding it: a lock of a file that is no longer at path counts for nothing
-	fi, err := f.Stat()
-	if err == nil {
-		var now os.FileInfo
-		if now, err = os.Stat(path); err == nil && !os.SameFile(fi, now) {
-			err = errLocked
+		if err != nil && (!create || !errors.Is(err, fs.ErrNotExist)) {
+			return nil, err
 		}
 	}
-	if err != nil {
-		f.Close()
-		if errors.Is(err, errLocked) || errors.Is(err, fs.ErrNotExist) {
-			return tryLock(path, exclusive)
-		}
-		return nil, err
-	}
-	return f, nil
 }

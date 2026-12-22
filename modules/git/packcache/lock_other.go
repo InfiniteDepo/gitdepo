@@ -8,6 +8,7 @@ package packcache
 import (
 	"errors"
 	"os"
+	"os/exec"
 )
 
 var errLocked = errors.New("locked by another process")
@@ -18,3 +19,8 @@ const Supported = false
 func lockFile(*os.File, bool, bool) error {
 	return errors.ErrUnsupported
 }
+
+func detach(*exec.Cmd)        {}
+func ownGroup(*exec.Cmd)      {}
+func killGroup(cmd *exec.Cmd) { _ = cmd.Process.Kill() }
+func keepFromChildren(...int) {}

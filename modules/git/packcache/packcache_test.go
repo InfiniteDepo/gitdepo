@@ -8,7 +8,7 @@ package packcache
 import (
 	"bytes"
 	"context"
-	"flag"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,18 +25,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// With PACKCACHE_TEST_HOOK set, the test binary is the pack-objects hook, as `gitdepo-hook hook pack-objects` is.
+// With PACKCACHE_TEST_HOOK set, the test binary is the hook command `hook pack-objects`, as gitdepo-hook is: the
+// requests of TestCloneThroughHook and the subprocess tests, and every builder.
 func TestMain(m *testing.M) {
 	if os.Getenv("PACKCACHE_TEST_HOOK") != "" {
-		var opts Options
-		flags := flag.NewFlagSet("hook", flag.ExitOnError)
-		flags.StringVar(&opts.Dir, "dir", "", "")
-		flags.Int64Var(&opts.MaxSize, "max-size", 0, "")
-		flags.StringVar(&opts.Git, "git", "git", "")
-		_ = flags.Parse(os.Args[1:])
+		if after := os.Getenv("PACKCACHE_TEST_FAIL_AFTER"); after != "" {
+			limit, _ := strconv.ParseInt(after, 10, 64)
+			failWrite = func(written int64) error {
+				if written >= limit {
+					return errors.New("disk full")
+				}
+				return nil
+			}
+		}
 		repoID, _ := strconv.ParseInt(os.Getenv("PACKCACHE_TEST_REPO_ID"), 10, 64)
-		wd, _ := os.Getwd()
-		if err := Serve(context.Background(), opts, repoID, wd, flags.Args(), os.Stdin, os.Stdout, os.Stderr); err != nil {
+		exe, _ := os.Executable()
+		if err := Main(context.Background(), []string{exe}, os.Args[1:], repoID); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -62,6 +66,7 @@ func newRepo(t *testing.T) string {
 	gitRun(t, dir, "init", "-q", "-b", "main", work)
 	for i := range 5 {
 		require.NoError(t, os.WriteFile(filepath.Join(work, "f"), bytes.Repeat([]byte(strconv.Itoa(i)), 50000), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(work, "r"+strconv.Itoa(i)), []byte(strings.Repeat(strconv.Itoa(i*7919), 20000)), 0o644))
 		gitRun(t, work, "add", ".")
 		gitRun(t, work, "commit", "-q", "-m", strconv.Itoa(i))
 	}
@@ -79,14 +84,37 @@ func commit(t *testing.T, bare, msg string) {
 
 var packArgs = []string{"git", "pack-objects", "--revs", "--thin", "--stdout", "--delta-base-offset"}
 
-func serve(t *testing.T, opts Options, repo, input string) ([]byte, error) {
-	var out, stderr bytes.Buffer
-	err := Serve(t.Context(), opts, 1, repo, packArgs, strings.NewReader(input), &out, &stderr)
-	return out.Bytes(), err
+func testExe(t *testing.T) string {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	return exe
 }
 
+// testOptions are the options of an in-process request: its builder is this test binary.
 func testOptions(t *testing.T) Options {
-	return Options{Dir: t.TempDir(), Git: "git"}
+	opts := Options{Dir: t.TempDir(), Git: "git"}
+	setBuilder(t, &opts)
+	return opts
+}
+
+// setBuilder (re)sets the builder after a change of opts.
+func setBuilder(t *testing.T, opts *Options, env ...string) {
+	build := builderCommand([]string{testExe(t)}, *opts)
+	opts.Builder = func(base string, args []string) *exec.Cmd {
+		cmd := build(base, args)
+		cmd.Env = append(append(os.Environ(), "PACKCACHE_TEST_HOOK=1"), env...)
+		return cmd
+	}
+}
+
+func serveTo(t *testing.T, opts Options, repo, input string, out io.Writer) error {
+	return Serve(t.Context(), opts, 1, repo, packArgs, strings.NewReader(input), out, io.Discard)
+}
+
+func serve(t *testing.T, opts Options, repo, input string) ([]byte, error) {
+	var out bytes.Buffer
+	err := serveTo(t, opts, repo, input, &out)
+	return out.Bytes(), err
 }
 
 // slowGit is a git that waits before running pack-objects, so that requests overlap.
@@ -103,6 +131,76 @@ func packFiles(t *testing.T, dir string) []string {
 	return matches
 }
 
+func tmpFiles(t *testing.T, dir string) []string {
+	matches, err := filepath.Glob(filepath.Join(dir, "*", "*"+tmpExt))
+	require.NoError(t, err)
+	return matches
+}
+
+// assertPack checks that pack is a complete pack git accepts.
+func assertPack(t *testing.T, pack []byte) {
+	t.Helper()
+	require.True(t, bytes.HasPrefix(pack, []byte("PACK")), "a pack")
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-q", "--bare", ".")
+	cmd := exec.Command("git", "index-pack", "--stdin", "--fix-thin")
+	cmd.Dir = dir
+	cmd.Stdin = bytes.NewReader(pack)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+}
+
+// gate is a client that reads nothing until it is opened.
+type gate struct {
+	open chan struct{}
+	once sync.Once
+	buf  bytes.Buffer
+}
+
+func newGate() *gate { return &gate{open: make(chan struct{})} }
+
+func (g *gate) Write(p []byte) (int, error) {
+	<-g.open
+	return g.buf.Write(p)
+}
+
+func (g *gate) Open() { g.once.Do(func() { close(g.open) }) }
+
+// hookProcess starts a request as its own process (the hook as upload-pack runs it) in its own process group.
+func hookProcess(t *testing.T, opts Options, repo, input string, stdout io.Writer) *exec.Cmd {
+	cmd := exec.Command(testExe(t), "--dir="+opts.Dir, "--max-size="+strconv.FormatInt(opts.MaxSize, 10), "--git="+opts.Git, "--")
+	cmd.Args = append(cmd.Args, packArgs...)
+	cmd.Dir = repo
+	cmd.Env = append(os.Environ(), "PACKCACHE_TEST_HOOK=1", "PACKCACHE_TEST_REPO_ID=1")
+	cmd.Stdin = strings.NewReader(input)
+	cmd.Stdout = stdout
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+// waitIdle waits until no build of the cache runs.
+func waitIdle(t *testing.T, dir string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		locks, _ := filepath.Glob(filepath.Join(dir, "*", "*"+lockExt))
+		for _, l := range locks {
+			f, err := lockPath(l, true, false, false)
+			if err == nil && f == nil {
+				return false
+			}
+			if f != nil {
+				f.Close()
+			}
+		}
+		return true
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
 func TestHitIsByteIdentical(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
@@ -110,7 +208,8 @@ func TestHitIsByteIdentical(t *testing.T) {
 
 	first, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
-	require.True(t, bytes.HasPrefix(first, []byte("PACK")))
+	assertPack(t, first)
+	waitIdle(t, opts.Dir)
 	second, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
 	assert.Equal(t, first, second)
@@ -120,6 +219,9 @@ func TestHitIsByteIdentical(t *testing.T) {
 	assert.EqualValues(t, 1, s.Hits)
 	assert.Equal(t, 1, s.Entries)
 	assert.EqualValues(t, len(first), s.Bytes)
+	fi, err := os.Stat(packFiles(t, opts.Dir)[0])
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(modeComplete), fi.Mode().Perm())
 
 	// a different request is a different entry
 	_, err = serve(t, opts, repo, head+"\n--not\n"+gitRun(t, repo, "rev-parse", "main~2")+"\n")
@@ -133,6 +235,7 @@ func TestPushInvalidates(t *testing.T) {
 	head := gitRun(t, repo, "rev-parse", "main")
 	_, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
+	waitIdle(t, opts.Dir)
 
 	// the same request after a push: the ref state changed, so the old entry is never served
 	commit(t, repo, "pushed")
@@ -141,12 +244,14 @@ func TestPushInvalidates(t *testing.T) {
 	s := GetStats(opts.Dir)
 	assert.EqualValues(t, 2, s.Misses)
 	assert.Zero(t, s.Hits)
+	waitIdle(t, opts.Dir)
 
 	// so does a ref update that adds no objects (a tag: --include-tag answers change)
 	gitRun(t, repo, "tag", "v1", head)
 	_, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, GetStats(opts.Dir).Misses)
+	waitIdle(t, opts.Dir)
 
 	// and a repack (another pack set)
 	gitRun(t, repo, "repack", "-a", "-d", "-q")
@@ -160,6 +265,7 @@ func TestConcurrentRequestsShareOneBuild(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
 	opts.Git = slowGit(t, "0.5")
+	setBuilder(t, &opts)
 	head := gitRun(t, repo, "rev-parse", "main")
 
 	const n = 8
@@ -174,19 +280,19 @@ func TestConcurrentRequestsShareOneBuild(t *testing.T) {
 		require.NoError(t, errs[i])
 		assert.Equal(t, outs[0], outs[i])
 	}
-	require.True(t, bytes.HasPrefix(outs[0], []byte("PACK")))
+	assertPack(t, outs[0])
 	s := GetStats(opts.Dir)
 	assert.EqualValues(t, 1, s.Misses, "one build")
 	assert.EqualValues(t, n-1, s.Hits)
-	assert.Equal(t, 1, s.Entries)
+	waitIdle(t, opts.Dir)
+	assert.Equal(t, 1, GetStats(opts.Dir).Entries)
 }
 
 // A real clone through git upload-pack with the hook, as gitdepo runs it.
 func TestCloneThroughHook(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
-	exe, err := os.Executable()
-	require.NoError(t, err)
+	exe := testExe(t)
 	// the local transport drops GIT_CONFIG_* from upload-pack's environment: set them as gitdepo does, for upload-pack
 	uploadPack := filepath.Join(t.TempDir(), "upload-pack")
 	require.NoError(t, os.WriteFile(uploadPack, []byte("#!/bin/sh\nGIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=uploadpack.packObjectsHook "+
@@ -200,6 +306,7 @@ func TestCloneThroughHook(t *testing.T) {
 	}
 	dir := t.TempDir()
 	clone(filepath.Join(dir, "a.git"))
+	waitIdle(t, opts.Dir)
 	clone(filepath.Join(dir, "b.git"))
 	s := GetStats(opts.Dir)
 	assert.EqualValues(t, 1, s.Misses)
@@ -217,77 +324,205 @@ func TestCrashDuringFill(t *testing.T) {
 	// a git whose pack-objects sends part of the pack, then hangs
 	partial := filepath.Join(t.TempDir(), "git")
 	require.NoError(t, os.WriteFile(partial, []byte("#!/bin/sh\nfor a; do if [ \"$a\" = pack-objects ]; then git \"$@\" | head -c 1000; sleep 30; fi; done\nexec git \"$@\"\n"), 0o755))
+	opts.Git = partial
+	setBuilder(t, &opts)
 
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	builder := exec.Command(exe, append([]string{"--dir=" + opts.Dir, "--git=" + partial, "--"}, packArgs...)...)
-	builder.Dir = repo
-	builder.Env = append(os.Environ(), "PACKCACHE_TEST_HOOK=1", "PACKCACHE_TEST_REPO_ID=1")
-	builder.Stdin = strings.NewReader(head + "\n")
-	builder.Stdout = io.Discard
-	builder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	require.NoError(t, builder.Start())
-	defer func() { _ = syscall.Kill(-builder.Process.Pid, syscall.SIGKILL) }()
-
-	var tmp string
-	require.Eventually(t, func() bool {
-		matches, _ := filepath.Glob(filepath.Join(opts.Dir, "1", "*"+tmpExt))
-		if len(matches) != 1 {
-			return false
-		}
-		fi, err := os.Stat(matches[0])
-		tmp = matches[0]
-		return err == nil && fi.Size() == 1000
-	}, 10*time.Second, 10*time.Millisecond)
-
-	// a request reading along
 	type result struct {
 		out []byte
 		err error
 	}
-	follower := make(chan result)
+	reader := make(chan result)
 	go func() {
 		out, err := serve(t, opts, repo, head+"\n")
-		follower <- result{out, err}
+		reader <- result{out, err}
 	}()
-	time.Sleep(200 * time.Millisecond)
+	require.Eventually(t, func() bool {
+		tmps := tmpFiles(t, opts.Dir)
+		if len(tmps) != 1 {
+			return false
+		}
+		fi, err := os.Stat(tmps[0])
+		return err == nil && fi.Size() == 1000
+	}, 10*time.Second, 10*time.Millisecond)
 
-	require.NoError(t, syscall.Kill(-builder.Process.Pid, syscall.SIGKILL))
-	_ = builder.Wait()
+	// the builder is the process of this cache's directory with --build
+	out, err := exec.Command("pkill", "-KILL", "-f", "--", "--dir="+opts.Dir+" .*--build=").CombinedOutput()
+	require.NoError(t, err, "%s", out)
 
-	r := <-follower
+	r := <-reader
 	require.ErrorIs(t, r.err, errBuildFailed)
 	assert.Len(t, r.out, 1000)
 	assert.Empty(t, packFiles(t, opts.Dir), "nothing servable")
 
 	// the next request builds a complete pack and replaces the leftover
-	out, err := serve(t, opts, repo, head+"\n")
+	opts.Git = "git"
+	setBuilder(t, &opts)
+	out, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
-	gitIndexPack(t, out)
+	assertPack(t, out)
+	waitIdle(t, opts.Dir)
 	assert.Len(t, packFiles(t, opts.Dir), 1)
-	assert.NoFileExists(t, tmp)
+	assert.Empty(t, tmpFiles(t, opts.Dir))
 }
 
-func gitIndexPack(t *testing.T, pack []byte) {
-	dir := t.TempDir()
-	gitRun(t, dir, "init", "-q", "--bare", ".")
-	cmd := exec.Command("git", "index-pack", "--stdin", "--fix-thin")
-	cmd.Dir = dir
-	cmd.Stdin = bytes.NewReader(pack)
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "%s", out)
+// 1a: a pack larger than MAX_SIZE is served to every request reading it, and not kept.
+func TestLargerThanMaxSize(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "0.3")
+	opts.MaxSize = 1
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+
+	outs := make([][]byte, 4)
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	for i := range outs {
+		wg.Go(func() { outs[i], errs[i] = serve(t, opts, repo, head+"\n") })
+	}
+	wg.Wait()
+	for i := range outs {
+		require.NoError(t, errs[i])
+		assert.Equal(t, outs[0], outs[i])
+	}
+	assertPack(t, outs[0])
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "one build")
+	waitIdle(t, opts.Dir)
+	assert.Empty(t, packFiles(t, opts.Dir))
+	assert.Empty(t, tmpFiles(t, opts.Dir))
+}
+
+// 1b and 2: a request whose client reads nothing doesn't hold up another, and still gets the whole pack after the
+// entry was purged and evicted.
+func TestStoppedReaderAndPurgeAfterCompletion(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "0.3")
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+
+	stopped := newGate()
+	defer stopped.Open()
+	stoppedErr := make(chan error, 1)
+	go func() { stoppedErr <- serveTo(t, opts, repo, head+"\n", stopped) }()
+	require.Eventually(t, func() bool { return len(tmpFiles(t, opts.Dir)) == 1 }, 10*time.Second, 5*time.Millisecond)
+
+	start := time.Now()
+	second, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, second)
+	assert.Less(t, time.Since(start), 10*time.Second)
+	waitIdle(t, opts.Dir) // the build finished although the first client read nothing
+	require.Len(t, packFiles(t, opts.Dir), 1)
+
+	n, err := Purge(opts, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	opts.MaxSize = 1
+	Evict(opts)
+
+	stopped.Open()
+	require.NoError(t, <-stoppedErr)
+	assert.Equal(t, second, stopped.buf.Bytes())
+}
+
+// 1c: a write error on the cache disk abandons the build; a request that sent nothing runs pack-objects itself.
+func TestCacheDiskWriteError(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	setBuilder(t, &opts, "PACKCACHE_TEST_FAIL_AFTER=0")
+	head := gitRun(t, repo, "rev-parse", "main")
+
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	waitIdle(t, opts.Dir)
+	assert.Empty(t, packFiles(t, opts.Dir))
+	assert.Empty(t, tmpFiles(t, opts.Dir))
+}
+
+// 1d: the client of the request that started the build goes away (upload-pack's process group gets SIGTERM): the
+// build goes on for the others.
+func TestBuilderSurvivesStartersCancel(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "0.5")
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+
+	first := hookProcess(t, opts, repo, head+"\n", io.Discard)
+	require.Eventually(t, func() bool { return len(tmpFiles(t, opts.Dir)) == 1 }, 10*time.Second, 5*time.Millisecond)
+
+	other := make(chan error, 1)
+	var out bytes.Buffer
+	go func() { other <- serveTo(t, opts, repo, head+"\n", &out) }()
+	time.Sleep(100 * time.Millisecond) // reading along
+	require.NoError(t, syscall.Kill(-first.Process.Pid, syscall.SIGTERM))
+
+	require.NoError(t, <-other)
+	assertPack(t, out.Bytes())
+	waitIdle(t, opts.Dir)
+	assert.Len(t, packFiles(t, opts.Dir), 1)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
+}
+
+// 3: a build nobody reads any more stops, and leaves nothing.
+func TestBuildStopsWithoutReaders(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "30")
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+
+	reader := hookProcess(t, opts, repo, head+"\n", io.Discard)
+	require.Eventually(t, func() bool { return len(tmpFiles(t, opts.Dir)) == 1 }, 10*time.Second, 5*time.Millisecond)
+	tmp := tmpFiles(t, opts.Dir)[0]
+	time.Sleep(3 * readerCheck)
+	require.FileExists(t, tmp, "the build runs while someone reads it")
+
+	require.NoError(t, syscall.Kill(-reader.Process.Pid, syscall.SIGKILL))
+	start := time.Now()
+	waitIdle(t, opts.Dir)
+	assert.Less(t, time.Since(start), 5*time.Second, "not the 30 s pack-objects takes")
+	assert.NoFileExists(t, tmp)
+	assert.Empty(t, packFiles(t, opts.Dir))
+}
+
+// 3: the node runs at most GOMAXPROCS builds; over that, requests run pack-objects themselves.
+func TestBuildSlots(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	var held []*os.File
+	for {
+		slot := takeSlot(opts.Dir)
+		if slot == nil {
+			break
+		}
+		held = append(held, slot)
+	}
+	require.NotEmpty(t, held)
+	head := gitRun(t, repo, "rev-parse", "main")
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
+	assert.Empty(t, packFiles(t, opts.Dir))
+	for _, slot := range held {
+		slot.Close()
+	}
 }
 
 func TestStaleFilesRemoved(t *testing.T) {
 	opts := testOptions(t)
 	dir := filepath.Join(opts.Dir, "3")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	for _, name := range []string{"a" + tmpExt, "a" + lockExt, "b" + packExt, "b" + lockExt} {
+	for _, name := range []string{"a" + tmpExt, "a" + lockExt, "a" + readersExt, "b" + packExt, "b" + lockExt} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
 	}
 	Evict(opts)
 	assert.NoFileExists(t, filepath.Join(dir, "a"+tmpExt))
 	assert.NoFileExists(t, filepath.Join(dir, "a"+lockExt))
+	assert.NoFileExists(t, filepath.Join(dir, "a"+readersExt))
 	assert.FileExists(t, filepath.Join(dir, "b"+packExt))
 }
 
@@ -302,6 +537,7 @@ func TestEvictionHonoursMaxSize(t *testing.T) {
 		out, err := serve(t, opts, repo, rev+"\n")
 		require.NoError(t, err)
 		sizes[rev] = int64(len(out))
+		waitIdle(t, opts.Dir)
 		// distinct last-use times, oldest first
 		for _, p := range packFiles(t, opts.Dir) {
 			fi, _ := os.Stat(p)
@@ -322,30 +558,46 @@ func TestEvictionHonoursMaxSize(t *testing.T) {
 	assert.EqualValues(t, 3, s.Evictions)
 
 	// the kept ones are the most recently used
+	setBuilder(t, &opts)
 	for _, rev := range revs[3:] {
 		_, err := serve(t, opts, repo, rev+"\n")
 		require.NoError(t, err)
 	}
-	s = GetStats(opts.Dir)
-	assert.EqualValues(t, 2, s.Hits)
+	assert.EqualValues(t, 2, GetStats(opts.Dir).Hits)
+}
 
-	// a pack larger than the cache is served but not kept
-	opts.MaxSize = 1
-	before := GetStats(opts.Dir)
-	out, err := serve(t, opts, repo, revs[0]+"\n")
+// 4: builds in progress count towards MAX_SIZE, so the cache disk holds at most about MAX_SIZE.
+func TestEvictionCountsBuildsInProgress(t *testing.T) {
+	opts := testOptions(t)
+	dir := filepath.Join(opts.Dir, "5")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for i, name := range []string{"a", "b"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+packExt), make([]byte, 100), 0o400))
+		old := time.Now().Add(time.Duration(i-10) * time.Minute)
+		require.NoError(t, os.Chtimes(filepath.Join(dir, name+packExt), old, old))
+	}
+	// a build in progress, holding its lock
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "c"+tmpExt), make([]byte, 150), 0o600))
+	lock, err := lockPath(filepath.Join(dir, "c"+lockExt), true, false, true)
 	require.NoError(t, err)
-	assert.Len(t, out, int(sizes[revs[0]]))
-	assert.Zero(t, GetStats(opts.Dir).Entries)
-	assert.Equal(t, before.Misses+1, GetStats(opts.Dir).Misses)
+	defer lock.Close()
+
+	opts.MaxSize = 260
+	Evict(opts)
+	assert.Equal(t, 1, GetStats(opts.Dir).Entries, "100 + 150 fit, not 200 + 150")
+	assert.FileExists(t, filepath.Join(dir, "b"+packExt), "the least recently used goes first")
+	assert.FileExists(t, filepath.Join(dir, "c"+tmpExt), "a build in progress is never evicted")
 }
 
 func TestMaxAge(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
 	opts.MaxAge = time.Hour
+	setBuilder(t, &opts)
 	head := gitRun(t, repo, "rev-parse", "main")
 	_, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
+	waitIdle(t, opts.Dir)
 	old := time.Now().Add(-2 * time.Hour)
 	p := packFiles(t, opts.Dir)
 	require.Len(t, p, 1)
@@ -354,10 +606,38 @@ func TestMaxAge(t *testing.T) {
 	_, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, GetStats(opts.Dir).Misses, "an entry unused for MAX_AGE is not served")
+	waitIdle(t, opts.Dir)
 
 	require.NoError(t, os.Chtimes(packFiles(t, opts.Dir)[0], old, old))
 	Evict(opts)
 	assert.Zero(t, GetStats(opts.Dir).Entries)
+}
+
+// Hits run the eviction too, at most once per evictInterval.
+func TestEvictionOnHits(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	head := gitRun(t, repo, "rev-parse", "main")
+	_, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	waitIdle(t, opts.Dir)
+
+	stale := filepath.Join(opts.Dir, "9", "x"+packExt)
+	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o700))
+	require.NoError(t, os.WriteFile(stale, nil, 0o400))
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(stale, old, old))
+	opts.MaxAge = time.Hour
+
+	_, err = serve(t, opts, repo, head+"\n") // the build's eviction just ran
+	require.NoError(t, err)
+	assert.FileExists(t, stale)
+
+	evictLock := filepath.Join(opts.Dir, "evict"+lockExt)
+	require.NoError(t, os.Chtimes(evictLock, old, old))
+	_, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assert.NoFileExists(t, stale)
 }
 
 func TestPurge(t *testing.T) {
@@ -366,20 +646,28 @@ func TestPurge(t *testing.T) {
 	head := gitRun(t, repo, "rev-parse", "main")
 	for _, id := range []int64{1, 2} {
 		require.NoError(t, Serve(t.Context(), opts, id, repo, packArgs, strings.NewReader(head+"\n"), io.Discard, io.Discard))
+		waitIdle(t, opts.Dir)
 	}
 	require.Equal(t, 2, GetStats(opts.Dir).Entries)
 
 	n, err := Purge(opts, 1)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
-	assert.NoDirExists(t, filepath.Join(opts.Dir, "1", "x"))
 	assert.Len(t, packFiles(t, opts.Dir), 1)
 	assert.Contains(t, packFiles(t, opts.Dir)[0], string(filepath.Separator)+"2"+string(filepath.Separator))
 
+	// a purge only removes files: it never creates one (it may run as another OS user)
+	before, _ := os.ReadDir(filepath.Join(opts.Dir, "2"))
 	n, err = Purge(opts, 0)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+	after, _ := os.ReadDir(filepath.Join(opts.Dir, "2"))
+	assert.Len(t, after, len(before)-1)
 	assert.Zero(t, GetStats(opts.Dir).Entries)
+
+	// a repository that was deleted or moved: its directory goes too
+	require.NoError(t, PurgeRepo(opts, 2))
+	assert.NoDirExists(t, filepath.Join(opts.Dir, "2"))
 }
 
 func TestWithoutRepoIDOrForeignCommand(t *testing.T) {

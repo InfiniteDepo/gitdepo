@@ -8,6 +8,7 @@ package packcache
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"syscall"
 )
 
@@ -33,5 +34,29 @@ func lockFile(f *os.File, exclusive, wait bool) error {
 		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}
+	}
+}
+
+// detach starts the builder in its own session, so that a signal to its starter's process group (a client's cancel)
+// doesn't reach it.
+func detach(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+}
+
+// ownGroup runs pack-objects in its own process group, which killGroup stops with everything it started.
+func ownGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+}
+
+func killGroup(cmd *exec.Cmd) {
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+}
+
+// keepFromChildren sets close-on-exec on inherited descriptors, so that pack-objects doesn't hold the locks.
+func keepFromChildren(fds ...int) {
+	for _, fd := range fds {
+		syscall.CloseOnExec(fd)
 	}
 }
