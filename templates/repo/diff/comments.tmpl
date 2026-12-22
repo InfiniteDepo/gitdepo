@@ -26,6 +26,7 @@
 				{{else}}
 					<span class="text grey muted-links">
 						{{template "shared/user/namelink" .Poster}}
+						{{if .Poster.IsBot}}<span class="ui basic label tw-p-1 tw-align-baseline">bot</span>{{end}}
 						{{ctx.Locale.Tr "repo.issues.commented_at" .HashTag $createdStr}}
 					</span>
 				{{end}}

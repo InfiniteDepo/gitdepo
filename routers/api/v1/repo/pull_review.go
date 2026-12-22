@@ -792,6 +792,8 @@ func CreateReviewRequests(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/error"
 
 	opts := web.GetForm(ctx).(*api.PullReviewRequestOptions)
 	apiReviewRequest(ctx, *opts, true)
@@ -835,6 +837,8 @@ func DeleteReviewRequests(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/error"
 	opts := web.GetForm(ctx).(*api.PullReviewRequestOptions)
 	apiReviewRequest(ctx, *opts, false)
 }
@@ -900,6 +904,16 @@ func apiReviewRequest(ctx *context.APIContext, opts api.PullReviewRequestOptions
 		}
 
 		reviewers = append(reviewers, reviewer)
+	}
+
+	if opts.Version != nil {
+		if err := issues_model.ClaimPullRequestVersion(ctx, pr, *opts.Version); errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
+			ctx.Error(http.StatusConflict, "PullRequestVersion", err)
+			return
+		} else if err != nil {
+			ctx.Error(http.StatusInternalServerError, "ClaimPullRequestVersion", err)
+			return
+		}
 	}
 
 	var reviews []*issues_model.Review

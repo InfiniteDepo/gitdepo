@@ -1051,6 +1051,7 @@ func BranchProtectionFromCreateOption(ctx *context.APIContext, owner *user_model
 		DismissStaleApprovals:          form.DismissStaleApprovals,
 		IgnoreStaleApprovals:           form.IgnoreStaleApprovals,
 		IgnorePusherApprovals:          form.IgnorePusherApprovals,
+		IgnoreBotApprovals:             form.IgnoreBotApprovals,
 		RequireSignedCommits:           form.RequireSignedCommits,
 		ProtectedFilePatterns:          form.ProtectedFilePatterns,
 		UnprotectedFilePatterns:        form.UnprotectedFilePatterns,
@@ -1122,6 +1123,7 @@ func ApplyEditBranchProtectionOption(ctx *context.APIContext, owner *user_model.
 	setIfNotNil(&protectBranch.DismissStaleApprovals, form.DismissStaleApprovals)
 	setIfNotNil(&protectBranch.IgnoreStaleApprovals, form.IgnoreStaleApprovals)
 	setIfNotNil(&protectBranch.IgnorePusherApprovals, form.IgnorePusherApprovals)
+	setIfNotNil(&protectBranch.IgnoreBotApprovals, form.IgnoreBotApprovals)
 	setIfNotNil(&protectBranch.RequireSignedCommits, form.RequireSignedCommits)
 	if form.ProtectedFilePatterns != nil {
 		protectBranch.ProtectedFilePatterns = *form.ProtectedFilePatterns

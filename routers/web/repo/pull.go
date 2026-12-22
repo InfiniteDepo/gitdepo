@@ -2426,6 +2426,9 @@ func UpdatePullRequestTarget(ctx *context.Context) {
 		return
 	}
 
+	if !claimPullVersion(ctx, pr) {
+		return
+	}
 	if err := pull_service.ChangeTargetBranch(ctx, pr, ctx.Doer, targetBranch); err != nil {
 		if issues_model.IsErrPullRequestAlreadyExists(err) {
 			err := err.(issues_model.ErrPullRequestAlreadyExists)
@@ -2473,7 +2476,35 @@ func UpdatePullRequestTarget(ctx *context.Context) {
 
 	ctx.JSON(http.StatusOK, map[string]any{
 		"base_branch": pr.BaseBranch,
+		"version":     pullVersion(ctx, pr.IssueID),
 	})
+}
+
+// claimPullVersion refuses with 409 a change of a pull request that was changed since the page was loaded: the
+// form value "version" (nothing is checked without one). It returns false when it answered the request.
+func claimPullVersion(ctx *context.Context, pr *issues_model.PullRequest) bool {
+	if ctx.FormString("version") == "" {
+		return true
+	}
+	err := issues_model.ClaimPullRequestVersion(ctx, pr, ctx.FormInt64("version"))
+	if errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
+		ctx.JSON(http.StatusConflict, map[string]any{"errorMessage": ctx.Tr("repo.pulls.version_conflict"), "renderFormat": "text"})
+		return false
+	} else if err != nil {
+		ctx.ServerError("ClaimPullRequestVersion", err)
+		return false
+	}
+	return true
+}
+
+// pullVersion returns the current version of a pull request for the answer of a change, 0 if it can't be read.
+func pullVersion(ctx *context.Context, issueID int64) int64 {
+	pr, err := issues_model.GetPullRequestByIssueIDWithNoAttributes(ctx, issueID)
+	if err != nil {
+		log.Error("GetPullRequestByIssueIDWithNoAttributes: %v", err)
+		return 0
+	}
+	return pr.Version
 }
 
 // SetAllowEdits allow edits from maintainers to PRs

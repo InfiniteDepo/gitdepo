@@ -111,4 +111,7 @@ type DismissPullReviewOptions struct {
 type PullReviewRequestOptions struct {
 	Reviewers     []string `json:"reviewers"`
 	TeamReviewers []string `json:"team_reviewers"`
+	// The version of the pull request the change is based on; if set and the pull request has changed since, the
+	// request is refused with 409 Conflict and nothing is changed
+	Version *int64 `json:"version"`
 }

@@ -724,6 +724,16 @@ func EditPullRequest(ctx *context.APIContext) {
 		}
 	}
 
+	if form.Version != nil {
+		if err := issues_model.ClaimPullRequestVersion(ctx, pr, *form.Version); errors.Is(err, issues_model.ErrPullRequestVersionConflict) {
+			ctx.Error(http.StatusConflict, "PullRequestVersion", err)
+			return
+		} else if err != nil {
+			ctx.Error(http.StatusInternalServerError, "ClaimPullRequestVersion", err)
+			return
+		}
+	}
+
 	if len(form.Title) > 0 {
 		err = issue_service.ChangeTitle(ctx, issue, ctx.Doer(), form.Title)
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {

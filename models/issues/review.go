@@ -370,7 +370,7 @@ func ValidReviewers(ctx context.Context, pb *git_model.ProtectedBranch, pr *Pull
 		} else if err != nil {
 			return nil, err
 		}
-		if !u.IsActive || u.ProhibitLogin {
+		if !u.IsActive || u.ProhibitLogin || reviewType == ReviewTypeApprove && pb.IgnoreBotApprovals && u.IsBot() {
 			continue
 		}
 		if write, err := access_model.HasAccessUnit(ctx, u, pr.BaseRepo, unit.TypeCode, perm.AccessModeWrite); err != nil {
@@ -878,6 +878,9 @@ func AddReviewRequest(ctx context.Context, issue *Issue, reviewer, doer *user_mo
 		return nil, err
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -927,6 +930,9 @@ func RemoveReviewRequest(ctx context.Context, issue *Issue, reviewer, doer *user
 		}
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -1031,6 +1037,9 @@ func AddTeamReviewRequest(ctx context.Context, issue *Issue, reviewer *organizat
 		return nil, err
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	comment, err := CreateComment(ctx, &CreateCommentOptions{
 		Type:            CommentTypeReviewRequest,
 		Doer:            doer,
@@ -1087,6 +1096,9 @@ func RemoveTeamReviewRequest(ctx context.Context, issue *Issue, reviewer *organi
 		}
 	}
 
+	if err := bumpPullRequestVersion(ctx, issue); err != nil {
+		return nil, err
+	}
 	if doer == nil {
 		return nil, committer.Commit()
 	}

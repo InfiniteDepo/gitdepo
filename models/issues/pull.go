@@ -189,6 +189,46 @@ type PullRequest struct {
 	isHeadRepoLoaded bool `xorm:"-"`
 
 	Flow PullRequestFlow `xorm:"NOT NULL DEFAULT 0"`
+
+	// Version moves on with every change of the title, description, target branch, reviewers or state (Bitbucket's
+	// optimistic locking): a request that names an older version is refused (ClaimPullRequestVersion). Only the
+	// writers in bumpPullRequestVersion and ClaimPullRequestVersion change it.
+	Version int64 `xorm:"NOT NULL DEFAULT 0"`
+}
+
+// ErrPullRequestVersionConflict is returned when a pull request was changed since the version a request names.
+var ErrPullRequestVersionConflict = errors.New("the pull request was changed since this version")
+
+// ClaimPullRequestVersion moves the version of pr on if it still is version, and returns
+// ErrPullRequestVersionConflict otherwise. A request that changes a pull request for a client that names a version
+// calls it before its first write, so of two such requests with the same version only one goes through.
+func ClaimPullRequestVersion(ctx context.Context, pr *PullRequest, version int64) error {
+	res, err := db.GetEngine(ctx).Exec("UPDATE pull_request SET version = version + 1 WHERE id = ? AND version = ?", pr.ID, version)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrPullRequestVersionConflict
+	}
+	pr.Version = version + 1
+	return nil
+}
+
+// BumpVersion moves the version of pr on, for a change made outside the issue writers (the target branch).
+func (pr *PullRequest) BumpVersion(ctx context.Context) error {
+	_, err := db.GetEngine(ctx).Exec("UPDATE pull_request SET version = version + 1 WHERE id = ?", pr.ID)
+	return err
+}
+
+// bumpPullRequestVersion moves the version of the pull request of an issue on; nothing for an issue.
+func bumpPullRequestVersion(ctx context.Context, issue *Issue) error {
+	if !issue.IsPull {
+		return nil
+	}
+	_, err := db.GetEngine(ctx).Exec("UPDATE pull_request SET version = version + 1 WHERE issue_id = ?", issue.ID)
+	return err
 }
 
 type PRNotificationInfo struct {
@@ -782,7 +822,7 @@ func GetAllUnmergedAgitPullRequestByPoster(ctx context.Context, uid int64) ([]*P
 
 // Update updates all fields of pull request.
 func (pr *PullRequest) Update(ctx context.Context) error {
-	_, err := db.GetEngine(ctx).ID(pr.ID).AllCols().Update(pr)
+	_, err := db.GetEngine(ctx).ID(pr.ID).AllCols().Omit("version").Update(pr)
 	return err
 }
 
@@ -938,6 +978,9 @@ func GetGrantedApprovalsCount(ctx context.Context, protectBranch *git_model.Prot
 		And("dismissed = ?", false)
 	if protectBranch.IgnoreStaleApprovals {
 		sess = sess.And("stale = ?", false)
+	}
+	if protectBranch.IgnoreBotApprovals {
+		sess = sess.And(builder.NotIn("reviewer_id", builder.Select("id").From("`user`").Where(builder.Eq{"type": user_model.UserTypeBot})))
 	}
 	if len(pushers) > 0 {
 		ids := make([]int64, 0, len(pushers))

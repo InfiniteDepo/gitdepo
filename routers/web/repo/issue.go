@@ -2587,6 +2587,10 @@ func UpdateIssueTitle(ctx *context.Context) {
 		return
 	}
 
+	if issue.IsPull && !claimPullVersion(ctx, issue.PullRequest) {
+		return
+	}
+
 	if err := issue_service.ChangeTitle(ctx, issue, ctx.Doer, title); err != nil {
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
 			ctx.JSONError(message)
@@ -2596,9 +2600,11 @@ func UpdateIssueTitle(ctx *context.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusOK, map[string]any{
-		"title": issue.Title,
-	})
+	answer := map[string]any{"title": issue.Title}
+	if issue.IsPull {
+		answer["version"] = pullVersion(ctx, issue.ID)
+	}
+	ctx.JSON(http.StatusOK, answer)
 }
 
 // UpdateIssueRef change issue's ref (branch)

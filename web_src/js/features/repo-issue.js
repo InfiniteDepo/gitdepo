@@ -409,6 +409,7 @@ function findDiffLineRow(path, side, lineNum) {
   const numClass = side === 'left' ? 'lines-num-old' : 'lines-num-new';
   const cells = fileBox.querySelectorAll(`.${numClass}[data-line-num="${lineNum}"]`);
   for (const cell of cells) {
+    if (cell.closest('.outdated-diff')) continue; // the original code of an outdated comment
     const row = cell.closest('tr');
     if (row) return row;
   }
@@ -625,7 +626,7 @@ export function initRepoPullRequestReview() {
 
   // Mouseover on diff table rows during drag: extend selection
   $(document).on('mouseover', 'tr[data-line-type]', function () {
-    if (!multiLineDrag) return;
+    if (!multiLineDrag || this.closest('.outdated-diff')) return;
 
     // Find the line number from the appropriate side's cell
     const numClass = multiLineDrag.side === 'left' ? 'lines-num-old' : 'lines-num-new';
@@ -892,20 +893,27 @@ export function initRepoIssueTitleEdit() {
   const prTargetUpdateUrl = pullDescEditor?.getAttribute('data-target-update-url');
 
   const editSaveButton = issueTitleEditor.querySelector('.ui.primary.button');
+  // a pull request's version: a change made on an outdated page is refused (409), each answer gives the next one
+  let version = issueTitleEditor.getAttribute('data-version');
+  const withVersion = (params) => {
+    if (version !== null) params.append('version', version);
+    return params;
+  };
   const saveAndRefresh = async () => {
     const newTitle = issueTitleInput.value.trim();
     try {
       if (newTitle && newTitle !== oldTitle) {
-        const resp = await POST(editSaveButton.getAttribute('data-update-url'), {data: new URLSearchParams({title: newTitle})});
+        const resp = await POST(editSaveButton.getAttribute('data-update-url'), {data: withVersion(new URLSearchParams({title: newTitle}))});
         if (!resp.ok) {
           throw new Error(await responseError(resp, `Failed to update issue title: ${resp.statusText}`));
         }
+        if (version !== null) version = String((await resp.json()).version);
       }
       if (prTargetUpdateUrl) {
         const newTargetBranch = document.querySelector('#pull-target-branch').getAttribute('data-branch');
         const oldTargetBranch = document.querySelector('#branch_target').textContent;
         if (newTargetBranch !== oldTargetBranch) {
-          const resp = await POST(prTargetUpdateUrl, {data: new URLSearchParams({target_branch: newTargetBranch})});
+          const resp = await POST(prTargetUpdateUrl, {data: withVersion(new URLSearchParams({target_branch: newTargetBranch}))});
           if (!resp.ok) {
             throw new Error(await responseError(resp, `Failed to update PR target branch: ${resp.statusText}`));
           }

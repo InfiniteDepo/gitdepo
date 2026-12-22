@@ -288,6 +288,9 @@ func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 		if err := pr.UpdateColsIfNotMerged(ctx, "merge_base", "status", "conflicted_files", "changed_protected_files", "base_branch", "commits_ahead", "commits_behind"); err != nil {
 			return err
 		}
+		if err := pr.BumpVersion(ctx); err != nil {
+			return err
+		}
 		return issues_model.DowngradeOfficialReviews(ctx, pr)
 	}); err != nil {
 		return err

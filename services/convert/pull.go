@@ -98,6 +98,7 @@ func ToAPIPullRequest(ctx context.Context, pr *issues_model.PullRequest, doer *u
 
 		AllowMaintainerEdit: pr.AllowMaintainerEdit,
 		Flow:                int64(pr.Flow),
+		Version:             pr.Version,
 
 		Base: &api.PRBranchInfo{
 			Name:       pr.BaseBranch,

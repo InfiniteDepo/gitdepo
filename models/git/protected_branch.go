@@ -61,6 +61,7 @@ type ProtectedBranch struct {
 	DismissStaleApprovals         bool     `xorm:"NOT NULL DEFAULT false"`
 	IgnoreStaleApprovals          bool     `xorm:"NOT NULL DEFAULT false"`
 	IgnorePusherApprovals         bool     `xorm:"NOT NULL DEFAULT false"`
+	IgnoreBotApprovals            bool     `xorm:"NOT NULL DEFAULT false"` // count only approvals from humans
 	RequireSignedCommits          bool     `xorm:"NOT NULL DEFAULT false"`
 	ProtectedFilePatterns         string   `xorm:"TEXT"`
 	UnprotectedFilePatterns       string   `xorm:"TEXT"`
