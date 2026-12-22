@@ -68,12 +68,6 @@ func GetApprovalRules(ctx context.Context, protectedBranchID int64) ([]*Approval
 	return rules, db.GetEngine(ctx).Where("protected_branch_id = ?", protectedBranchID).OrderBy("id").Find(&rules)
 }
 
-// SetApprovalRules replaces the approval rules of a protected branch rule. Users without write access to
-// the repository and teams without access to it are dropped, an invalid rule returns util.ErrInvalidArgument.
-func SetApprovalRules(ctx context.Context, repo *repo_model.Repository, protectedBranchID int64, rules []*ApprovalRule) error {
-	return setApprovalRules(ctx, protectedBranchID, rules, false, repoApprovers(ctx, repo))
-}
-
 func repoApprovers(ctx context.Context, repo *repo_model.Repository) func(*ApprovalRule) error {
 	return func(r *ApprovalRule) (err error) {
 		if r.UserIDs, err = updateUserWhitelist(ctx, repo, nil, r.UserIDs); err != nil {

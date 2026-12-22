@@ -294,7 +294,7 @@ func TestStaleOwnersProject(t *testing.T) {
 		setUserCols(t, 4, func(u *user_model.User) { u.IsActive = false }, "is_active")
 		rule := &git_model.ProtectedBranch{RepoID: priv.ID, RuleName: "main"}
 		require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, priv, rule, git_model.WhitelistOptions{}))
-		// inserted as it is: SetApprovalRules would drop user4, who can't write the repository
+		// inserted as it is: saving the branch rule would drop user4, who can't write the repository
 		require.NoError(t, db.Insert(db.DefaultContext, &git_model.ApprovalRule{ProtectedBranchID: rule.ID, Name: "Leads", RequiredCount: 1, UserIDs: []int64{4}}))
 
 		session := loginUser(t, "user1") // the reasons are for site admins
