@@ -24,7 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The pack cache ([git.cache]) over git HTTP: a repeated clone is served from the cache, a push makes new entries,
+// The pack cache ([git.cache]) over git HTTP and SSH: a repeated clone is served from the cache, a push makes new entries,
 // a user who may not read the repository gets nothing, deleting a repository removes its packs, and with the cache
 // off nothing changes.
 func TestGitPackCache(t *testing.T) {
@@ -84,6 +84,31 @@ func TestGitPackCache(t *testing.T) {
 			after := stats()
 			assert.Equal(t, before.Misses+1, after.Misses, "the cached pack is not served after the push")
 			assert.Equal(t, before.Hits, after.Hits)
+		})
+
+		t.Run("over SSH", func(t *testing.T) {
+			// serv runs as its own process and reads the config file: give it one with the cache on
+			conf, err := os.ReadFile(setting.CustomConf)
+			require.NoError(t, err)
+			confPath := filepath.Join(t.TempDir(), "app.ini")
+			require.NoError(t, os.WriteFile(confPath, append(conf, []byte("\n[git.cache]\nENABLED = true\nPATH = "+cacheDir+
+				"\nMAX_SIZE = 1 GiB\nMAX_AGE = 1h\n")...), 0o600))
+			defer test.MockVariableValue(&setting.CustomConf, confPath)()
+
+			ctx := NewAPITestContext(t, "user2", "repo2", auth_model.AccessTokenScopeWriteUser)
+			withKeyFile(t, "pack-cache", func(keyFile string) {
+				doAPICreateUserKey(ctx, "pack-cache-key", keyFile)(t)
+				sshURL := createSSHUrl("user2/repo2.git", u)
+				_, err := packcache.Purge(git.PackCacheOptions(), repo.ID) // the HTTP clones' pack is the same one
+				require.NoError(t, err)
+				before := stats()
+				for range 2 {
+					require.NoError(t, git.Clone(t.Context(), sshURL.String(), filepath.Join(t.TempDir(), "clone"), git.CloneRepoOptions{Bare: true}))
+				}
+				after := stats()
+				assert.Equal(t, before.Misses+1, after.Misses, "the first SSH clone builds")
+				assert.Equal(t, before.Hits+1, after.Hits, "the second is served from the cache")
+			})
 		})
 
 		t.Run("repository delete purges", func(t *testing.T) {

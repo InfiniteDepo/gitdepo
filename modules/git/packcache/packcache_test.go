@@ -8,12 +8,12 @@ package packcache
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 			limit, _ := strconv.ParseInt(after, 10, 64)
 			failWrite = func(written int64) error {
 				if written >= limit {
-					return errors.New("disk full")
+					return syscall.ENOSPC
 				}
 				return nil
 			}
@@ -439,6 +439,166 @@ func TestCacheDiskWriteError(t *testing.T) {
 	waitIdle(t, opts.Dir)
 	assert.Empty(t, packFiles(t, opts.Dir))
 	assert.Empty(t, tmpFiles(t, opts.Dir))
+	require.FileExists(t, filepath.Join(opts.Dir, noSpaceFile))
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
+
+	// the disk was full: for a while no build starts, so the next request (here its builder would work) runs
+	// uncached and succeeds, rather than failing again mid-build
+	setBuilder(t, &opts)
+	out, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "no build")
+	assert.Empty(t, tmpFiles(t, opts.Dir))
+
+	old := time.Now().Add(-noSpaceWait)
+	require.NoError(t, os.Chtimes(filepath.Join(opts.Dir, noSpaceFile), old, old))
+	_, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, GetStats(opts.Dir).Misses, "builds again")
+	waitIdle(t, opts.Dir)
+	assert.Len(t, packFiles(t, opts.Dir), 1)
+}
+
+// No build starts with less free space than max(1 GiB, MaxSize/10) on the cache disk: the request runs uncached.
+func TestLowDiskSpace(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	head := gitRun(t, repo, "rev-parse", "main")
+	var asked string
+	defer func(f func(string) (int64, bool)) { diskFree = f }(diskFree)
+	diskFree = func(dir string) (int64, bool) {
+		asked = dir
+		return minFreeDisk - 1, true
+	}
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.Equal(t, opts.Dir, asked)
+	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
+	assert.Empty(t, tmpFiles(t, opts.Dir))
+
+	opts.MaxSize = 100 * minFreeDisk
+	setBuilder(t, &opts)
+	diskFree = func(string) (int64, bool) { return 10*minFreeDisk - 1, true }
+	_, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assert.Zero(t, GetStats(opts.Dir).Misses, "under MaxSize/10")
+
+	diskFree = func(string) (int64, bool) { return 10 * minFreeDisk, true }
+	_, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
+	waitIdle(t, opts.Dir)
+}
+
+// No build starts while the entries and the builds in progress take more than MaxSize after an eviction: the disk
+// holds at most about MaxSize, however many slots there are.
+func TestBuildsBoundedByMaxSize(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	head := gitRun(t, repo, "rev-parse", "main")
+	dir := filepath.Join(opts.Dir, "5")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	// a build in progress elsewhere, holding its lock, and an entry eviction may remove
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a"+tmpExt), make([]byte, 600), 0o600))
+	lock, err := lockPath(filepath.Join(dir, "a"+lockExt), true, false, true)
+	require.NoError(t, err)
+	defer lock.Close()
+	entry := filepath.Join(dir, "b"+packExt)
+	require.NoError(t, os.WriteFile(entry, make([]byte, 600), 0o400))
+
+	opts.MaxSize = 500 // the build in progress alone is over it
+	setBuilder(t, &opts)
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
+	assert.Empty(t, packFiles(t, opts.Dir))
+
+	require.NoError(t, os.WriteFile(entry, make([]byte, 600), 0o400))
+	opts.MaxSize = 1000
+	setBuilder(t, &opts)
+	out, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "the eviction made room")
+	assert.NoFileExists(t, entry)
+	lock.Close()
+	waitIdle(t, opts.Dir)
+}
+
+// The build file is created 0600 whatever the umask, so a umask can't make a build in progress look complete.
+func TestBuildFileModeIgnoresUmask(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "0.5")
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+	require.NoError(t, os.MkdirAll(filepath.Join(opts.Dir, "1"), 0o700)) // directories need the write bit
+	umask := syscall.Umask(0o277)
+	defer syscall.Umask(umask)
+
+	done := make(chan error, 1)
+	var out bytes.Buffer
+	go func() { done <- serveTo(t, opts, repo, head+"\n", &out) }()
+	require.Eventually(t, func() bool { return len(tmpFiles(t, opts.Dir)) == 1 }, 10*time.Second, 5*time.Millisecond)
+	fi, err := os.Stat(tmpFiles(t, opts.Dir)[0])
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	require.NoError(t, <-done)
+	syscall.Umask(umask)
+	assertPack(t, out.Bytes())
+	waitIdle(t, opts.Dir)
+}
+
+// pack-objects dies with its builder (Linux: parent-death signal), so a killed builder leaves no orphan running.
+func TestPackObjectsDiesWithBuilder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("parent-death signal is Linux only")
+	}
+	repo := newRepo(t)
+	opts := testOptions(t)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	fake := filepath.Join(t.TempDir(), "git")
+	require.NoError(t, os.WriteFile(fake, []byte("#!/bin/sh\nfor a; do if [ \"$a\" = pack-objects ]; then echo $$ > "+pidFile+"; exec sleep 30; fi; done\nexec git \"$@\"\n"), 0o755))
+	opts.Git = fake
+	head := gitRun(t, repo, "rev-parse", "main")
+	hookProcess(t, opts, repo, head+"\n", io.Discard)
+
+	var pid int
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(pidFile)
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		return err == nil && pid > 0
+	}, 10*time.Second, 10*time.Millisecond)
+	killed, err := exec.Command("pkill", "-KILL", "-f", "--", "--dir="+opts.Dir+" .*--build=").CombinedOutput()
+	require.NoError(t, err, "%s", killed)
+	assert.Eventually(t, func() bool {
+		stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		return err != nil || strings.Contains(string(stat), ") Z ") // gone, or a zombie waiting for its reaper
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+// The server evicts every evictInterval, also while no request comes.
+func TestRunEvictions(t *testing.T) {
+	opts := testOptions(t)
+	opts.MaxAge = time.Hour
+	stale := filepath.Join(opts.Dir, "9", "x"+packExt)
+	require.NoError(t, os.MkdirAll(filepath.Dir(stale), 0o700))
+	require.NoError(t, os.WriteFile(stale, nil, 0o400))
+	old := time.Now().Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(stale, old, old))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		RunEvictions(ctx, opts)
+		close(done)
+	}()
+	require.Eventually(t, func() bool { _, err := os.Stat(stale); return err != nil }, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	<-done
 }
 
 // 1d: the client of the request that started the build goes away (upload-pack's process group gets SIGTERM): the

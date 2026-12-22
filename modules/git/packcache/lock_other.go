@@ -20,7 +20,8 @@ func lockFile(*os.File, bool, bool) error {
 	return errors.ErrUnsupported
 }
 
-func detach(*exec.Cmd)        {}
-func ownGroup(*exec.Cmd)      {}
-func killGroup(cmd *exec.Cmd) { _ = cmd.Process.Kill() }
-func keepFromChildren(...int) {}
+func detach(*exec.Cmd)               {}
+func ownGroup(*exec.Cmd)             {}
+func freeSpace(string) (int64, bool) { return 0, false }
+func killGroup(cmd *exec.Cmd)        { _ = cmd.Process.Kill() }
+func keepFromChildren(...int)        {}

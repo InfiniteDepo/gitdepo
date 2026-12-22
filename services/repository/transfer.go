@@ -516,6 +516,7 @@ func ChangeRepositoryName(ctx context.Context, doer *user_model.User, repo *repo
 		return err
 	}
 	unlock()
+	git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
 
 	repo.Name = newRepoName
 	notify_service.RenameRepository(ctx, doer, repo, oldRepoName)

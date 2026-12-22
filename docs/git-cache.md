@@ -26,12 +26,20 @@ The cache is off by default. It needs `flock(2)`, so it stays off on Windows.
 - The file's mode records how the build ended, on the file itself, so a request that has it open learns it even after the file was renamed, removed or evicted: 0400 when the pack is complete, 0200 when the build was given up (pack-objects failed, the cache disk refused a write, nobody read it any more). A request that hasn't sent anything yet runs pack-objects itself when a build is given up.
 - A complete pack is synced and renamed to `<key>.pack`, unless it is larger than `MAX_SIZE`: then it is served to the requests reading it and removed afterwards.
 - Each node runs at most as many builds at once as it has CPUs (`GOMAXPROCS`). A request beyond that runs pack-objects itself, uncached, as without the cache.
-- Later requests read `<key>.pack` from disk. Its modification time is its last use. The eviction, at the server's start, after each build and on hits at most once a minute, removes packs unused for `MAX_AGE`, then the least recently used ones until the packs and the builds in progress together are under `MAX_SIZE`; a build in progress is never removed, so the disk can hold `MAX_SIZE` plus the builds running at that moment.
+- No build starts while the cache disk has less than 1 GiB or `MAX_SIZE`/10 free, for a minute after a build could not write to it (`PATH/nospace`), or while the packs and the builds in progress take more than `MAX_SIZE` after an eviction. These requests run uncached too, so a full cache disk never fails a clone that would work without the cache; only the requests reading a build at the moment the disk fills fail (git reports it and the client can retry).
+- Later requests read `<key>.pack` from disk. Its modification time is its last use. The eviction, at the server's start and every minute after, after each build (complete or not), and on hits at most once a minute, removes packs unused for `MAX_AGE`, then the least recently used ones until the packs and the builds in progress together are under `MAX_SIZE`; a build in progress is never removed, so the disk holds about `MAX_SIZE`, plus what the builds already running write after they started.
 - Each node keeps its own cache in `PATH/<repository ID>/`; nothing is shared between nodes or pods. The directory is only written and read by the hook, mode 0700, and never served over HTTP. Put `PATH` on local disk, apart from the repositories, so a full cache disk can't stop pushes.
-- Deleting or transferring a repository removes its cached packs and its directory on the node that handles the request (a transfer moves the repository's directory, which is part of the key). Other nodes' packs of it are never served again and age out.
+- Deleting, transferring, renaming or moving a repository (or renaming its project) removes its cached packs and its directory on the node that handles the request (the repository's directory is part of the key). Other nodes' packs of it are never served again and age out.
+
+## Processes and diagnostics
+
+- The builder is a detached process: when the request that started it ends, it is reparented to the container's or system's init, which must reap it. gitdepo's images run one (s6 in the root image, dumb-init in the rootless one); a container of your own needs an init too (`docker run --init`, `tini`), or finished builders stay as zombies.
+- On Linux, pack-objects gets SIGKILL when its builder dies, so a killed builder leaves no pack-objects running.
+- `hook pack-objects` writes only the pack to stdout; its log and errors go to stderr, which git passes to the client. A builder's stderr (pack-objects' messages, write errors) goes to `PATH/builder.log`, moved to `builder.log.1` once it exceeds 1 MiB.
 
 ## Crashes and restarts
 
+- The build file is made mode 0600 whatever the umask, so a umask can't make a build in progress look complete.
 - A builder that is killed leaves only a `.tmp` file, which is never served. Its lock is released with the process, so requests reading along see the build ended without a complete pack; the next identical request builds the pack again, and the eviction removes the leftover.
 - A request that was reading along with a build that failed gets an error once it has sent part of the pack (git reports it and the client can retry); if it hadn't sent anything yet, it runs pack-objects itself.
 - A pack is synced before it is renamed into place, so the packs left from before a restart are complete and are served.

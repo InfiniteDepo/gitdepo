@@ -62,7 +62,13 @@ const (
 	modeAbandoned = 0o200 // the build failed or stopped: never complete
 
 	readerCheck   = 100 * time.Millisecond // how often a builder checks that someone still reads its pack
-	evictInterval = time.Minute            // eviction after hits runs at most this often
+	evictInterval = time.Minute            // eviction after hits runs at most this often, and the server runs it this often
+
+	noSpaceFile = "nospace"   // touched when a build could not write to the cache disk
+	noSpaceWait = time.Minute // no build starts for this long after that
+	minFreeDisk = 1 << 30     // no build starts with less free space on the cache disk, nor with less than MaxSize/10
+	builderLog  = "builder.log"
+	maxLogSize  = 1 << 20 // the builders' log is rotated once it is this large
 )
 
 var (
@@ -71,7 +77,12 @@ var (
 	// errAbandoned means the build failed; a request that sent nothing yet runs pack-objects itself.
 	errAbandoned = errors.New("the shared pack build was abandoned")
 	errNoSlot    = errors.New("no free build slot")
+	errNoSpace   = errors.New("not enough space on the cache disk")
+	errFull      = errors.New("the cache is full of builds in progress")
 )
+
+// diskFree returns the free bytes of the file system that holds dir; the tests replace it.
+var diskFree = freeSpace
 
 // Serve runs pack-objects for the repository in repoDir: args are the hook's arguments (`git [options] pack-objects
 // ...`). It answers from a complete entry, reads along with an identical build in progress, or starts the build and
@@ -203,6 +214,37 @@ func (e entry) serveComplete(stdout io.Writer) (bool, error) {
 	return true, err
 }
 
+// roomForBuild reports whether a build may start: the cache disk has space and the entries and builds in progress
+// take at most MaxSize, after an eviction if needed. Otherwise the request runs without the cache, as it would
+// without it, rather than failing when the disk fills mid-build.
+func roomForBuild(opts Options) error {
+	if fi, err := os.Stat(filepath.Join(opts.Dir, noSpaceFile)); err == nil && time.Since(fi.ModTime()) < noSpaceWait {
+		return errNoSpace
+	}
+	if free, ok := diskFree(opts.Dir); ok && free < max(minFreeDisk, opts.MaxSize/10) {
+		return errNoSpace
+	}
+	if opts.MaxSize <= 0 {
+		return nil
+	}
+	used := func() int64 {
+		var total int64
+		entries, _ := listEntries(opts.Dir)
+		for _, e := range entries {
+			total += e.size
+		}
+		return total
+	}
+	if used() <= opts.MaxSize {
+		return nil
+	}
+	Evict(opts)
+	if used() > opts.MaxSize {
+		return errFull // what is left is builds in progress
+	}
+	return nil
+}
+
 // startBuild starts the builder with the build lock (held by the caller), a build slot, the new <key>.tmp and the
 // request's input, and returns <key>.tmp opened for reading.
 func (e entry) startBuild(build *os.File, repoDir string, args []string, input []byte) (*os.File, error) {
@@ -212,6 +254,9 @@ func (e entry) startBuild(build *os.File, repoDir string, args []string, input [
 		return nil, errNoSlot
 	}
 	defer slot.Close()
+	if err := roomForBuild(e.opts); err != nil {
+		return nil, err
+	}
 
 	tmp := e.base + tmpExt
 	_ = os.Chmod(tmp, modeAbandoned) // left by a builder that crashed: its readers give up
@@ -221,6 +266,10 @@ func (e entry) startBuild(build *os.File, repoDir string, args []string, input [
 		return nil, err
 	}
 	defer w.Close()
+	if err := w.Chmod(0o600); err != nil { // the marks must not depend on the umask
+		_ = os.Remove(tmp)
+		return nil, err
+	}
 	r, err := os.Open(tmp)
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -240,6 +289,11 @@ func (e entry) startBuild(build *os.File, repoDir string, args []string, input [
 		cmd.Dir = repoDir
 		cmd.Stdin = in
 		cmd.ExtraFiles = []*os.File{w, build, slot} // fds 3, 4, 5 of the builder: BuildFile, and its locks
+		// never the client's stderr: the builder outlives the request
+		if log := openBuilderLog(e.opts.Dir); log != nil {
+			defer log.Close()
+			cmd.Stderr = log
+		}
 		detach(cmd)
 		if err = cmd.Start(); err == nil {
 			go func() { _ = cmd.Wait() }()
@@ -249,6 +303,19 @@ func (e entry) startBuild(build *os.File, repoDir string, args []string, input [
 	r.Close()
 	_ = os.Remove(tmp)
 	return nil, err
+}
+
+// openBuilderLog opens <dir>/builder.log for appending, after moving a large one to builder.log.1.
+func openBuilderLog(dir string) *os.File {
+	path := filepath.Join(dir, builderLog)
+	if fi, err := os.Stat(path); err == nil && fi.Size() > maxLogSize {
+		_ = os.Rename(path, path+".1")
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil
+	}
+	return f
 }
 
 // follow sends the build in f as it grows, until the builder marks the file complete or abandoned, or its lock is
@@ -320,6 +387,7 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 	abandon := func() {
 		_ = out.Chmod(modeAbandoned)
 		_ = os.Remove(base + tmpExt)
+		Evict(opts)
 	}
 	if !isPackObjects(args) {
 		abandon()
@@ -327,7 +395,12 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 	}
 	cmd := exec.Command(opts.Git, args[1:]...)
 	cmd.Stdin = stdin
+	cmd.Stderr = os.Stderr // the builders' log
 	ownGroup(cmd)
+	// pack-objects is killed when the thread that started it ends (ownGroup's parent-death signal, on Linux), so the
+	// thread stays this goroutine's until pack-objects was waited for
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
 		abandon()
@@ -388,6 +461,7 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 			}
 			n += int64(k)
 			if copyErr != nil {
+				touch(filepath.Join(opts.Dir, noSpaceFile)) // no build starts for a while: requests run uncached
 				stop()
 				break
 			}
@@ -422,6 +496,15 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 	}
 	Evict(opts)
 	return nil
+}
+
+func touch(path string) {
+	now := time.Now()
+	if os.Chtimes(path, now, now) != nil {
+		if f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			f.Close()
+		}
+	}
 }
 
 // takeSlot takes one of the node's GOMAXPROCS build slots, or returns nil when all are taken.
@@ -502,6 +585,20 @@ func maybeEvict(opts Options) {
 		return
 	}
 	Evict(opts)
+}
+
+// RunEvictions runs Evict now and every evictInterval until ctx ends: the server's periodic cleanup.
+func RunEvictions(ctx context.Context, opts Options) {
+	ticker := time.NewTicker(evictInterval)
+	defer ticker.Stop()
+	for {
+		Evict(opts)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Evict removes the entries unused for longer than MaxAge, then the least recently used ones until the entries and

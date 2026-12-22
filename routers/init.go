@@ -124,7 +124,10 @@ func InitWebInstalled(ctx context.Context) {
 	mustInitCtx(ctx, git.InitFull)
 	log.Info("Git version: %s (home: %s)", git.VersionInfo(), git.HomeDir())
 	if setting.GitCache.Enabled {
-		go packcache.Evict(git.PackCacheOptions()) // files of builds a crash or restart cut short, and expired entries
+		// files of builds a crash or restart cut short, expired entries, and the size limit while no request comes
+		go graceful.GetManager().RunWithShutdownContext(func(ctx context.Context) {
+			packcache.RunEvictions(ctx, git.PackCacheOptions())
+		})
 	}
 
 	// Setup i18n

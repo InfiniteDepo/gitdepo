@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"slices"
 	"strconv"
@@ -119,6 +120,8 @@ func subcmdHookPackObjects() *cli.Command {
 }
 
 func runHookPackObjects(ctx context.Context, c *cli.Command) error {
+	// stdout is the pack: a log line there would corrupt it
+	SetupConsoleLogger(log.FATAL, false, os.Stderr)
 	ctx, cancel := InstallSignals(ctx)
 	defer cancel()
 	// a client that went away ends this reader with a write error, which frees its share of the build
@@ -130,7 +133,10 @@ func runHookPackObjects(ctx context.Context, c *cli.Command) error {
 		return cli.Exit("", 1)
 	}
 	if err := packcache.Main(ctx, []string{exe, "hook", "pack-objects"}, c.Args().Slice(), repoID); err != nil {
-		return cli.Exit("", 1) // pack-objects has written its own error to stderr, the client sees it
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok { // pack-objects has written its own error to stderr
+			_, _ = fmt.Fprintln(os.Stderr, "pack-objects hook:", err)
+		}
+		return cli.Exit("", 1)
 	}
 	return nil
 }
