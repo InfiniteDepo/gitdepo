@@ -129,6 +129,19 @@ func CreateCommitStatus(ctx context.Context, repo *repo_model.Repository, creato
 	return nil
 }
 
+// DeleteCommitStatus removes the statuses of one context on a commit (sha is a full commit ID).
+func DeleteCommitStatus(ctx context.Context, repo *repo_model.Repository, sha, statusContext string) error {
+	if err := git_model.DeleteCommitStatusesByContext(ctx, repo.ID, sha, statusContext); err != nil {
+		return err
+	}
+	// the combined status of the default branch may have changed
+	if err := deleteCommitStatusCache(repo.ID, repo.DefaultBranch); err != nil {
+		log.Error("deleteCommitStatusCache[%d:%s] failed: %v", repo.ID, repo.DefaultBranch, err)
+	}
+	shared_mergequeue.TriggerBySHA(ctx, repo.ID, sha)
+	return nil
+}
+
 // FindReposLatestCommitStatuses loading repository default branch latest combined commit status with cache
 func FindReposLatestCommitStatuses(ctx context.Context, repos []*repo_model.Repository) ([]*git_model.CommitStatus, error) {
 	if len(repos) == 0 {

@@ -86,3 +86,22 @@ func UpdateCommitStatusSummary(ctx context.Context, repoID int64, sha string) er
 	}
 	return nil
 }
+
+// DeleteCommitStatusesByContext removes every status of one context on a commit and refreshes the commit's summary.
+func DeleteCommitStatusesByContext(ctx context.Context, repoID int64, sha, statusContext string) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if _, err := db.GetEngine(ctx).Where("repo_id = ? AND sha = ? AND context_hash = ?", repoID, sha, hashCommitStatusContext(statusContext)).
+			Delete(new(CommitStatus)); err != nil {
+			return err
+		}
+		left, err := db.GetEngine(ctx).Where("repo_id = ? AND sha = ?", repoID, sha).Count(new(CommitStatus))
+		if err != nil {
+			return err
+		}
+		if left == 0 {
+			_, err = db.GetEngine(ctx).Where("repo_id = ? AND sha = ?", repoID, sha).Delete(new(CommitStatusSummary))
+			return err
+		}
+		return UpdateCommitStatusSummary(ctx, repoID, sha)
+	})
+}

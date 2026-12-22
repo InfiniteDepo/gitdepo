@@ -1,0 +1,16 @@
+{
+  "key": "TEST-REP3",
+  "state": "SUCCESSFUL",
+  "url": "https://ci.example.org/browse/TEST-REP3",
+  "name": "Database Matrix Tests",
+  "description": "A description of the build goes here",
+  "createdDate": 1587533099278,
+  "updatedDate": 1587533699278,
+  "projectKey": "ENG",
+  "repositorySlug": "example-repo",
+  "ref": "refs/heads/main",
+  "parent": "TEST-REP",
+  "buildNumber": "3",
+  "duration": 1500000,
+  "testResults": {"successful": 134, "failed": 1, "skipped": 5}
+}

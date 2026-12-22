@@ -11,16 +11,22 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
+	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+	"forgejo.org/routers/api/v1/bitbucket"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
@@ -351,6 +357,276 @@ func TestBitbucketREST(t *testing.T) {
 		}
 	})
 
+	t.Run("files", func(t *testing.T) {
+		base := "/rest/api/1.0/projects/PLAT/repos/repo3"
+		dirOptional := []string{"nextPageStart", "extension", "size"}
+		v := get(t, owner, base+"/browse", http.StatusOK)
+		bitbucketShape(t, "browse", bitbucketExample(t, "browse-directory"), v, dirOptional...)
+		children := toMaps(v["children"].(map[string]any)["values"])
+		names := []any{}
+		for _, c := range children {
+			names = append(names, c["path"].(map[string]any)["toString"])
+		}
+		assert.Equal(t, []any{"doc", "README.md", "a.txt", "b.txt"}, names)
+		assert.Equal(t, []any{"DIRECTORY", "FILE", "FILE", "FILE"}, field(children, "type"))
+		assert.Equal(t, "feature", v["revision"])
+		v = get(t, owner, base+"/browse/doc?at=master", http.StatusOK)
+		bitbucketShape(t, "browse", bitbucketExample(t, "browse-directory"), v, dirOptional...)
+		assert.Equal(t, "doc", v["path"].(map[string]any)["toString"])
+		assert.Equal(t, "doc.md", toMaps(v["children"].(map[string]any)["values"])[0]["path"].(map[string]any)["toString"])
+
+		v = get(t, owner, base+"/browse/a.txt", http.StatusOK)
+		bitbucketShape(t, "browse", bitbucketExample(t, "browse-file"), v, "nextPageStart", "binary")
+		assert.Equal(t, []any{map[string]any{"text": "a.txt"}}, v["lines"])
+		assert.Equal(t, map[string]any{"type": "FILE"}, get(t, owner, base+"/browse/a.txt?type=true", http.StatusOK))
+		assert.Equal(t, map[string]any{"type": "DIRECTORY"}, get(t, owner, base+"/browse/doc?type=true", http.StatusOK))
+		assert.Equal(t, map[string]any{"size": float64(5)}, get(t, owner, base+"/browse/a.txt?size=true", http.StatusOK))
+
+		// paths are cleaned, and paging can't overflow
+		assert.Equal(t, []any{map[string]any{"text": "a.txt"}}, get(t, owner, base+"/browse/doc/../a.txt", http.StatusOK)["lines"])
+		huge := "?start=9223372036854775807&limit=1000"
+		assert.Empty(t, get(t, owner, base+"/browse"+huge, http.StatusOK)["children"].(map[string]any)["values"])
+		assert.Empty(t, get(t, owner, base+"/browse/a.txt"+huge, http.StatusOK)["lines"])
+		assert.Empty(t, get(t, owner, base+"/files"+huge, http.StatusOK)["values"])
+		assert.Empty(t, get(t, owner, base+"/compare/changes"+huge+"&from=feature&to=master", http.StatusOK)["values"])
+		for _, path := range []string{base + "/tags" + huge, base + "/commits" + huge, base + "/branches" + huge, "/rest/build-status/1.0/commits/" + head.ID.String() + huge} {
+			assert.Empty(t, get(t, owner, path, http.StatusOK)["values"], path)
+		}
+
+		for _, path := range []string{"/browse/a.txt?at=master", "/browse/nope", "/browse/doc/../x/", "/files/a.txt", "/raw/doc", "/raw/nope"} {
+			_, exception := errorOf(t, get(t, owner, base+path, http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.content.NoSuchPathException", exception, path)
+		}
+		// a private repository answers like a missing one
+		_, exception := errorOf(t, get(t, other, base+"/browse", http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchRepositoryException", exception)
+
+		v = get(t, owner, base+"/files", http.StatusOK)
+		bitbucketShape(t, "page", bitbucketExample(t, "page"), v, "nextPageStart")
+		assert.Equal(t, []any{"README.md", "a.txt", "b.txt", "doc/doc.md"}, v["values"])
+		v = get(t, owner, base+"/files/doc?at=master&limit=1", http.StatusOK)
+		assert.Equal(t, []any{"doc.md"}, v["values"])
+		assert.Equal(t, true, v["isLastPage"])
+		v = get(t, owner, base+"/files?limit=2&start=1", http.StatusOK)
+		assert.Equal(t, []any{"a.txt", "b.txt"}, v["values"])
+		assert.EqualValues(t, 3, v["nextPageStart"])
+
+		resp := MakeRequest(t, NewRequest(t, "GET", base+"/raw/a.txt").AddTokenAuth(owner), http.StatusOK)
+		assert.Equal(t, "a.txt", resp.Body.String())
+		resp = MakeRequest(t, NewRequest(t, "GET", base+"/raw/doc/doc.md?at=master").AddTokenAuth(owner), http.StatusOK)
+		assert.NotEmpty(t, resp.Body.String())
+	})
+
+	t.Run("diff and compare", func(t *testing.T) {
+		base := "/rest/api/1.0/projects/PLAT/repos/repo3"
+		changes := func(path string) []any {
+			t.Helper()
+			values := page(t, get(t, owner, base+path, http.StatusOK), "change", "srcPath", "extension")
+			out := []any{}
+			for _, c := range values {
+				out = append(out, c["type"].(string)+" "+c["path"].(map[string]any)["toString"].(string))
+			}
+			return out
+		}
+		assert.Equal(t, []any{"ADD b.txt"}, changes("/commits/"+head.ID.String()+"/changes"))
+		assert.Equal(t, []any{"ADD a.txt", "ADD b.txt"}, changes("/commits/feature/changes?since=master"))
+		assert.Equal(t, []any{"ADD a.txt", "ADD b.txt"}, changes("/changes?until=feature&since=master"))
+		assert.Equal(t, []any{"ADD a.txt", "ADD b.txt"}, changes("/compare/changes?from=feature&to=master"))
+		assert.Equal(t, []any{"ADD a.txt"}, changes("/compare/changes?from=feature&to=master&limit=1"))
+		// a root commit is compared with the empty tree
+		assert.Equal(t, []any{"ADD README.md", "ADD doc/doc.md"}, changes("/commits/2a47ca4b614a9f5a43abbd5ad851a54a616ffee6/changes"))
+
+		diffOptional := []string{"source", "destination", "context", "binary", "extension"}
+		v := get(t, owner, base+"/commits/"+head.ID.String()+"/diff", http.StatusOK)
+		bitbucketShape(t, "diff", bitbucketExample(t, "diff"), v, diffOptional...)
+		assert.Equal(t, head.ID.String(), v["toHash"])
+		assert.EqualValues(t, 10, v["contextLines"])
+		diffs := toMaps(v["diffs"])
+		require.Len(t, diffs, 1)
+		assert.Nil(t, diffs[0]["source"])
+		assert.Equal(t, "b.txt", diffs[0]["destination"].(map[string]any)["toString"])
+		hunk := toMaps(diffs[0]["hunks"])[0]
+		segment := toMaps(hunk["segments"])[0]
+		assert.Equal(t, "ADDED", segment["type"])
+		assert.Equal(t, []map[string]any{{"source": float64(0), "destination": float64(1), "line": "b.txt", "truncated": false}}, toMaps(segment["lines"]))
+
+		count := func(path string) int {
+			t.Helper()
+			v := get(t, owner, base+path, http.StatusOK)
+			bitbucketShape(t, "diff", bitbucketExample(t, "diff"), v, diffOptional...)
+			return len(v["diffs"].([]any))
+		}
+		assert.Equal(t, 0, count("/commits/"+head.ID.String()+"/diff/a.txt"))
+		assert.Equal(t, 2, count("/diff?until=feature&since=master"))
+		assert.Equal(t, 1, count("/diff/a.txt?until=feature&since=master&contextLines=0&whitespace=ignore-all"))
+		assert.Equal(t, 1, count("/compare/diff/b.txt?from=feature&to=master"))
+		assert.Equal(t, 0, count("/compare/diff?from=master&to=feature"))
+
+		v = get(t, owner, base+"/compare/commits?from=feature&to=master", http.StatusOK)
+		assert.Equal(t, []any{head.ID.String(), head.Parents[0].String()}, field(page(t, v, "commit"), "id"))
+
+		for path, exception := range map[string]string{
+			"/diff":            "com.atlassian.bitbucket.validation.ArgumentValidationException",
+			"/compare/changes": "com.atlassian.bitbucket.validation.ArgumentValidationException",
+			"/compare/commits?from=feature&fromRepo=x": "com.atlassian.bitbucket.validation.ArgumentValidationException",
+		} {
+			_, got := errorOf(t, get(t, owner, base+path, http.StatusBadRequest))
+			assert.Equal(t, exception, got, path)
+		}
+		_, exception := errorOf(t, get(t, owner, base+"/compare/diff?from=nope", http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+	})
+
+	t.Run("build status", func(t *testing.T) {
+		base := "/rest/api/1.0/projects/PLAT/repos/repo3/commits/"
+		writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeReadOrganization)
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		send := func(t *testing.T, method, token, path string, body any, status int) map[string]any {
+			t.Helper()
+			req := NewRequestWithJSON(t, method, path, body)
+			if token != "" {
+				req.AddTokenAuth(token)
+			}
+			resp := MakeRequest(t, req, status)
+			if resp.Body.Len() == 0 {
+				return nil
+			}
+			var v map[string]any
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v), resp.Body.String())
+			return v
+		}
+		build := map[string]any{"key": "ci", "state": "SUCCESSFUL", "url": "https://ci.example.org/1", "name": "CI", "description": "unit tests", "ref": "refs/heads/feature"}
+		send(t, "POST", writer, base+"feature/builds", build, http.StatusNoContent)
+		v := get(t, owner, base+head.ID.String()+"/builds?key=ci", http.StatusOK)
+		bitbucketShape(t, "build", bitbucketExample(t, "build-status"), v, "ref", "parent", "buildNumber", "duration", "testResults")
+		assert.Equal(t, "SUCCESSFUL", v["state"])
+		assert.Equal(t, "PLAT", v["projectKey"])
+		assert.Equal(t, "repo3", v["repositorySlug"])
+		assert.Equal(t, "https://ci.example.org/1", v["url"])
+		// stored as a commit status, so branch protection and the UI see it
+		status := unittest.AssertExistsAndLoadBean(t, &git_model.CommitStatus{RepoID: 3, SHA: head.ID.String(), Context: "ci"})
+		assert.Equal(t, "success", string(status.State))
+
+		build["state"] = "UNKNOWN"
+		send(t, "POST", writer, base+head.ID.String()+"/builds", build, http.StatusNoContent)
+		assert.Equal(t, "UNKNOWN", get(t, owner, base+head.ID.String()+"/builds?key=ci", http.StatusOK)["state"])
+		build["state"] = "SUCCESSFUL"
+		send(t, "POST", writer, base+head.ID.String()+"/builds", build, http.StatusNoContent)
+
+		for _, bad := range []map[string]any{{"key": "ci", "state": "DONE", "url": "https://ci.example.org"}, {"state": "FAILED", "url": "x"}, {"key": "ci", "state": "FAILED"}, {"key": "ci", "state": "FAILED", "url": "x", "ref": "main"}} {
+			_, exception := errorOf(t, send(t, "POST", writer, base+head.ID.String()+"/builds", bad, http.StatusBadRequest))
+			assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception, bad)
+		}
+		// writes need write access, the write scope and an access token (never a password a browser could send)
+		send(t, "POST", owner, base+head.ID.String()+"/builds", build, http.StatusForbidden)
+		send(t, "POST", otherWriter, base+head.ID.String()+"/builds", build, http.StatusNotFound)
+		send(t, "POST", "", base+head.ID.String()+"/builds", build, http.StatusNotFound)
+		send(t, "POST", "", "/rest/api/1.0/projects/PLAT/repos/site/commits/main/builds", build, http.StatusUnauthorized)
+		req := NewRequestWithJSON(t, "POST", base+head.ID.String()+"/builds", build)
+		req.SetBasicAuth("user2", userPassword)
+		v = map[string]any{}
+		require.NoError(t, json.Unmarshal(MakeRequest(t, req, http.StatusUnauthorized).Body.Bytes(), &v))
+		message, exception := errorOf(t, v)
+		assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+		assert.Contains(t, message, "access token")
+
+		_, exception = errorOf(t, get(t, owner, base+head.ID.String()+"/builds?key=nope", http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)
+		errorOf(t, get(t, owner, base+head.ID.String()+"/builds", http.StatusBadRequest))
+
+		legacy := "/rest/build-status/1.0/commits/"
+		// the legacy endpoint finds the commit in every repository the caller can read
+		v = get(t, owner, legacy+head.ID.String(), http.StatusOK)
+		values := page(t, v, "build-status", "description", "ref", "parent", "buildNumber", "duration", "testResults")
+		assert.Equal(t, []any{"ci"}, field(values, "key"))
+		assert.Empty(t, get(t, other, legacy+head.ID.String(), http.StatusOK)["values"])
+		assert.Empty(t, get(t, "", legacy+head.ID.String(), http.StatusOK)["values"])
+		stats := get(t, owner, legacy+"stats/"+head.ID.String(), http.StatusOK)
+		bitbucketShape(t, "stats", bitbucketExample(t, "build-stats"), stats)
+		assert.EqualValues(t, 1, stats["successful"])
+		assert.EqualValues(t, 0, get(t, other, legacy+"stats/"+head.ID.String(), http.StatusOK)["successful"])
+		// several commits at once, a read sent as POST: a read token is enough
+		multi := send(t, "POST", owner, legacy+"stats", []string{head.ID.String(), strings.Repeat("a", 40)}, http.StatusOK)
+		assert.EqualValues(t, 1, multi[head.ID.String()].(map[string]any)["successful"])
+		assert.EqualValues(t, 0, multi[strings.Repeat("a", 40)].(map[string]any)["successful"])
+		errorOf(t, send(t, "POST", owner, legacy+"stats", []string{"main"}, http.StatusBadRequest))
+
+		// a legacy write goes to the repositories whose branch head is the commit and the caller can write
+		send(t, "POST", writer, legacy+head.ID.String(), map[string]any{"key": "legacy", "state": "FAILED", "url": "https://ci.example.org/2"}, http.StatusNoContent)
+		assert.Equal(t, "FAILED", get(t, owner, base+head.ID.String()+"/builds?key=legacy", http.StatusOK)["state"])
+		v = get(t, owner, legacy+head.ID.String()+"?orderBy=STATUS", http.StatusOK)
+		assert.Equal(t, []any{"legacy", "ci"}, field(page(t, v, "build-status", "description", "ref", "parent", "buildNumber", "duration", "testResults"), "key"))
+		errorOf(t, send(t, "POST", writer, legacy+head.ID.String(), map[string]any{"key": "legacy", "state": "CANCELLED", "url": "x"}, http.StatusBadRequest))
+		_, exception = errorOf(t, send(t, "POST", writer, legacy+head.Parents[0].String(), map[string]any{"key": "legacy", "state": "FAILED", "url": "x"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+		send(t, "POST", otherWriter, legacy+head.ID.String(), map[string]any{"key": "legacy", "state": "FAILED", "url": "x"}, http.StatusNotFound)
+		send(t, "POST", owner, legacy+head.ID.String(), map[string]any{"key": "legacy", "state": "FAILED", "url": "x"}, http.StatusForbidden)
+		errorOf(t, get(t, owner, legacy+"main", http.StatusBadRequest))
+
+		// deleting needs repository admin
+		send(t, "DELETE", otherWriter, base+head.ID.String()+"/builds?key=legacy", nil, http.StatusNotFound)
+		send(t, "DELETE", writer, base+head.ID.String()+"/builds?key=legacy", nil, http.StatusNoContent)
+		errorOf(t, get(t, owner, base+head.ID.String()+"/builds?key=legacy", http.StatusNotFound))
+		assert.Equal(t, []any{"ci"}, field(toMaps(get(t, owner, legacy+head.ID.String(), http.StatusOK)["values"]), "key"))
+		send(t, "DELETE", writer, base+head.ID.String()+"/builds?key=ci", nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &git_model.CommitStatusSummary{RepoID: 3, SHA: head.ID.String()})
+
+		// read-only maintenance refuses build status writes, but not the stats read sent as POST
+		defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+		send(t, "POST", owner, legacy+"stats", []string{head.ID.String()}, http.StatusOK)
+		send(t, "POST", writer, base+head.ID.String()+"/builds", build, http.StatusServiceUnavailable)
+		send(t, "POST", writer, legacy+head.ID.String(), build, http.StatusServiceUnavailable)
+	})
+
+	t.Run("legacy build status across repositories", func(t *testing.T) {
+		legacy := "/rest/build-status/1.0/commits/" + head.ID.String()
+		build := map[string]any{"key": "legacy", "state": "SUCCESSFUL", "url": "https://ci.example.org/3"}
+		post := func(t *testing.T, token string, status int) map[string]any {
+			t.Helper()
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", legacy, build).AddTokenAuth(token), status)
+			v := map[string]any{}
+			if resp.Body.Len() > 0 {
+				require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v))
+			}
+			return v
+		}
+		user10 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 10})
+		require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user10, perm.AccessModeWrite))
+		reader := getUserToken(t, "user10", auth_model.AccessTokenScopeReadRepository)
+		writer10 := getUserToken(t, "user10", auth_model.AccessTokenScopeWriteRepository)
+
+		// the cap counts only repositories the caller can see: a status in user2's private repo2, first by ID, doesn't
+		// hide the one in repo3
+		require.NoError(t, db.Insert(ctx, &git_model.CommitStatus{RepoID: 2, Index: 1, SHA: head.ID.String(), Context: "elsewhere", State: "success"}))
+		resetCap := test.MockVariableValue(&bitbucket.MaxLegacyRepos, 1)
+		post(t, writer10, http.StatusNoContent)
+		assert.Equal(t, []any{"legacy"}, field(toMaps(get(t, reader, legacy, http.StatusOK)["values"]), "key"))
+		assert.EqualValues(t, 1, get(t, reader, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
+		resetCap()
+
+		// a fork has the same branch head: a legacy write never goes into several repositories
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		fork, err := repo_service.ForkRepositoryAndUpdates(ctx, user2, user2, repo_service.ForkRepoOptions{BaseRepo: repo3, Name: "repo3-fork"})
+		require.NoError(t, err)
+		unittest.AssertExistsAndLoadBean(t, &git_model.Branch{RepoID: fork.ID, Name: "feature", CommitID: head.ID.String()})
+		writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		message, exception := errorOf(t, post(t, writer, http.StatusConflict))
+		assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+		assert.Contains(t, message, "/rest/api/1.0/projects/{projectKey}/repos/{repositorySlug}/commits/"+head.ID.String()+"/builds")
+		unittest.AssertNotExistsBean(t, &git_model.CommitStatus{RepoID: fork.ID})
+		// user10 can write only repo3, so the commit names one repository there
+		post(t, writer10, http.StatusNoContent)
+
+		// an auditor reads the statuses of every repository, also user2's private repo2
+		auditor := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 12})
+		assert.Empty(t, get(t, getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository), legacy, http.StatusOK)["values"])
+		auditor.IsAuditor = true
+		require.NoError(t, user_model.UpdateUserCols(ctx, auditor, "is_auditor"))
+		auditorToken := getUserToken(t, "user12", auth_model.AccessTokenScopeReadRepository)
+		assert.ElementsMatch(t, []any{"legacy", "elsewhere"}, field(toMaps(get(t, auditorToken, legacy, http.StatusOK)["values"]), "key"))
+		assert.EqualValues(t, 2, get(t, auditorToken, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
+	})
+
 	t.Run("authentication", func(t *testing.T) {
 		path := "/rest/api/1.0/projects/PLAT/repos/repo3"
 		// Basic with a token as the password, as Bitbucket clients send it
@@ -379,7 +655,7 @@ func TestBitbucketREST(t *testing.T) {
 	})
 
 	t.Run("not supported", func(t *testing.T) {
-		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/build-status/1.0/commits/abc", "/rest/api/1.0/dashboard/pull-requests"} {
+		for _, path := range []string{"/rest/api/1.0/projects/PLAT/repos/repo3/pull-requests", "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches", "/rest/api/1.0/dashboard/pull-requests"} {
 			message, exception := errorOf(t, get(t, owner, path, http.StatusNotFound))
 			assert.Contains(t, message, "not supported by gitdepo", path)
 			assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)

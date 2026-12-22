@@ -84,16 +84,22 @@ func getCommit(ctx *context.APIContext, rev string) (*git.Commit, bool) {
 // ListCommits lists the commits reachable from `until` (the default branch by default) and not from `since`, newest
 // first; `path` keeps those that change it, `merges` is include (default), exclude or only.
 func ListCommits(ctx *context.APIContext) {
-	start, limit := pageParams(ctx)
 	repo := ctx.Repo().Repository
 	until := ctx.FormString("until")
 	if until == "" {
 		if repo.IsEmpty {
+			start, limit := pageParams(ctx)
 			ctx.JSON(http.StatusOK, newPage([]*Commit{}, start, limit))
 			return
 		}
 		until = repo.DefaultBranch
 	}
+	listCommits(ctx, until, ctx.FormString("since"))
+}
+
+// listCommits lists the commits reachable from until and not from since (if given).
+func listCommits(ctx *context.APIContext, until, since string) {
+	start, limit := pageParams(ctx)
 	head, ok := getCommit(ctx, until)
 	if !ok {
 		return
@@ -108,7 +114,7 @@ func ListCommits(ctx *context.APIContext) {
 		cmd.AddArguments("--merges")
 	}
 	cmd.AddDynamicArguments(head.ID.String())
-	if since := ctx.FormString("since"); since != "" {
+	if since != "" {
 		base, ok := getCommit(ctx, since)
 		if !ok {
 			return

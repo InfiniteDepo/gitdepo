@@ -1,0 +1,28 @@
+{
+  "fromHash": "abcdef0123abcdef4567abcdef8987abcdef6543",
+  "toHash": "def0123abcdef4567abcdef8987abcdef6543abc",
+  "contextLines": 10,
+  "whitespace": "SHOW",
+  "diffs": [
+    {
+      "source": {"components": ["README.md"], "parent": "", "name": "README.md", "extension": "md", "toString": "README.md"},
+      "destination": {"components": ["README.md"], "parent": "", "name": "README.md", "extension": "md", "toString": "README.md"},
+      "binary": false,
+      "hunks": [
+        {
+          "context": "Example",
+          "sourceLine": 1,
+          "sourceSpan": 1,
+          "destinationLine": 1,
+          "destinationSpan": 2,
+          "segments": [
+            {"type": "ADDED", "lines": [{"source": 1, "destination": 1, "line": "# Example", "truncated": false}], "truncated": false}
+          ],
+          "truncated": false
+        }
+      ],
+      "truncated": false
+    }
+  ],
+  "truncated": false
+}

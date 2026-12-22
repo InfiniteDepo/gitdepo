@@ -1,0 +1,11 @@
+{
+  "contentId": "abcdef0123abcdef4567abcdef8987abcdef6543",
+  "fromContentId": "bcdef0123abcdef4567abcdef8987abcdef6543a",
+  "path": {"components": ["path", "to", "file.txt"], "parent": "path/to", "name": "file.txt", "extension": "txt", "toString": "path/to/file.txt"},
+  "srcPath": {"components": ["path", "to", "old.txt"], "parent": "path/to", "name": "old.txt", "extension": "txt", "toString": "path/to/old.txt"},
+  "executable": false,
+  "srcExecutable": false,
+  "percentUnchanged": 98,
+  "type": "MOVE",
+  "nodeType": "FILE"
+}
