@@ -244,3 +244,6 @@ Errors use Bitbucket's shape, also those of authentication, token scopes and rat
 
 - **The name `rest` is reserved:** an existing user or organization named `rest` keeps its account, but its web
   paths under `/rest/` now reach this API. The server logs a warning naming such an account at startup; rename it.
+- **`refs/pull-requests/<n>/from`** ([#654](https://github.com/InfiniteDepo/gitdepo/issues/654)) is created when a
+  pull request is opened, updated or imported. Pull requests from before the upgrade get it on their next push; to
+  add it to all of them now, run `forgejo doctor check --run pull-request-refs --fix` (it walks every repository).

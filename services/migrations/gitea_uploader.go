@@ -761,6 +761,9 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 		if err != nil {
 			return "", err
 		}
+		if err := git.LinkPullRequestRef(g.ctx, g.repo.RepoPath(), pr.Number); err != nil {
+			return "", err
+		}
 
 		return head, nil
 	}
@@ -783,6 +786,8 @@ func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head
 			_, _, err = git.NewCommand(g.ctx, "update-ref", "--no-deref").AddDynamicArguments(pr.GetGitRefName(), pr.Head.SHA).RunStdString(&git.RunOpts{Dir: g.repo.RepoPath()})
 			if err != nil {
 				log.Error("unable to set %s as the local head for PR #%d from %s in %s/%s. Error: %v", pr.Head.SHA, pr.Number, pr.Head.Ref, g.repoOwner, g.repoName, err)
+			} else if err := git.LinkPullRequestRef(g.ctx, g.repo.RepoPath(), pr.Number); err != nil {
+				log.Error("unable to link the Bitbucket ref of PR #%d in %s/%s. Error: %v", pr.Number, g.repoOwner, g.repoName, err)
 			}
 		}
 	}

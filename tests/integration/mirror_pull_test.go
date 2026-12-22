@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	activities_model "forgejo.org/models/activities"
 	"forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
@@ -343,6 +344,45 @@ func TestMirrorPull(t *testing.T) {
 
 // Verifies that a pull mirror which was created while the remote address was permitted will fail to sync if the
 // AllowedDomains configuration later changes such that the remote URL is no longer permitted.
+// A pull mirror of a gitdepo repository fetches refs/pull-requests/<n>/from too, and like refs/pull/ they are no
+// pushes to report.
+func TestMirrorPullSkipsPullRequestRefs(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.ImportLocalPaths, true)()
+	ctx := t.Context()
+	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	_, err := db.GetEngine(ctx).ID(user.ID).SetExpr("allow_import_local", true).Update(user)
+	require.NoError(t, err)
+	defer func() {
+		_, err := db.GetEngine(db.DefaultContext).ID(user.ID).SetExpr("allow_import_local", false).Update(user)
+		require.NoError(t, err)
+	}()
+
+	opts := migration.MigrateOptions{RepoName: "pr_refs_mirror", Mirror: true, CloneAddr: repo.RepoPath()}
+	mirrorRepo, err := repo_service.CreateRepositoryDirectly(ctx, user, user, repo_service.CreateRepoOptions{Name: opts.RepoName, IsMirror: true, Status: repo_model.RepositoryBeingMigrated})
+	require.NoError(t, err)
+	_, err = repo_service.MigrateRepositoryGitData(ctx, user, mirrorRepo, opts, nil)
+	require.NoError(t, err)
+
+	// a new pull request alias and, to show the sync reports pushes at all, a new branch
+	require.NoError(t, git.LinkPullRequestRef(ctx, repo.RepoPath(), 2))
+	_, _, err = git.NewCommand(ctx, "update-ref", "refs/heads/pr-refs-mirror", "refs/heads/master").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+	require.NoError(t, err)
+	require.True(t, mirror_service.SyncPullMirror(ctx, mirrorRepo.ID))
+
+	count := func(ref string) int64 {
+		n, err := db.GetEngine(ctx).Where("repo_id = ? AND ref_name LIKE ?", mirrorRepo.ID, ref).Count(new(activities_model.Action))
+		require.NoError(t, err)
+		return n
+	}
+	assert.Positive(t, count("%pr-refs-mirror"))
+	assert.Zero(t, count("refs/pull-requests/%"))
+	out, _, err := git.NewCommand(ctx, "for-each-ref", "refs/pull-requests/").RunStdString(&git.RunOpts{Dir: mirrorRepo.RepoPath()})
+	require.NoError(t, err)
+	assert.Contains(t, out, "refs/pull-requests/2/from", "the mirror has the ref")
+}
+
 func TestMirrorPullAddressCheck(t *testing.T) {
 	defer test.MockVariableValue(&setting.Migrations.AllowUnencrypted, true)()
 

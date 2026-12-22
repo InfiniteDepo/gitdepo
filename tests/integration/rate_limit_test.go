@@ -795,6 +795,16 @@ func TestRateLimitHeavy(t *testing.T) {
 		MakeRequest(t, fromIP(NewRequest(t, "GET", "/api/v1/repos/user2/repo1/git/commits/65f1bf27bc3bf70f64657658635e66094edbcb4d.diff"), "198.51.100.2").AddTokenAuth(token), http.StatusTooManyRequests)
 	})
 
+	t.Run("the merge check is heavy", func(t *testing.T) {
+		token := getUserToken(t, "user4", auth_model.AccessTokenScopeReadRepository)
+		const path = "/api/v1/repos/user2/repo1/pulls/2/merge-check"
+		for range 3 {
+			resp := MakeRequest(t, fromIP(NewRequest(t, "GET", path), "198.51.100.160").AddTokenAuth(token), http.StatusOK)
+			assert.Equal(t, "3", resp.Header().Get("X-RateLimit-Limit"))
+		}
+		MakeRequest(t, fromIP(NewRequest(t, "GET", path), "198.51.100.160").AddTokenAuth(token), http.StatusTooManyRequests)
+	})
+
 	t.Run("exempt addresses are not limited", func(t *testing.T) {
 		for range 5 {
 			resp := MakeRequest(t, fromIP(NewRequest(t, "GET", "/user2/repo1/commit/65f1bf27bc3bf70f64657658635e66094edbcb4d.diff"), "192.0.2.9"), NoExpectedStatus)

@@ -234,6 +234,10 @@ func DeleteIssue(ctx context.Context, doer *user_model.User, gitRepo *git.Reposi
 
 	// delete pull request related git data
 	if issue.IsPull && gitRepo != nil {
+		// the symbolic ref first, so a failure can't leave it dangling
+		if err := gitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, issue.PullRequest.Index)); err != nil {
+			return err
+		}
 		if err := gitRepo.RemoveReference(fmt.Sprintf("%s%d/head", git.PullPrefix, issue.PullRequest.Index)); err != nil {
 			return err
 		}

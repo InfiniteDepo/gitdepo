@@ -143,6 +143,23 @@ type PullApprovalRule struct {
 	Approvers []string `json:"approvers"`
 }
 
+// PullMergeCheck says whether the user may merge a pull request now, and what blocks it
+type PullMergeCheck struct {
+	// CanMerge is true when nothing blocks the merge
+	CanMerge bool `json:"can_merge"`
+	// Vetoes are the checks that block the merge, in the order the merge runs them
+	Vetoes []*PullMergeVeto `json:"vetoes"`
+}
+
+// PullMergeVeto is a check that blocks the merge of a pull request
+type PullMergeVeto struct {
+	// Check names the check
+	// enum: merged,closed,permission,work_in_progress,title_rule,merge_style,not_mergeable,checking,status_checks,head_branch_missing,approvals,approval_rules,requested_changes,review_requests,outdated_branch,unresolved_conversations,incomplete_tasks,protected_files,signing,dependencies
+	Check string `json:"check"`
+	// Message says why, in English
+	Message string `json:"message"`
+}
+
 // PullRequestStack is the stack of a pull request: the open pull requests of the repository based on each other's
 // head branch, from the bottom one, whose base branch is the stack's, depth-first
 type PullRequestStack struct {

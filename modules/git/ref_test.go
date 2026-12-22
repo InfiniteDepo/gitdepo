@@ -22,6 +22,9 @@ func TestRefName(t *testing.T) {
 	assert.Equal(t, "1", RefName("refs/pull/1/head").PullName())
 	assert.True(t, RefName("refs/pull/1/head").IsPull())
 	assert.True(t, RefName("refs/pull/1/merge").IsPull())
+	assert.False(t, RefName("refs/pull-requests/1/from").IsPull())
+	assert.True(t, RefName("refs/pull-requests/1/from").IsPullRequests())
+	assert.False(t, RefName("refs/pull/1/head").IsPullRequests())
 	assert.Equal(t, "my/pull", RefName("refs/pull/my/pull/head").PullName())
 
 	// Test for branch names

@@ -68,7 +68,7 @@ func isObjectID(b []byte) bool {
 	return true
 }
 
-// refTips returns the commits the refs point to, sorted and without duplicates: for the refs under refs/pull/ (which
+// refTips returns the commits the refs point to, sorted and without duplicates: for the refs under refs/pull/ and refs/pull-requests/ (which
 // any reader can write) or for all the others. A tag object is peeled to its commit; a ref to a tree or a file has no commit and is not
 // scanned (what only such a ref reaches is not read).
 func refTips(ctx context.Context, dir string, pull bool) ([]string, error) {
@@ -76,7 +76,9 @@ func refTips(ctx context.Context, dir string, pull bool) ([]string, error) {
 	var tags strings.Builder // tag objects: git peels them with ^{commit}
 	w := &splitWriter{sep: '\n', fn: func(line []byte) error {
 		f := strings.Fields(string(line)) // object, type, ref
-		if len(f) != 3 || strings.HasPrefix(f[2], "refs/pull/") != pull || !isObjectID([]byte(f[0])) {
+		// refs/pull-requests/<n>/from are symbolic refs to refs/pull/<n>/head
+		isPull := strings.HasPrefix(f[2], git.PullPrefix) || strings.HasPrefix(f[2], git.PullRequestsPrefix)
+		if len(f) != 3 || isPull != pull || !isObjectID([]byte(f[0])) {
 			return nil
 		}
 		switch f[1] {

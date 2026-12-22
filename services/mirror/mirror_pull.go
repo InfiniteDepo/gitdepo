@@ -710,8 +710,8 @@ func SyncPullMirror(ctx context.Context, repoID int64) bool {
 	}
 
 	for _, result := range results {
-		// Discard GitHub pull requests, i.e. refs/pull/*
-		if result.refName.IsPull() {
+		// Discard pull request heads, i.e. refs/pull/* and refs/pull-requests/*
+		if result.refName.IsPull() || result.refName.IsPullRequests() {
 			continue
 		}
 

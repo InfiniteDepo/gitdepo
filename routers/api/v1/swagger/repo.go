@@ -249,6 +249,13 @@ type swaggerResponsePullApprovalRuleList struct {
 	Body []api.PullApprovalRule `json:"body"`
 }
 
+// PullMergeCheck
+// swagger:response PullMergeCheck
+type swaggerResponsePullMergeCheck struct {
+	// in:body
+	Body api.PullMergeCheck `json:"body"`
+}
+
 // PullRequestStack
 // swagger:response PullRequestStack
 type swaggerResponsePullRequestStack struct {
