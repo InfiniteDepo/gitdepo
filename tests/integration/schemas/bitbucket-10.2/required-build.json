@@ -1,0 +1,8 @@
+{
+  "id": 15,
+  "buildParentKeys": ["build-key-1", "build-key-2"],
+  "refMatcher": {"id": "refs/heads/main", "displayId": "main", "type": {"id": "BRANCH", "name": "Branch"}},
+  "exemptRefMatcher": {"id": "refs/heads/hotfix/*", "displayId": "refs/heads/hotfix/*", "type": {"id": "PATTERN", "name": "Pattern"}},
+  "requiredForMergeQueue": true,
+  "requiredForPullRequest": true
+}

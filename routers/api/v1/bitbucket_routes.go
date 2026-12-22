@@ -135,6 +135,44 @@ func BitbucketRoutes() *web.Route {
 						Post(reqToken(), bitbucket.TokenOnly, bitbucket.LegacySetBuildStatus)
 				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository))
 			})
+
+			// branch rules (branch permissions, default reviewers, required builds): repository admins, and
+			// organization owners for a project, as the native branch protection API
+			repoRules := []any{
+				tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(),
+				checkTokenPublicOnly(), reqToken(), reqAdmin(),
+			}
+			projectRules := []any{tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization), reqToken(), bitbucket.ProjectAssignment, reqOrgOwnership()}
+			repoWrite := slices.Clip([]any{bitbucket.TokenOnly, mustNotBeArchived()})
+			projectWrite := slices.Clip([]any{bitbucket.TokenOnly})
+			restrictions := func(write []any) func() {
+				return func() {
+					m.Combo("/restrictions").Get(bitbucket.ListRestrictions).Post(append(write, bitbucket.CreateRestrictions)...)
+					m.Combo("/restrictions/{id}").Get(bitbucket.GetRestriction).Delete(append(write, bitbucket.DeleteRestriction)...)
+				}
+			}
+			reviewers := func(write []any) func() {
+				return func() {
+					m.Get("/conditions", bitbucket.ListReviewerConditions)
+					m.Post("/condition", append(write, bitbucket.CreateReviewerCondition)...)
+					m.Combo("/condition/{id}").Put(append(write, bitbucket.UpdateReviewerCondition)...).
+						Delete(append(write, bitbucket.DeleteReviewerCondition)...)
+				}
+			}
+			m.Group("/branch-permissions/"+map[string]string{"1.0": "2.0", "latest": "latest"}[version]+"/projects/{projectKey}", func() {
+				m.Group("", restrictions(projectWrite), projectRules...)
+				m.Group("/repos/{repositorySlug}", restrictions(repoWrite), repoRules...)
+			})
+			m.Group("/default-reviewers/"+version+"/projects/{projectKey}", func() {
+				m.Group("", reviewers(projectWrite), projectRules...)
+				m.Group("/repos/{repositorySlug}", reviewers(repoWrite), repoRules...)
+			})
+			m.Group("/required-builds/"+version+"/projects/{projectKey}/repos/{repositorySlug}", func() {
+				m.Get("/conditions", bitbucket.ListRequiredBuilds)
+				m.Post("/condition", append(repoWrite, bitbucket.CreateRequiredBuild)...)
+				m.Combo("/condition/{id}").Put(append(repoWrite, bitbucket.UpdateRequiredBuild)...).
+					Delete(append(repoWrite, bitbucket.DeleteRequiredBuild)...)
+			}, repoRules...)
 		}
 	}, common.IPAllowlistAPI, common.CredentialUsedAPI, sudo(), common.APIActivity, common.MaintenanceAPI)
 
