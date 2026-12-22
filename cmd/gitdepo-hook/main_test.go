@@ -15,7 +15,8 @@ import (
 // The hook binary starts on every push: it must not link the packages whose initialisation made the main binary's
 // hooks slow (go-enry's data, chroma, jsonschema, bleve) or anything that brings them in (models, markup, services).
 func TestLeanDependencies(t *testing.T) {
-	out, err := exec.Command("go", "list", "-deps", ".").Output()
+	// with the tags of the release images, which link more than a plain build (bindata, the sqlite driver)
+	out, err := exec.Command("go", "list", "-deps", "-tags", "bindata sqlite sqlite_unlock_notify", ".").Output()
 	require.NoError(t, err)
 	deps := strings.Fields(string(out))
 	require.Contains(t, deps, "forgejo.org/cmd/hook")

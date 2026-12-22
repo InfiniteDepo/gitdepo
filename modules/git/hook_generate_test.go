@@ -41,27 +41,41 @@ func TestInitDelegateHooks(t *testing.T) {
 func TestHookBinaryPath(t *testing.T) {
 	dir := t.TempDir()
 	defer test.MockVariableValue(&setting.AppPath, filepath.Join(dir, "gitdepo"))()
+	defer test.MockVariableValue(&setting.AppVer, "1.2.3")()
+	hook := filepath.Join(dir, "gitdepo-hook")
+	writeHook := func(t *testing.T, path, version string, mode os.FileMode) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho \"gitdepo-hook version "+version+"\"\n"), mode))
+		require.NoError(t, os.Chmod(path, mode))
+	}
 
 	// without the lean hook binary, the main binary runs the hooks
 	assert.Equal(t, setting.AppPath, hookBinaryPath())
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "gitdepo-hook"), 0o755))
+	require.NoError(t, os.Mkdir(hook, 0o755))
 	assert.Equal(t, setting.AppPath, hookBinaryPath(), "a directory is no binary")
-	require.NoError(t, os.Remove(filepath.Join(dir, "gitdepo-hook")))
+	require.NoError(t, os.Remove(hook))
 
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gitdepo-hook"), []byte("#!/bin/sh\n"), 0o755))
-	assert.Equal(t, filepath.Join(dir, "gitdepo-hook"), hookBinaryPath())
+	writeHook(t, hook, "1.2.2", 0o755)
+	assert.Equal(t, setting.AppPath, hookBinaryPath(), "a hook binary of another build")
+	writeHook(t, hook, "1.2.3", 0o644)
+	assert.Equal(t, setting.AppPath, hookBinaryPath(), "a file that can't run")
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	assert.Equal(t, setting.AppPath, hookBinaryPath(), "a hook binary that fails")
+
+	writeHook(t, hook, "1.2.3", 0o755)
+	assert.Equal(t, hook, hookBinaryPath())
 
 	hooks := t.TempDir()
 	require.NoError(t, InitDelegateHooks(hooks))
 	for _, path := range []string{"pre-receive.d/gitea", "post-receive.d/gitea", "proc-receive"} {
 		content, err := os.ReadFile(filepath.Join(hooks, "hooks", path))
 		require.NoError(t, err)
-		assert.Contains(t, string(content), " "+filepath.Join(dir, "gitdepo-hook")+" hook --config=", path)
+		assert.Contains(t, string(content), " "+hook+" hook --config=", path)
 	}
 
 	// Windows: gitdepo.exe -> gitdepo-hook.exe
 	setting.AppPath = filepath.Join(dir, "gitdepo.exe")
 	assert.Equal(t, setting.AppPath, hookBinaryPath())
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gitdepo-hook.exe"), nil, 0o755))
+	writeHook(t, filepath.Join(dir, "gitdepo-hook.exe"), "1.2.3", 0o755)
 	assert.Equal(t, filepath.Join(dir, "gitdepo-hook.exe"), hookBinaryPath())
 }

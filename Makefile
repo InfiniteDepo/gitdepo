@@ -59,6 +59,8 @@ endif
 
 GOFLAGS := -v
 EXECUTABLE ?= gitea
+# the lean hook binary, named as modules/git/hook_generate.go looks for it next to the main one: gitea-hook, gitea-hook.exe
+HOOK_EXECUTABLE := $(if $(filter %.exe,$(EXECUTABLE)),$(EXECUTABLE:.exe=-hook.exe),$(EXECUTABLE)-hook)
 
 ifeq ($(shell sed --version 2>/dev/null | grep -q GNU && echo gnu),gnu)
 	SED_INPLACE := sed -i
@@ -160,6 +162,9 @@ TAGS_SPLIT := $(subst $(COMMA), ,$(TAGS))
 TAGS_EVIDENCE := $(MAKE_EVIDENCE_DIR)/tags
 
 TEST_TAGS ?= sqlite sqlite_unlock_notify
+# the server runs a hook binary only if it reports the server's version, and a test binary has the settings' default
+# version "dev": the hook binaries next to the test binaries get it too
+TEST_HOOK_LDFLAGS := -X "main.Version=dev"
 
 TAR_EXCLUDES := .git data indexers queues log node_modules $(EXECUTABLE) $(FOMANTIC_WORK_DIR)/node_modules $(DIST) $(MAKE_EVIDENCE_DIR) $(AIR_TMP_DIR) $(GO_LICENSE_TMP_DIR)
 
@@ -362,7 +367,7 @@ clean: clean-no-bindata
 
 .PHONY: clean-no-bindata
 clean-no-bindata:
-	rm -rf $(EXECUTABLE) $(EXECUTABLE)-hook forgejo-hook $(DIST) \
+	rm -rf $(EXECUTABLE) $(HOOK_EXECUTABLE) forgejo-hook $(DIST) \
 		integrations*.test integrations*.test-hook \
 		e2e*.test e2e*.test-hook \
 		tests/integration/*-integration-* \
@@ -805,15 +810,15 @@ bench-pgsql: integrations.pgsql.test generate-ini-pgsql
 
 integrations.mysql.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.mysql.test
-	$(GO) build $(GOFLAGS) -o integrations.mysql.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -ldflags '$(TEST_HOOK_LDFLAGS)' -o integrations.mysql.test-hook ./cmd/gitdepo-hook
 
 integrations.pgsql.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.pgsql.test
-	$(GO) build $(GOFLAGS) -o integrations.pgsql.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -ldflags '$(TEST_HOOK_LDFLAGS)' -o integrations.pgsql.test-hook ./cmd/gitdepo-hook
 
 integrations.sqlite.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.sqlite.test -tags '$(TEST_TAGS)'
-	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -o integrations.sqlite.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -ldflags '$(TEST_HOOK_LDFLAGS)' -o integrations.sqlite.test-hook ./cmd/gitdepo-hook
 
 .PHONY: migrations.mysql.test
 migrations.mysql.test: $(GO_SOURCES) generate-ini-mysql
@@ -862,15 +867,15 @@ migrations.individual.sqlite.test\#%: $(GO_SOURCES) generate-ini-sqlite
 
 e2e.mysql.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.mysql.test
-	$(GO) build $(GOFLAGS) -o e2e.mysql.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -ldflags '$(TEST_HOOK_LDFLAGS)' -o e2e.mysql.test-hook ./cmd/gitdepo-hook
 
 e2e.pgsql.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.pgsql.test
-	$(GO) build $(GOFLAGS) -o e2e.pgsql.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -ldflags '$(TEST_HOOK_LDFLAGS)' -o e2e.pgsql.test-hook ./cmd/gitdepo-hook
 
 e2e.sqlite.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.sqlite.test -tags '$(TEST_TAGS)'
-	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -o e2e.sqlite.test-hook ./cmd/gitdepo-hook
+	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -ldflags '$(TEST_HOOK_LDFLAGS)' -o e2e.sqlite.test-hook ./cmd/gitdepo-hook
 
 .PHONY: check
 check: test
@@ -890,7 +895,7 @@ build: frontend backend
 frontend: $(WEBPACK_DEST) $(if $(SKIP_IDE),,$(IDE_DEST))
 
 .PHONY: backend
-backend: go-check generate-backend $(EXECUTABLE) $(EXECUTABLE)-hook
+backend: go-check generate-backend $(EXECUTABLE) $(HOOK_EXECUTABLE)
 
 # We generate the backend before the frontend in case we in future we want to generate things in the frontend from generated files in backend
 .PHONY: generate
@@ -912,16 +917,16 @@ $(EXECUTABLE): $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o $@
 
 # the lean binary the git hooks run when it is next to the main one (cmd/gitdepo-hook, modules/git/hook_generate.go)
-$(EXECUTABLE)-hook: $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
+$(HOOK_EXECUTABLE): $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o $@ ./cmd/gitdepo-hook
 
-forgejo: $(EXECUTABLE) $(EXECUTABLE)-hook
+forgejo: $(EXECUTABLE) $(HOOK_EXECUTABLE)
 	ln -f $(EXECUTABLE) forgejo
-	ln -f $(EXECUTABLE)-hook forgejo-hook
+	ln -f $(HOOK_EXECUTABLE) forgejo-hook
 
 static-executable: $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -o $(EXECUTABLE)
-	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -o $(EXECUTABLE)-hook ./cmd/gitdepo-hook
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -o $(HOOK_EXECUTABLE) ./cmd/gitdepo-hook
 
 .PHONY: release
 release: frontend generate release-linux release-copy release-compress vendor release-sources release-check
@@ -932,20 +937,30 @@ sources-tarbal: frontend generate vendor release-sources release-check
 $(DIST_DIRS):
 	mkdir -p $(DIST_DIRS)
 
+# xgo names a binary <out>-<os>-<arch>: the hook is built as <name>-hook-<os>-<arch> and renamed to
+# <name>-<os>-<arch>-hook, the name the main binary <name>-<os>-<arch> looks for (modules/git/hook_generate.go)
+release-hook-names = cd $(DIST)/binaries && for f in $(1)-hook-*; do [ -e "$$f" ] || continue; mv "$$f" "$$(echo "$$f" | sed 's/^$(1)-hook-\(.*\)$$/$(1)-\1-hook/')"; done
+
 .PHONY: release-linux
 release-linux: | $(DIST_DIRS) verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -targets '$(LINUX_ARCHS)' -out forgejo-$(VERSION) .
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -targets '$(LINUX_ARCHS)' -out forgejo-$(VERSION)-hook ./cmd/gitdepo-hook
 ifeq ($(CI),true)
 	cp /build/* $(DIST)/binaries
 endif
+	$(call release-hook-names,forgejo-$(VERSION))
 
 .PHONY: release-darwin
 release-darwin: | $(DIST_DIRS) verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '$(LDFLAGS)' -targets 'darwin-10.12/amd64,darwin-10.12/arm64' -out gitea-$(VERSION) .
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '$(LDFLAGS)' -targets 'darwin-10.12/amd64,darwin-10.12/arm64' -out gitea-$(VERSION)-hook ./cmd/gitdepo-hook
+	$(call release-hook-names,gitea-$(VERSION))
 
 .PHONY: release-freebsd
 release-freebsd: | $(DIST_DIRS) verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '$(LDFLAGS)' -targets 'freebsd/amd64' -out gitea-$(VERSION) .
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) run $(XGO_PACKAGE) -go $(XGO_VERSION) -dest $(DIST)/binaries -tags 'netgo osusergo $(TAGS)' -ldflags '$(LDFLAGS)' -targets 'freebsd/amd64' -out gitea-$(VERSION)-hook ./cmd/gitdepo-hook
+	$(call release-hook-names,gitea-$(VERSION))
 
 .PHONY: release-copy
 release-copy: | $(DIST_DIRS)

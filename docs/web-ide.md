@@ -35,7 +35,7 @@ ASSETS_PATH =
 
 ## Building and deploying
 
-The IDE is about 17 MB of JavaScript, CSS and fonts. It is **not embedded in the binary**, so the `gitea` binary that git hooks and SSH run stays the same size: it is built into `public/assets/ide` and served from disk at `/assets/ide/`.
+The IDE is about 17 MB of JavaScript, CSS and fonts. It is **not embedded in the binary**, so the `gitea` binary that SSH runs (and the git hooks, when the small `gitea-hook` binary isn't installed next to it) stays the same size: it is built into `public/assets/ide` and served from disk at `/assets/ide/`.
 
 - `make frontend` builds it (`make ide` builds only it, with vite, `web_src/ide/vite.config.js`). `make frontend SKIP_IDE=1` skips it.
 - The Docker images copy it to `/app/gitea/public/assets/ide`.

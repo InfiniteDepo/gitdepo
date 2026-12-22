@@ -4,11 +4,15 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 )
@@ -19,17 +23,29 @@ const hookEnv = "GOGC=off GOMEMLIMIT=256MiB"
 
 // hookBinaryPath is the binary the hook scripts run: the lean hook binary (cmd/gitdepo-hook) installed next to the main
 // one as <main binary>-hook, which starts without initialising the server's packages, else the main binary, which runs
-// the same hook command. The scripts are written at every start, so installing or removing it takes effect then.
+// the same hook command. The lean binary is used only if `<hook> --version` reports this build's version, so that a
+// stale, non-executable or foreign file doesn't break or outlive pushes. The scripts are written at every start, so
+// installing, upgrading or removing it takes effect then.
 func hookBinaryPath() string {
 	base, ext := setting.AppPath, ""
 	if strings.EqualFold(filepath.Ext(base), ".exe") {
 		base, ext = strings.TrimSuffix(base, filepath.Ext(base)), filepath.Ext(base)
 	}
-	if fi, err := os.Stat(base + "-hook" + ext); err == nil && fi.Mode().IsRegular() {
-		return base + "-hook" + ext
+	hook := base + "-hook" + ext
+	if _, err := os.Stat(hook); err != nil {
+		return setting.AppPath
 	}
-	return setting.AppPath
+	ctx, cancel := context.WithTimeout(context.Background(), hookVersionTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, hook, "--version").Output()
+	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "version "+setting.AppVer) {
+		log.Warn("Git hooks run %s: %s is not this build's hook binary (version %s; %q, %v)", setting.AppPath, hook, setting.AppVer, strings.TrimSpace(string(out)), err)
+		return setting.AppPath
+	}
+	return hook
 }
+
+const hookVersionTimeout = 10 * time.Second
 
 func getHookTemplates() (hookNames, hookTpls, giteaHookTpls []string) {
 	hookBinary := util.ShellEscape(hookBinaryPath())
