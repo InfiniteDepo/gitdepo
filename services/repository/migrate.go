@@ -66,8 +66,9 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 	}
 
 	var authorization string
-	if opts.GitServiceType == structs.BitbucketDataCenterService && opts.AuthToken != "" {
-		// Bitbucket Data Center 10 refuses Basic authentication by default, also for git: send the token as a bearer
+	if opts.GitServiceType == structs.BitbucketDataCenterService && opts.AuthToken != "" && !opts.Mirror && !opts.LFS {
+		// Bitbucket Data Center 10 refuses Basic authentication by default, also for git: send the token as a bearer.
+		// A pull mirror or LFS keeps the token in the URL (FormatCloneURL), since they reuse that URL later.
 		authorization = "Bearer " + opts.AuthToken
 	}
 	if err = git.Clone(ctx, opts.CloneAddr, repoPath, git.CloneRepoOptions{

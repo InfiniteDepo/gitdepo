@@ -67,6 +67,15 @@ func TestBitbucketDataCenterFormatCloneURL(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https://bitbucket.example.com/scm/PROJ/myrepo.git", got)
 
+	// a pull mirror and LFS reuse the URL later, so it keeps the token
+	got, err = d.FormatCloneURL(base.MigrateOptions{AuthToken: "sometoken", Mirror: true}, "https://bitbucket.example.com/scm/PROJ/myrepo.git")
+	require.NoError(t, err)
+	assert.Equal(t, "https://x-token-auth:sometoken@bitbucket.example.com/scm/PROJ/myrepo.git", got)
+
+	got, err = d.FormatCloneURL(base.MigrateOptions{AuthUsername: "jdoe", AuthToken: "sometoken", LFS: true}, "https://bitbucket.example.com/scm/PROJ/myrepo.git")
+	require.NoError(t, err)
+	assert.Equal(t, "https://jdoe:sometoken@bitbucket.example.com/scm/PROJ/myrepo.git", got)
+
 	got, err = d.FormatCloneURL(base.MigrateOptions{AuthUsername: "jdoe", AuthPassword: "secret"}, "https://bitbucket.example.com/scm/PROJ/myrepo.git")
 	require.NoError(t, err)
 	assert.Equal(t, "https://jdoe:secret@bitbucket.example.com/scm/PROJ/myrepo.git", got)
@@ -518,4 +527,13 @@ func TestBitbucketReconcileReviewers(t *testing.T) {
 	closed := &bitbucketPRContext{reviews: []*base.Review{approved}}
 	closed.reconcileReviewers(1, reviewers, false, time.UnixMilli(1700000000000))
 	assert.Equal(t, map[string][]string{"carol": {base.ReviewStateChangesRequested}}, states(closed.reviews), "no review requests on a closed pull request")
+
+	// an older approval doesn't survive when only the latest verdict was the request for changes
+	history := &bitbucketPRContext{reviews: []*base.Review{
+		approved,
+		{ReviewerID: 1, ReviewerName: "erin", State: base.ReviewStateCommented},
+		{ReviewerID: 1, ReviewerName: "erin", State: base.ReviewStateChangesRequested},
+	}}
+	history.reconcileReviewers(1, reviewers[:1], false, time.UnixMilli(1700000000000))
+	assert.Equal(t, map[string][]string{"erin": {base.ReviewStateCommented}}, states(history.reviews))
 }

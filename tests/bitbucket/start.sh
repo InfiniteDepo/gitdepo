@@ -26,7 +26,7 @@ gIVAIGperR8m2N0fl/GfUUJfQnd+T1aX02kk'
 docker network create "$prefix-net" > /dev/null
 # the database password only exists inside this throwaway network
 docker run -d --name "$prefix-pg" --network "$prefix-net" \
-  -e POSTGRES_USER=bitbucket -e POSTGRES_PASSWORD=bitbucket -e POSTGRES_DB=bitbucket postgres:16-alpine > /dev/null
+  -e POSTGRES_USER=bitbucket -e POSTGRES_PASSWORD=bitbucket -e POSTGRES_DB=bitbucket "${POSTGRES_IMAGE:-postgres:16-alpine}" > /dev/null
 # Bitbucket reads its licence from the database at start and stays in ERROR if it can't
 for _ in $(seq 60); do
   docker exec "$prefix-pg" pg_isready -q -U bitbucket -d bitbucket && break

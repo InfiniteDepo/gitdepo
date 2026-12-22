@@ -993,9 +993,9 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 				_ = writer.Close()
 			}()
 			go func(comment *base.ReviewComment) {
-				// an outdated comment shows the code it was made on; without that commit it has no patch
+				// an outdated comment shows the code it was made on, if that commit is in the clone
 				patchHead := headCommitID
-				if comment.Invalidated && git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(comment.CommitID) {
+				if comment.Invalidated && git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(comment.CommitID) && g.gitRepo.IsCommitExist(comment.CommitID) {
 					patchHead = comment.CommitID
 				}
 				if err := git.GetRepoRawDiffForFile(g.gitRepo, pr.MergeBase, patchHead, git.RawDiffNormal, comment.TreePath, writer); err != nil {

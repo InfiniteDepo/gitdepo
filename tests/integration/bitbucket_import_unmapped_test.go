@@ -178,7 +178,7 @@ func TestBitbucketImportUnmapped(t *testing.T) {
 			case strings.Contains(c.Content, "gone"):
 				assert.True(t, c.Invalidated, "outdated in Bitbucket")
 				assert.Equal(t, missing, c.CommitSHA, "the anchor is kept")
-				assert.Empty(t, c.Patch, "its commit isn't in the repository")
+				assert.NotEmpty(t, c.Patch, "its commit isn't in the repository: the patch is from the head")
 			default:
 				assert.False(t, c.Invalidated)
 				assert.Equal(t, head, c.CommitSHA)

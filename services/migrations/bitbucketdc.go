@@ -156,14 +156,24 @@ func (d *BitbucketDataCenterDownloader) LogString() string {
 	return fmt.Sprintf("<BitbucketDataCenterDownloader %s %s/%s>", d.baseURL, d.project, d.repoSlug)
 }
 
-// FormatCloneURL injects a username and password into the clone URL. A token isn't: the clone sends it as a bearer
-// (MigrateRepositoryGitData), because Bitbucket 10 refuses Basic authentication by default, also for git.
+// FormatCloneURL injects credentials into the clone URL. A token goes in only for a pull mirror or LFS, which keep
+// using the URL (stored mirror address, LFS endpoint): as the Basic-auth password, with the account username for user
+// tokens or "x-token-auth" for project/repository tokens, which Bitbucket 10 accepts only when the server allows
+// token Basic authentication. A plain import sends the token as a bearer instead (MigrateRepositoryGitData).
 func (d *BitbucketDataCenterDownloader) FormatCloneURL(opts base.MigrateOptions, remoteAddr string) (string, error) {
 	u, err := url.Parse(remoteAddr)
 	if err != nil {
 		return "", err
 	}
-	if opts.AuthToken == "" && opts.AuthUsername != "" {
+	if opts.AuthToken != "" {
+		if opts.Mirror || opts.LFS {
+			user := opts.AuthUsername
+			if user == "" {
+				user = "x-token-auth"
+			}
+			u.User = url.UserPassword(user, opts.AuthToken)
+		}
+	} else if opts.AuthUsername != "" {
 		u.User = url.UserPassword(opts.AuthUsername, opts.AuthPassword)
 	}
 	return u.String(), nil
@@ -430,16 +440,20 @@ func (p *bitbucketPRContext) reconcileReviewers(prID int64, reviewers []bitbucke
 		case "NEEDS_WORK":
 			state = base.ReviewStateChangesRequested
 		}
+		isVerdict := func(review *base.Review) bool {
+			return review.ReviewerID == r.User.ID && (review.State == base.ReviewStateApproved || review.State == base.ReviewStateChangesRequested)
+		}
 		latest := -1
 		for i, review := range p.reviews {
-			if review.ReviewerID == r.User.ID && (review.State == base.ReviewStateApproved || review.State == base.ReviewStateChangesRequested) {
+			if isVerdict(review) {
 				latest = i
 			}
 		}
 		switch {
-		case state == "" && latest >= 0:
-			p.reviews = slices.Delete(p.reviews, latest, latest+1)
-		case state != "" && (latest < 0 || p.reviews[latest].State != state):
+		case state == "":
+			// unapproved: no earlier approval or request for changes may survive
+			p.reviews = slices.DeleteFunc(p.reviews, isVerdict)
+		case latest < 0 || p.reviews[latest].State != state:
 			p.reviews = append(p.reviews, &base.Review{
 				IssueIndex: prID, ReviewerID: r.User.ID, ReviewerName: r.User.Name, State: state, CreatedAt: updated,
 			})
