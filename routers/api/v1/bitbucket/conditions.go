@@ -14,6 +14,7 @@ import (
 	git_model "forgejo.org/models/git"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/services/context"
+	"forgejo.org/services/migrations"
 
 	"github.com/gobwas/glob"
 )
@@ -51,8 +52,6 @@ type userRef struct {
 	Name string `json:"name"`
 	Slug string `json:"slug"`
 }
-
-const defaultReviewersName = "Default reviewers"
 
 // isReviewerCondition reports whether an approval rule is a default reviewer condition Bitbucket can show: it
 // requests reviews of users, with no paths, teams or code owners.
@@ -233,19 +232,6 @@ func cmpString(a, b string) string {
 	return b
 }
 
-// reviewerName is a name no other approval rule of the list has.
-func reviewerName(rules []*git_model.ApprovalRule) string {
-	for n := 1; ; n++ {
-		name := defaultReviewersName
-		if n > 1 {
-			name += " " + strconv.Itoa(n)
-		}
-		if !slices.ContainsFunc(rules, func(r *git_model.ApprovalRule) bool { return strings.EqualFold(r.Name, name) }) {
-			return name
-		}
-	}
-}
-
 // addReviewers adds the condition to its target's rule (resolved, a new one with ID 0) and returns the new approval
 // rule's ID.
 func addReviewers(ctx *context.APIContext, l ruleLevel, rule *git_model.ProtectedBranch, p plannedReviewers) (int64, bool) {
@@ -258,7 +244,7 @@ func addReviewers(ctx *context.APIContext, l ruleLevel, rule *git_model.Protecte
 		serverError(ctx, "GetApprovalRules", err)
 		return 0, false
 	}
-	name := reviewerName(approvals)
+	name := migrations.BitbucketReviewersRuleName(approvals)
 	opts := listsOf(rule)
 	opts.ApprovalRules = append(slices.Clip(approvals), &git_model.ApprovalRule{
 		Name: name, RequiredCount: p.required, UserIDs: p.users, RequestReviews: true, SourceBranchPattern: p.source,
