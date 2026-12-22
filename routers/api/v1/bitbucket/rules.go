@@ -234,9 +234,10 @@ func overlaps(a, b string) bool {
 // so a glob with one counts as matching.
 func globMatchesFold(pattern, name string) bool {
 	for i := 0; i < len(pattern); i++ {
-		if pattern[i] == '\\' {
+		switch pattern[i] {
+		case '\\':
 			i++
-		} else if pattern[i] == '[' {
+		case '[':
 			return true
 		}
 	}
