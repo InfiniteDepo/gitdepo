@@ -985,12 +985,19 @@ func setReviewStatus(ctx *context.APIContext, status string) {
 		answerParticipant(ctx, doer)
 		return
 	}
-	head, err := issues_model.PullHeadCommitID(ctx, pr)
-	if err != nil {
-		serverError(ctx, "PullHeadCommitID", err)
+	// SubmitReview submits the doer's pending review: never publish their drafts from here
+	if _, err := issues_model.GetCurrentReview(ctx, doer, pr.Issue); err == nil {
+		writeError(ctx, http.StatusConflict, exIllegalPullState, "You have a pending review of this pull request: finish or discard it in gitdepo first.")
+		return
+	} else if !issues_model.IsErrReviewNotExist(err) {
+		serverError(ctx, "GetCurrentReview", err)
 		return
 	}
-	_, _, err = pull_service.SubmitReview(ctx, doer, ctx.Repo().GitRepo, pr.Issue, reviewType, content, head, nil)
+	head, ok := pullHead(ctx, false)
+	if !ok {
+		return
+	}
+	_, _, err := pull_service.SubmitReview(ctx, doer, ctx.Repo().GitRepo, pr.Issue, reviewType, content, head, nil)
 	if errors.Is(err, user_model.ErrBlockedByUser) {
 		ctx.Error(http.StatusForbidden, "", "You can't review pull requests of this repository.")
 		return

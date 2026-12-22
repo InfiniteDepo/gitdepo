@@ -165,18 +165,30 @@ func mergeBase(ctx *context.APIContext, base, head string) string {
 	return base
 }
 
-// pullRange is what the pull request of the request changes: its head (refs/pull/N/head) from its merge base.
-func pullRange(ctx *context.APIContext) (base, head string, ok bool) {
+// pullHead is the head of the pull request of the request: refs/pull/N/head, or with sourceBranch its source branch
+// while it is open and the ref is gone. ok false is answered (404 when neither exists).
+func pullHead(ctx *context.APIContext, sourceBranch bool) (string, bool) {
 	pr := Pull(ctx)
 	head, err := ctx.Repo().GitRepo.GetRefCommitID(pr.GetGitRefName())
-	if git.IsErrNotExist(err) && pr.HeadRepoID == pr.BaseRepoID && pr.Flow != issues_model.PullRequestFlowAGit {
-		head, err = ctx.Repo().GitRepo.GetBranchCommitID(pr.HeadBranch) // the ref is gone: the source branch
+	if git.IsErrNotExist(err) && sourceBranch && !pr.HasMerged && !pr.Issue.IsClosed &&
+		pr.HeadRepoID == pr.BaseRepoID && pr.Flow != issues_model.PullRequestFlowAGit {
+		head, err = ctx.Repo().GitRepo.GetBranchCommitID(pr.HeadBranch)
 	}
 	if git.IsErrNotExist(err) {
 		writeNotFound(ctx, exNoSuchCommit, "The commits of this pull request are not available.")
-		return "", "", false
+		return "", false
 	} else if err != nil {
 		serverError(ctx, "GetRefCommitID", err)
+		return "", false
+	}
+	return head, true
+}
+
+// pullRange is what the pull request of the request changes: its head (pullHead) from its merge base.
+func pullRange(ctx *context.APIContext) (base, head string, ok bool) {
+	pr := Pull(ctx)
+	head, ok = pullHead(ctx, true)
+	if !ok {
 		return "", "", false
 	}
 	if pr.MergeBase != "" {

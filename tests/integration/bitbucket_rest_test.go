@@ -1832,6 +1832,21 @@ func TestBitbucketREST(t *testing.T) {
 			assert.NotContains(t, users(get(t, owner, path, http.StatusOK)["reviewers"]), "user10 NEEDS_WORK")
 			assert.Equal(t, "APPROVED", send(t, "POST", reviewer, path+"/approve", nil, http.StatusOK)["status"])
 
+			// a status change would submit the reviewer's pending review: refused, the drafts stay drafts
+			index, err := strconv.ParseInt(id, 10, 64)
+			require.NoError(t, err)
+			issue, err := issues_model.GetIssueByIndex(ctx, repo3.ID, index)
+			require.NoError(t, err)
+			pending, err := issues_model.CreateReview(ctx, issues_model.CreateReviewOptions{Type: issues_model.ReviewTypePending, Reviewer: user10, Issue: issue})
+			require.NoError(t, err)
+			for _, req := range []struct{ method, path string }{{"POST", "/approve"}, {"PUT", "/participants/user10"}} {
+				_, exception := errorOf(t, send(t, req.method, reviewer, path+req.path, map[string]any{"status": "NEEDS_WORK"}, http.StatusConflict))
+				assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			}
+			assert.Equal(t, issues_model.ReviewTypePending, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: pending.ID}).Type)
+			require.NoError(t, issues_model.DeleteReview(ctx, pending))
+			assert.Equal(t, []string{"user10 APPROVED"}, users(get(t, owner, path, http.StatusOK)["reviewers"]))
+
 			// only your own status, and never the author's
 			send(t, "PUT", writer, path+"/participants/user10", map[string]any{"status": "APPROVED"}, http.StatusForbidden)
 			errorOf(t, send(t, "PUT", writer, path+"/participants/user2", map[string]any{"status": "APPROVED"}, http.StatusBadRequest))
@@ -2003,6 +2018,8 @@ func TestBitbucketREST(t *testing.T) {
 				_, exception := errorOf(t, get(t, owner, path+p, http.StatusNotFound))
 				assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
 			}
+			_, exception := errorOf(t, send(t, "POST", reviewer, path+"/approve", nil, http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception, "a review needs the pull request's own head")
 		})
 
 		t.Run("merge", func(t *testing.T) {
@@ -2055,8 +2072,10 @@ func TestBitbucketREST(t *testing.T) {
 			reader := getUserToken(t, "user8", auth_model.AccessTokenScopeWriteRepository)
 			bitbucketShape(t, "vetoed", bitbucketExample(t, "pull-request-merge-vetoed"),
 				send(t, "POST", reader, path+"/merge", map[string]any{"version": v["version"]}, http.StatusConflict))
-			errorOf(t, send(t, "POST", reader, path+"/decline", map[string]any{"version": v["version"]}, http.StatusForbidden))
-			errorOf(t, send(t, "PUT", reader, path, map[string]any{"title": "Mine", "version": v["version"]}, http.StatusForbidden))
+			for _, version := range []any{v["version"], v["version"].(float64) + 7} { // a stale one too: no version claim
+				errorOf(t, send(t, "POST", reader, path+"/decline", map[string]any{"version": version}, http.StatusForbidden))
+				errorOf(t, send(t, "PUT", reader, path, map[string]any{"title": "Mine", "version": version}, http.StatusForbidden))
+			}
 			assert.Equal(t, v["version"], get(t, owner, path, http.StatusOK)["version"])
 
 			// a target branch that requires the merge queue vetoes the merge here
@@ -2088,6 +2107,17 @@ func TestBitbucketREST(t *testing.T) {
 			_, exception := errorOf(t, send(t, "POST", writer, path+"/merge", nil, http.StatusConflict))
 			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
 			assert.Contains(t, field(toMaps(get(t, owner, path+"/activities", http.StatusOK)["values"]), "action"), "MERGED")
+
+			// a merged pull request without its ref never shows its source branch, which may have moved on
+			pullRef := "refs/pull/" + id + "/head"
+			headID, err := gitRepo.GetRefCommitID(pullRef)
+			require.NoError(t, err)
+			_, _, err = git.NewCommand(ctx, "update-ref", "-d").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, err)
+			_, exception = errorOf(t, get(t, owner, path+"/changes", http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+			_, _, err = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pullRef, headID).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, err)
 			assert.Equal(t, []any{v["id"]}, field(toMaps(get(t, owner, base+"?state=MERGED", http.StatusOK)["values"]), "id"))
 		})
 	})

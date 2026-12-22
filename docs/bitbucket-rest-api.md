@@ -84,7 +84,7 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `GET {R}/pull-requests/{id}/comments/{commentId}` | One comment. |
 | `PUT {R}/pull-requests/{id}/comments/{commentId}` | Changes the `text`; `version` is required, and a comment changed since answers `409` (`CommentOutOfDateException`). |
 | `DELETE {R}/pull-requests/{id}/comments/{commentId}` | Deletes a comment; `version`, if given, must be its current one (checked in the same statement as the delete). `204`. |
-| `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its head (`refs/pull/<n>/head`, else its source branch) compared with the merge base, as on its Files changed tab; `404` (`NoSuchCommitException`) when neither exists. Same fields as the commit endpoints. |
+| `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its head (`refs/pull/<n>/head`, else, while it is open, its source branch) compared with the merge base, as on its Files changed tab; `404` (`NoSuchCommitException`) when neither exists. Same fields as the commit endpoints. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
 points at the gitdepo API (`/api/swagger`). Not served yet: users, SSH keys and the admin endpoints (`/admin/...`).
