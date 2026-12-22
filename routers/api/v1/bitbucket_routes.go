@@ -37,6 +37,30 @@ func BitbucketRoutes() *web.Route {
 		for _, version := range []string{"1.0", "latest"} {
 			m.Group("/api/"+version, func() {
 				m.Get("/application-properties", bitbucket.ApplicationProperties)
+				// users, as the native user search and profile
+				m.Group("/users", func() {
+					m.Get("", reqUsersExploreEnabled(), bitbucket.ListUsers)
+					m.Get("/{userSlug}", bitbucket.GetUser)
+				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryUser), reqExploreSignIn())
+				// users and groups (gitdepo's user groups): site administrators, as the native admin API
+				m.Group("/admin", func() {
+					// creating, changing and deleting users is the native admin API's
+					m.Combo("/users").Get(bitbucket.AdminListUsers).
+						Post(bitbucket.NotSupported).Put(bitbucket.NotSupported).Delete(bitbucket.NotSupported)
+					m.Get("/users/more-members", bitbucket.ListUserGroups)
+					m.Get("/users/more-non-members", bitbucket.ListUserNonGroups)
+					m.Post("/users/add-group", bitbucket.TokenOnly, bitbucket.AddUserGroup)
+					m.Post("/users/add-groups", bitbucket.TokenOnly, bitbucket.AddUserGroups)
+					m.Post("/users/remove-group", bitbucket.TokenOnly, bitbucket.RemoveUserGroup)
+					m.Combo("/groups").Get(bitbucket.AdminListGroups).
+						Post(bitbucket.TokenOnly, bitbucket.CreateGroup).
+						Delete(bitbucket.TokenOnly, bitbucket.DeleteGroup)
+					m.Get("/groups/more-members", bitbucket.ListGroupMembers)
+					m.Get("/groups/more-non-members", bitbucket.ListGroupNonMembers)
+					m.Post("/groups/add-user", bitbucket.TokenOnly, bitbucket.AddGroupMember)
+					m.Post("/groups/add-users", bitbucket.TokenOnly, bitbucket.AddGroupMembers)
+					m.Post("/groups/remove-user", bitbucket.TokenOnly, bitbucket.RemoveGroupMember)
+				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryAdmin), reqToken(), reqSiteAdmin())
 				m.Get("/repos", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.SearchRepositories)
 				m.Group("/projects", func() {
 					m.Combo("").Get(bitbucket.ListProjects).
@@ -137,6 +161,13 @@ func BitbucketRoutes() *web.Route {
 					}, reqToken(), reqAdmin(), reqWebhooksEnabled())
 				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly())
 			})
+			// SSH keys: your own, and another user's for a site administrator (the handlers check that)
+			m.Group("/ssh/"+version+"/keys", func() {
+				m.Combo("").Get(bitbucket.ListSSHKeys).
+					Post(bitbucket.TokenOnly, bitbucket.AddSSHKey).
+					Delete(bitbucket.TokenOnly, bitbucket.DeleteSSHKeys)
+				m.Combo("/{keyId}").Get(bitbucket.GetSSHKey).Delete(bitbucket.TokenOnly, bitbucket.DeleteSSHKey)
+			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryUser), reqToken())
 			// git: create and delete tags, through the release service (protected tags apply)
 			m.Group("/git/"+version+"/projects/{projectKey}/repos/{repositorySlug}/tags", func() {
 				m.Post("", context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), bitbucket.CreateTag)

@@ -1,0 +1,11 @@
+{
+  "id": 1,
+  "text": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDER me@127.0.0.1",
+  "label": "me@127.0.0.1",
+  "algorithmType": "ED25519",
+  "bitLength": 256,
+  "createdDate": 1630041546434,
+  "expiryDays": 30,
+  "fingerprint": "Cbg38r+gDCiNHqBk6Y1BKO+EvufFBqhFWIEXh8oq9MI",
+  "lastAuthenticated": "1630041546434"
+}

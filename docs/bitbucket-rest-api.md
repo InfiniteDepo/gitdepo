@@ -85,11 +85,23 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `PUT {R}/pull-requests/{id}/comments/{commentId}` | Changes the `text`; `version` is required, and a comment changed since answers `409` (`CommentOutOfDateException`). |
 | `DELETE {R}/pull-requests/{id}/comments/{commentId}` | Deletes a comment; `version`, if given, must be its current one (checked in the same statement as the delete). `204`. |
 | `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its head (`refs/pull/<n>/head`, else, while it is open, its source branch) compared with the merge base, as on its Files changed tab; `404` (`NoSuchCommitException`) when neither exists. Same fields as the commit endpoints. |
+| `GET /rest/api/1.0/users` | The users you can see, by name, as the native user search (`/api/v1/users/search`): limited users only to signed-in users, private users only to themselves and site administrators, and only public users to a token limited to public repositories. `filter` matches the name, the full name or, for a signed-in caller, an email address you may see. `permission` and `group` filters answer `400`. |
+| `GET /rest/api/1.0/users/{userSlug}` | One user you can see, as the native user profile decides (a private user only to themselves and site administrators, a limited one only to signed-in users); your own slug answers yourself. `links.self` points at the profile. A user you can't see answers exactly like a missing one (`404`, `NoSuchUserException`). |
+| `GET /rest/ssh/1.0/keys` | Your SSH keys, oldest first. With `user` (or `userName`) naming another user: that user's, for a site administrator. |
+| `POST /rest/ssh/1.0/keys` | Adds an SSH key (`text`, optional `label` and `expiryDays`); `201`. The label defaults to the key's comment, or to its fingerprint when it has none or another of your keys has that label; `expiryDays` is at most 36,500. The native key checks apply: an invalid or already used key answers `422`, an expiry the instance's SSH key policy refuses `422`. With `user`: to another user, for a site administrator. |
+| `GET`, `DELETE /rest/ssh/1.0/keys/{keyId}` | One of your SSH keys, or deletes it; `204`. Another user's key answers like a missing one, except to a site administrator. |
+| `DELETE /rest/ssh/1.0/keys` | Deletes all your SSH keys (with `user`: that user's, for a site administrator); `204`. Keys a login source manages stay, as when you delete them one by one. |
+| `GET /rest/api/1.0/admin/users` | Every user, by name, with `directoryName` (the login source, or `gitdepo internal directory`), `createdTimestamp` and `lastAuthenticationTimestamp`. `filter` matches the name, full name or email address. |
+| `GET`, `POST`, `DELETE /rest/api/1.0/admin/groups` | Lists the user groups (Site administration → User groups) by name (`filter`), creates one (`name`, no roles; `409` when the name is taken) or deletes one (`name`) with its memberships and team links; the group is the answer. |
+| `GET /rest/api/1.0/admin/groups/more-members`, `…/more-non-members` | The users who are (or are not) members of the group `context`, by name (`filter`). |
+| `GET /rest/api/1.0/admin/users/more-members`, `…/more-non-members` | The groups the user `context` is (or is not) a member of, by name (`filter`). |
+| `POST /rest/api/1.0/admin/groups/add-user`, `…/add-users`, `…/remove-user` and `/admin/users/add-group`, `…/add-groups`, `…/remove-group` | Adds users to groups or removes one, through the native user group service, so the group's team links and roles follow; `200`. Removing a user who is no member answers `404`. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Not served yet: users, SSH keys and the admin endpoints (`/admin/...`).
+points at the gitdepo API (`/api/swagger`); so do `POST`, `PUT` and `DELETE /rest/api/1.0/admin/users` and the other
+`/admin/users/...` paths that create, change, rename or erase users or set their passwords: use the native admin API.
 
-`/rest/build-status/latest/...`, `/rest/branch-utils/latest/...`, `/rest/git/latest/...`,
+`/rest/build-status/latest/...`, `/rest/branch-utils/latest/...`, `/rest/git/latest/...`, `/rest/ssh/latest/...`,
 `/rest/default-reviewers/latest/...` and `/rest/required-builds/1.0/...` are the same as their `1.0` (or `latest`) paths,
 and `/rest/branch-permissions/latest/...` as `2.0`.
 
@@ -344,6 +356,15 @@ organization is not reachable through this API.
   decline, reopen, comment delete) must be JSON: another content type answers `415`, so a version is never skipped. The diff, changes and commits endpoints ignore `sinceId` and
   `untilId`, and `withComments`. An activity's `id` is the gitdepo timeline entry; `OPENED` has `id` 0.
 - A comment in the body of `decline` is ignored.
+- Users: `type` is always `NORMAL` (only individuals are listed, never organizations or bots) and `avatarUrl` is left
+  out. An email address shows only where the native API shows it: to signed-in callers, and for a user who keeps it
+  private only to that user and site administrators. The users list doesn't filter by `permission` or `group`.
+- SSH keys are user keys only (deploy keys are under branch rules' access keys); `warning` is never set, and an invalid
+  or duplicate key answers `422` (the native code) instead of `400` or `409`. A label is at most 255 bytes.
+- Groups are gitdepo's user groups: a group created here grants no role, and `deletable` is always `true`. A
+  membership a login source synced can be removed here, as in the native admin API, and the next sync adds it again.
+  Users are created, changed, renamed and deleted only through the native admin API or the web (those `/admin/users`
+  endpoints answer `404`), and `/admin/permissions`, `/admin/users/captcha` and `/admin/users/erasure` are not served.
 
 ## Paging
 
@@ -361,6 +382,9 @@ Every endpoint makes the native API's permission checks. A project or repository
 one that doesn't exist: the same `404` and body (`Project KEY does not exist.` with `NoSuchProjectException`,
 `Repository KEY/slug does not exist.` with `NoSuchRepositoryException`). Branches, tags, commits, files,
 diffs and reading build statuses need read access to the repository's code.
+
+Users need `read:user`; SSH keys `read:user` or `write:user`, and another user's keys also `read:admin` or
+`write:admin`; the `/admin/...` endpoints a site administrator and `read:admin` or `write:admin`.
 
 Writes need the write scope of their category (`write:organization` for projects and their permissions,
 `write:repository` for repositories, branches, files, tags, the default branch, webhooks, permissions in them and

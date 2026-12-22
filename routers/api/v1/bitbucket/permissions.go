@@ -35,6 +35,8 @@ type User struct {
 	ID           int64  `json:"id"`
 	Slug         string `json:"slug"`
 	Type         string `json:"type"`
+	// Links is set only by the user endpoints
+	Links map[string][]Link `json:"links,omitempty"`
 }
 
 // PermittedUser is Bitbucket's RestPermittedUser.
