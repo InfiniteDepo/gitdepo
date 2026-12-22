@@ -138,6 +138,9 @@ func (r *Repository) CanCommitToBranch(ctx context.Context, doer *user_model.Use
 	userCanPush := true
 	requireSigned := false
 	for _, protectedBranch := range rules {
+		if protectedBranch.DefaultBranchProtection && r.Repository.IsEmpty {
+			continue // the first commit creates the default branch, as a first push may (pre-receive)
+		}
 		protectedBranch.Repo = r.Repository
 		userCanPush = userCanPush && protectedBranch.CanUserPush(ctx, doer)
 		requireSigned = requireSigned || protectedBranch.RequireSignedCommits

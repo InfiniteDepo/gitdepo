@@ -42,6 +42,7 @@ var Actions = map[string]string{
 	"org.branch_protection.created":            CategoryOrg,
 	"org.branch_protection.deleted":            CategoryOrg,
 	"org.branch_protection.updated":            CategoryOrg,
+	"org.default_branch_protection.changed":    CategoryOrg,
 	"org.webhook.created":                      CategoryOrg,
 	"org.webhook.deleted":                      CategoryOrg,
 	"org.webhook.updated":                      CategoryOrg,

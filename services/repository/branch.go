@@ -794,6 +794,9 @@ func SetRepoDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitR
 		if err := repo_model.UpdateDefaultBranch(ctx, repo); err != nil {
 			return err
 		}
+		if err := git_model.FollowDefaultBranch(ctx, repo); err != nil {
+			return err
+		}
 
 		if err := actions_model.DeleteScheduleTaskByRepo(ctx, repo.ID); err != nil {
 			log.Error("DeleteCronTaskByRepo: %v", err)

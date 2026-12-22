@@ -155,6 +155,9 @@
 		<a class="{{if .PageIsAdminPersonalRepos}}active {{end}}item" href="{{AppSubUrl}}/admin/personal-repos">
 			{{ctx.Locale.Tr "admin.personal_repos"}}
 		</a>
+		<a class="{{if .PageIsAdminDefaultBranchProtection}}active {{end}}item" href="{{AppSubUrl}}/admin/default-branch-protection">
+			{{ctx.Locale.Tr "admin.default_branch_protection"}}
+		</a>
 		{{if not DisableWebhooks}}
 		<a class="{{if .PageIsAdminWebhookTypes}}active {{end}}item" href="{{AppSubUrl}}/admin/webhook-types">
 			{{ctx.Locale.Tr "admin.webhook_types"}}

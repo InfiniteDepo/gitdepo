@@ -243,6 +243,7 @@ func toBranchProtection(ctx context.Context, bp *git_model.ProtectedBranch, read
 		MergeQueueMergeStyle:           bp.MergeQueueMergeStyle,
 		AllowedMergeStyles:             bp.AllowedMergeStyles,
 		DefaultMergeStyle:              bp.DefaultMergeStyle,
+		DefaultBranchProtection:        bp.DefaultBranchProtection,
 		MergeQueueBuildConcurrency:     bp.MergeQueueBuildConcurrency,
 		MergeQueueMinGroupSize:         bp.MergeQueueMinGroupSize,
 		MergeQueueMaxGroupSize:         bp.MergeQueueMaxGroupSize,

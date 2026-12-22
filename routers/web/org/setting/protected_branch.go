@@ -13,6 +13,7 @@ import (
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
@@ -50,7 +51,34 @@ func ProtectedBranchRules(ctx *context.Context) {
 		return
 	}
 	ctx.Data["ProtectedBranches"] = rules
+	if ctx.Data["DefaultBranchProtectionMode"], err = git_model.GetOrgDefaultBranchProtection(ctx, ctx.Org.Organization.ID); err != nil {
+		ctx.ServerError("GetOrgDefaultBranchProtection", err)
+		return
+	}
+	site := setting.Config().DefaultBranchProtection.Value(ctx)
+	ctx.Data["SiteDefaultBranchProtection"] = site.Enabled()
+	// the server refuses "off" too (SetOrgDefaultBranchProtection)
+	ctx.Data["MayTurnOffDefaultBranchProtection"] = ctx.Doer.IsAdmin || site.OrgOwnersCanRelax
 	ctx.HTML(http.StatusOK, tplSettingsBranches)
+}
+
+// DefaultBranchProtectionPost stores whether the default branch of the organization's new repositories is
+// protected: "on", "off", or "" for the site setting.
+func DefaultBranchProtectionPost(ctx *context.Context) {
+	err := git_model.SetOrgDefaultBranchProtection(ctx, ctx.Doer, ctx.Org.Organization.AsUser(), ctx.FormString("mode"))
+	if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Flash.Error(ctx.Tr("org.settings.default_branch_protection.off_refused"))
+		ctx.Redirect(ctx.Org.OrgLink + "/settings/branches")
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
+		ctx.Error(http.StatusBadRequest, err.Error())
+		return
+	} else if err != nil {
+		ctx.ServerError("SetOrgDefaultBranchProtection", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("org.settings.default_branch_protection.saved"))
+	ctx.Redirect(ctx.Org.OrgLink + "/settings/branches")
 }
 
 // SettingsProtectedBranch renders the form of a new or existing organization or project rule, using the repository

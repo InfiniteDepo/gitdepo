@@ -7,10 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/cache"
@@ -187,6 +190,10 @@ func pushUpdates(optsList []*repo_module.PushUpdateOptions) error {
 						// Update the is empty and default_branch columns
 						if err := repo_model.UpdateRepositoryCols(ctx, repo, "default_branch", "is_empty"); err != nil {
 							return fmt.Errorf("UpdateRepositoryCols: %w", err)
+						}
+						// the push queue has no request: the server moves the protection
+						if err := git_model.FollowDefaultBranch(audit_model.WithSystem(ctx, "push:"+strconv.FormatInt(repo.ID, 10)), repo); err != nil {
+							return fmt.Errorf("FollowDefaultBranch: %w", err)
 						}
 					}
 

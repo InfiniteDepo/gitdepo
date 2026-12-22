@@ -54,6 +54,7 @@ func (protectBranch *ProtectedBranch) AuditFields() map[string]any {
 		"merge_queue_max_group_size": protectBranch.MergeQueueMaxGroupSize, "merge_queue_wait_minutes": protectBranch.MergeQueueWaitMinutes,
 		"merge_queue_check_timeout_minutes": protectBranch.MergeQueueCheckTimeoutMinutes,
 		"allowed_merge_styles":              styles, "default_merge_style": protectBranch.DefaultMergeStyle,
+		"default_branch_protection": protectBranch.DefaultBranchProtection,
 	}
 }
 
@@ -99,6 +100,9 @@ func recordBranchRule(ctx context.Context, repo *repo_model.Repository, pb *Prot
 		return recordBranchRuleEvent(ctx, "repo.branch_protection.created", "org.branch_protection.created", repo, pb, after)
 	}
 	if changes := audit_model.Changes(before, after); changes != nil {
+		if pb.DefaultBranchProtection { // a change of the protection a new repository got, which may relax it
+			changes["default_branch_protection"] = true
+		}
 		return recordBranchRuleEvent(ctx, "repo.branch_protection.updated", "org.branch_protection.updated", repo, pb, changes)
 	}
 	return nil

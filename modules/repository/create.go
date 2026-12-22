@@ -152,6 +152,16 @@ func CreateRepositoryByExample(ctx context.Context, doer, u *user_model.User, re
 	}); err != nil {
 		return err
 	}
+	// a fork or mirror is a copy of another repository: only repositories of their own get the protection
+	if !isFork && !repo.IsMirror {
+		if protect, err := git_model.DefaultBranchProtectionEnabled(ctx, u); err != nil {
+			return fmt.Errorf("DefaultBranchProtectionEnabled: %w", err)
+		} else if protect {
+			if err := git_model.ProtectDefaultBranch(ctx, repo); err != nil {
+				return fmt.Errorf("ProtectDefaultBranch: %w", err)
+			}
+		}
+	}
 
 	// Remember visibility preference.
 	u.LastRepoVisibility = repo.IsPrivate
@@ -293,11 +303,20 @@ func UpdateRepository(ctx context.Context, repo *repo_model.Repository, visibili
 		return err
 	}
 
+	var storedDefaultBranch string
+	if _, err = e.Table("repository").Where("id = ?", repo.ID).Cols("default_branch").Get(&storedDefaultBranch); err != nil {
+		return err
+	}
 	if err = repo_model.RecordRepoChange(ctx, repo); err != nil {
 		return err
 	}
 	if _, err = e.ID(repo.ID).AllCols().Omit("is_archived", "archived_unix", "archived_by_org").Update(repo); err != nil {
 		return fmt.Errorf("update: %w", err)
+	}
+	if storedDefaultBranch != repo.DefaultBranch {
+		if err = git_model.FollowDefaultBranch(ctx, repo); err != nil {
+			return fmt.Errorf("FollowDefaultBranch: %w", err)
+		}
 	}
 
 	if err = UpdateRepoSize(ctx, repo); err != nil {
