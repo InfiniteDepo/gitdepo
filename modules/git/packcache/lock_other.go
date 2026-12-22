@@ -1,0 +1,20 @@
+// Copyright 2026 The gitdepo Authors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//go:build !unix
+
+package packcache
+
+import (
+	"errors"
+	"os"
+)
+
+var errLocked = errors.New("locked by another process")
+
+// Supported reports whether the cache works on this system: it needs flock(2).
+const Supported = false
+
+func lockFile(*os.File, bool, bool) error {
+	return errors.ErrUnsupported
+}

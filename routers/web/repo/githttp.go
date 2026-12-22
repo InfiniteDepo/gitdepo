@@ -596,14 +596,16 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	var stderr bytes.Buffer
 	var stdout io.Writer = ctx.Resp
 	counter := &countingWriter{w: ctx.Resp}
+	env := append(os.Environ(), h.environ...)
 	if service == "upload-pack" {
 		stdout = counter // only the git command's output is wrapped, never the response writer in middleware
+		env = git.PackCacheEnv(env)
 	}
 	cmd.AddArguments("--stateless-rpc").AddDynamicArguments(h.getRepoDir())
 	cmd.SetDescription(fmt.Sprintf("%s %s %s [repo_path: %s]", git.GitExecutable, service, "--stateless-rpc", h.getRepoDir()))
 	if err := cmd.Run(&git.RunOpts{
 		Dir:               h.getRepoDir(),
-		Env:               append(os.Environ(), h.environ...),
+		Env:               env,
 		Stdout:            stdout,
 		Stdin:             reqBody,
 		Stderr:            &stderr,

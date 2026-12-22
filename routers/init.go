@@ -19,6 +19,7 @@ import (
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/eventsource"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/highlight"
 	"forgejo.org/modules/log"
@@ -122,6 +123,9 @@ func InitWebInstallPage(ctx context.Context) {
 func InitWebInstalled(ctx context.Context) {
 	mustInitCtx(ctx, git.InitFull)
 	log.Info("Git version: %s (home: %s)", git.VersionInfo(), git.HomeDir())
+	if setting.GitCache.Enabled {
+		go packcache.Evict(git.PackCacheOptions()) // files of builds a crash or restart cut short, and expired entries
+	}
 
 	// Setup i18n
 	translation.InitLocales(ctx)

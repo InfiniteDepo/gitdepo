@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/log"
 )
 
@@ -70,6 +71,14 @@ var Git = struct {
 	},
 }
 
+// GitCache is [git.cache], the local disk cache of the packs built for clones and fetches (modules/git/packcache).
+var GitCache = struct {
+	Enabled bool
+	Path    string
+	MaxSize int64
+	MaxAge  time.Duration
+}{}
+
 type GitConfigType struct {
 	Options map[string]string // git config key is case-insensitive, always use lower-case
 }
@@ -112,6 +121,26 @@ func loadGitFrom(rootCfg ConfigProvider) {
 
 	for _, key := range secGitConfig.Keys() {
 		GitConfig.SetOption(key.Name(), key.String())
+	}
+
+	secCache := rootCfg.Section("git.cache")
+	GitCache.Enabled = secCache.Key("ENABLED").MustBool(false)
+	GitCache.Path = secCache.Key("PATH").MustString("git-cache")
+	if !filepath.IsAbs(GitCache.Path) {
+		GitCache.Path = filepath.Join(AppDataPath, GitCache.Path)
+	}
+	GitCache.Path = filepath.Clean(GitCache.Path)
+	secCache.Key("MAX_SIZE").MustString("10 GiB")
+	if GitCache.MaxSize = mustBytes(secCache, "MAX_SIZE"); GitCache.MaxSize < 0 {
+		log.Fatal("[git.cache] MAX_SIZE is not a valid size: %q", secCache.Key("MAX_SIZE").String())
+	}
+	var err error
+	if GitCache.MaxAge, err = secCache.Key("MAX_AGE").MustDuration(24 * time.Hour); err != nil {
+		log.Fatal("[git.cache] MAX_AGE is not a valid duration: %v", err)
+	}
+	if GitCache.Enabled && !packcache.Supported {
+		log.Warn("[git.cache] is not supported on this system and stays off")
+		GitCache.Enabled = false
 	}
 
 	Git.HomePath = sec.Key("HOME_PATH").MustString("home")

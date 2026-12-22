@@ -34,6 +34,7 @@ func cmdAdmin() *cli.Command {
 			subcmdBitbucketImport(),
 			subcmdBitbucketHostKeys(),
 			subcmdAudit(),
+			subcmdGitCache(),
 		},
 	}
 }

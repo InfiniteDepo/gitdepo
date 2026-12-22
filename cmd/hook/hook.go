@@ -8,15 +8,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/git/pushoptions"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
@@ -41,6 +45,7 @@ func Command() *cli.Command {
 			subcmdHookUpdate(),
 			subcmdHookPostReceive(),
 			subcmdHookProcReceive(),
+			subcmdHookPackObjects(),
 		},
 	}
 }
@@ -100,6 +105,47 @@ func subcmdHookProcReceive() *cli.Command {
 			},
 		},
 	}
+}
+
+// subcmdHookPackObjects is git's uploadpack.packObjectsHook (modules/git.PackCacheEnv): it serves pack-objects from
+// the pack cache. It reads no settings: the server passes them.
+func subcmdHookPackObjects() *cli.Command {
+	return &cli.Command{
+		Name:            "pack-objects",
+		Usage:           "Serve pack-objects from the pack cache",
+		Description:     "This command should only be called by git upload-pack",
+		SkipFlagParsing: true,
+		Action:          runHookPackObjects,
+	}
+}
+
+func runHookPackObjects(ctx context.Context, c *cli.Command) error {
+	ctx, cancel := InstallSignals(ctx)
+	defer cancel()
+	// a client that went away must not stop a build others may be reading along with
+	signal.Ignore(syscall.SIGPIPE)
+
+	var opts packcache.Options
+	flags := flag.NewFlagSet("pack-objects", flag.ContinueOnError)
+	flags.StringVar(&opts.Dir, "dir", "", "")
+	flags.Int64Var(&opts.MaxSize, "max-size", 0, "")
+	flags.DurationVar(&opts.MaxAge, "max-age", 0, "")
+	flags.StringVar(&opts.Git, "git", "git", "")
+	if err := flags.Parse(c.Args().Slice()); err != nil {
+		return err
+	}
+	if opts.Dir == "" {
+		return errors.New("missing --dir")
+	}
+	repoID, _ := strconv.ParseInt(os.Getenv(private.EnvRepoID), 10, 64)
+	repoDir, err := os.Getwd() // upload-pack runs pack-objects in the repository
+	if err != nil {
+		return err
+	}
+	if err := packcache.Serve(ctx, opts, repoID, repoDir, flags.Args(), os.Stdin, os.Stdout, os.Stderr); err != nil {
+		return cli.Exit("", 1) // pack-objects has written its own error to stderr, the client sees it
+	}
+	return nil
 }
 
 type delayWriter struct {

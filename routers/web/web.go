@@ -397,7 +397,7 @@ func Routes() *web.Route {
 	}
 
 	if setting.Metrics.Enabled {
-		prometheus.MustRegister(metrics.NewCollector(), metrics.NewLogShippingCollector(), metrics.NewAuditCollector())
+		prometheus.MustRegister(metrics.NewCollector(), metrics.NewLogShippingCollector(), metrics.NewAuditCollector(), metrics.NewGitCacheCollector())
 		routes.Get("/metrics", gzipMid, Metrics)
 	}
 
