@@ -581,6 +581,27 @@ func TestRescopedCommits(t *testing.T) {
 		assert.True(t, more)
 	})
 
+	t.Run("Target moves", func(t *testing.T) {
+		// the pull request feature (a, b, c) into main (base): main takes a and b
+		added, removed, more, err := gitRepo.TargetRescopedCommits(c, base, b, 10, nil)
+		require.NoError(t, err)
+		assert.Empty(t, added)
+		assert.Equal(t, []string{a, b}, removed)
+		assert.False(t, more)
+
+		// and a force push gives them back
+		added, removed, _, err = gitRepo.TargetRescopedCommits(c, b, base, 10, nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{a, b}, added)
+		assert.Empty(t, removed)
+
+		// a move that shares nothing more with the head changes nothing
+		added, removed, _, err = gitRepo.TargetRescopedCommits(c, base, main2, 10, nil)
+		require.NoError(t, err)
+		assert.Empty(t, added)
+		assert.Empty(t, removed)
+	})
+
 	t.Run("Merge base moves", func(t *testing.T) {
 		// the target took a and b: they leave the pull request, nothing is added
 		added, removed, _, err := gitRepo.RescopedCommits(base, b, "", 10, nil)

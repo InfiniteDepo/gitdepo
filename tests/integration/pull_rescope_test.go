@@ -230,6 +230,44 @@ func TestPullRescoping(t *testing.T) {
 			})
 		}
 
+		// code owners mode: approvers of approval rules covering a changed file count as its owners, and a CODEOWNERS
+		// file that can't be trusted dismisses every stale approval
+		codeOwners := func(t *testing.T, base, codeowners string, rules []*api.ApprovalRule, change string, want map[string]bool) {
+			t.Helper()
+			e.base(base, create("CODEOWNERS", codeowners))
+			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/repo1/branch_protections", &api.CreateBranchProtectionOption{
+				RuleName: base, DismissStaleApprovals: true, DismissStaleApprovalsMode: git_model.DismissApprovalsCodeOwners, ApprovalRules: rules,
+			}).AddTokenAuth(e.owner.Token)
+			e.owner.Session.MakeRequest(t, req, http.StatusCreated)
+			index := e.pr(base, create("docs/a.md", "a"), create("src/b.go", "b"))
+			e.settle()
+			e.approve("user4", index)
+			e.approve("user5", index)
+			e.setFile("head-"+base, change, "changed")
+			e.settle()
+			assert.Equal(t, want, e.dismissed(index))
+		}
+
+		t.Run("Code owners mode counts approval rule approvers as owners", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			codeOwners(t, "rs-co-rule", "docs/.* @user4\n",
+				[]*api.ApprovalRule{{Name: "src", RequiredCount: 1, Usernames: []string{"user5"}, PathPatterns: "src/**"}},
+				"src/b.go", map[string]bool{"user4": false, "user5": true})
+		})
+
+		t.Run("Code owners mode with a rule for every path", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			codeOwners(t, "rs-co-all", "docs/.* @user4\n",
+				[]*api.ApprovalRule{{Name: "all", RequiredCount: 1, Usernames: []string{"user5"}}},
+				"src/b.go", map[string]bool{"user4": false, "user5": true})
+		})
+
+		t.Run("Code owners mode with a malformed CODEOWNERS", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			codeOwners(t, "rs-co-broken", "[Broken\ndocs/.* @user4\n", nil,
+				"src/b.go", map[string]bool{"user4": true, "user5": true})
+		})
+
 		t.Run("Mode is validated", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/repo1/branch_protections", &api.CreateBranchProtectionOption{

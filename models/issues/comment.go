@@ -16,6 +16,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	asymkey_model "forgejo.org/models/asymkey"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
@@ -1070,11 +1071,22 @@ func (c *Comment) LoadPushCommits(ctx context.Context) (err error) {
 	c.Commits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.CommitIDs, c.IsForcePush), c.Issue.Repo)
 	c.CommitsNum = int64(len(c.Commits))
 	// removed commits can be gone from the repository: only the ones still there are listed, the count is complete
-	c.AddedCommits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.AddedCommitIDs, false), c.Issue.Repo)
-	c.RemovedCommits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.RemovedCommitIDs, false), c.Issue.Repo)
+	c.AddedCommits = plainCommits(ctx, gitRepo.GetCommitsFromIDs(data.AddedCommitIDs, false))
+	c.RemovedCommits = plainCommits(ctx, gitRepo.GetCommitsFromIDs(data.RemovedCommitIDs, false))
 	c.AddedCommitsNum, c.RemovedCommitsNum, c.RescopeMore = len(data.AddedCommitIDs), len(data.RemovedCommitIDs), data.More
 
 	return err
+}
+
+// plainCommits lists commits with their authors but without signature checks and commit statuses, which a page
+// would otherwise look up for every commit of every rescoping entry.
+func plainCommits(ctx context.Context, commits []*git.Commit) []*git_model.SignCommitWithStatuses {
+	list := make([]*git_model.SignCommitWithStatuses, 0, len(commits))
+	for _, c := range user_model.ValidateCommitsWithEmails(ctx, commits) {
+		c.Signature = nil
+		list = append(list, &git_model.SignCommitWithStatuses{SignCommit: &asymkey_model.SignCommit{UserCommit: c}})
+	}
+	return list
 }
 
 // CreateComment creates comment with context

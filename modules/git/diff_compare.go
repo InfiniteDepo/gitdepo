@@ -73,27 +73,64 @@ func (repo *Repository) replayTree(oldMergeBase, oldCommitID, newMergeBase strin
 // the commits of exclude (the base branch of a pull request, may be empty), oldest first. Each list holds at most
 // limit commits (the newest ones); more is true when one of them was cut.
 func (repo *Repository) RescopedCommits(oldCommitID, newCommitID, exclude string, limit int, env []string) (added, removed []string, more bool, err error) {
-	list := func(from, not string) ([]string, error) {
-		cmd := NewCommand(repo.Ctx, "rev-list").AddOptionFormat("--max-count=%d", limit+1).AddDynamicArguments(from, "^"+not)
-		if exclude != "" {
-			cmd.AddDynamicArguments("^" + exclude)
-		}
-		stdout, _, err := cmd.AddArguments("--").RunStdString(&RunOpts{Dir: repo.Path, Env: env})
-		if err != nil {
-			return nil, err
-		}
-		ids := strings.Fields(stdout)
-		if len(ids) > limit {
-			ids, more = ids[:limit], true
-		}
-		slices.Reverse(ids)
-		return ids, nil
+	not := []string{oldCommitID}
+	if exclude != "" {
+		not = append(not, exclude)
 	}
-	if added, err = list(newCommitID, oldCommitID); err != nil {
+	added, moreAdded, err := repo.revList([]string{newCommitID}, not, limit, env)
+	if err != nil {
 		return nil, nil, false, err
 	}
-	if removed, err = list(oldCommitID, newCommitID); err != nil {
+	not[0] = newCommitID
+	removed, moreRemoved, err := repo.revList([]string{oldCommitID}, not, limit, env)
+	if err != nil {
 		return nil, nil, false, err
 	}
-	return added, removed, more, nil
+	return added, removed, moreAdded || moreRemoved, nil
+}
+
+// TargetRescopedCommits returns the commits a pull request with the given head gains and loses when its target moves
+// from oldTarget to newTarget, oldest first and at most limit each (the newest ones; more is true when one was cut).
+// Its commits are head minus the target, so it gains what head shares with oldTarget but newTarget lacks, and loses
+// what head shares with newTarget but oldTarget lacks.
+func (repo *Repository) TargetRescopedCommits(head, oldTarget, newTarget string, limit int, env []string) (added, removed []string, more bool, err error) {
+	list := func(target, not string) ([]string, bool, error) {
+		stdout, _, err := NewCommand(repo.Ctx, "merge-base", "--all").AddDynamicArguments(head, target).RunStdString(&RunOpts{Dir: repo.Path, Env: env})
+		if IsErrorExitCode(err, 1) {
+			return nil, false, nil // no common history
+		} else if err != nil {
+			return nil, false, err
+		}
+		return repo.revList(strings.Fields(stdout), []string{not}, limit, env)
+	}
+	added, moreAdded, err := list(oldTarget, newTarget)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	removed, moreRemoved, err := list(newTarget, oldTarget)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return added, removed, moreAdded || moreRemoved, nil
+}
+
+// revList returns the commits reachable from include but not from exclude, oldest first, at most limit (the newest).
+func (repo *Repository) revList(include, exclude []string, limit int, env []string) (ids []string, more bool, err error) {
+	if len(include) == 0 {
+		return nil, false, nil
+	}
+	cmd := NewCommand(repo.Ctx, "rev-list").AddOptionFormat("--max-count=%d", limit+1).AddDynamicArguments(include...)
+	for _, e := range exclude {
+		cmd.AddDynamicArguments("^" + e)
+	}
+	stdout, _, err := cmd.AddArguments("--").RunStdString(&RunOpts{Dir: repo.Path, Env: env})
+	if err != nil {
+		return nil, false, err
+	}
+	ids = strings.Fields(stdout)
+	if len(ids) > limit {
+		ids, more = ids[:limit], true
+	}
+	slices.Reverse(ids)
+	return ids, more, nil
 }

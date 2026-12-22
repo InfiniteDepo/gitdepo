@@ -2043,7 +2043,7 @@
 	"repo.settings.dismiss_stale_approvals_mode.diff": "Approvals whose changes differ from what was approved",
 	"repo.settings.dismiss_stale_approvals_mode.always": "All approvals, on every push to the source branch (and approvals whose changes differ after the target branch moved)",
 	"repo.settings.dismiss_stale_approvals_mode.code_owners": "Only approvals of code owners whose files changed",
-	"repo.settings.dismiss_stale_approvals_mode.code_owners_desc": "An approval is dismissed when its reviewer owns (CODEOWNERS of the target branch) a file whose changes differ from what they approved. Other approvals stay, marked as stale.",
+	"repo.settings.dismiss_stale_approvals_mode.code_owners_desc": "An approval is dismissed when its reviewer owns a file whose changes differ from what they approved: through CODEOWNERS of the target branch, or as an approver of an approval rule that covers the file. Other approvals stay, marked as stale. Organization and project rules never count stale approvals.",
 	"repo.settings.dismiss_stale_approvals_mode.invalid": "Choose which approvals to dismiss.",
 	"repo.pulls.rescoped_by_target": "updated the target branch <b>%[1]s</b>, which changed the commits of this pull request %[2]s",
 	"repo.pulls.rescoped_added_1": "Added %d commit",

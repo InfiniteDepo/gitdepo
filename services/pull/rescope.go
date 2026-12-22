@@ -5,6 +5,7 @@ package pull
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	git_model "forgejo.org/models/git"
@@ -84,22 +85,57 @@ func dismissOnUpdate(ctx context.Context, doer *user_model.User, pr *issues_mode
 		owners = &codeOwnerCheck{pr: pr, gitRepo: gitRepo, mergeBase: mergeBase, head: head, env: env}
 	}
 	if err := dismissApprovalReviewsWhere(ctx, doer, pr, func(r *issues_model.Review) bool {
-		return approvalDismissed(mode, headMoved, r.Stale, func() bool { return owners.ownsChangedFile(ctx, r) })
+		// an approval of the new head itself saw everything there is
+		return approvalDismissed(mode, headMoved && r.CommitID != head, r.Stale, func() bool { return owners.ownsChangedFile(ctx, r) })
 	}); err != nil {
 		log.Error("DismissApprovalReviews: %v", err)
 	}
 }
 
-// codeOwnerCheck tells whether the reviewer of an approval owns a file whose diff changed since the approval, by the
-// CODEOWNERS file of the base branch. Anything it can't decide counts as owned (fail closed: the approval goes).
+// codeOwnerCheck tells whether the reviewer of an approval owns a file whose diff changed since the approval: they
+// are named for it in the CODEOWNERS file of the base branch, or approve for an approval rule of a matching branch
+// rule whose paths cover it (any approver for a rule that lists none). Anything it can't decide counts as owned
+// (fail closed: the approval goes).
 type codeOwnerCheck struct {
 	pr                    *issues_model.PullRequest
 	gitRepo               *git.Repository
 	mergeBase, head       string
 	env                   []string
 	loaded                bool
-	rules                 []*issues_model.CodeOwnerRule
+	owners                *issues_model.CodeOwners
+	approvalRules         []*git_model.ApprovalRule
 	truncated, loadFailed bool
+}
+
+func (c *codeOwnerCheck) load(ctx context.Context) {
+	c.loaded = true
+	commit, err := c.gitRepo.GetCommit(git.BranchPrefix + c.pr.BaseBranch)
+	if err != nil {
+		log.Error("%-v base commit: %v", c.pr, err)
+		c.loadFailed = true
+		return
+	}
+	if c.owners, c.truncated, err = issue_service.LoadCodeOwnerRules(ctx, c.pr.BaseRepo.OwnerID, commit); err != nil {
+		log.Error("%-v LoadCodeOwnerRules: %v", c.pr, err)
+		c.loadFailed = true
+		return
+	}
+	pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, c.pr.BaseRepoID, c.pr.BaseBranch)
+	if err != nil {
+		log.Error("%-v GetMatchedProtectedBranchRules: %v", c.pr, err)
+		c.loadFailed = true
+		return
+	}
+	for _, pb := range pbs {
+		rules, err := git_model.GetApprovalRules(ctx, pb.ID)
+		if err != nil {
+			log.Error("%-v GetApprovalRules: %v", c.pr, err)
+			c.loadFailed = true
+			return
+		}
+		// a rule that only requests reviews (count 0) counts no approval
+		c.approvalRules = append(c.approvalRules, slices.DeleteFunc(rules, func(r *git_model.ApprovalRule) bool { return r.RequiredCount == 0 })...)
+	}
 }
 
 func (c *codeOwnerCheck) ownsChangedFile(ctx context.Context, review *issues_model.Review) bool {
@@ -118,23 +154,31 @@ func (c *codeOwnerCheck) ownsChangedFile(ctx context.Context, review *issues_mod
 		return false
 	}
 	if !c.loaded {
-		c.loaded = true
-		if commit, err := c.gitRepo.GetCommit(git.BranchPrefix + c.pr.BaseBranch); err != nil {
-			log.Error("%-v base commit: %v", c.pr, err)
-			c.loadFailed = true
-		} else if owners, truncated, err := issue_service.LoadCodeOwnerRules(ctx, c.pr.BaseRepo.OwnerID, commit); err != nil {
-			log.Error("%-v LoadCodeOwnerRules: %v", c.pr, err)
-			c.loadFailed = true
-		} else {
-			c.rules, c.truncated = owners.Rules, truncated
+		c.load(ctx)
+	}
+	if c.loadFailed || c.truncated || c.owners.ErrorLine != 0 {
+		return true
+	}
+
+	budget := git_model.NewPathMatchBudget()
+	for _, rule := range c.approvalRules {
+		if _, applies := filesInScope(rule, budget, paths); !applies {
+			continue
+		}
+		if !rule.HasApprovers() {
+			return true
+		}
+		if ok, err := rule.IsApprover(ctx, review.ReviewerID); err != nil || ok {
+			return true
 		}
 	}
-	if c.loadFailed || c.truncated || !git_model.NewPathMatchBudget().Take(paths, issue_service.CodeOwnerPatterns(c.rules)) {
+
+	if !budget.Take(paths, issue_service.CodeOwnerPatterns(c.owners.Rules)) {
 		return true
 	}
 	var lines []*issues_model.CodeOwnerRule
 	for _, p := range paths {
-		lines = append(lines, issue_service.CodeOwnerRulesOfFile(c.rules, p)...)
+		lines = append(lines, issue_service.CodeOwnerRulesOfFile(c.owners.Rules, p)...)
 	}
 	if len(lines) == 0 {
 		return false
@@ -164,19 +208,17 @@ func sameTree(ctx context.Context, repoPath, a, b string) bool {
 	return err == nil && len(f) == 2 && f[0] == f[1]
 }
 
-// recordTargetRescope adds a timeline entry when a move of the target branch changed the merge base of pr from
-// oldMergeBase to newMergeBase and with it the pull request's diff (its head over the merge base): the commits the
-// target took over leave the pull request, the ones it lost (a force push) join it. A pull request whose head the
-// target now holds is merged, so it gets no entry.
-func recordTargetRescope(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, oldMergeBase, newMergeBase string) {
-	if oldMergeBase == "" || newMergeBase == "" || oldMergeBase == newMergeBase {
-		return
-	}
+// recordTargetRescope adds a timeline entry when a push moved the target branch of pr from oldTarget to newTarget
+// and that changed the pull request's commits (its head minus the target): the target took some over, or a force
+// push dropped some. It reads the push's own commits, not the stored merge base, so quick pushes in a row each get
+// their own entry. A pull request whose head the target now holds is merged, so it gets no entry.
+func recordTargetRescope(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, oldTarget, newTarget string) {
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		log.Error("%-v LoadBaseRepo: %v", pr, err)
 		return
 	}
-	if sameTree(ctx, pr.BaseRepo.RepoPath(), oldMergeBase, newMergeBase) {
+	empty := git.ObjectFormatFromName(pr.BaseRepo.ObjectFormatName).EmptyObjectID().String()
+	if oldTarget == "" || newTarget == "" || oldTarget == empty || newTarget == empty || oldTarget == newTarget {
 		return
 	}
 	gitRepo, err := gitrepo.OpenRepository(ctx, pr.BaseRepo)
@@ -185,15 +227,18 @@ func recordTargetRescope(ctx context.Context, doer *user_model.User, pr *issues_
 		return
 	}
 	defer gitRepo.Close()
-	if head, err := gitRepo.GetRefCommitID(pr.GetGitRefName()); err != nil || head == newMergeBase {
+	head, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
+	if err != nil {
+		log.Error("%-v head: %v", pr, err)
 		return
 	}
-	// the pull request's commits are its head minus the merge base: it gains what the old merge base had beyond the
-	// new one and loses what the new one has beyond the old one
+	if err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(head, newTarget).Run(&git.RunOpts{Dir: gitRepo.Path}); err == nil {
+		return
+	}
 	var data issues_model.PushActionContent
-	data.AddedCommitIDs, data.RemovedCommitIDs, data.More, err = gitRepo.RescopedCommits(newMergeBase, oldMergeBase, "", maxRescopedCommits, nil)
+	data.AddedCommitIDs, data.RemovedCommitIDs, data.More, err = gitRepo.TargetRescopedCommits(head, oldTarget, newTarget, maxRescopedCommits, nil)
 	if err != nil {
-		log.Error("%-v RescopedCommits: %v", pr, err)
+		log.Error("%-v TargetRescopedCommits: %v", pr, err)
 		return
 	}
 	if len(data.AddedCommitIDs) == 0 && len(data.RemovedCommitIDs) == 0 {
