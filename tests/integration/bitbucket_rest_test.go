@@ -4,7 +4,10 @@
 package integration
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,11 +26,13 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	webhook_model "forgejo.org/models/webhook"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	webhook_module "forgejo.org/modules/webhook"
 	"forgejo.org/routers/api/v1/bitbucket"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
@@ -694,6 +699,253 @@ func TestBitbucketREST(t *testing.T) {
 		for _, name := range []string{"topic2", "topic3"} {
 			send(t, "DELETE", writer, utils, map[string]any{"name": name}, http.StatusNoContent)
 		}
+	})
+
+	t.Run("file edit", func(t *testing.T) {
+		browse := "/rest/api/1.0/projects/PLAT/repos/repo3/browse/"
+		// edit sends a multipart request; content is sent as a file part, or as a plain field with contentField
+		edit := func(t *testing.T, token, path string, fields map[string]string, contentField bool, status int) map[string]any {
+			t.Helper()
+			body := &bytes.Buffer{}
+			mw := multipart.NewWriter(body)
+			for k, v := range fields {
+				if k == "content" && !contentField {
+					fw, err := mw.CreateFormFile("content", "content")
+					require.NoError(t, err)
+					_, err = fw.Write([]byte(v))
+					require.NoError(t, err)
+				} else {
+					require.NoError(t, mw.WriteField(k, v))
+				}
+			}
+			require.NoError(t, mw.Close())
+			req := NewRequestWithBody(t, "PUT", browse+path, body)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			if token != "" {
+				req.AddTokenAuth(token)
+			}
+			resp := MakeRequest(t, req, status)
+			var v map[string]any
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v), resp.Body.String())
+			return v
+		}
+		content := func(branch, path string) string {
+			commit, err := gitRepo.GetBranchCommit(branch)
+			require.NoError(t, err)
+			text, err := commit.GetFileContent(path, 1<<20)
+			require.NoError(t, err)
+			return text
+		}
+
+		// a new file needs no sourceCommitId
+		v := edit(t, writer, "docs/new.txt", map[string]string{"content": "one\n", "branch": "feature", "message": "Add the docs"}, false, http.StatusOK)
+		bitbucketShape(t, "commit", bitbucketExample(t, "commit"), v)
+		assert.Equal(t, "Add the docs", v["message"])
+		assert.Equal(t, head.ID.String(), v["parents"].([]any)[0].(map[string]any)["id"])
+		assert.Equal(t, "one\n", content("feature", "docs/new.txt"))
+		first := v["id"].(string)
+
+		// an existing file needs the commit it was edited at; a file changed since then is a conflict
+		message, exception := errorOf(t, edit(t, writer, "docs/new.txt", map[string]string{"content": "two\n", "branch": "feature"}, false, http.StatusConflict))
+		assert.Contains(t, message, "sourceCommitId")
+		assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+		v = edit(t, writer, "docs/new.txt", map[string]string{"content": "two\n", "branch": "refs/heads/feature", "sourceCommitId": first}, true, http.StatusOK)
+		assert.Equal(t, "two\n", content("feature", "docs/new.txt"))
+		assert.NotEmpty(t, v["message"], "a default message")
+		edit(t, writer, "docs/new.txt", map[string]string{"content": "three\n", "branch": "feature", "sourceCommitId": first}, false, http.StatusConflict)
+		assert.Equal(t, "two\n", content("feature", "docs/new.txt"))
+		// another file changed since sourceCommitId is no conflict
+		edit(t, writer, "a.txt", map[string]string{"content": "a2", "branch": "feature", "sourceCommitId": head.ID.String()}, false, http.StatusOK)
+		assert.Equal(t, "a2", content("feature", "a.txt"))
+
+		// sourceBranch creates the branch
+		edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": "edits", "sourceBranch": "feature"}, false, http.StatusOK)
+		assert.Equal(t, "c", content("edits", "c.txt"))
+		edit(t, writer, "d.txt", map[string]string{"content": "d", "branch": "edits", "sourceBranch": "feature"}, false, http.StatusConflict)
+		_, exception = errorOf(t, edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": "nope"}, false, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchBranchException", exception)
+		_, exception = errorOf(t, edit(t, writer, "e.txt", map[string]string{"content": "e", "branch": "feature", "sourceCommitId": "0000000000000000000000000000000000000000"}, false, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+		errorOf(t, edit(t, writer, "e.txt", map[string]string{"content": "e"}, false, http.StatusBadRequest))
+		errorOf(t, edit(t, writer, "e.txt", map[string]string{"branch": "feature"}, false, http.StatusBadRequest))
+		errorOf(t, edit(t, writer, ".git/config", map[string]string{"content": "x", "branch": "feature"}, false, http.StatusBadRequest))
+		errorOf(t, send(t, "PUT", writer, browse+"e.txt", map[string]any{"content": "e", "branch": "feature"}, http.StatusBadRequest))
+
+		// a protected branch refuses the commit, on the branch and as a new branch
+		require.NoError(t, git_model.UpdateProtectBranch(ctx, repo3, &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "edits*"}, git_model.WhitelistOptions{}))
+		edits, err := gitRepo.GetBranchCommitID("edits")
+		require.NoError(t, err)
+		message, exception = errorOf(t, edit(t, writer, "c.txt", map[string]string{"content": "c2", "branch": "edits", "sourceCommitId": edits}, false, http.StatusForbidden))
+		assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+		assert.Contains(t, message, "edits")
+		message, _ = errorOf(t, edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": "edits2", "sourceBranch": "feature"}, false, http.StatusForbidden))
+		assert.Contains(t, message, "protected")
+		assert.Equal(t, "c", content("edits", "c.txt"))
+		assert.False(t, gitRepo.IsBranchExist("edits2"))
+		require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "edits*"}).ID, false))
+
+		// writes need write access, the write scope and an access token
+		edit(t, owner, "e.txt", map[string]string{"content": "e", "branch": "feature"}, false, http.StatusForbidden)
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		edit(t, otherWriter, "e.txt", map[string]string{"content": "e", "branch": "feature"}, false, http.StatusNotFound)
+		sendPassword(t, "PUT", browse+"e.txt", nil)
+		send(t, "DELETE", writer, "/rest/branch-utils/1.0/projects/PLAT/repos/repo3/branches", map[string]any{"name": "edits"}, http.StatusNoContent)
+	})
+
+	t.Run("default branch", func(t *testing.T) {
+		repository := "/rest/api/1.0/projects/PLAT/repos/repo3"
+		send(t, "PUT", writer, repository+"/default-branch", map[string]any{"id": "refs/heads/master"}, http.StatusNoContent)
+		assert.Equal(t, "master", get(t, owner, repository+"/default-branch", http.StatusOK)["displayId"])
+		assert.Equal(t, "master", unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo3.ID}).DefaultBranch)
+		_, exception := errorOf(t, send(t, "PUT", writer, repository+"/default-branch", map[string]any{"id": "refs/heads/nope"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchBranchException", exception)
+		errorOf(t, send(t, "PUT", writer, repository+"/default-branch", map[string]any{"id": "bad..name"}, http.StatusBadRequest))
+		// the older path
+		send(t, "PUT", writer, repository+"/branches/default", map[string]any{"id": "feature"}, http.StatusNoContent)
+		assert.Equal(t, "feature", get(t, owner, repository+"/branches/default", http.StatusOK)["displayId"])
+
+		// repository admin, the write scope and an access token
+		send(t, "PUT", owner, repository+"/default-branch", map[string]any{"id": "master"}, http.StatusForbidden)
+		send(t, "PUT", getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository), repository+"/default-branch", map[string]any{"id": "master"}, http.StatusNotFound)
+		sendPassword(t, "PUT", repository+"/default-branch", map[string]any{"id": "master"})
+		send(t, "PUT", writer, repository+"/permissions/users?name=user4&permission=REPO_WRITE", nil, http.StatusNoContent)
+		defer send(t, "DELETE", writer, repository+"/permissions/users?name=user4", nil, http.StatusNoContent)
+		send(t, "PUT", getUserToken(t, "user4", auth_model.AccessTokenScopeWriteRepository), repository+"/default-branch", map[string]any{"id": "master"}, http.StatusForbidden)
+		assert.Equal(t, "feature", unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo3.ID}).DefaultBranch)
+	})
+
+	t.Run("tag writes", func(t *testing.T) {
+		tags := "/rest/git/1.0/projects/PLAT/repos/repo3/tags"
+		// annotated with a message, lightweight without
+		v := send(t, "POST", writer, tags, map[string]any{"name": "v3.0", "startPoint": head.ID.String(), "message": "the third release"}, http.StatusOK)
+		bitbucketShape(t, "tag", bitbucketExample(t, "tag"), v)
+		assert.Equal(t, "refs/tags/v3.0", v["id"])
+		assert.Equal(t, head.ID.String(), v["latestCommit"])
+		assert.NotEmpty(t, v["hash"])
+		v = send(t, "POST", writer, "/rest/git/latest/projects/PLAT/repos/repo3/tags", map[string]any{"name": "v3.1"}, http.StatusOK)
+		assert.Nil(t, v["hash"])
+		assert.Equal(t, "v3.1", get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v3.1", http.StatusOK)["displayId"])
+		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v3.0"}, http.StatusConflict))
+		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "bad..tag"}, http.StatusBadRequest))
+		_, exception := errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v4", "startPoint": "nope"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+
+		// protected tags refuse create and delete
+		send(t, "POST", writer, tags, map[string]any{"name": "locked-1"}, http.StatusOK)
+		require.NoError(t, git_model.InsertProtectedTag(ctx, &git_model.ProtectedTag{RepoID: repo3.ID, NamePattern: "locked-*"}))
+		message, exception := errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "locked-2"}, http.StatusForbidden))
+		assert.Contains(t, message, "protected")
+		assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+		message, _ = errorOf(t, send(t, "DELETE", writer, tags+"/locked-1", nil, http.StatusForbidden))
+		assert.Contains(t, message, "protected")
+		assert.True(t, gitRepo.IsTagExist("locked-1"))
+		assert.False(t, gitRepo.IsTagExist("locked-2"))
+
+		// writes need write access, the write scope and an access token
+		send(t, "POST", owner, tags, map[string]any{"name": "x"}, http.StatusForbidden)
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteRepository)
+		send(t, "POST", otherWriter, tags, map[string]any{"name": "x"}, http.StatusNotFound)
+		send(t, "DELETE", otherWriter, tags+"/v3.0", nil, http.StatusNotFound)
+		sendPassword(t, "POST", tags, map[string]any{"name": "x"})
+		sendPassword(t, "DELETE", tags+"/v3.0", nil)
+
+		send(t, "DELETE", writer, tags+"/v3.0", nil, http.StatusNoContent)
+		assert.False(t, gitRepo.IsTagExist("v3.0"))
+		_, exception = errorOf(t, send(t, "DELETE", writer, tags+"/v3.0", nil, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchTagException", exception)
+		send(t, "DELETE", writer, tags+"/v3.1", nil, http.StatusNoContent)
+	})
+
+	t.Run("webhooks", func(t *testing.T) {
+		hooks := "/rest/api/1.0/projects/PLAT/repos/repo3/webhooks"
+		// the fixtures' webhook 3, on events no Bitbucket event maps to
+		assert.Equal(t, []any{float64(3)}, field(page(t, get(t, owner, hooks, http.StatusOK), "webhook", "secret"), "id"))
+		create := map[string]any{
+			"name": "ci", "url": "https://ci.example.com/hook", "events": []string{"repo:refs_changed", "pr:opened"},
+			"configuration": map[string]any{"secret": "a-webhook-secret"}, "credentials": map[string]any{"username": "ci", "password": "a-ci-password"},
+		}
+		v := send(t, "POST", writer, hooks, create, http.StatusCreated)
+		bitbucketShape(t, "webhook", bitbucketExample(t, "webhook"), v, "secret")
+		assert.Equal(t, "ci", v["name"])
+		assert.Equal(t, true, v["active"])
+		assert.Equal(t, "repository", v["scopeType"])
+		assert.Equal(t, []any{"repo:refs_changed", "pr:opened", "pr:modified", "pr:to_ref_updated", "pr:merged", "pr:declined"}, v["events"])
+		assert.Empty(t, v["configuration"], "the secret is never answered")
+		id := int64(v["id"].(float64))
+		w := unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id, RepoID: repo3.ID})
+		assert.Equal(t, "a-webhook-secret", w.Secret)
+		assert.Equal(t, webhook_module.FORGEJO, w.Type)
+		assert.True(t, w.HasPushEvent() && w.HasCreateEvent() && w.HasDeleteEvent() && w.HasPullRequestEvent())
+		assert.False(t, w.HasIssuesEvent())
+		authorization, err := w.HeaderAuthorization()
+		require.NoError(t, err)
+		assert.Equal(t, "Basic "+base64.StdEncoding.EncodeToString([]byte("ci:a-ci-password")), authorization)
+
+		one := fmt.Sprintf("%s/%d", hooks, id)
+		got := get(t, owner, one, http.StatusOK)
+		assert.Equal(t, v["events"], got["events"])
+		assert.NotContains(t, MakeRequest(t, NewRequest(t, "GET", hooks).AddTokenAuth(owner), http.StatusOK).Body.String(), "a-webhook-secret")
+		assert.Equal(t, []any{float64(3), float64(id)}, field(page(t, get(t, owner, hooks, http.StatusOK), "webhook", "secret"), "id"))
+		v = get(t, owner, hooks+"?start=1&limit=1", http.StatusOK)
+		assert.Equal(t, []any{float64(id)}, field(page(t, v, "webhook", "secret"), "id"))
+		assert.Equal(t, true, v["isLastPage"])
+		// a huge start is an empty last page
+		v = get(t, owner, hooks+"?start=99999999999&limit=5000", http.StatusOK)
+		assert.Empty(t, page(t, v, "webhook", "secret"))
+		assert.Equal(t, true, v["isLastPage"])
+		assert.EqualValues(t, 1000, v["limit"])
+
+		// an update changes what it names; events replace the events
+		v = send(t, "PUT", writer, one, map[string]any{"name": "ci-2", "events": []string{"pr:comment:added"}, "active": false}, http.StatusOK)
+		assert.Equal(t, "ci-2", v["name"])
+		assert.Equal(t, false, v["active"])
+		assert.Equal(t, []any{"pr:comment:added", "pr:comment:edited", "pr:comment:deleted"}, v["events"])
+		assert.Equal(t, "https://ci.example.com/hook", v["url"])
+		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
+		assert.Equal(t, "a-webhook-secret", w.Secret, "kept when the configuration is left out")
+		assert.False(t, w.HasPushEvent())
+		send(t, "PUT", writer, one, map[string]any{"configuration": map[string]any{"secret": ""}, "credentials": map[string]any{}}, http.StatusOK)
+		w = unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id})
+		assert.Empty(t, w.Secret)
+		assert.Empty(t, w.HeaderAuthorizationEncrypted)
+
+		// events gitdepo has no native event for, and unknown ones, are refused
+		message, exception := errorOf(t, send(t, "POST", writer, hooks, map[string]any{"name": "x", "url": "https://ci.example.com/x", "events": []string{"repo:modified"}}, http.StatusBadRequest))
+		assert.Contains(t, message, "not supported by gitdepo")
+		assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+		message, _ = errorOf(t, send(t, "PUT", writer, one, map[string]any{"events": []string{"repo:nope"}}, http.StatusBadRequest))
+		assert.Contains(t, message, "repo:nope")
+		errorOf(t, send(t, "POST", writer, hooks, map[string]any{"name": "x", "url": "ftp://ci.example.com/x", "events": []string{"repo:forked"}}, http.StatusBadRequest))
+		errorOf(t, send(t, "POST", writer, hooks, map[string]any{"name": "x", "url": "https://ci.example.com/x", "events": []string{}}, http.StatusBadRequest))
+		errorOf(t, send(t, "POST", writer, hooks, map[string]any{"url": "https://ci.example.com/x", "events": []string{"repo:forked"}}, http.StatusBadRequest))
+		assert.Equal(t, "ci-2", unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: id}).Name)
+
+		// repository admin only, the write scope for writes and an access token
+		repository := "/rest/api/1.0/projects/PLAT/repos/repo3"
+		send(t, "PUT", writer, repository+"/permissions/users?name=user4&permission=REPO_WRITE", nil, http.StatusNoContent)
+		defer send(t, "DELETE", writer, repository+"/permissions/users?name=user4", nil, http.StatusNoContent)
+		repoWriter := getUserToken(t, "user4", auth_model.AccessTokenScopeWriteRepository)
+		get(t, repoWriter, hooks, http.StatusForbidden)
+		get(t, repoWriter, one, http.StatusForbidden)
+		send(t, "DELETE", repoWriter, one, nil, http.StatusForbidden)
+		send(t, "POST", owner, hooks, create, http.StatusForbidden)
+		_, exception = errorOf(t, get(t, other, one, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.repository.NoSuchRepositoryException", exception)
+		sendPassword(t, "POST", hooks, create)
+		sendPassword(t, "DELETE", one, nil)
+		// a webhook of another repository is not found here
+		otherHook := &webhook_model.Webhook{RepoID: 1, URL: "https://ci.example.com/other", HTTPMethod: "POST", ContentType: webhook_model.ContentTypeJSON, Type: webhook_module.FORGEJO, HookEvent: &webhook_module.HookEvent{PushOnly: true}}
+		require.NoError(t, otherHook.UpdateEvent())
+		require.NoError(t, webhook_model.CreateWebhook(ctx, otherHook, ""))
+		_, exception = errorOf(t, get(t, owner, fmt.Sprintf("%s/%d", hooks, otherHook.ID), http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.webhook.NoSuchWebhookException", exception)
+		send(t, "DELETE", writer, fmt.Sprintf("%s/%d", hooks, otherHook.ID), nil, http.StatusNotFound)
+		unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: otherHook.ID})
+
+		send(t, "DELETE", writer, one, nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &webhook_model.Webhook{ID: id})
+		_, exception = errorOf(t, send(t, "DELETE", writer, one, nil, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.webhook.NoSuchWebhookException", exception)
 	})
 
 	t.Run("repository search", func(t *testing.T) {

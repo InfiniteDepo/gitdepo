@@ -1,0 +1,12 @@
+{
+  "id": 10,
+  "name": "Example webhook",
+  "createdDate": 1513106011000,
+  "updatedDate": 1513106011000,
+  "events": ["repo:refs_changed", "pr:opened"],
+  "configuration": {"secret": "placeholder"},
+  "url": "https://ci.example.com/webhook",
+  "active": true,
+  "scopeType": "repository",
+  "sslVerificationRequired": true
+}
