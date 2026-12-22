@@ -25,7 +25,6 @@ func BitbucketImport(ctx *app_context.PrivateContext) {
 	}
 	opts := migrations.BitbucketImportOptions{
 		Server:       params.Server,
-		Username:     params.Username,
 		Token:        params.Token,
 		Projects:     params.Projects,
 		DryRun:       params.DryRun,

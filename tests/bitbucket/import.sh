@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Copyright 2026 The gitdepo contributors. All rights reserved.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Imports the seeded Bitbucket test instance (start.sh, seed.py) into a fresh gitdepo and checks the result.
+# Usage: import.sh GITDEPO_BINARY BITBUCKET_URL OUT_DIR [HTTP_PORT]
+# OUT_DIR receives the import report (report.txt, report.csv) and the gitdepo log.
+set -euo pipefail
+
+bin=$(realpath "$1")
+bitbucket=$2
+out=$(realpath -m "$3")
+port=${4:-3658}
+here=$(dirname "$(realpath "$0")")
+root=$(realpath "$here/../..") # templates and locales of a build without bindata
+work=$(mktemp -d)
+mkdir -p "$out"
+
+# the seed wrote an access token of the Bitbucket admin; it only exists on the throwaway instance
+token_file=$work/bitbucket-token
+python3 -I "$here/seed.py" "$bitbucket" "$token_file"
+
+cat > "$work/app.ini" << EOF
+APP_NAME = gitdepo import test
+RUN_MODE = prod
+WORK_PATH = $work
+
+[server]
+HTTP_ADDR = 127.0.0.1
+HTTP_PORT = $port
+ROOT_URL = http://127.0.0.1:$port/
+DISABLE_SSH = true
+LFS_START_SERVER = false
+INTERNAL_LISTENER_PATH = $work/internal.sock
+STATIC_ROOT_PATH = $root
+
+[database]
+DB_TYPE = sqlite3
+PATH = $work/gitdepo.db
+
+[repository]
+ROOT = $work/repositories
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = $("$bin" generate secret SECRET_KEY)
+
+[service]
+DISABLE_REGISTRATION = true
+
+[mailer]
+ENABLED = false
+
+[migrations]
+; the Bitbucket test instance runs on this machine, over plain HTTP
+ALLOW_LOCALNETWORKS = true
+ALLOW_UNENCRYPTED = true
+
+[log]
+MODE = file
+LEVEL = Info
+ROOT_PATH = $out
+EOF
+gd() { "$bin" --config "$work/app.ini" --work-path "$work" "$@"; }
+
+gd migrate > /dev/null
+gd admin user create --admin --username importer --password importer-test-pass --email importer@example.com --must-change-password=false > /dev/null
+# alice and bob match their Bitbucket accounts (login and email); carol and dave don't exist, so they are reported
+for u in alice bob; do
+  gd admin user create --username "$u" --password "$u-test-pass" --email "$u@example.com" --must-change-password=false > /dev/null
+done
+api_token=$(gd admin user generate-access-token --username importer --token-name import --scopes write:organization --raw | tail -n 1)
+
+"$bin" --config "$work/app.ini" --work-path "$work" web > "$out/web.log" 2>&1 &
+web=$!
+trap 'kill $web 2> /dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 60); do
+  curl -sf "http://127.0.0.1:$port/api/healthz" > /dev/null && break
+  sleep 1
+done
+api() { curl -sfS -H "Authorization: token $api_token" -H 'Content-Type: application/json' "$@"; }
+api -X POST "http://127.0.0.1:$port/api/v1/orgs" -d '{"username": "imported"}' > /dev/null
+
+# the import; the merge strategy configuration and the unmapped branch permissions must not fail it
+status=0
+gd admin bitbucket-import --server "$bitbucket" --org imported --doer importer --token-file "$token_file" \
+  --skip-unmapped --csv "$out/report.csv" > "$out/report.txt" || status=$?
+cat "$out/report.txt"
+[ "$status" = 0 ] || { echo "the import failed ($status)" >&2; exit 1; }
+
+# the report lists every repository as imported and everything gitdepo doesn't map
+failed=0
+expect() {
+  if ! grep -qE "$1" "$out/report.txt"; then
+    echo "::error::the report has no line matching: $1"
+    failed=1
+  fi
+}
+expect '^repository +created +PRJ/api -> imported/platform-team/api'
+expect '^repository +created +OPS/deploy -> imported/operations/deploy'
+expect '^pull_request +partial +PRJ/api #1 .*1 task\(s\) imported as comments.*1 outdated inline comment\(s\)'
+expect '^default_reviewers +skipped +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\).*: unmapped$'
+expect '^default_reviewers +skipped +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: dave, 0 approval\(s\).*: unmapped$'
+expect '^required_builds +skipped +PRJ/api required builds [0-9]+: ci-build on branch main.*: unmapped$'
+expect '^merge_strategies +skipped +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash.*: unmapped$'
+expect '^merge_checks +skipped +PRJ/api merge checks: 1 approval\(s\), no "needs work", all tasks resolved.*: unmapped$'
+expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
+if grep -E '^(repository|project) +(failed|conflict)' "$out/report.txt"; then
+  failed=1
+fi
+
+# the pull request under review: every reviewer state, the outdated comment (read from the database: the API shows
+# neither the original author of an unmatched reviewer nor whether a comment is outdated)
+python3 -I - "$work/gitdepo.db" << 'EOF' || failed=1
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+pr = """SELECT issue.id FROM issue JOIN repository ON repository.id = issue.repo_id
+        WHERE repository.lower_name = 'api' AND repository.group_name = 'platform-team' AND issue.`index` = 1"""
+states = {}
+for who, typ in db.execute(f"""SELECT COALESCE(NULLIF(review.original_author, ''), `user`.lower_name), review.type FROM review
+                                LEFT JOIN `user` ON `user`.id = review.reviewer_id WHERE review.issue_id = ({pr})"""):
+    states.setdefault(who, set()).add(typ)
+print("review types by reviewer (1 approve, 2 comment, 3 request changes, 4 review request):", states)
+errors = [f"{who} {typ}" for who, typ in (("bob", 1), ("carol", 3), ("dave", 4)) if typ not in states.get(who, set())]
+outdated = db.execute(f"SELECT tree_path FROM comment WHERE type = 21 AND invalidated = 1 AND issue_id = ({pr})").fetchall()
+print("outdated code comments:", outdated)
+if outdated != [("old.txt",)]:
+    errors.append("the outdated comment on old.txt")
+if errors:
+    print("::error::missing in the imported pull request: " + ", ".join(errors))
+    sys.exit(1)
+EOF
+exit $failed

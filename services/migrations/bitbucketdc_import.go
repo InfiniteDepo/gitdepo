@@ -32,7 +32,6 @@ import (
 // BitbucketImportOptions are the options of an import of Bitbucket Data Center projects into an organization.
 type BitbucketImportOptions struct {
 	Server       string
-	Username     string // the account of a user token; empty for a project or repository token
 	Token        string
 	Projects     []string // project keys; empty imports every project the token can read
 	DryRun       bool
@@ -64,13 +63,13 @@ const (
 // BitbucketImportItem is a project, repository, permission or key of an import. Text from the Bitbucket server is
 // stripped of control characters.
 type BitbucketImportItem struct {
-	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model" or "permission"
+	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks" or "pull_request"
 	Bitbucket string `json:"bitbucket"`        // KEY, KEY/slug, a user or group name, "KEY key 1", ...
 	Name      string `json:"name"`             // the path, team, login, user group or key name in gitdepo
 	Target    string `json:"target,omitempty"` // the team, repository or project a grant or key lands on
 	Access    string `json:"access,omitempty"`
 	Expires   string `json:"expires,omitempty"`
-	Status    string `json:"status"`
+	Status    string `json:"status"` // planned, reused, created, conflict, failed, skipped or partial
 	Reason    string `json:"reason,omitempty"`
 	OldHTTP   string `json:"old_http,omitempty"`
 	OldSSH    string `json:"old_ssh,omitempty"` // display only: never fetched
@@ -399,10 +398,10 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 				failure(ritem, err)
 				continue
 			}
-			if _, err := MigrateRepository(ctx, doer, org.Name, base.MigrateOptions{
+			notes := &bitbucketNotes{}
+			if _, err := MigrateRepository(withBitbucketNotes(ctx, notes), doer, org.Name, base.MigrateOptions{
 				CloneAddr:       ritem.OldHTTP,
 				OriginalURL:     ritem.OldWeb,
-				AuthUsername:    opts.Username,
 				AuthToken:       opts.Token,
 				RepoName:        ritem.slug,
 				MigrateToRepoID: repo.ID,
@@ -425,6 +424,7 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			ritem.repo = migrated
 			ritem.NewHTTP, ritem.NewSSH, ritem.NewWeb = migrated.CloneLink().HTTPS, migrated.CloneLink().SSH, migrated.HTMLURL()
 			ritem.set(BitbucketCreated, "")
+			addBitbucketPRNotes(report, ritem, notes)
 		}
 		applyBitbucketPermissions(ctx, doer, org, item, failure)
 	}

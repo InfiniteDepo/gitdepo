@@ -94,6 +94,10 @@ func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string
 			_ = json.NewEncoder(w).Encode(v)
 			return
 		}
+		if parts[1] == "default-reviewers" { // a plain list, not a page
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
 		rest := parts[3:] // after rest/api/1.0
 		switch {
 		case len(rest) == 1 && rest[0] == "projects":

@@ -155,6 +155,8 @@ func (g *GiteaLocalUploader) CreateRepo(repo *base.Repository, opts base.Migrate
 		Releases:           opts.Releases, // if didn't get releases, then sync them from tags
 		RepoName:           g.repoName,
 		Wiki:               opts.Wiki,
+		GitServiceType:     g.gitServiceType,
+		AuthToken:          opts.AuthToken,
 	}, allowlist.NewMigrationHTTPTransport())
 
 	g.sameApp = strings.HasPrefix(repo.OriginalURL, setting.AppURL)
@@ -991,9 +993,14 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 				_ = writer.Close()
 			}()
 			go func(comment *base.ReviewComment) {
-				if err := git.GetRepoRawDiffForFile(g.gitRepo, pr.MergeBase, headCommitID, git.RawDiffNormal, comment.TreePath, writer); err != nil {
+				// an outdated comment shows the code it was made on; without that commit it has no patch
+				patchHead := headCommitID
+				if comment.Invalidated && git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(comment.CommitID) {
+					patchHead = comment.CommitID
+				}
+				if err := git.GetRepoRawDiffForFile(g.gitRepo, pr.MergeBase, patchHead, git.RawDiffNormal, comment.TreePath, writer); err != nil {
 					// We should ignore the error since the commit maybe removed when force push to the pull request
-					log.Warn("GetRepoRawDiffForFile failed when migrating [%s, %s, %s, %s]: %v", g.gitRepo.Path, pr.MergeBase, headCommitID, comment.TreePath, err)
+					log.Warn("GetRepoRawDiffForFile failed when migrating [%s, %s, %s, %s]: %v", g.gitRepo.Path, pr.MergeBase, patchHead, comment.TreePath, err)
 				}
 				_ = writer.Close()
 			}(comment)
@@ -1024,6 +1031,7 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 				TreePath:        comment.TreePath,
 				CommitSHA:       comment.CommitID,
 				Patch:           patch,
+				Invalidated:     comment.Invalidated,
 				CreatedUnix:     timeutil.TimeStamp(comment.CreatedAt.Unix()),
 				UpdatedUnix:     timeutil.TimeStamp(comment.UpdatedAt.Unix()),
 			}

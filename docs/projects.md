@@ -78,6 +78,8 @@ When a repository is renamed, moved into, out of or between projects, or a proje
 - shows a banner on its home page, "This repository moved here from Bitbucket", with a `git remote set-url origin <url>` command for each enabled clone protocol and a copy button. Dismissing it is remembered in that browser for 90 days;
 - is found by repository search for `KEY/slug` or the old clone or browse URL.
 
+The token is sent as a bearer token, also for git, so the import works with Bitbucket 10's default of Basic authentication turned off. Pull requests keep their reviewers' current state: an approval, "needs work" as a change request, and a reviewer who hasn't acted yet as a review request (open pull requests only). Inline comments Bitbucket shows as outdated are imported as outdated; tasks are imported as comments. The report lists, without failing the repository, what isn't imported yet: default reviewers, required builds, merge strategies and merge checks (`skipped`, `unmapped`), and each pull request with tasks or outdated comments (`partial`). `tests/bitbucket` seeds a Bitbucket 10.2 test instance and imports it; the `Bitbucket import` workflow runs it on pull requests that touch the importer and every night, and uploads the report.
+
 Run the command from the banner in each existing clone, or keep the old URLs working:
 
 ### Keeping Bitbucket's clone URLs

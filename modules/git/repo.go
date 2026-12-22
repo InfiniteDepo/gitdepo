@@ -122,6 +122,9 @@ type CloneRepoOptions struct {
 	Filter               string
 	SkipTLSVerify        bool
 	ProhibitHTTPRedirect bool
+	// AuthorizationHeader, e.g. "Bearer <token>", is sent with every HTTP request. It is passed in the environment, so
+	// it never shows in the process list.
+	AuthorizationHeader string
 }
 
 // Clone clones original repository to target path.
@@ -183,6 +186,9 @@ func CloneWithArgs(ctx context.Context, args TrustedCmdArgs, from, to string, op
 	}
 	if opts.ProhibitHTTPRedirect {
 		cmd.AddArguments("-c", "http.followRedirects=false")
+	}
+	if opts.AuthorizationHeader != "" {
+		envs = append(envs, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: "+opts.AuthorizationHeader)
 	}
 
 	cmd.SetDescription(fmt.Sprintf("clone branch %s from %s to %s (shared: %t, mirror: %t, depth: %d)", opts.Branch, sanitizedFrom, to, opts.Shared, opts.Mirror, opts.Depth))
