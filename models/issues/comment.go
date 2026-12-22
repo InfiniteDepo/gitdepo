@@ -144,6 +144,8 @@ const (
 	CommentTypePRRemovedFromMergeQueue // 52 the pull request left the merge queue without being merged (Content is AutoMergeInfo with a Reason)
 
 	CommentTypePRBranchKept // 53 the head branch was not deleted after the merge although the setting always deletes it (Content is AutoMergeInfo with the reason code)
+
+	CommentTypePullRequestRescoped // 54 the target branch (NewRef) moved and changed the pull request's diff (Content is PushActionContent with the added and removed commits)
 )
 
 var commentStrings = []string{
@@ -201,6 +203,7 @@ var commentStrings = []string{
 	"pull_merge_queue_added",
 	"pull_merge_queue_removed",
 	"pull_branch_kept",
+	"pull_rescoped",
 }
 
 func (t CommentType) String() string {
@@ -363,6 +366,12 @@ type Comment struct {
 	NewCommit   string                              `xorm:"-"`
 	CommitsNum  int64                               `xorm:"-"`
 	IsForcePush bool                                `xorm:"-"`
+	// the commits a force push or a move of the target branch added to and removed from the pull request
+	AddedCommits      []*git_model.SignCommitWithStatuses `xorm:"-"`
+	RemovedCommits    []*git_model.SignCommitWithStatuses `xorm:"-"`
+	AddedCommitsNum   int                                 `xorm:"-"`
+	RemovedCommitsNum int                                 `xorm:"-"`
+	RescopeMore       bool                                `xorm:"-"` // the lists hold only the newest commits
 
 	reverseLineBlame *git.ReverseLineBlame `xorm:"-"`
 
@@ -378,6 +387,11 @@ func init() {
 type PushActionContent struct {
 	IsForcePush bool     `json:"is_force_push"`
 	CommitIDs   []string `json:"commit_ids"`
+	// the commits a force push or a move of the target branch added to and removed from the pull request, oldest
+	// first; More is true when only the newest of them are listed
+	AddedCommitIDs   []string `json:"added_commit_ids,omitempty"`
+	RemovedCommitIDs []string `json:"removed_commit_ids,omitempty"`
+	More             bool     `json:"more,omitempty"`
 }
 
 // LoadIssue loads the issue reference for the comment
@@ -1027,7 +1041,7 @@ func (c *Comment) CodeCommentLink(ctx context.Context) string {
 
 // LoadPushCommits Load push commits
 func (c *Comment) LoadPushCommits(ctx context.Context) (err error) {
-	if c.Content == "" || c.Commits != nil || c.Type != CommentTypePullRequestPush {
+	if c.Content == "" || c.Commits != nil || (c.Type != CommentTypePullRequestPush && c.Type != CommentTypePullRequestRescoped) {
 		return nil
 	}
 
@@ -1055,6 +1069,10 @@ func (c *Comment) LoadPushCommits(ctx context.Context) (err error) {
 	defer closer.Close()
 	c.Commits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.CommitIDs, c.IsForcePush), c.Issue.Repo)
 	c.CommitsNum = int64(len(c.Commits))
+	// removed commits can be gone from the repository: only the ones still there are listed, the count is complete
+	c.AddedCommits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.AddedCommitIDs, false), c.Issue.Repo)
+	c.RemovedCommits = git_model.ParseCommitsWithStatus(ctx, gitRepo.GetCommitsFromIDs(data.RemovedCommitIDs, false), c.Issue.Repo)
+	c.AddedCommitsNum, c.RemovedCommitsNum, c.RescopeMore = len(data.AddedCommitIDs), len(data.RemovedCommitIDs), data.More
 
 	return err
 }

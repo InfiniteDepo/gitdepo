@@ -30,6 +30,19 @@ import (
 
 var ErrBranchIsProtected = errors.New("branch is protected")
 
+// The approvals a rule with DismissStaleApprovals dismisses, as Bitbucket's "reset approvals when the source branch
+// is updated" and its variants.
+const (
+	DismissApprovalsDiffChanged = ""            // the approvals whose diff changed (the default)
+	DismissApprovalsAlways      = "always"      // every approval on any push to the source branch, and those whose diff changed
+	DismissApprovalsCodeOwners  = "code_owners" // the approvals of code owners of a file whose diff changed
+)
+
+// IsValidDismissApprovalsMode reports whether mode is one of the DismissApprovals* values.
+func IsValidDismissApprovalsMode(mode string) bool {
+	return mode == DismissApprovalsDiffChanged || mode == DismissApprovalsAlways || mode == DismissApprovalsCodeOwners
+}
+
 // ProtectedBranch struct
 type ProtectedBranch struct {
 	ID                            int64                  `xorm:"pk autoincr"`
@@ -59,6 +72,7 @@ type ProtectedBranch struct {
 	BlockOnOfficialReviewRequests bool     `xorm:"NOT NULL DEFAULT false"`
 	BlockOnOutdatedBranch         bool     `xorm:"NOT NULL DEFAULT false"`
 	DismissStaleApprovals         bool     `xorm:"NOT NULL DEFAULT false"`
+	DismissStaleApprovalsMode     string   `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"` // which approvals DismissStaleApprovals dismisses, see DismissApprovals*
 	IgnoreStaleApprovals          bool     `xorm:"NOT NULL DEFAULT false"`
 	IgnorePusherApprovals         bool     `xorm:"NOT NULL DEFAULT false"`
 	IgnoreBotApprovals            bool     `xorm:"NOT NULL DEFAULT false"` // count only approvals from humans

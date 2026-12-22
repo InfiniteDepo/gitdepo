@@ -355,8 +355,10 @@ func ValidReviewers(ctx context.Context, pb *git_model.ProtectedBranch, pr *Pull
 		latest[r.ReviewerID] = r
 	}
 
-	// an organization rule that dismisses stale approvals never counts them, even when undismissed
-	skipStale := reviewType == ReviewTypeApprove && (pb.IgnoreStaleApprovals || pb.OrgID != 0 && pb.DismissStaleApprovals)
+	// an organization rule that dismisses stale approvals never counts them, even when undismissed (in code owners
+	// mode it keeps the stale approvals of the others on purpose)
+	skipStale := reviewType == ReviewTypeApprove && (pb.IgnoreStaleApprovals ||
+		pb.OrgID != 0 && pb.DismissStaleApprovals && pb.DismissStaleApprovalsMode != git_model.DismissApprovalsCodeOwners)
 	// computed once for all reviewers, an error counts no approval
 	var pushers Pushers
 	if reviewType == ReviewTypeApprove && pb.IgnorePusherApprovals {

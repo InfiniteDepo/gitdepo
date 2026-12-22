@@ -1,0 +1,221 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pull
+
+import (
+	"context"
+	"strings"
+
+	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
+	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/json"
+	"forgejo.org/modules/log"
+	issue_service "forgejo.org/services/issue"
+)
+
+// baseDismissMode reports whether a rule of the base branch of pr dismisses stale approvals and, if several do, the
+// strictest of their modes (always, then the diff changed, then code owners).
+func baseDismissMode(ctx context.Context, pr *issues_model.PullRequest) (dismiss bool, mode string, err error) {
+	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	if err != nil {
+		return false, "", err
+	}
+	strictness := map[string]int{git_model.DismissApprovalsCodeOwners: 0, git_model.DismissApprovalsDiffChanged: 1, git_model.DismissApprovalsAlways: 2}
+	for _, pb := range rules {
+		if !pb.DismissStaleApprovals {
+			continue
+		}
+		if !dismiss || strictness[pb.DismissStaleApprovalsMode] > strictness[mode] {
+			mode = pb.DismissStaleApprovalsMode
+		}
+		dismiss = true
+	}
+	return dismiss, mode, nil
+}
+
+// approvalDismissed decides whether an update of a pull request dismisses an approval under a rule's
+// DismissStaleApprovalsMode. headMoved is true for a push to the source branch, stale when the approval's diff changed,
+// and ownsChangedFile reports whether its reviewer owns a file whose diff changed (only called in code owners mode).
+func approvalDismissed(mode string, headMoved, stale bool, ownsChangedFile func() bool) bool {
+	switch mode {
+	case git_model.DismissApprovalsAlways:
+		return headMoved || stale
+	case git_model.DismissApprovalsCodeOwners:
+		return stale && ownsChangedFile()
+	default:
+		return stale
+	}
+}
+
+// dismissOnUpdate dismisses the approvals of pr that the rules of its base branch drop after an update: a push to
+// the source branch (headMoved) or a move of its merge base. The stale flags must be up to date. gitRepo holds the
+// base repository's objects (nil opens it), mergeBase and head are the pull request's current ones.
+func dismissOnUpdate(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, gitRepo *git.Repository, mergeBase, head string, env []string, headMoved bool) {
+	dismiss, mode, err := baseDismissMode(ctx, pr)
+	if err != nil {
+		log.Error("%-v GetMatchedProtectedBranchRules: %v", pr, err)
+		return
+	}
+	if !dismiss {
+		return
+	}
+	var owners *codeOwnerCheck
+	if mode == git_model.DismissApprovalsCodeOwners {
+		if err := pr.LoadBaseRepo(ctx); err != nil {
+			log.Error("%-v LoadBaseRepo: %v", pr, err)
+			return
+		}
+		if gitRepo == nil {
+			if gitRepo, err = gitrepo.OpenRepository(ctx, pr.BaseRepo); err != nil {
+				log.Error("%-v OpenRepository: %v", pr, err)
+				return
+			}
+			defer gitRepo.Close()
+		}
+		if head == "" {
+			if head, err = gitRepo.GetRefCommitID(pr.GetGitRefName()); err != nil {
+				log.Error("%-v head: %v", pr, err)
+			}
+		}
+		owners = &codeOwnerCheck{pr: pr, gitRepo: gitRepo, mergeBase: mergeBase, head: head, env: env}
+	}
+	if err := dismissApprovalReviewsWhere(ctx, doer, pr, func(r *issues_model.Review) bool {
+		return approvalDismissed(mode, headMoved, r.Stale, func() bool { return owners.ownsChangedFile(ctx, r) })
+	}); err != nil {
+		log.Error("DismissApprovalReviews: %v", err)
+	}
+}
+
+// codeOwnerCheck tells whether the reviewer of an approval owns a file whose diff changed since the approval, by the
+// CODEOWNERS file of the base branch. Anything it can't decide counts as owned (fail closed: the approval goes).
+type codeOwnerCheck struct {
+	pr                    *issues_model.PullRequest
+	gitRepo               *git.Repository
+	mergeBase, head       string
+	env                   []string
+	loaded                bool
+	rules                 []*issues_model.CodeOwnerRule
+	truncated, loadFailed bool
+}
+
+func (c *codeOwnerCheck) ownsChangedFile(ctx context.Context, review *issues_model.Review) bool {
+	if review.MergeBase == "" || c.mergeBase == "" || c.head == "" {
+		return true
+	}
+	paths, all, err := c.gitRepo.DiffDiffersPaths(review.MergeBase, review.CommitID, c.mergeBase, c.head, c.env)
+	if err != nil {
+		log.Error("DiffDiffersPaths: %v", err)
+		return true
+	}
+	if all {
+		return true
+	}
+	if len(paths) == 0 {
+		return false
+	}
+	if !c.loaded {
+		c.loaded = true
+		if commit, err := c.gitRepo.GetCommit(git.BranchPrefix + c.pr.BaseBranch); err != nil {
+			log.Error("%-v base commit: %v", c.pr, err)
+			c.loadFailed = true
+		} else if owners, truncated, err := issue_service.LoadCodeOwnerRules(ctx, c.pr.BaseRepo.OwnerID, commit); err != nil {
+			log.Error("%-v LoadCodeOwnerRules: %v", c.pr, err)
+			c.loadFailed = true
+		} else {
+			c.rules, c.truncated = owners.Rules, truncated
+		}
+	}
+	if c.loadFailed || c.truncated || !git_model.NewPathMatchBudget().Take(paths, issue_service.CodeOwnerPatterns(c.rules)) {
+		return true
+	}
+	var lines []*issues_model.CodeOwnerRule
+	for _, p := range paths {
+		lines = append(lines, issue_service.CodeOwnerRulesOfFile(c.rules, p)...)
+	}
+	if len(lines) == 0 {
+		return false
+	}
+	if err := review.LoadReviewer(ctx); err != nil {
+		log.Error("LoadReviewer: %v", err)
+		return true
+	}
+	people := []*user_model.User{review.Reviewer}
+	teamsOf, err := approverTeams(ctx, lines, people)
+	if err != nil {
+		log.Error("approverTeams: %v", err)
+		return true
+	}
+	for _, line := range lines {
+		if lineApprovers(line, people, teamsOf)[review.ReviewerID] {
+			return true
+		}
+	}
+	return false
+}
+
+// sameTree reports whether the two commits have the same tree.
+func sameTree(ctx context.Context, repoPath, a, b string) bool {
+	trees, _, err := git.NewCommand(ctx, "rev-parse").AddDynamicArguments(a+"^{tree}", b+"^{tree}").RunStdString(&git.RunOpts{Dir: repoPath})
+	f := strings.Fields(trees)
+	return err == nil && len(f) == 2 && f[0] == f[1]
+}
+
+// recordTargetRescope adds a timeline entry when a move of the target branch changed the merge base of pr from
+// oldMergeBase to newMergeBase and with it the pull request's diff (its head over the merge base): the commits the
+// target took over leave the pull request, the ones it lost (a force push) join it. A pull request whose head the
+// target now holds is merged, so it gets no entry.
+func recordTargetRescope(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, oldMergeBase, newMergeBase string) {
+	if oldMergeBase == "" || newMergeBase == "" || oldMergeBase == newMergeBase {
+		return
+	}
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		log.Error("%-v LoadBaseRepo: %v", pr, err)
+		return
+	}
+	if sameTree(ctx, pr.BaseRepo.RepoPath(), oldMergeBase, newMergeBase) {
+		return
+	}
+	gitRepo, err := gitrepo.OpenRepository(ctx, pr.BaseRepo)
+	if err != nil {
+		log.Error("%-v OpenRepository: %v", pr, err)
+		return
+	}
+	defer gitRepo.Close()
+	if head, err := gitRepo.GetRefCommitID(pr.GetGitRefName()); err != nil || head == newMergeBase {
+		return
+	}
+	// the pull request's commits are its head minus the merge base: it gains what the old merge base had beyond the
+	// new one and loses what the new one has beyond the old one
+	var data issues_model.PushActionContent
+	data.AddedCommitIDs, data.RemovedCommitIDs, data.More, err = gitRepo.RescopedCommits(newMergeBase, oldMergeBase, "", maxRescopedCommits, nil)
+	if err != nil {
+		log.Error("%-v RescopedCommits: %v", pr, err)
+		return
+	}
+	if len(data.AddedCommitIDs) == 0 && len(data.RemovedCommitIDs) == 0 {
+		return
+	}
+	content, err := json.Marshal(data)
+	if err != nil {
+		log.Error("json.Marshal: %v", err)
+		return
+	}
+	if err := pr.LoadIssue(ctx); err != nil {
+		log.Error("%-v LoadIssue: %v", pr, err)
+		return
+	}
+	if _, err := issues_model.CreateComment(ctx, &issues_model.CreateCommentOptions{
+		Type:    issues_model.CommentTypePullRequestRescoped,
+		Doer:    doer,
+		Repo:    pr.BaseRepo,
+		Issue:   pr.Issue,
+		NewRef:  pr.BaseBranch,
+		Content: string(content),
+	}); err != nil {
+		log.Error("%-v CreateComment: %v", pr, err)
+	}
+}
