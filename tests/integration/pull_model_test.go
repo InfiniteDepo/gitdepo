@@ -6,14 +6,17 @@ package integration
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -109,6 +112,51 @@ func TestPullRequestVersionConflict(t *testing.T) {
 		_, has := doc.Find("#issue-title-editor").Attr("data-version")
 		assert.False(t, has)
 	})
+	t.Run("a refused change gives its version back", func(t *testing.T) {
+		require.NoError(t, git_model.UpsertPushRule(db.DefaultContext, &git_model.PushRule{RepoID: 1, PRTitleBannedRegex: "forbidden"}))
+		defer func() {
+			require.NoError(t, git_model.UpsertPushRule(db.DefaultContext, &git_model.PushRule{RepoID: 1}))
+		}()
+
+		v := get(t).Version
+		req := NewRequestWithJSON(t, "PATCH", url, &api.EditPullRequestOption{Title: "a forbidden title", Version: ptr(v)}).AddTokenAuth(token)
+		MakeRequest(t, req, http.StatusUnprocessableEntity)
+		assert.Equal(t, v, get(t).Version)
+		req = NewRequestWithJSON(t, "PATCH", url, &api.EditPullRequestOption{Title: "an allowed title", Version: ptr(v)}).AddTokenAuth(token)
+		MakeRequest(t, req, http.StatusCreated)
+
+		v = get(t).Version
+		req = NewRequestWithValues(t, "POST", "/user2/repo1/issues/3/title", map[string]string{"title": "forbidden on the web", "version": strconv.FormatInt(v, 10)})
+		session.MakeRequest(t, req, http.StatusBadRequest)
+		assert.Equal(t, v, get(t).Version)
+		req = NewRequestWithValues(t, "POST", "/user2/repo1/issues/3/title", map[string]string{"title": "allowed on the web", "version": strconv.FormatInt(v, 10)})
+		session.MakeRequest(t, req, http.StatusOK)
+		assert.Equal(t, "allowed on the web", get(t).Title)
+
+		// a refused retarget too: the title breaks the title rule of the new target
+		require.NoError(t, git_model.UpsertPushRule(db.DefaultContext, &git_model.PushRule{RepoID: 1, PRTitleBannedRegex: "web", PRTitleBranches: "branch2"}))
+		v = get(t).Version
+		req = NewRequestWithValues(t, "POST", "/user2/repo1/pull/3/target_branch", map[string]string{"target_branch": "branch2", "version": strconv.FormatInt(v, 10)})
+		session.MakeRequest(t, req, http.StatusBadRequest)
+		assert.Equal(t, v, get(t).Version)
+		assert.Equal(t, "master", get(t).Base.Name)
+	})
+
+	t.Run("a description edit gives the next version", func(t *testing.T) {
+		pr := get(t)
+		issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 3})
+		req := NewRequestWithValues(t, "POST", "/user2/repo1/issues/3/content", map[string]string{
+			"content": "a new description", "context": "/user2/repo1", "content_version": strconv.Itoa(issue.ContentVersion),
+		})
+		var answer struct {
+			Version int64 `json:"version"`
+		}
+		DecodeJSON(t, session.MakeRequest(t, req, http.StatusOK), &answer)
+		assert.Greater(t, answer.Version, pr.Version)
+
+		req = NewRequestWithValues(t, "POST", "/user2/repo1/issues/3/title", map[string]string{"title": "after the description", "version": strconv.FormatInt(answer.Version, 10)})
+		session.MakeRequest(t, req, http.StatusOK)
+	})
 }
 
 // An outdated code comment shows the code it was made on in the Files tab, and a bot's comment has the bot badge.
@@ -183,4 +231,25 @@ func TestIgnoreBotApprovalsSettings(t *testing.T) {
 		"rule_id": ruleID, "rule_name": "bots", "ignore_bot_approvals": "on",
 	}), http.StatusSeeOther)
 	assert.True(t, get())
+
+	// a bot's approval on a pull request into a branch of such a rule is shown as not counting
+	testEditFileToNewBranch(t, session, "user2", "repo1", "master", "bot-approved", "README.md", "Hello, World\n(bot)\n")
+	elem := strings.Split(test.RedirectURL(testPullCreate(t, session, "user2", "repo1", true, "master", "bot-approved", "Approved by a bot")), "/")
+	note := func() string {
+		doc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/pulls/"+elem[4]), http.StatusOK).Body)
+		return doc.Find(".uncounted-approval").Text()
+	}
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET type = ? WHERE id = ?", user_model.UserTypeBot, 4)
+	require.NoError(t, err)
+	index, err := strconv.ParseInt(elem[4], 10, 64)
+	require.NoError(t, err)
+	pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: 1, Index: index})
+	require.NoError(t, pr.LoadIssue(t.Context()))
+	_, err = issues_model.CreateReview(t.Context(), issues_model.CreateReviewOptions{Issue: pr.Issue, Reviewer: &user_model.User{ID: 4}, Type: issues_model.ReviewTypeApprove, Official: true})
+	require.NoError(t, err)
+	MakeRequest(t, NewRequestWithJSON(t, "POST", url, &api.CreateBranchProtectionOption{RuleName: "master", RequiredApprovals: 1}).AddTokenAuth(token), http.StatusCreated)
+	assert.NotContains(t, note(), "user4")
+	on := true
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", url+"/master", &api.EditBranchProtectionOption{IgnoreBotApprovals: &on}).AddTokenAuth(token), http.StatusOK)
+	assert.Contains(t, note(), "user4")
 }
