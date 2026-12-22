@@ -680,6 +680,9 @@ func applyBitbucketPermissions(ctx context.Context, doer *user_model.User, org *
 			if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
 				status, err = BitbucketSkipped, nil
 				item.Reason = strings.TrimPrefix(item.Reason+"; the default branch protection stays: only a site admin can relax it", "; ")
+			} else if err == nil && item.conditionsKept {
+				status = BitbucketReused
+				item.Reason = strings.TrimPrefix(item.Reason+"; the conditions don't fit on the existing rule", "; ")
 			}
 		case "hook":
 			err = applyBitbucketHook(ctx, org, owner, item)

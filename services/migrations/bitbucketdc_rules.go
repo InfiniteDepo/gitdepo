@@ -122,8 +122,8 @@ func sameBitbucketRule(want, have *git_model.ProtectedBranch) bool {
 	for i := 0; i < w.NumField(); i++ {
 		f := w.Type().Field(i)
 		switch f.Name {
-		case "ID", "RepoID", "OrgID", "GroupID", "Repo", "CreatedUnix", "UpdatedUnix":
-			continue
+		case "ID", "RepoID", "OrgID", "GroupID", "Repo", "CreatedUnix", "UpdatedUnix", "DefaultBranchProtection":
+			continue // the mark stays with a stored rule, an imported one never has it
 		}
 		if !f.IsExported() {
 			continue
@@ -441,7 +441,15 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 		return nil
 	}
 	if existing.DefaultBranchProtection {
-		// the default branch protection a new repository got gives way to the imported rule (see applyBitbucketRule)
+		// the default branch protection a new repository got gives way to the imported rule, which keeps its conditions
+		// (see applyBitbucketRule)
+		stored, err := git_model.GetApprovalRules(p.ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		if _, ok := mergeBitbucketApprovals(stored, approvals); !ok {
+			item.droppedApprovals = append(item.droppedApprovals, item.approvals...)
+		}
 		p.add(item, BitbucketPlanned, note)
 		return nil
 	}
@@ -632,11 +640,27 @@ func applyBitbucketRule(ctx context.Context, doer *user_model.User, org *organiz
 			opts.ApprovalRules = all
 		}
 	} else if existing != nil && owner.Kind != "project" && existing.DefaultBranchProtection {
-		// the imported rule replaces the default branch protection of its branch, which only those who may relax it change
+		// the imported rule replaces the default branch protection of its branch, which only those who may relax it
+		// change; the protection's conditions, approvals allowlist and protected files, which the import never sets, stay
+		rule = withBitbucketConditions(rule, existing)
 		rule.ID, rule.CreatedUnix = existing.ID, existing.CreatedUnix
+		rule.EnableApprovalsWhitelist, rule.ProtectedFilePatterns = existing.EnableApprovalsWhitelist, existing.ProtectedFilePatterns
+		opts.ApprovalsUserIDs, opts.ApprovalsTeamIDs = existing.ApprovalsWhitelistUserIDs, existing.ApprovalsWhitelistTeamIDs
+		stored, err := git_model.GetApprovalRules(ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		if all, ok := mergeBitbucketApprovals(stored, approvals); ok {
+			opts.ApprovalRules = all
+		} else {
+			opts.ApprovalRules = nil // the stored ones stay
+			item.droppedApprovals = append(item.droppedApprovals, item.approvals...)
+		}
 		if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, doer, owner.repo); err != nil {
 			return err
 		}
+	} else if existing == nil && item.carrier {
+		rule.DefaultBranchProtection = false // a new rule never carries the mark
 	}
 	if owner.Kind == "project" {
 		if err := git_model.UpdateOrgProtectBranch(ctx, org.ID, owner.group.ID, rule, opts, nil); err != nil {

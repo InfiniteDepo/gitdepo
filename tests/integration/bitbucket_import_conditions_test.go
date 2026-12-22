@@ -23,6 +23,7 @@ import (
 	"forgejo.org/modules/test"
 	"forgejo.org/services/migrations"
 	"forgejo.org/services/migrations/allowlist"
+	repo_service "forgejo.org/services/repository"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,7 +135,9 @@ func TestBitbucketImportConditions(t *testing.T) {
 				},
 				"requiredApprovers": 1, "needsWork": true, "requiredAllTasksComplete": true, "requiredAllApprovers": true, "requiredSuccessfulBuilds": 2,
 			},
-			"api/1.0/projects/REV/repos/app/branches": page(ref("master", base), ref("branch2", head)),
+			// gone: a branch head the repository doesn't have
+			"api/1.0/projects/REV/repos/app/branches": page(ref("master", base), ref("branch2", head), ref("gone", missing)),
+			"build-status/1.0/commits/" + missing:     page(map[string]any{"key": "ci-build", "state": "SUCCESSFUL"}),
 			"build-status/1.0/commits/" + base: page(
 				map[string]any{"key": "ci-build", "state": "SUCCESSFUL", "url": "https://ci.example.com/1", "description": "passed"},
 				map[string]any{"key": "lint", "state": "FAILED", "url": "javascript:alert(1)"},
@@ -179,7 +182,7 @@ func TestBitbucketImportConditions(t *testing.T) {
 				"merge_checks", `REV/app merge checks: 1 approval(s), all reviewers approve, no "needs work", all tasks resolved, 2 successful build(s)`, migrations.BitbucketPartial, repoRules,
 				`"all reviewers approve" mapped to blocking on review requests, which a comment review also answers; unmapped: a number of successful builds (gitdepo requires named builds); pull requests into other branches have no merge checks`,
 			},
-			{"build_statuses", "REV/app build statuses", migrations.BitbucketPartial, "bbconditions/reviews/app: 3 commit status(es)", "1 left out (unknown state, unusable key or a commit not imported)"},
+			{"build_statuses", "REV/app build statuses", migrations.BitbucketPartial, "bbconditions/reviews/app: 3 commit status(es)", "2 left out (unknown state, unusable key or a commit not imported)"},
 		} {
 			item := findBitbucketItem(t, report, c.kind, c.bitbucket, "")
 			assert.Equal(t, c.status, item.Status, c.bitbucket)
@@ -300,6 +303,19 @@ func TestBitbucketImportConditions(t *testing.T) {
 				}
 			}
 		}
+
+		// merge styles changed in gitdepo stay
+		cfg.AllowRebase = true
+		require.NoError(t, repo_service.UpdateRepositoryUnits(ctx, repo, []repo_model.RepoUnit{{RepoID: repo.ID, Type: unit.TypePullRequests, Config: cfg}}, nil))
+		report, err = migrations.ImportBitbucket(ctx, "user2", org.Name, migrations.BitbucketImportOptions{
+			Server: server.URL, Token: bitbucketTestToken, Projects: []string{"REV"}, PullRequests: true,
+		})
+		require.NoError(t, err)
+		styles := findBitbucketItem(t, report, "merge_strategies", "REV/app merge strategies no-ff, ff, squash, squash-ff-only, default squash", "")
+		assert.Equal(t, migrations.BitbucketSkipped, styles.Status)
+		assert.Equal(t, "the repository's merge styles differ from Bitbucket's, kept as is", styles.Reason)
+		repo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+		assert.True(t, repo.MustGetUnit(ctx, unit.TypePullRequests).PullRequestsConfig().AllowRebase)
 	})
 }
 
@@ -313,7 +329,7 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 		defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, true)()
 		bumpSettingsRevision(t)
 		ctx := t.Context()
-		server := newBitbucketMock(t, nil, map[string][]string{"DEF": {"app"}})
+		server := newBitbucketMock(t, nil, map[string][]string{"DEF": {"app"}, "OWN": {"web"}})
 		defer server.Close()
 
 		page := func(values ...any) map[string]any { return map[string]any{"isLastPage": true, "values": values} }
@@ -324,7 +340,7 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 		releases := map[string]any{"id": "refs/heads/release/*", "displayId": "refs/heads/release/*", "type": map[string]any{"id": "PATTERN"}}
 		anyRef := map[string]any{"id": "ANY_REF_MATCHER_ID", "displayId": "ANY_REF_MATCHER_ID", "type": map[string]any{"id": "ANY_REF"}}
 		server.pages = map[string]any{
-			"api/1.0/projects":                       page(map[string]any{"key": "DEF", "name": "Defaults"}),
+			"api/1.0/projects":                       page(map[string]any{"key": "DEF", "name": "Defaults"}, map[string]any{"key": "OWN", "name": "Owned"}),
 			"api/1.0/projects/DEF/permissions/users": page(map[string]any{"user": usr(4, "user4"), "permission": "PROJECT_WRITE"}),
 			"branch-permissions/2.0/projects/DEF/repos/app/restrictions": page(map[string]any{
 				"type": "read-only", "matcher": releases, "users": []any{}, "groups": []any{}, "accessKeys": []any{},
@@ -336,13 +352,14 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		org := &organization.Organization{Name: "bbexisting"}
 		require.NoError(t, organization.CreateOrganization(audit_model.WithCLI(ctx), org, user2))
-		run := func(t *testing.T) *migrations.BitbucketImportReport {
+		runAs := func(t *testing.T, doer, project string) *migrations.BitbucketImportReport {
 			t.Helper()
-			report, err := migrations.ImportBitbucket(ctx, "user2", org.Name, migrations.BitbucketImportOptions{Server: server.URL, Token: bitbucketTestToken, Projects: []string{"DEF"}})
+			report, err := migrations.ImportBitbucket(ctx, doer, org.Name, migrations.BitbucketImportOptions{Server: server.URL, Token: bitbucketTestToken, Projects: []string{project}})
 			require.NoError(t, err)
 			require.False(t, report.Blocked)
 			return report
 		}
+		run := func(t *testing.T) *migrations.BitbucketImportReport { t.Helper(); return runAs(t, "user2", "DEF") }
 		var repo *repo_model.Repository
 		rule := func(t *testing.T, name string) *git_model.ProtectedBranch {
 			t.Helper()
@@ -376,10 +393,19 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			require.NoError(t, err)
 			m := rule(t, "master")
 			m.RequiredApprovals, m.EnableStatusCheck, m.StatusCheckContexts = 3, true, []string{"deploy"}
-			require.NoError(t, git_model.UpdateProtectBranch(ctx, repo, m, git_model.WhitelistOptions{
+			require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(ctx), repo, m, git_model.WhitelistOptions{
 				ApprovalRules: []*git_model.ApprovalRule{{Name: "Security", RequiredCount: 1, UserIDs: []int64{2}}},
 			}))
-			// Bitbucket gained conditions on both
+			// and a user made a rule with allowlists, approvals and a check
+			hotfix := &git_model.ProtectedBranch{
+				RepoID: repo.ID, RuleName: "hotfix", EnableWhitelist: true, EnableMergeWhitelist: true, EnableApprovalsWhitelist: true,
+				RequiredApprovals: 2, EnableStatusCheck: true, StatusCheckContexts: []string{"build"},
+			}
+			require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(ctx), repo, hotfix, git_model.WhitelistOptions{
+				UserIDs: []int64{2}, MergeUserIDs: []int64{2}, ApprovalsUserIDs: []int64{2}, ForcePushUserIDs: []int64{2},
+				ApprovalRules: []*git_model.ApprovalRule{{Name: "Leads", RequiredCount: 1, UserIDs: []int64{2}}},
+			}))
+			// Bitbucket gained conditions on all three
 			server.pages["default-reviewers/1.0/projects/DEF/repos/app/conditions"] = []map[string]any{{
 				"id": 1, "scope": map[string]any{"type": "REPOSITORY"}, "sourceRefMatcher": anyRef, "targetRefMatcher": master,
 				"reviewers": []map[string]any{usr(4, "user4")}, "reviewerGroups": []any{}, "requiredApprovals": 1,
@@ -387,6 +413,7 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			server.pages["required-builds/latest/projects/DEF/repos/app/conditions"] = page(
 				map[string]any{"id": 2, "buildParentKeys": []string{"ci"}, "refMatcher": master},
 				map[string]any{"id": 3, "buildParentKeys": []string{"ci"}, "refMatcher": releases},
+				map[string]any{"id": 4, "buildParentKeys": []string{"ci"}, "refMatcher": map[string]any{"id": "refs/heads/hotfix", "displayId": "hotfix", "type": map[string]any{"id": "BRANCH"}}},
 			)
 
 			report := run(t)
@@ -414,6 +441,22 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			assert.Equal(t, "Default reviewers", approvals[1].Name)
 			assert.Equal(t, []int64{4}, approvals[1].UserIDs)
 
+			hf := rule(t, "hotfix")
+			assert.True(t, hf.EnableWhitelist)
+			assert.Equal(t, []int64{2}, hf.WhitelistUserIDs)
+			assert.True(t, hf.EnableMergeWhitelist)
+			assert.Equal(t, []int64{2}, hf.MergeWhitelistUserIDs)
+			assert.True(t, hf.EnableApprovalsWhitelist)
+			assert.Equal(t, []int64{2}, hf.ApprovalsWhitelistUserIDs)
+			assert.Equal(t, []int64{2}, hf.ForcePushAllowlistUserIDs)
+			assert.EqualValues(t, 2, hf.RequiredApprovals)
+			assert.Equal(t, []string{"build", "ci"}, hf.StatusCheckContexts)
+			approvals, err = git_model.GetApprovalRules(ctx, hf.ID)
+			require.NoError(t, err)
+			require.Len(t, approvals, 1)
+			assert.Equal(t, "Leads", approvals[0].Name)
+			assert.Equal(t, migrations.BitbucketCreated, findBitbucketItem(t, report, "required_builds", "DEF/app required builds 4: ci on branch hotfix", "").Status)
+
 			release := rule(t, releaseRule)
 			assert.True(t, release.EnableWhitelist, "the restriction stays")
 			assert.EqualValues(t, 1, release.RequiredApprovals)
@@ -426,6 +469,79 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 					assert.Equal(t, migrations.BitbucketReused, item.Status, "%s %s: %s", item.Kind, item.Bitbucket, item.Reason)
 				}
 			}
+		})
+
+		t.Run("a restriction that replaced the default branch protection", func(t *testing.T) {
+			admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+			relax := func(t *testing.T, owners bool) {
+				t.Helper()
+				require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, true, owners))
+				bumpSettingsRevision(t)
+			}
+			defer func() {
+				require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, false, false))
+				bumpSettingsRevision(t)
+			}()
+			restriction := func(kind string) {
+				server.pages["branch-permissions/2.0/projects/OWN/repos/web/restrictions"] = page(map[string]any{
+					"type": kind, "matcher": master, "users": []any{}, "groups": []any{}, "accessKeys": []any{},
+				})
+			}
+			server.pages["api/1.0/projects/OWN/repos/web/settings/pull-requests"] = map[string]any{"mergeConfig": map[string]any{"type": "DEFAULT"}, "requiredApprovers": 1}
+			restriction("read-only")
+			relax(t, true)
+			report := runAs(t, "user2", "OWN")
+			web, err := repo_model.GetRepositoryByPath(ctx, org.ID, "owned", "web")
+			require.NoError(t, err)
+			assert.Equal(t, migrations.BitbucketCreated, findBitbucketItem(t, report, "rule", "OWN/web refs/heads/master", "").Status)
+
+			// a user customised it, and the site no longer lets organization owners relax it
+			m, err := git_model.GetProtectedBranchRuleByName(ctx, web.ID, "master")
+			require.NoError(t, err)
+			require.True(t, m.DefaultBranchProtection)
+			m.RequiredApprovals, m.EnableStatusCheck, m.StatusCheckContexts, m.BlockOnRejectedReviews = 3, true, []string{"deploy"}, true
+			require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(ctx), web, m, git_model.WhitelistOptions{
+				ApprovalRules: []*git_model.ApprovalRule{{Name: "Security", RequiredCount: 1, UserIDs: []int64{2}}},
+			}))
+			relax(t, false)
+			conditionsKept := func(t *testing.T, m *git_model.ProtectedBranch) {
+				t.Helper()
+				assert.True(t, m.DefaultBranchProtection)
+				assert.EqualValues(t, 3, m.RequiredApprovals)
+				assert.Equal(t, []string{"deploy"}, m.StatusCheckContexts)
+				assert.True(t, m.BlockOnRejectedReviews)
+				approvals, err := git_model.GetApprovalRules(ctx, m.ID)
+				require.NoError(t, err)
+				require.Len(t, approvals, 1)
+				assert.Equal(t, "Security", approvals[0].Name)
+			}
+			masterRule := func(t *testing.T) *git_model.ProtectedBranch {
+				t.Helper()
+				m, err := git_model.GetProtectedBranchRuleByName(ctx, web.ID, "master")
+				require.NoError(t, err)
+				return m
+			}
+
+			for _, doer := range []string{"user2", "user1"} { // an organization owner who may not relax it, a site admin
+				it := findBitbucketItem(t, runAs(t, doer, "OWN"), "rule", "OWN/web refs/heads/master", "")
+				assert.Equal(t, migrations.BitbucketReused, it.Status, "%s: %s", doer, it.Reason)
+				m := masterRule(t)
+				assert.True(t, m.EnableMergeWhitelist, "the read-only restriction")
+				conditionsKept(t, m)
+			}
+
+			// Bitbucket changed the restriction: only a site admin replaces the protection, which keeps its conditions
+			restriction("no-deletes")
+			it := findBitbucketItem(t, runAs(t, "user2", "OWN"), "rule", "OWN/web refs/heads/master", "")
+			assert.Equal(t, migrations.BitbucketSkipped, it.Status, it.Reason)
+			assert.True(t, masterRule(t).EnableWhitelist, "still read-only")
+			conditionsKept(t, masterRule(t))
+			it = findBitbucketItem(t, runAs(t, "user1", "OWN"), "rule", "OWN/web refs/heads/master", "")
+			assert.Equal(t, migrations.BitbucketCreated, it.Status, it.Reason)
+			m = masterRule(t)
+			assert.False(t, m.EnableWhitelist, "no longer read-only")
+			assert.True(t, m.CanPush)
+			conditionsKept(t, m)
 		})
 	})
 }

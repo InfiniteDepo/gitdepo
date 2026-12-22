@@ -194,4 +194,5 @@ func TestWithBitbucketConditions(t *testing.T) {
 
 	assert.False(t, sameBitbucketRestrictions(want, have))
 	assert.True(t, sameBitbucketRestrictions(&git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, RequiredApprovals: 1}, have))
+	assert.True(t, sameBitbucketRestrictions(&git_model.ProtectedBranch{RuleName: "main"}, have), "an imported rule never has the mark")
 }
