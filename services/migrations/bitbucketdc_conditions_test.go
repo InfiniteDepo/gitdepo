@@ -4,6 +4,7 @@
 package migrations
 
 import (
+	"fmt"
 	"testing"
 
 	git_model "forgejo.org/models/git"
@@ -44,8 +45,18 @@ func TestBitbucketRuleSetRuleFor(t *testing.T) {
 	assert.Equal(t, []string{"deletion and force push blocked; Bitbucket allowed them"}, s.notes[rule])
 	assert.Len(t, s.items, 2)
 
+	assert.True(t, rule.carrier)
+	assert.Len(t, s.items, 2)
+
 	again, _ := s.ruleFor("master", "refs/heads/master")
 	assert.Same(t, rule, again, "made once")
+
+	s.existing = append(s.existing, &git_model.ProtectedBranch{ID: 9, RuleName: "main", DefaultBranchProtection: true})
+	rule, why = s.ruleFor("main", "refs/heads/main")
+	require.NotNil(t, rule, why)
+	assert.True(t, rule.carrier)
+	assert.Equal(t, &git_model.ProtectedBranch{ID: 9, RuleName: "main", DefaultBranchProtection: true}, rule.rule, "starts from the existing rule")
+	assert.Empty(t, s.notes[rule])
 }
 
 func TestBitbucketReviewersRuleName(t *testing.T) {
@@ -66,6 +77,10 @@ func TestBitbucketCommitStatus(t *testing.T) {
 		require.NotNil(t, s, state)
 		assert.Equal(t, want, s.State)
 	}
+	s = bitbucketCommitStatus(bitbucketBuildStatus{Key: "ci", State: "FAILED", URL: "https://" + "bot:" + "hunter" + "@ci.example.com/2?x=1"})
+	require.NotNil(t, s)
+	assert.Equal(t, "https://ci.example.com/2?x=1", s.TargetURL, "no user info")
+
 	for _, u := range []string{"javascript:alert(1)", "ftp://ci.example.com/x", "https://", "not a url"} {
 		s := bitbucketCommitStatus(bitbucketBuildStatus{Key: "ci", State: "FAILED", URL: u})
 		require.NotNil(t, s, u)
@@ -108,6 +123,26 @@ func TestFinishConditions(t *testing.T) {
 			assert.Equal(t, "note", item.Reason)
 		}
 	}
+	kept := rule(BitbucketReused)
+	kept.conditionsKept = true
+	item := &BitbucketImportItem{}
+	item.rules = []*BitbucketImportItem{kept}
+	finishConditions([]*BitbucketImportItem{item})
+	assert.Equal(t, BitbucketSkipped, item.Status)
+	assert.Equal(t, "unmapped: the existing rule r-reused kept, the approval rules don't fit on it", item.Reason)
+
+	approval := &git_model.ApprovalRule{Name: "Default reviewers"}
+	written := rule(BitbucketCreated)
+	written.droppedApprovals = []*git_model.ApprovalRule{approval}
+	item = &BitbucketImportItem{}
+	item.rules, item.approval = []*BitbucketImportItem{written}, approval
+	other := &BitbucketImportItem{}
+	other.rules, other.approval = []*BitbucketImportItem{written}, &git_model.ApprovalRule{Name: "Default reviewers 2"}
+	finishConditions([]*BitbucketImportItem{item, other})
+	assert.Equal(t, BitbucketSkipped, item.Status, "its approval rule was dropped when the rule was written")
+	assert.Equal(t, "unmapped: a reviewer can't hold the branch rule r-created", item.Reason)
+	assert.Equal(t, BitbucketCreated, other.Status)
+
 	unmapped := &BitbucketImportItem{Status: BitbucketSkipped, Reason: "unmapped: x"}
 	finishConditions([]*BitbucketImportItem{unmapped})
 	assert.Equal(t, BitbucketSkipped, unmapped.Status, "an item without rules keeps its status")
@@ -122,11 +157,41 @@ func TestSameMergeStyles(t *testing.T) {
 	assert.False(t, sameMergeStyles(cfg, styles, repo_model.MergeStyleSquash))
 }
 
-func TestSameApprovalRules(t *testing.T) {
-	want := []*git_model.ApprovalRule{{Name: "Default reviewers", RequiredCount: 1, UserIDs: []int64{4, 5}, RequestReviews: true}}
-	assert.True(t, sameApprovalRules(want, []*git_model.ApprovalRule{{Name: "Default reviewers", RequiredCount: 1, UserIDs: []int64{5, 4}, RequestReviews: true}}))
-	assert.False(t, sameApprovalRules(want, nil))
-	assert.False(t, sameApprovalRules(want, []*git_model.ApprovalRule{{Name: "Default reviewers", RequiredCount: 1, UserIDs: []int64{4, 5}, RequestReviews: true, TeamIDs: []int64{1}}}))
-	assert.False(t, sameApprovalRules(want, []*git_model.ApprovalRule{{Name: "Default reviewers", RequiredCount: 2, UserIDs: []int64{4, 5}, RequestReviews: true}}))
-	assert.True(t, sameApprovalRules(nil, nil))
+func TestMergeBitbucketApprovals(t *testing.T) {
+	stored := []*git_model.ApprovalRule{{ID: 7, Name: "Default reviewers", RequiredCount: 2, UserIDs: []int64{4}}}
+	same := &git_model.ApprovalRule{Name: "Reviewers", RequiredCount: 1, UserIDs: []int64{5, 4}, RequestReviews: true}
+	all, ok := mergeBitbucketApprovals(append(stored, &git_model.ApprovalRule{ID: 8, Name: "Mine", RequiredCount: 1, UserIDs: []int64{4, 5}, RequestReviews: true}), []*git_model.ApprovalRule{same})
+	assert.True(t, ok)
+	assert.Len(t, all, 2, "a rule asking the same is not added again, whatever its name")
+
+	all, ok = mergeBitbucketApprovals(stored, []*git_model.ApprovalRule{{Name: "Default reviewers", RequiredCount: 1, UserIDs: []int64{5}, RequestReviews: true}})
+	assert.True(t, ok)
+	require.Len(t, all, 2)
+	assert.Equal(t, int64(7), all[0].ID, "the stored rules stay")
+	assert.Equal(t, "Default reviewers 2", all[1].Name)
+
+	many := make([]*git_model.ApprovalRule, git_model.MaxApprovalRules)
+	for i := range many {
+		many[i] = &git_model.ApprovalRule{Name: fmt.Sprint(i), RequiredCount: 1, UserIDs: []int64{int64(i + 1)}}
+	}
+	_, ok = mergeBitbucketApprovals(many, []*git_model.ApprovalRule{same})
+	assert.False(t, ok)
+}
+
+func TestWithBitbucketConditions(t *testing.T) {
+	have := &git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, RequiredApprovals: 3, EnableStatusCheck: true, StatusCheckContexts: []string{"ci"}, BlockOnRejectedReviews: true}
+	want := &git_model.ProtectedBranch{RuleName: "main", ApplyToAdmins: true, CanPush: true, RequiredApprovals: 1, EnableStatusCheck: true, StatusCheckContexts: []string{"lint", "ci"}, BlockOnIncompleteTasks: true}
+	got := withBitbucketConditions(have, want)
+	assert.False(t, got.CanPush)
+	assert.False(t, got.ApplyToAdmins)
+	assert.True(t, got.DefaultBranchProtection)
+	assert.EqualValues(t, 3, got.RequiredApprovals, "never lowered")
+	assert.Equal(t, []string{"ci", "lint"}, got.StatusCheckContexts)
+	assert.True(t, got.BlockOnRejectedReviews)
+	assert.True(t, got.BlockOnIncompleteTasks)
+	assert.Equal(t, []string{"ci"}, have.StatusCheckContexts, "have is not changed")
+	assert.False(t, git_model.ChangesDefaultProtection(have, got))
+
+	assert.False(t, sameBitbucketRestrictions(want, have))
+	assert.True(t, sameBitbucketRestrictions(&git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, RequiredApprovals: 1}, have))
 }

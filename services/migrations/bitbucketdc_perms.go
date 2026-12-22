@@ -45,6 +45,10 @@ type bitbucketPermission struct {
 	ruleOpts                            git_model.WhitelistOptions
 	pushKeys, deleteKeys, forcePushKeys []*BitbucketImportItem
 	approvals                           []*git_model.ApprovalRule // of a rule: the default reviewer conditions
+	droppedApprovals                    []*git_model.ApprovalRule // of a rule: those left out when it was written
+	carrier                             bool                      // of a rule made only to carry conditions: they go onto the existing rule of its name
+	conditionsKept                      bool                      // of a rule: the existing rule was kept without the conditions
+	approval                            *git_model.ApprovalRule   // of a default reviewer condition: its approval rule
 	hook                                *webhook_model.Webhook
 	branchingModel                      *repo_model.BranchingModel
 

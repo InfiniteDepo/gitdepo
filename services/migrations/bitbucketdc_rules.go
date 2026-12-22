@@ -217,6 +217,14 @@ func (p *bitbucketPlanner) planRules(owner *BitbucketImportItem, path string, se
 	if err != nil {
 		return err
 	}
+	if owner.Kind == "repository" && owner.repo == nil && owner.defaultBranch != "" {
+		// a new repository gets the default branch protection when it is created
+		if on, err := git_model.DefaultBranchProtectionEnabled(p.ctx, p.org.AsUser()); err != nil {
+			return err
+		} else if on {
+			set.existing = append(set.existing, &git_model.ProtectedBranch{RuleName: owner.defaultBranch, DefaultBranchProtection: true})
+		}
+	}
 	conditions, err := p.planConditions(set, path, settings)
 	if err != nil {
 		return err
@@ -398,16 +406,11 @@ func combineBitbucketRules(items []*BitbucketImportItem) bool {
 	return changed
 }
 
-// finishRule decides whether the built rule is new, reused (an existing rule of the same name and level with exactly
-// these fields) or a conflict (one in another shape).
+// finishRule decides whether the built rule is new, reused (an existing rule of the same name and level that holds it
+// already), added to (an existing rule that differs only by the conditions, or the one a rule that only carries
+// conditions goes onto) or a conflict (one in another shape).
 func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note string) error {
-	var existing *git_model.ProtectedBranch
-	var err error
-	if owner.Kind == "project" && owner.group != nil {
-		existing, err = git_model.GetOrgProtectedBranchRuleByName(p.ctx, p.org.ID, owner.group.ID, item.Name)
-	} else if owner.repo != nil {
-		existing, err = git_model.GetProtectedBranchRuleByName(p.ctx, owner.repo.ID, item.Name)
-	}
+	existing, err := existingBitbucketRule(p.ctx, p.org, owner, item.Name)
 	if err != nil {
 		return err
 	}
@@ -415,37 +418,98 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 		p.add(item, BitbucketPlanned, note)
 		return nil
 	}
-	want, approvals, _, err := bitbucketRuleToWrite(p.ctx, p.org, owner, item)
+	want, approvals, dropped, _, err := bitbucketRuleToWrite(p.ctx, p.org, owner, item)
 	if err != nil {
 		return err
 	}
-	if same, err := sameBitbucketRuleWithApprovals(p.ctx, want, approvals, existing); err != nil {
-		return err
-	} else if !same && existing.DefaultBranchProtection {
+	item.droppedApprovals = dropped
+	if item.carrier || sameBitbucketRestrictions(want, existing) {
+		stored, err := git_model.GetApprovalRules(p.ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		all, ok := mergeBitbucketApprovals(stored, approvals)
+		switch {
+		case !ok:
+			item.conditionsKept = true
+			p.add(item, BitbucketReused, strings.TrimPrefix(note+"; the conditions don't fit on the existing rule", "; "))
+		case len(all) == len(stored) && sameBitbucketRule(withBitbucketConditions(existing, want), existing):
+			p.add(item, BitbucketReused, note)
+		default:
+			p.add(item, BitbucketPlanned, strings.TrimPrefix(note+"; conditions added to the existing rule", "; "))
+		}
+		return nil
+	}
+	if existing.DefaultBranchProtection {
 		// the default branch protection a new repository got gives way to the imported rule (see applyBitbucketRule)
 		p.add(item, BitbucketPlanned, note)
 		return nil
-	} else if !same {
-		p.add(item, BitbucketConflict, "a rule of this name exists in another shape")
-		return nil
 	}
-	p.add(item, BitbucketReused, note)
+	p.add(item, BitbucketConflict, "a rule of this name exists in another shape")
 	return nil
 }
 
-func sameBitbucketRuleWithApprovals(ctx context.Context, want *git_model.ProtectedBranch, approvals []*git_model.ApprovalRule, have *git_model.ProtectedBranch) (bool, error) {
-	if !sameBitbucketRule(want, have) {
-		return false, nil
+// existingBitbucketRule is the rule of the name at the level of owner, nil if there is none (or the level doesn't
+// exist yet).
+func existingBitbucketRule(ctx context.Context, org *organization.Organization, owner *BitbucketImportItem, name string) (rule *git_model.ProtectedBranch, err error) {
+	if owner.Kind == "project" && owner.group != nil {
+		rule, err = git_model.GetOrgProtectedBranchRuleByName(ctx, org.ID, owner.group.ID, name)
+	} else if owner.Kind != "project" && owner.repo != nil {
+		rule, err = git_model.GetProtectedBranchRuleByName(ctx, owner.repo.ID, name)
 	}
-	stored, err := git_model.GetApprovalRules(ctx, have.ID)
-	return err == nil && sameApprovalRules(approvals, stored), err
+	return rule, err
+}
+
+// withBitbucketConditions returns have with the conditions of want added: its status checks, approvals and merge
+// blocks. Nothing of have is removed or lowered.
+func withBitbucketConditions(have, want *git_model.ProtectedBranch) *git_model.ProtectedBranch {
+	r := *have
+	r.RequiredApprovals = max(r.RequiredApprovals, want.RequiredApprovals)
+	r.BlockOnOfficialReviewRequests = r.BlockOnOfficialReviewRequests || want.BlockOnOfficialReviewRequests
+	r.BlockOnRejectedReviews = r.BlockOnRejectedReviews || want.BlockOnRejectedReviews
+	r.BlockOnIncompleteTasks = r.BlockOnIncompleteTasks || want.BlockOnIncompleteTasks
+	if want.EnableStatusCheck {
+		r.EnableStatusCheck = true
+		r.StatusCheckContexts = slices.Clone(r.StatusCheckContexts)
+		for _, c := range want.StatusCheckContexts {
+			if !slices.Contains(r.StatusCheckContexts, c) {
+				r.StatusCheckContexts = append(r.StatusCheckContexts, c)
+			}
+		}
+	}
+	return &r
+}
+
+// sameBitbucketRestrictions reports whether two rules differ at most by the fields of conditions.
+func sameBitbucketRestrictions(want, have *git_model.ProtectedBranch) bool {
+	w := *want
+	w.RequiredApprovals, w.EnableStatusCheck, w.StatusCheckContexts = have.RequiredApprovals, have.EnableStatusCheck, have.StatusCheckContexts
+	w.BlockOnOfficialReviewRequests, w.BlockOnRejectedReviews, w.BlockOnIncompleteTasks = have.BlockOnOfficialReviewRequests, have.BlockOnRejectedReviews, have.BlockOnIncompleteTasks
+	return sameBitbucketRule(&w, have)
+}
+
+// mergeBitbucketApprovals returns the stored approval rules with those of the import added that they don't hold yet,
+// renamed where the name is taken; false if they would be more than a rule can have.
+func mergeBitbucketApprovals(stored, add []*git_model.ApprovalRule) ([]*git_model.ApprovalRule, bool) {
+	all := slices.Clone(stored)
+	for _, a := range add {
+		if slices.ContainsFunc(stored, func(h *git_model.ApprovalRule) bool { return sameApprovalRule(a, h) }) {
+			continue
+		}
+		c := *a
+		if slices.ContainsFunc(all, func(h *git_model.ApprovalRule) bool { return strings.EqualFold(h.Name, c.Name) }) {
+			c.Name = BitbucketReviewersRuleName(all)
+		}
+		all = append(all, &c)
+	}
+	return all, len(all) <= git_model.MaxApprovalRules
 }
 
 // bitbucketRuleToWrite returns the rule as it is stored: the allowlists keep only who the rule can hold (an org member
 // on a project rule, a user who can write the code of a repository), and the key items as their public key IDs. It
-// also returns the approval rules, without a default reviewer condition whose reviewers can no longer all hold the
-// rule, and the number of users and conditions it dropped.
-func bitbucketRuleToWrite(ctx context.Context, org *organization.Organization, owner, item *BitbucketImportItem) (*git_model.ProtectedBranch, []*git_model.ApprovalRule, int, error) {
+// also returns the approval rules, without those of a default reviewer condition whose reviewers can no longer all hold
+// the rule (returned apart), and the number of users it dropped.
+func bitbucketRuleToWrite(ctx context.Context, org *organization.Organization, owner, item *BitbucketImportItem) (*git_model.ProtectedBranch, []*git_model.ApprovalRule, []*git_model.ApprovalRule, int, error) {
 	rule := *item.rule
 	dropped := 0
 	keep := func(ids []int64) ([]int64, error) {
@@ -488,45 +552,51 @@ func bitbucketRuleToWrite(ctx context.Context, org *organization.Organization, o
 	}
 	var err error
 	if rule.WhitelistUserIDs, err = keep(item.ruleOpts.UserIDs); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, 0, err
 	}
 	if rule.MergeWhitelistUserIDs, err = keep(item.ruleOpts.MergeUserIDs); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, 0, err
 	}
 	if rule.DeleteAllowlistUserIDs, err = keep(item.ruleOpts.DeleteUserIDs); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, 0, err
 	}
 	if rule.ForcePushAllowlistUserIDs, err = keep(item.ruleOpts.ForcePushUserIDs); err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, 0, err
 	}
 	rule.WhitelistDeployKeyIDs, rule.DeleteAllowlistDeployKeyIDs, rule.ForcePushAllowlistDeployKeyIDs = keyIDs(item.pushKeys), keyIDs(item.deleteKeys), keyIDs(item.forcePushKeys)
 	// an allowlist that lost everyone lets nobody through: the flags stay set. WhitelistDeployKeys would let every
 	// deploy key push: the import names keys by ID only.
 	rule.WhitelistDeployKeys = false
 	approvals := make([]*git_model.ApprovalRule, 0, len(item.approvals))
+	var droppedApprovals []*git_model.ApprovalRule
 	for _, a := range item.approvals {
+		before := dropped
 		users, err := keep(a.UserIDs)
 		if err != nil {
-			return nil, nil, 0, err
+			return nil, nil, nil, 0, err
 		}
 		if len(users) < len(a.UserIDs) {
-			continue // dropping a reviewer could make the condition unmeetable, or let fewer reviewers approve
+			// dropping a reviewer could make the condition unmeetable, or let fewer reviewers approve
+			dropped, droppedApprovals = before, append(droppedApprovals, a)
+			continue
 		}
 		c := *a
 		c.UserIDs = users
 		approvals = append(approvals, &c)
 	}
-	return &rule, approvals, dropped + len(item.approvals) - len(approvals), nil
+	return &rule, approvals, droppedApprovals, dropped, nil
 }
 
 // applyBitbucketRule writes a rule through the paths of the web and API, then checks the open pull requests it covers.
+// Conditions that go onto an existing rule (see finishRule) change only its condition fields.
 func applyBitbucketRule(ctx context.Context, doer *user_model.User, org *organization.Organization, owner, item *BitbucketImportItem) error {
-	rule, approvals, dropped, err := bitbucketRuleToWrite(ctx, org, owner, item)
+	rule, approvals, droppedApprovals, dropped, err := bitbucketRuleToWrite(ctx, org, owner, item)
 	if err != nil {
 		return err
 	}
-	if dropped > 0 {
-		item.Reason = strings.TrimPrefix(item.Reason+fmt.Sprintf("; %d users or default reviewer conditions who can't hold the rule dropped", dropped), "; ")
+	item.droppedApprovals = droppedApprovals
+	if dropped+len(droppedApprovals) > 0 {
+		item.Reason = strings.TrimPrefix(item.Reason+fmt.Sprintf("; %d users or default reviewer conditions who can't hold the rule dropped", dropped+len(droppedApprovals)), "; ")
 	}
 	opts := git_model.WhitelistOptions{
 		UserIDs: rule.WhitelistUserIDs, DeployKeyIDs: rule.WhitelistDeployKeyIDs, MergeUserIDs: rule.MergeWhitelistUserIDs,
@@ -536,6 +606,38 @@ func applyBitbucketRule(ctx context.Context, doer *user_model.User, org *organiz
 	if len(approvals) > 0 {
 		opts.ApprovalRules = approvals
 	}
+	existing, err := existingBitbucketRule(ctx, org, owner, rule.RuleName)
+	if err != nil {
+		return err
+	}
+	if existing != nil && (item.carrier || sameBitbucketRestrictions(rule, existing)) {
+		stored, err := git_model.GetApprovalRules(ctx, existing.ID)
+		if err != nil {
+			return err
+		}
+		all, ok := mergeBitbucketApprovals(stored, approvals)
+		if !ok {
+			item.conditionsKept = true
+			return nil
+		}
+		rule = withBitbucketConditions(existing, rule)
+		opts = git_model.WhitelistOptions{
+			UserIDs: existing.WhitelistUserIDs, TeamIDs: existing.WhitelistTeamIDs, DeployKeyIDs: existing.WhitelistDeployKeyIDs,
+			MergeUserIDs: existing.MergeWhitelistUserIDs, MergeTeamIDs: existing.MergeWhitelistTeamIDs,
+			ApprovalsUserIDs: existing.ApprovalsWhitelistUserIDs, ApprovalsTeamIDs: existing.ApprovalsWhitelistTeamIDs,
+			DeleteUserIDs: existing.DeleteAllowlistUserIDs, DeleteTeamIDs: existing.DeleteAllowlistTeamIDs, DeleteDeployKeyIDs: existing.DeleteAllowlistDeployKeyIDs,
+			ForcePushUserIDs: existing.ForcePushAllowlistUserIDs, ForcePushTeamIDs: existing.ForcePushAllowlistTeamIDs, ForcePushDeployKeyIDs: existing.ForcePushAllowlistDeployKeyIDs,
+		}
+		if len(all) > len(stored) {
+			opts.ApprovalRules = all
+		}
+	} else if existing != nil && owner.Kind != "project" && existing.DefaultBranchProtection {
+		// the imported rule replaces the default branch protection of its branch, which only those who may relax it change
+		rule.ID, rule.CreatedUnix = existing.ID, existing.CreatedUnix
+		if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, doer, owner.repo); err != nil {
+			return err
+		}
+	}
 	if owner.Kind == "project" {
 		if err := git_model.UpdateOrgProtectBranch(ctx, org.ID, owner.group.ID, rule, opts, nil); err != nil {
 			return err
@@ -543,17 +645,6 @@ func applyBitbucketRule(ctx context.Context, doer *user_model.User, org *organiz
 		return pull_service.CheckPRsForOrgRule(ctx, rule)
 	}
 	rule.RepoID = owner.repo.ID
-	// the imported rule replaces the default branch protection of its branch, which only those who may relax it change
-	existing, err := git_model.GetProtectedBranchRuleByName(ctx, owner.repo.ID, rule.RuleName)
-	if err != nil {
-		return err
-	}
-	if existing != nil && existing.DefaultBranchProtection {
-		rule.ID, rule.CreatedUnix = existing.ID, existing.CreatedUnix
-		if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, doer, owner.repo); err != nil {
-			return err
-		}
-	}
 	if err := git_model.UpdateProtectBranch(ctx, owner.repo, rule, opts); err != nil {
 		return err
 	}

@@ -17,6 +17,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	linearglob "forgejo.org/modules/glob"
 	"forgejo.org/modules/util"
 	pull_service "forgejo.org/services/pull"
@@ -70,9 +71,10 @@ type bitbucketRuleSet struct {
 	notes    map[*BitbucketImportItem][]string
 }
 
-// ruleFor is the rule item of the level named name: the plan's, or a new one, which blocks deletion and force push as
-// every gitdepo rule does. It returns "" and the reason when another rule of the level could match a branch the rule
-// matches: gitdepo would apply only one of them to that branch.
+// ruleFor is the rule item of the level named name: the plan's, or a new one that only carries conditions. Those go
+// onto the existing rule of the name (or the default branch protection a new repository gets), whose other settings stay;
+// without one, the new rule blocks deletion and force push as every gitdepo rule does. It returns nil and the reason when
+// another rule of the level could match a branch the rule matches: gitdepo would apply only one of them to that branch.
 func (s *bitbucketRuleSet) ruleFor(name, matcher string) (*BitbucketImportItem, string) {
 	var rule *BitbucketImportItem
 	for _, it := range s.items {
@@ -85,16 +87,25 @@ func (s *bitbucketRuleSet) ruleFor(name, matcher string) (*BitbucketImportItem, 
 			return nil, fmt.Sprintf("the branch rule %s could match the same branches, and gitdepo applies only the first matching rule of a level", it.Name)
 		}
 	}
+	var existing *git_model.ProtectedBranch
 	for _, r := range s.existing {
-		if r.RuleName != name && !slices.ContainsFunc(s.items, func(it *BitbucketImportItem) bool { return it.Name == r.RuleName }) && BranchRulesOverlap(r.RuleName, name) {
+		if r.RuleName == name {
+			existing = r
+		} else if !slices.ContainsFunc(s.items, func(it *BitbucketImportItem) bool { return it.Name == r.RuleName }) && BranchRulesOverlap(r.RuleName, name) {
 			return nil, fmt.Sprintf("the existing branch rule %s could match the same branches, and gitdepo applies only the first matching rule of a level", util.StripControl(r.RuleName))
 		}
 	}
 	if rule == nil {
 		rule = &BitbucketImportItem{Kind: "rule", Bitbucket: util.StripControl(s.owner.Bitbucket + " " + matcher), Name: name, Target: s.owner.Name}
-		rule.parent, rule.rule = s.owner, &git_model.ProtectedBranch{RuleName: name, ApplyToAdmins: true, CanPush: true}
+		rule.parent, rule.carrier = s.owner, true
+		if existing != nil {
+			r := *existing
+			rule.rule = &r
+		} else {
+			rule.rule = &git_model.ProtectedBranch{RuleName: name, ApplyToAdmins: true, CanPush: true}
+			s.notes[rule] = []string{"deletion and force push blocked; Bitbucket allowed them"}
+		}
 		s.items = append(s.items, rule)
-		s.notes[rule] = []string{"deletion and force push blocked; Bitbucket allowed them"}
 	}
 	return rule, ""
 }
@@ -202,9 +213,10 @@ func (p *bitbucketPlanner) planConditions(s *bitbucketRuleSet, path string, sett
 		if source != "" && c.RequiredApprovals > 0 {
 			notes = append(notes, "the approvals are required of pull requests from any branch")
 		}
-		rule.approvals = append(rule.approvals, &git_model.ApprovalRule{
+		item.approval = &git_model.ApprovalRule{
 			Name: BitbucketReviewersRuleName(rule.approvals), RequiredCount: c.RequiredApprovals, UserIDs: users, RequestReviews: true, SourceBranchPattern: source,
-		})
+		}
+		rule.approvals = append(rule.approvals, item.approval)
 		item.Name, item.rules, item.partial = rule.Name, []*BitbucketImportItem{rule}, len(dropped) > 0
 		item.Reason = util.StripControl(strings.Join(notes, "; "))
 		out = append(out, item)
@@ -326,23 +338,29 @@ func (p *bitbucketPlanner) planMergeChecks(s *bitbucketRuleSet, settings *bitbuc
 	return item
 }
 
-// sameApprovalRules reports whether stored approval rules are exactly those of the import, in order.
-func sameApprovalRules(want, have []*git_model.ApprovalRule) bool {
-	return slices.EqualFunc(want, have, func(w, h *git_model.ApprovalRule) bool {
-		return w.Name == h.Name && w.RequiredCount == h.RequiredCount && util.SliceSortedEqual(w.UserIDs, h.UserIDs) && len(h.TeamIDs) == 0 &&
-			h.PathPatterns == "" && !h.RequireCodeOwners && w.RequestReviews == h.RequestReviews && w.SourceBranchPattern == h.SourceBranchPattern
-	})
+// sameApprovalRule reports whether a stored approval rule asks for exactly what an imported one asks, whatever its name.
+func sameApprovalRule(want, have *git_model.ApprovalRule) bool {
+	return want.RequiredCount == have.RequiredCount && util.SliceSortedEqual(want.UserIDs, have.UserIDs) && len(have.TeamIDs) == 0 &&
+		have.PathPatterns == "" && !have.RequireCodeOwners && want.RequestReviews == have.RequestReviews && want.SourceBranchPattern == have.SourceBranchPattern
 }
 
 // finishConditions gives the condition items the status of their rules: created (or partial) when every rule was
 // written or reused, else the rules' outcome.
 func finishConditions(items []*BitbucketImportItem) {
+items:
 	for _, item := range items {
 		if len(item.rules) == 0 {
 			continue
 		}
 		status, reason := BitbucketReused, item.Reason
 		for _, rule := range item.rules {
+			if rule.conditionsKept {
+				item.set(BitbucketSkipped, "unmapped: the existing rule "+rule.Name+" kept, the approval rules don't fit on it")
+				continue items
+			} else if item.approval != nil && slices.Contains(rule.droppedApprovals, item.approval) {
+				item.set(BitbucketSkipped, "unmapped: a reviewer can't hold the branch rule "+rule.Name)
+				continue items
+			}
 			switch rule.Status {
 			case BitbucketPlanned, BitbucketCreated:
 				if status == BitbucketReused {
@@ -412,7 +430,7 @@ func (p *bitbucketPlanner) planMergeStrategies(owner *BitbucketImportItem, c bit
 		if sameMergeStyles(cfg, item.mergeStyles, item.defaultStyle) {
 			status = BitbucketReused
 		} else {
-			p.add(item, BitbucketSkipped, "the repository's merge styles were changed in gitdepo, kept as is")
+			p.add(item, BitbucketSkipped, "the repository's merge styles differ from Bitbucket's, kept as is")
 			return nil
 		}
 	}
@@ -523,8 +541,12 @@ func importBitbucketBuildStatuses(ctx context.Context, d *BitbucketDataCenterDow
 				continue
 			}
 			if err := commitstatus_service.CreateCommitStatus(ctx, repo, doer, sha, status); err != nil {
-				left++
-				continue
+				if _, missing := errors.AsType[git.ErrNotExist](err); missing {
+					left++
+					continue
+				}
+				item.set(BitbucketFailed, fmt.Sprintf("%d commit status(es) created, then: %v", created, err))
+				return item
 			}
 			created++
 		}
@@ -543,7 +565,7 @@ func importBitbucketBuildStatuses(ctx context.Context, d *BitbucketDataCenterDow
 }
 
 // bitbucketCommitStatus is the commit status of a build status, nil if it has none; a URL that isn't plain http(s) is
-// dropped.
+// dropped, and user info is removed from the others.
 func bitbucketCommitStatus(s bitbucketBuildStatus) *git_model.CommitStatus {
 	state, ok := BitbucketBuildStates[s.State]
 	if !ok || s.Key == "" || len(s.Key) > 255 || strings.ContainsFunc(s.Key, unicode.IsControl) {
@@ -551,7 +573,8 @@ func bitbucketCommitStatus(s bitbucketBuildStatus) *git_model.CommitStatus {
 	}
 	status := &git_model.CommitStatus{State: state, Context: s.Key, Description: util.TruncateRunes(util.StripControl(s.Description), 1000)}
 	if u, err := url.Parse(s.URL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && len(s.URL) <= 1024 {
-		status.TargetURL = s.URL
+		u.User = nil
+		status.TargetURL = u.String()
 	}
 	return status
 }
