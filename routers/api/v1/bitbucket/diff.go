@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	issues_model "forgejo.org/models/issues"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
@@ -168,7 +169,13 @@ func mergeBase(ctx *context.APIContext, base, head string) string {
 func pullRange(ctx *context.APIContext) (base, head string, ok bool) {
 	pr := Pull(ctx)
 	head, err := ctx.Repo().GitRepo.GetRefCommitID(pr.GetGitRefName())
-	if err != nil {
+	if git.IsErrNotExist(err) && pr.HeadRepoID == pr.BaseRepoID && pr.Flow != issues_model.PullRequestFlowAGit {
+		head, err = ctx.Repo().GitRepo.GetBranchCommitID(pr.HeadBranch) // the ref is gone: the source branch
+	}
+	if git.IsErrNotExist(err) {
+		writeNotFound(ctx, exNoSuchCommit, "The commits of this pull request are not available.")
+		return "", "", false
+	} else if err != nil {
 		serverError(ctx, "GetRefCommitID", err)
 		return "", "", false
 	}

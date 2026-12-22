@@ -12,6 +12,7 @@ import (
 	"forgejo.org/routers/api/v1/repo"
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
+	"forgejo.org/services/mergequeue"
 	pull_service "forgejo.org/services/pull"
 )
 
@@ -57,6 +58,16 @@ func mergeStatus(ctx *context.APIContext, style repo_model.MergeStyle) (*MergeSt
 	for _, v := range vetoes {
 		out.Vetoes = append(out.Vetoes, &MergeVeto{SummaryMessage: vetoSummary(v.Check), DetailedMessage: v.Message})
 	}
+	// a branch that requires the merge queue merges only through it, which this API doesn't offer
+	if queueRule, err := mergequeue.Rule(ctx, pr); err != nil {
+		return nil, err
+	} else if queueRule != nil {
+		out.Vetoes = append(out.Vetoes, &MergeVeto{
+			SummaryMessage:  "Merge queue",
+			DetailedMessage: "The target branch requires the merge queue: add the pull request to the queue in gitdepo.",
+		})
+		out.CanMerge = false
+	}
 	return out, nil
 }
 
@@ -88,7 +99,7 @@ type mergeRequest struct {
 // branch's default style if left out); a merge the checks refuse answers 409 with the vetoes, a stale `version` 409.
 func MergePullRequest(ctx *context.APIContext) {
 	var req mergeRequest
-	if ctx.Req.ContentLength != 0 && strings.HasPrefix(ctx.Req.Header.Get("Content-Type"), "application/json") && !readJSON(ctx, &req) {
+	if !readOptionalJSON(ctx, &req) {
 		return
 	}
 	version, ok := formVersion(ctx, req.Version)

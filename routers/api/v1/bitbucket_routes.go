@@ -125,7 +125,7 @@ func BitbucketRoutes() *web.Route {
 								m.Get("/diff", bitbucket.PullDiff)
 								m.Get("/diff/*", bitbucket.PullDiff)
 							}, common.RateLimitAPIHeavy)
-							m.Combo("/merge").Get(bitbucket.GetMergeStatus).
+							m.Combo("/merge").Get(reqToken(), common.RateLimitAPIHeavy, bitbucket.GetMergeStatus).
 								Post(append(prWrite, context.EnforceQuotaAPI(quota_model.LimitSubjectSizeGitAll, context.QuotaTargetRepo), bitbucket.MergePullRequest)...)
 						}, bitbucket.PullRequestAssignment)
 					}, mustAllowPulls(), reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))

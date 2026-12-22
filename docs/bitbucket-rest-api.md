@@ -77,14 +77,14 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `DELETE {R}/pull-requests/{id}/participants/{userSlug}` | Withdraws a reviewer's pending review request; `204`. |
 | `PUT {R}/pull-requests/{id}/participants/{userSlug}` | Sets your own `status`: `APPROVED`, `NEEDS_WORK` or `UNAPPROVED`; `{userSlug}` must be you. |
 | `POST`, `DELETE {R}/pull-requests/{id}/approve` | Approves, or withdraws your approval (`UNAPPROVED`). |
-| `GET {R}/pull-requests/{id}/merge` | Whether you may merge the pull request with the target branch's default merge style: `canMerge`, `conflicted`, `outcome` (`CLEAN`, `CONFLICTED` or `UNKNOWN` while the check runs) and `vetoes`, one per native merge check that blocks it. |
+| `GET {R}/pull-requests/{id}/merge` | Whether you may merge the pull request with the target branch's default merge style: `canMerge`, `conflicted`, `outcome` (`CLEAN`, `CONFLICTED` or `UNKNOWN` while the check runs) and `vetoes`, one per native merge check that blocks it, plus a "Merge queue" veto when the target branch requires the merge queue. Needs a signed-in user and counts against the heavy rate-limit class. |
 | `POST {R}/pull-requests/{id}/merge` | Merges through the native merge: `strategyId` (see [Merge strategies](#merge-strategies); the target branch's default style if left out), `message` (its first line is the title), `version` (as a parameter or in the body) checked when given. A merge the checks block answers `409` with `PullRequestMergeVetoedException` and the `vetoes`; a pull request that isn't open `409` with `IllegalPullRequestStateException`. Answers the merged pull request. |
 | `GET {R}/pull-requests/{id}/activities` | What happened, newest first, ending with `OPENED`: comments (`COMMENTED`), reviews (`APPROVED`, `REVIEWED` for "needs work", `UNAPPROVED` for a dismissal), `DECLINED`, `REOPENED`, `MERGED`, `RESCOPED` (a push to the source branch) and `UPDATED` (title, target branch, review requests). |
-| `POST {R}/pull-requests/{id}/comments` | Comments (`text`): on the pull request; on a line of its diff with `anchor` (`path`, `line`; `fileType` `FROM` or `lineType` `REMOVED` for the old side); or as a reply to a comment on a line with `parent` (`id`). `201`. |
+| `POST {R}/pull-requests/{id}/comments` | Comments (`text`): on the pull request; on a line of its diff with `anchor` (`path`, `line`; `fileType` `FROM` or `lineType` `REMOVED` for the old side), where `path` must be a file the pull request changes and `line` a line of it on that side (else `400`); or as a reply to a comment on a line with `parent` (`id`). A new line comment while you have a pending review of the pull request answers `409`: finish or discard the review in gitdepo first. `201`. |
 | `GET {R}/pull-requests/{id}/comments/{commentId}` | One comment. |
 | `PUT {R}/pull-requests/{id}/comments/{commentId}` | Changes the `text`; `version` is required, and a comment changed since answers `409` (`CommentOutOfDateException`). |
-| `DELETE {R}/pull-requests/{id}/comments/{commentId}` | Deletes a comment; `version`, if given, must be its current one. `204`. |
-| `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its source branch's head compared with the merge base, as on its Files changed tab. Same fields as the commit endpoints. |
+| `DELETE {R}/pull-requests/{id}/comments/{commentId}` | Deletes a comment; `version`, if given, must be its current one (checked in the same statement as the delete). `204`. |
+| `GET {R}/pull-requests/{id}/changes`, `…/diff`, `…/diff/{path}`, `…/commits` | The files, diff and commits of the pull request: its head (`refs/pull/<n>/head`, else its source branch) compared with the merge base, as on its Files changed tab; `404` (`NoSuchCommitException`) when neither exists. Same fields as the commit endpoints. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
 points at the gitdepo API (`/api/swagger`). Not served yet: users, SSH keys and the admin endpoints (`/admin/...`).
@@ -340,7 +340,8 @@ organization is not reachable through this API.
   `RESOLVED` for a resolved conversation. There is no `GET …/comments` list (use `activities`). Comments of a pending
   (unsubmitted) review are not shown to anyone.
 - Pull request merges: `autoSubject` and `autoMerge` are ignored, and a target branch that requires a merge queue
-  answers `405` (add the pull request to the queue in gitdepo). The diff, changes and commits endpoints ignore `sinceId` and
+  vetoes the merge (add the pull request to the queue in gitdepo). A request body that carries a `version` (merge,
+  decline, reopen, comment delete) must be JSON: another content type answers `415`, so a version is never skipped. The diff, changes and commits endpoints ignore `sinceId` and
   `untilId`, and `withComments`. An activity's `id` is the gitdepo timeline entry; `OPENED` has `id` 0.
 - A comment in the body of `decline` is ignored.
 

@@ -14,6 +14,7 @@ import (
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
@@ -643,6 +644,16 @@ func CreatePullRequest(ctx *context.APIContext) {
 	answerPull(ctx, http.StatusCreated)
 }
 
+// mayEditPull is the native edit's rule, checked before a version is claimed: the author or a writer of pull
+// requests; on false it has answered 403.
+func mayEditPull(ctx *context.APIContext) bool {
+	if Pull(ctx).Issue.IsPoster(ctx.Doer().ID) || ctx.Repo().CanWrite(unit.TypePullRequests) {
+		return true
+	}
+	writeError(ctx, http.StatusForbidden, exCommentPermission, "You are not permitted to change this pull request.")
+	return false
+}
+
 // claimVersion claims the version a request names and answers Bitbucket's 409 when the pull request changed since;
 // ok is false when it answered. The caller defers release, which undoes the claim when the request is refused.
 func claimVersion(ctx *context.APIContext, version *int64) (release func(), ok bool) {
@@ -684,10 +695,8 @@ func queryVersion(ctx *context.APIContext) (*int64, bool) {
 	var body struct {
 		Version *int64 `json:"version"`
 	}
-	if ctx.Req.ContentLength != 0 && ctx.Req.Body != nil && strings.HasPrefix(ctx.Req.Header.Get("Content-Type"), "application/json") {
-		if !readJSON(ctx, &body) {
-			return nil, false
-		}
+	if !readOptionalJSON(ctx, &body) {
+		return nil, false
 	}
 	return formVersion(ctx, body.Version)
 }
@@ -749,6 +758,9 @@ func UpdatePullRequest(ctx *context.APIContext) {
 		if !checkReviewers(ctx, pr.Issue, add, true) || !checkReviewers(ctx, pr.Issue, remove, false) {
 			return
 		}
+	}
+	if !mayEditPull(ctx) {
+		return
 	}
 	release, ok := claimVersion(ctx, req.Version)
 	if !ok {
@@ -814,6 +826,9 @@ func setPullState(ctx *context.APIContext, declined bool) {
 		return
 	case pr.Issue.IsClosed == declined:
 		writeError(ctx, http.StatusConflict, exIllegalPullState, map[bool]string{true: "The pull request is already declined.", false: "The pull request is already open."}[declined])
+		return
+	}
+	if !mayEditPull(ctx) {
 		return
 	}
 	release, ok := claimVersion(ctx, version)

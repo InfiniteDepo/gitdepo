@@ -4,15 +4,19 @@
 package bitbucket
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	"forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
 	pull_service "forgejo.org/services/pull"
@@ -200,6 +204,19 @@ func CreateComment(ctx *context.APIContext) {
 		if !ok {
 			return
 		}
+		if replyReviewID == 0 {
+			// a new line comment submits the doer's pending review: never publish their drafts from here
+			if _, err := issues_model.GetCurrentReview(ctx, ctx.Doer(), pr.Issue); err == nil {
+				writeError(ctx, http.StatusConflict, exIllegalPullState, "You have a pending review of this pull request: finish or discard it in gitdepo first.")
+				return
+			} else if !issues_model.IsErrReviewNotExist(err) {
+				serverError(ctx, "GetCurrentReview", err)
+				return
+			}
+			if !checkAnchor(ctx, base, head, path, line) {
+				return
+			}
+		}
 		c, err = pull_service.CreateCodeComment(ctx, ctx.Doer(), ctx.Repo().GitRepo, pr.Issue, line, 0, *req.Text, path,
 			false, replyReviewID, base, head, nil)
 	}
@@ -208,6 +225,76 @@ func CreateComment(ctx *context.APIContext) {
 		return
 	}
 	answerComment(ctx, http.StatusCreated, c.ID)
+}
+
+// checkAnchor checks that path is a file the pull request changes and that line (negative: the old side) is a line of
+// it on that side; on false it has answered 400.
+func checkAnchor(ctx *context.APIContext, base, head, path string, line int64) bool {
+	changed, _, err := git.NewCommand(ctx, "diff", "--name-only", "-z", "--no-renames").AddDynamicArguments(base, head).
+		RunStdString(&git.RunOpts{Dir: ctx.Repo().GitRepo.Path})
+	if err != nil {
+		serverError(ctx, "git diff --name-only", err)
+		return false
+	}
+	if !slices.Contains(strings.Split(changed, "\x00"), path) {
+		ctx.Error(http.StatusBadRequest, "", "anchor.path is not a file this pull request changes.")
+		return false
+	}
+	rev, n := head, line
+	if line < 0 {
+		rev, n = base, -line
+	}
+	lines, lerr := countLines(ctx, rev, path, n)
+	if lerr != nil {
+		serverError(ctx, "countLines", lerr)
+		return false
+	}
+	if lines < n {
+		ctx.Error(http.StatusBadRequest, "", "anchor.line is not a line of the file on that side of the diff.")
+		return false
+	}
+	return true
+}
+
+// countLines counts the lines of path at rev, up to atMost; a file that isn't there has none.
+func countLines(ctx *context.APIContext, rev, path string, atMost int64) (int64, error) {
+	commit, err := ctx.Repo().GitRepo.GetCommit(rev)
+	if err != nil {
+		return 0, err
+	}
+	entry, err := commit.GetTreeEntryByPath(path)
+	if git.IsErrNotExist(err) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	if !entry.IsRegular() && !entry.IsExecutable() {
+		return 0, nil
+	}
+	r, err := entry.Blob().DataAsync()
+	if err != nil {
+		return 0, err
+	}
+	defer r.Close()
+	var count int64
+	var last byte
+	buf := make([]byte, 32<<10)
+	for count < atMost {
+		k, err := r.Read(buf)
+		if k > 0 {
+			count += int64(bytes.Count(buf[:k], []byte{'\n'}))
+			last = buf[k-1]
+		}
+		if err == io.EOF {
+			if last != 0 && last != '\n' {
+				count++ // a last line without a newline
+			}
+			break
+		} else if err != nil {
+			return 0, err
+		}
+	}
+	return count, nil
 }
 
 // GetComment answers a comment of the pull request.
@@ -274,7 +361,7 @@ func UpdateComment(ctx *context.APIContext) {
 
 // DeleteComment deletes a comment; `version`, if given, must be its current version.
 func DeleteComment(ctx *context.APIContext) {
-	version, ok := formVersion(ctx, nil)
+	version, ok := queryVersion(ctx)
 	if !ok {
 		return
 	}
@@ -282,11 +369,18 @@ func DeleteComment(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	if version != nil && *version != int64(c.ContentVersion) {
+	var err error
+	if version == nil {
+		err = issue_service.DeleteComment(ctx, ctx.Doer(), c)
+	} else if *version != int64(int(*version)) {
+		err = issues_model.ErrCommentAlreadyChanged
+	} else {
+		err = issue_service.DeleteCommentAtVersion(ctx, ctx.Doer(), c, int(*version))
+	}
+	if errors.Is(err, issues_model.ErrCommentAlreadyChanged) {
 		commentOutOfDate(ctx)
 		return
-	}
-	if err := issue_service.DeleteComment(ctx, ctx.Doer(), c); err != nil {
+	} else if err != nil {
 		serverError(ctx, "DeleteComment", err)
 		return
 	}
