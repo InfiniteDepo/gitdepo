@@ -169,6 +169,40 @@ func TestSetApprovalRules(t *testing.T) {
 	assert.Empty(t, rules)
 }
 
+// Adding rules with KeepStoredApprovalRules writes the stored ones exactly as stored: an approver who lost write
+// access since stays (a code owner rule would otherwise lose its listed approvers), and a caller can't change them.
+func TestKeepStoredApprovalRules(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	pb := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "keep-stored"}
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{
+		ApprovalRules: []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true, UserIDs: []int64{2}}},
+	}))
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE approval_rule SET user_i_ds = ? WHERE protected_branch_id = ?", "[2,5]", pb.ID) // user 5 can't write
+	require.NoError(t, err)
+	stored, err := git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	stored[0].RequiredCount = 3 // ignored: written as stored
+
+	added := &git_model.ApprovalRule{Name: "Added", RequiredCount: 1, UserIDs: []int64{2, 5}}
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{
+		ApprovalRules: append(stored, added), KeepStoredApprovalRules: true,
+	}))
+	rules, err := git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, []int64{2, 5}, rules[0].UserIDs, "the stored rule keeps its approvers")
+	assert.EqualValues(t, 1, rules[0].RequiredCount)
+	assert.Equal(t, []int64{2}, rules[1].UserIDs, "an added rule is checked")
+
+	// without it every rule is checked again
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{ApprovalRules: rules[:1]}))
+	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, rules[0].UserIDs)
+}
+
 // A user in very many teams must not make the lookup fail: the IDs are matched in chunks, and an ID that is only
 // part of another one matches nothing.
 func TestFindApprovalRulesListingManyTeams(t *testing.T) {

@@ -330,7 +330,7 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 		defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, true)()
 		bumpSettingsRevision(t)
 		ctx := t.Context()
-		server := newBitbucketMock(t, nil, map[string][]string{"DEF": {"app"}, "OWN": {"web"}, "MAX": {"many"}})
+		server := newBitbucketMock(t, nil, map[string][]string{"DEF": {"app"}, "OWN": {"web"}, "MAX": {"many"}, "OPN": {"open"}})
 		defer server.Close()
 
 		page := func(values ...any) map[string]any { return map[string]any{"isLastPage": true, "values": values} }
@@ -341,7 +341,7 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 		releases := map[string]any{"id": "refs/heads/release/*", "displayId": "refs/heads/release/*", "type": map[string]any{"id": "PATTERN"}}
 		anyRef := map[string]any{"id": "ANY_REF_MATCHER_ID", "displayId": "ANY_REF_MATCHER_ID", "type": map[string]any{"id": "ANY_REF"}}
 		server.pages = map[string]any{
-			"api/1.0/projects":                       page(map[string]any{"key": "DEF", "name": "Defaults"}, map[string]any{"key": "OWN", "name": "Owned"}, map[string]any{"key": "MAX", "name": "Many"}),
+			"api/1.0/projects":                       page(map[string]any{"key": "DEF", "name": "Defaults"}, map[string]any{"key": "OWN", "name": "Owned"}, map[string]any{"key": "MAX", "name": "Many"}, map[string]any{"key": "OPN", "name": "Opened"}),
 			"api/1.0/projects/DEF/permissions/users": page(map[string]any{"user": usr(4, "user4"), "permission": "PROJECT_WRITE"}),
 			"branch-permissions/2.0/projects/DEF/repos/app/restrictions": page(map[string]any{
 				"type": "read-only", "matcher": releases, "users": []any{}, "groups": []any{}, "accessKeys": []any{},
@@ -572,6 +572,52 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			assert.Equal(t, migrations.BitbucketPartial, it.Status, it.Reason)
 			assert.True(t, strings.HasSuffix(it.Reason, "kept gitdepo's stricter setting: merge"), it.Reason)
 			kept(t)
+		})
+
+		t.Run("a default branch protection an admin opened", func(t *testing.T) {
+			restrictions := "branch-permissions/2.0/projects/OPN/repos/open/restrictions"
+			builds := "required-builds/latest/projects/OPN/repos/open/conditions"
+			// first a pattern that also matches the default branch, where the protection applies first
+			server.pages[restrictions] = page(map[string]any{
+				"type": "no-deletes", "matcher": map[string]any{"id": "refs/heads/ma*", "displayId": "refs/heads/ma*", "type": map[string]any{"id": "PATTERN"}},
+				"users": []any{}, "groups": []any{}, "accessKeys": []any{},
+			})
+			report := runAs(t, "user2", "OPN")
+			it := findBitbucketItem(t, report, "rule", "OPN/open refs/heads/ma*", "")
+			assert.Equal(t, migrations.BitbucketPartial, it.Status, it.Reason)
+			assert.Contains(t, it.Reason, "not on the default branch master: its default branch protection applies there first")
+			open, err := repo_model.GetRepositoryByPath(ctx, org.ID, "opened", "open")
+			require.NoError(t, err)
+			glob, err := git_model.GetProtectedBranchRuleByName(ctx, open.ID, "ma*")
+			require.NoError(t, err)
+			require.NoError(t, git_model.DeleteProtectedBranch(audit_model.WithCLI(ctx), open, glob.ID, true))
+
+			// Bitbucket makes master read-only and requires a build
+			server.pages[restrictions] = page(map[string]any{"type": "read-only", "matcher": master, "users": []any{}, "groups": []any{}, "accessKeys": []any{}})
+			server.pages[builds] = page(map[string]any{"id": 1, "buildParentKeys": []string{"ci"}, "refMatcher": master})
+			for _, doer := range []string{"user2", "user1"} { // an organization owner who may not relax it, a site admin
+				m, err := git_model.GetProtectedBranchRuleByName(ctx, open.ID, "master")
+				require.NoError(t, err)
+				require.True(t, m.DefaultBranchProtection)
+				m.CanPush, m.EnableWhitelist, m.EnableMergeWhitelist, m.EnableStatusCheck, m.StatusCheckContexts = true, false, false, false, nil
+				require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(ctx), open, m, git_model.WhitelistOptions{RelaxDefaultBranchProtection: true}))
+
+				report := runAs(t, doer, "OPN")
+				it := findBitbucketItem(t, report, "rule", "OPN/open refs/heads/master", "")
+				assert.Equal(t, migrations.BitbucketCreated, it.Status, "%s: %s", doer, it.Reason)
+				assert.Equal(t, migrations.BitbucketCreated, findBitbucketItem(t, report, "required_builds", "OPN/open required builds 1: ci on branch master", "").Status)
+				m, err = git_model.GetProtectedBranchRuleByName(ctx, open.ID, "master")
+				require.NoError(t, err)
+				assert.True(t, m.DefaultBranchProtection)
+				assert.True(t, m.CanPush)
+				assert.True(t, m.EnableWhitelist, "read-only: pushes only through the (empty) allowlist")
+				assert.Empty(t, m.WhitelistUserIDs)
+				assert.True(t, m.EnableMergeWhitelist)
+				assert.Equal(t, []string{"ci"}, m.StatusCheckContexts)
+
+				it = findBitbucketItem(t, runAs(t, doer, "OPN"), "rule", "OPN/open refs/heads/master", "")
+				assert.Equal(t, migrations.BitbucketReused, it.Status, "%s: %s", doer, it.Reason)
+			}
 		})
 
 		t.Run("a rule that another rule of the level would shadow, or be shadowed by", func(t *testing.T) {

@@ -131,7 +131,7 @@ func UpdateOrgProtectBranch(ctx context.Context, orgID, groupID int64, protectBr
 		}
 
 		if opts.ApprovalRules != nil {
-			if err := setApprovalRules(ctx, protectBranch.ID, opts.ApprovalRules, func(r *ApprovalRule) error {
+			if err := setApprovalRules(ctx, protectBranch.ID, opts.ApprovalRules, opts.KeepStoredApprovalRules, func(r *ApprovalRule) error {
 				if err := checkOrgMembers(ctx, orgID, r.UserIDs); err != nil {
 					return err
 				}

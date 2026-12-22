@@ -71,32 +71,46 @@ func GetApprovalRules(ctx context.Context, protectedBranchID int64) ([]*Approval
 // SetApprovalRules replaces the approval rules of a protected branch rule. Users without write access to
 // the repository and teams without access to it are dropped, an invalid rule returns util.ErrInvalidArgument.
 func SetApprovalRules(ctx context.Context, repo *repo_model.Repository, protectedBranchID int64, rules []*ApprovalRule) error {
-	return setApprovalRules(ctx, protectedBranchID, rules, func(r *ApprovalRule) (err error) {
+	return setApprovalRules(ctx, protectedBranchID, rules, false, repoApprovers(ctx, repo))
+}
+
+func repoApprovers(ctx context.Context, repo *repo_model.Repository) func(*ApprovalRule) error {
+	return func(r *ApprovalRule) (err error) {
 		if r.UserIDs, err = updateUserWhitelist(ctx, repo, nil, r.UserIDs); err != nil {
 			return err
 		}
 		r.TeamIDs, err = updateTeamWhitelist(ctx, repo, nil, r.TeamIDs)
 		return err
-	})
+	}
 }
 
-// setApprovalRules validates the rules, checks their approvers with checkApprovers and replaces the rules of the protected branch rule.
-func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*ApprovalRule, checkApprovers func(*ApprovalRule) error) error {
+// setApprovalRules validates the rules, checks their approvers with checkApprovers and replaces the rules of the
+// protected branch rule. With keepStored, a rule that names one of its stored rules is written exactly as stored.
+func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*ApprovalRule, keepStored bool, checkApprovers func(*ApprovalRule) error) error {
 	if len(rules) > MaxApprovalRules {
 		return util.NewInvalidArgumentErrorf("at most %d approval rules are allowed", MaxApprovalRules)
 	}
 	// a rule keeps its ID when it names one of this protected branch rule's approval rules, so IDs stay stable
-	var existing []int64
-	if err := db.GetEngine(ctx).Table("approval_rule").Where("protected_branch_id = ?", protectedBranchID).Cols("id").Find(&existing); err != nil {
+	stored, err := GetApprovalRules(ctx, protectedBranchID)
+	if err != nil {
 		return err
 	}
 	names := make(map[string]bool, len(rules))
 	kept := make(map[int64]bool, len(rules))
 	for _, r := range rules {
-		if !slices.Contains(existing, r.ID) || kept[r.ID] {
+		i := slices.IndexFunc(stored, func(s *ApprovalRule) bool { return s.ID == r.ID })
+		if i < 0 || kept[r.ID] {
 			r.ID = 0
 		}
 		kept[r.ID] = true
+		if keepStored && r.ID != 0 {
+			*r = *stored[i]
+			if names[r.Name] {
+				return util.NewInvalidArgumentErrorf("approval rule %q exists twice", r.Name)
+			}
+			names[r.Name] = true
+			continue
+		}
 		r.ProtectedBranchID, r.Name = protectedBranchID, strings.TrimSpace(r.Name)
 		switch {
 		case r.Name == "" || len(r.Name) > 255:

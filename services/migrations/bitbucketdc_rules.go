@@ -424,6 +424,10 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 			}
 			return nil
 		}
+		if branch := shadowedDefaultBranch(set, item); branch != "" {
+			item.partial = true
+			note = joinNotes(note, "not on the default branch "+branch+": its default branch protection applies there first")
+		}
 		p.add(item, BitbucketPlanned, note)
 		return nil
 	}
@@ -437,6 +441,10 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 		return err
 	}
 	note = joinNotes(note, item.Reason)
+	if branch := shadowedDefaultBranch(set, item); branch != "" {
+		item.partial = true
+		note = joinNotes(note, "not on the default branch "+branch+": its default branch protection applies there first")
+	}
 	if write == nil && sameBitbucketRule(raised, existing) {
 		status := BitbucketReused
 		if item.partial {
@@ -447,6 +455,20 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 	}
 	p.add(item, BitbucketPlanned, joinNotes(note, "added to the existing rule"))
 	return nil
+}
+
+// shadowedDefaultBranch is the default branch a new pattern rule matches, where the default branch protection (a plain
+// name, so the first matching rule) applies instead; "" if none.
+func shadowedDefaultBranch(set *bitbucketRuleSet, item *BitbucketImportItem) string {
+	if item.carrier || !git_model.IsRuleNameSpecial(item.Name) {
+		return ""
+	}
+	for _, r := range set.existing {
+		if r.DefaultBranchProtection && (&git_model.ProtectedBranch{RuleName: item.Name}).Match(r.RuleName) {
+			return util.StripControl(r.RuleName)
+		}
+	}
+	return ""
 }
 
 // bitbucketOverlap names the stored rule of the level that the import doesn't plan (default branch protections aside)
@@ -476,7 +498,7 @@ func raiseOntoExisting(ctx context.Context, existing *git_model.ProtectedBranch,
 		return nil, nil, err
 	}
 	raised, kept := raiseBitbucketRule(existing, want, item)
-	item.partial, item.approvalsKept = len(kept) > 0, false
+	item.partial, item.approvalsKept = item.partial || len(kept) > 0, false
 	if len(kept) > 0 {
 		item.Reason = "kept gitdepo's stricter setting: " + strings.Join(kept, ", ")
 	}
@@ -572,6 +594,34 @@ func existingBitbucketRule(ctx context.Context, org *organization.Organization, 
 	return rule, err
 }
 
+// bitbucketOnlyNarrows reports whether a raised default branch protection only narrows the settings that guard it
+// (git_model.ChangesDefaultProtection): pushes, deletes and force pushes are allowed to no one new.
+func bitbucketOnlyNarrows(have, r *git_model.ProtectedBranch) bool {
+	subset := func(a, b []int64) bool {
+		return !slices.ContainsFunc(a, func(id int64) bool { return !slices.Contains(b, id) })
+	}
+	if r.RuleName != have.RuleName || r.UnprotectedFilePatterns != have.UnprotectedFilePatterns || (r.CanPush && !have.CanPush) {
+		return false
+	}
+	if r.CanPush && have.EnableWhitelist { // an allowlist that was in effect may only lose entries
+		if !r.EnableWhitelist || (r.WhitelistDeployKeys && !have.WhitelistDeployKeys) || !subset(r.WhitelistUserIDs, have.WhitelistUserIDs) ||
+			!subset(r.WhitelistTeamIDs, have.WhitelistTeamIDs) || (!have.WhitelistDeployKeys && !subset(r.WhitelistDeployKeyIDs, have.WhitelistDeployKeyIDs)) {
+			return false
+		}
+	}
+	return subset(r.DeleteAllowlistUserIDs, have.DeleteAllowlistUserIDs) && subset(r.DeleteAllowlistTeamIDs, have.DeleteAllowlistTeamIDs) &&
+		subset(r.DeleteAllowlistDeployKeyIDs, have.DeleteAllowlistDeployKeyIDs) && subset(r.ForcePushAllowlistUserIDs, have.ForcePushAllowlistUserIDs) &&
+		subset(r.ForcePushAllowlistTeamIDs, have.ForcePushAllowlistTeamIDs) && subset(r.ForcePushAllowlistDeployKeyIDs, have.ForcePushAllowlistDeployKeyIDs)
+}
+
+// copyBitbucketGuarded sets the settings that guard a default branch protection back to have's.
+func copyBitbucketGuarded(r, have *git_model.ProtectedBranch) {
+	r.CanPush, r.EnableWhitelist, r.WhitelistDeployKeys = have.CanPush, have.EnableWhitelist, have.WhitelistDeployKeys
+	r.WhitelistUserIDs, r.WhitelistTeamIDs, r.WhitelistDeployKeyIDs = have.WhitelistUserIDs, have.WhitelistTeamIDs, have.WhitelistDeployKeyIDs
+	r.DeleteAllowlistUserIDs, r.DeleteAllowlistTeamIDs, r.DeleteAllowlistDeployKeyIDs = have.DeleteAllowlistUserIDs, have.DeleteAllowlistTeamIDs, have.DeleteAllowlistDeployKeyIDs
+	r.ForcePushAllowlistUserIDs, r.ForcePushAllowlistTeamIDs, r.ForcePushAllowlistDeployKeyIDs = have.ForcePushAllowlistUserIDs, have.ForcePushAllowlistTeamIDs, have.ForcePushAllowlistDeployKeyIDs
+}
+
 // withBitbucketConditions returns have with the conditions of want added: its status checks, approvals and merge
 // blocks. Nothing of have is removed or lowered.
 func withBitbucketConditions(have, want *git_model.ProtectedBranch) *git_model.ProtectedBranch {
@@ -581,6 +631,9 @@ func withBitbucketConditions(have, want *git_model.ProtectedBranch) *git_model.P
 	r.BlockOnRejectedReviews = r.BlockOnRejectedReviews || want.BlockOnRejectedReviews
 	r.BlockOnIncompleteTasks = r.BlockOnIncompleteTasks || want.BlockOnIncompleteTasks
 	if want.EnableStatusCheck {
+		if r.EnableStatusCheck && len(r.StatusCheckContexts) == 0 {
+			r.StatusCheckContexts = []string{"*"} // every status, which naming some would narrow
+		}
 		r.EnableStatusCheck = true
 		r.StatusCheckContexts = slices.Clone(r.StatusCheckContexts)
 		for _, c := range want.StatusCheckContexts {
@@ -714,6 +767,7 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 	if err != nil {
 		return err
 	}
+	relax := false
 	if existing != nil {
 		// an import only raises an existing rule (the default branch protection of a new repository too), which
 		// needs no permission to relax it
@@ -723,15 +777,25 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 		if err != nil {
 			return err
 		}
-		item.Reason = joinNotes(reason, item.Reason)
 		rule = raised
+		if existing.DefaultBranchProtection {
+			// the model can't tell narrowing from opening: only a raise confirmed to narrow changes what it guards
+			if bitbucketOnlyNarrows(existing, rule) {
+				relax = true
+			} else {
+				copyBitbucketGuarded(rule, existing)
+				item.partial = true
+				item.Reason = joinNotes(item.Reason, "the push, delete and force push settings of the default branch protection kept")
+			}
+		}
+		item.Reason = joinNotes(reason, item.Reason)
 		opts = git_model.WhitelistOptions{
 			UserIDs: rule.WhitelistUserIDs, TeamIDs: rule.WhitelistTeamIDs, DeployKeyIDs: rule.WhitelistDeployKeyIDs,
 			MergeUserIDs: rule.MergeWhitelistUserIDs, MergeTeamIDs: rule.MergeWhitelistTeamIDs,
 			ApprovalsUserIDs: rule.ApprovalsWhitelistUserIDs, ApprovalsTeamIDs: rule.ApprovalsWhitelistTeamIDs,
 			DeleteUserIDs: rule.DeleteAllowlistUserIDs, DeleteTeamIDs: rule.DeleteAllowlistTeamIDs, DeleteDeployKeyIDs: rule.DeleteAllowlistDeployKeyIDs,
 			ForcePushUserIDs: rule.ForcePushAllowlistUserIDs, ForcePushTeamIDs: rule.ForcePushAllowlistTeamIDs, ForcePushDeployKeyIDs: rule.ForcePushAllowlistDeployKeyIDs,
-			ApprovalRules: write,
+			ApprovalRules: write, KeepStoredApprovalRules: true, RelaxDefaultBranchProtection: relax,
 		}
 	} else if item.carrier {
 		rule.DefaultBranchProtection = false // a new rule never carries the mark
