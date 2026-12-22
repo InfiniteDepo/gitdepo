@@ -487,7 +487,7 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 
 	// A merge into a branch whose rule requires a merge queue comes from the queue. Pushes are not merges: whoever may
 	// push to the branch still can.
-	if protectBranch.RequireMergeQueue && ctx.opts.PullRequestID != 0 && ctx.opts.PushTrigger == repo_module.PushTriggerPRMergeToBase {
+	if protectBranch.RequireMergeQueue && ctx.opts.PullRequestID != 0 && ctx.opts.PushTrigger == private.PushTriggerPRMergeToBase {
 		log.Warn("Forbidden: Branch: %s in %-v requires a merge queue, pull request %d was merged directly", branchName, repo, ctx.opts.PullRequestID)
 		ctx.refuse(http.StatusForbidden, "merge_queue", git.BranchPrefix+branchName, fmt.Sprintf("branch %s requires a merge queue: add the pull request to the merge queue", branchName))
 		return false
@@ -620,7 +620,7 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 
 		// a merge queue entry an admin added without force gets no admin exemption, as when the queue checked it
 		noExempt := false
-		if ctx.opts.PushTrigger == repo_module.PushTriggerMergeQueue {
+		if ctx.opts.PushTrigger == private.PushTriggerMergeQueue {
 			e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pr.ID)
 			if err != nil {
 				log.Error("GetMergeQueueEntryByPullID: %v", err)

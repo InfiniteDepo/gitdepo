@@ -16,9 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
-	"unicode"
 
 	asymkey_model "forgejo.org/models/asymkey"
 	git_model "forgejo.org/models/git"
@@ -68,25 +66,6 @@ func cmdServ() *cli.Command {
 	}
 }
 
-func setup(ctx context.Context, debug, gitNeeded bool) {
-	if debug {
-		setupConsoleLogger(log.TRACE, false, os.Stderr)
-	} else {
-		setupConsoleLogger(log.FATAL, false, os.Stderr)
-	}
-	setting.MustInstalled()
-	// Sanity check to ensure path is not relative, see: https://github.com/go-gitea/gitea/pull/19317
-	if _, err := os.Stat(setting.RepoRootPath); err != nil {
-		_ = fail(ctx, "Unable to access repository path", "Unable to access repository path %q, err: %v", setting.RepoRootPath, err)
-		return
-	}
-	if gitNeeded {
-		if err := git.InitSimple(context.Background()); err != nil {
-			_ = fail(ctx, "Failed to init git", "Failed to init git, err: %v", err)
-		}
-	}
-}
-
 var (
 	allowedCommands = map[string]perm.AccessMode{
 		"git-upload-pack":    perm.AccessModeRead,
@@ -96,43 +75,6 @@ var (
 	}
 	alphaDashDotPattern = regexp.MustCompile(`[^\w-\.]`)
 )
-
-func sshLog(ctx context.Context, level log.Level, message string) error {
-	if testing.Testing() {
-		return nil
-	}
-
-	return private.SSHLog(ctx, level, message)
-}
-
-// fail prints message to stdout, it's mainly used for git serv and git hook commands.
-// The output will be passed to git client and shown to user.
-func fail(ctx context.Context, userMessage, logMsgFmt string, args ...any) error {
-	if userMessage == "" {
-		userMessage = "Internal Server Error (no specific error)"
-	}
-
-	// There appears to be a chance to cause a zombie process and failure to read the Exit status
-	// if nothing is outputted on stdout.
-	_, _ = fmt.Fprintln(os.Stdout, "")
-	_, _ = fmt.Fprintln(os.Stderr, "Forgejo:", userMessage)
-
-	if logMsgFmt != "" {
-		logMsg := fmt.Sprintf(logMsgFmt, args...)
-		if !setting.IsProd {
-			_, _ = fmt.Fprintln(os.Stderr, "Forgejo:", logMsg)
-		}
-		if userMessage != "" {
-			if unicode.IsPunct(rune(userMessage[len(userMessage)-1])) {
-				logMsg = userMessage + " " + logMsg
-			} else {
-				logMsg = userMessage + ". " + logMsg
-			}
-		}
-		_ = sshLog(ctx, log.ERROR, logMsg)
-	}
-	return cli.Exit("", 1)
-}
 
 // handleCliResponseExtra handles the extra response from the cli sub-commands
 // If there is a user message it will be printed to stdout
@@ -198,18 +140,18 @@ func servGitEnv(results *private.ServCommandResults, clientIP string) []string {
 		credential = "ssh_key:" + strconv.FormatInt(results.KeyID, 10)
 	}
 	env := append(os.Environ(),
-		repo_module.EnvRepoIsWiki+"="+strconv.FormatBool(results.IsWiki),
-		repo_module.EnvRepoName+"="+results.RepoName,
-		repo_module.EnvRepoUsername+"="+results.OwnerName,
-		repo_module.EnvPusherName+"="+results.UserName,
-		repo_module.EnvPusherEmail+"="+results.UserEmail,
-		repo_module.EnvPusherID+"="+strconv.FormatInt(results.UserID, 10),
-		repo_module.EnvRepoID+"="+strconv.FormatInt(results.RepoID, 10),
-		repo_module.EnvPRID+"="+fmt.Sprintf("%d", 0),
-		repo_module.EnvPushTrigger+"=",
-		repo_module.EnvDeployPublicKeyID+"="+fmt.Sprintf("%d", results.DeployKeyKeyID),
-		repo_module.EnvKeyID+"="+fmt.Sprintf("%d", results.KeyID),
-		repo_module.EnvAppURL+"="+setting.AppURL,
+		private.EnvRepoIsWiki+"="+strconv.FormatBool(results.IsWiki),
+		private.EnvRepoName+"="+results.RepoName,
+		private.EnvRepoUsername+"="+results.OwnerName,
+		private.EnvPusherName+"="+results.UserName,
+		private.EnvPusherEmail+"="+results.UserEmail,
+		private.EnvPusherID+"="+strconv.FormatInt(results.UserID, 10),
+		private.EnvRepoID+"="+strconv.FormatInt(results.RepoID, 10),
+		private.EnvPRID+"="+fmt.Sprintf("%d", 0),
+		private.EnvPushTrigger+"=",
+		private.EnvDeployPublicKeyID+"="+fmt.Sprintf("%d", results.DeployKeyKeyID),
+		private.EnvKeyID+"="+fmt.Sprintf("%d", results.KeyID),
+		private.EnvAppURL+"="+setting.AppURL,
 	)
 	return append(env, repo_module.AuditEnv(credential, clientIP, results.RequestID, "")...)
 }
@@ -291,7 +233,7 @@ func runServ(ctx context.Context, c *cli.Command) error {
 
 	cmd := os.Getenv("SSH_ORIGINAL_COMMAND")
 	if len(cmd) == 0 {
-		key, user, err := private.ServNoCommand(ctx, keyID)
+		key, user, err := private.ServNoCommand[asymkey_model.PublicKey, user_model.User](ctx, keyID)
 		if err != nil {
 			return fail(ctx, "Key check failed", "Failed to check provided key: %v", err)
 		}

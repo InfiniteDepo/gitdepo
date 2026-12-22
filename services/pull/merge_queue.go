@@ -17,6 +17,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -135,7 +136,7 @@ func MergeQueued(ctx context.Context, pr *issues_model.PullRequest, doer *user_m
 		}
 	}
 	env := append(repo_module.FullPushingEnvironment(ctx, headUser, doer, pr.BaseRepo, pr.BaseRepo.Name, pr.ID),
-		repo_module.EnvPushTrigger+"="+string(repo_module.PushTriggerMergeQueue))
+		private.EnvPushTrigger+"="+string(private.PushTriggerMergeQueue))
 	// only from the commit the build is on top of, so the push is a fast-forward and a branch moved meanwhile (also
 	// back to an ancestor) refuses it
 	ref := git.BranchPrefix + base

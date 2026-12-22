@@ -40,7 +40,7 @@ WORKDIR ${GOPATH}/src/forgejo.org
 RUN make clean-no-bindata
 RUN make frontend
 RUN go build contrib/environment-to-ini/environment-to-ini.go && xx-verify environment-to-ini
-RUN LDFLAGS="-buildid=" make FORGEJO_GENERATE_SKIP_HASH=true RELEASE_VERSION=$RELEASE_VERSION GOFLAGS="-trimpath" go-check generate-backend static-executable && xx-verify gitea
+RUN LDFLAGS="-buildid=" make FORGEJO_GENERATE_SKIP_HASH=true RELEASE_VERSION=$RELEASE_VERSION GOFLAGS="-trimpath" go-check generate-backend static-executable && xx-verify gitea && xx-verify gitea-hook
 
 # Copy local files
 COPY docker/root /tmp/local
@@ -52,6 +52,7 @@ RUN chmod 755 /tmp/local/usr/bin/entrypoint \
               /tmp/local/etc/s6/openssh/* \
               /tmp/local/etc/s6/.s6-svscan/* \
               /go/src/forgejo.org/gitea \
+              /go/src/forgejo.org/gitea-hook \
               /go/src/forgejo.org/environment-to-ini
 RUN chmod 644 /go/src/forgejo.org/contrib/autocompletion/bash_autocomplete
 
@@ -108,8 +109,10 @@ ENTRYPOINT ["/usr/bin/entrypoint"]
 CMD ["/usr/bin/s6-svscan", "/etc/s6"]
 
 COPY --from=build-env /tmp/local /
-RUN cd /usr/local/bin ; ln -s gitea forgejo
+RUN cd /usr/local/bin ; ln -s gitea forgejo ; ln -s /app/gitea/gitea-hook gitea-hook ; ln -s /app/gitea/gitea-hook forgejo-hook
 COPY --from=build-env /go/src/forgejo.org/gitea /app/gitea/gitea
+# the lean binary the git hooks run (cmd/gitdepo-hook); the symlinks above put it next to the wrapper the server starts as
+COPY --from=build-env /go/src/forgejo.org/gitea-hook /app/gitea/gitea-hook
 # the Web IDE is served from disk next to the binary, it is not embedded
 COPY --from=build-env /go/src/forgejo.org/public/assets/ide /app/gitea/public/assets/ide
 RUN ln -s /app/gitea/gitea /app/gitea/forgejo-cli

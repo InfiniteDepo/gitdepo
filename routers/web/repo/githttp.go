@@ -31,6 +31,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
@@ -236,11 +237,11 @@ func httpBase(ctx *context.Context) *serviceHandler {
 		}
 
 		environ = []string{
-			repo_module.EnvRepoUsername + "=" + username,
-			repo_module.EnvRepoName + "=" + reponame,
-			repo_module.EnvPusherName + "=" + ctx.Doer.Name,
-			repo_module.EnvPusherID + fmt.Sprintf("=%d", ctx.Doer.ID),
-			repo_module.EnvAppURL + "=" + setting.AppURL,
+			private.EnvRepoUsername + "=" + username,
+			private.EnvRepoName + "=" + reponame,
+			private.EnvPusherName + "=" + ctx.Doer.Name,
+			private.EnvPusherID + fmt.Sprintf("=%d", ctx.Doer.ID),
+			private.EnvAppURL + "=" + setting.AppURL,
 		}
 
 		if repoExist {
@@ -262,7 +263,7 @@ func httpBase(ctx *context.Context) *serviceHandler {
 					return nil
 				}
 
-				environ = append(environ, fmt.Sprintf("%s=%d", repo_module.EnvActionTaskID, task.ID))
+				environ = append(environ, fmt.Sprintf("%s=%d", private.EnvActionTaskID, task.ID))
 			} else if !p.CanAccess(accessMode, unitType) {
 				refused("permission")
 				auth.RecordTwoFactorBlockedMember(ctx, ctx.Doer, owner)
@@ -292,13 +293,13 @@ func httpBase(ctx *context.Context) *serviceHandler {
 		}
 
 		if !ctx.Doer.KeepEmailPrivate {
-			environ = append(environ, repo_module.EnvPusherEmail+"="+ctx.Doer.Email)
+			environ = append(environ, private.EnvPusherEmail+"="+ctx.Doer.Email)
 		}
 
 		if isWiki {
-			environ = append(environ, repo_module.EnvRepoIsWiki+"=true")
+			environ = append(environ, private.EnvRepoIsWiki+"=true")
 		} else {
-			environ = append(environ, repo_module.EnvRepoIsWiki+"=false")
+			environ = append(environ, private.EnvRepoIsWiki+"=false")
 		}
 	}
 
@@ -364,7 +365,7 @@ func httpBase(ctx *context.Context) *serviceHandler {
 		}
 	}
 
-	environ = append(environ, repo_module.EnvRepoID+fmt.Sprintf("=%d", repo.ID))
+	environ = append(environ, private.EnvRepoID+fmt.Sprintf("=%d", repo.ID))
 	environ = append(environ, repo_module.AuditEnvironment(ctx)...)
 
 	ctx.Req.URL.Path = strings.ToLower(ctx.Req.URL.Path) // blue: In case some repo name has upper case name

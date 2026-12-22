@@ -362,9 +362,9 @@ clean: clean-no-bindata
 
 .PHONY: clean-no-bindata
 clean-no-bindata:
-	rm -rf $(EXECUTABLE) $(DIST) \
-		integrations*.test \
-		e2e*.test \
+	rm -rf $(EXECUTABLE) $(EXECUTABLE)-hook forgejo-hook $(DIST) \
+		integrations*.test integrations*.test-hook \
+		e2e*.test e2e*.test-hook \
 		tests/integration/*-integration-* \
 		tests/integration/indexers-* \
 		tests/mysql.ini tests/pgsql.ini man/ \
@@ -805,12 +805,15 @@ bench-pgsql: integrations.pgsql.test generate-ini-pgsql
 
 integrations.mysql.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.mysql.test
+	$(GO) build $(GOFLAGS) -o integrations.mysql.test-hook ./cmd/gitdepo-hook
 
 integrations.pgsql.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.pgsql.test
+	$(GO) build $(GOFLAGS) -o integrations.pgsql.test-hook ./cmd/gitdepo-hook
 
 integrations.sqlite.test: git-check $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/integration -o integrations.sqlite.test -tags '$(TEST_TAGS)'
+	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -o integrations.sqlite.test-hook ./cmd/gitdepo-hook
 
 .PHONY: migrations.mysql.test
 migrations.mysql.test: $(GO_SOURCES) generate-ini-mysql
@@ -859,12 +862,15 @@ migrations.individual.sqlite.test\#%: $(GO_SOURCES) generate-ini-sqlite
 
 e2e.mysql.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.mysql.test
+	$(GO) build $(GOFLAGS) -o e2e.mysql.test-hook ./cmd/gitdepo-hook
 
 e2e.pgsql.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.pgsql.test
+	$(GO) build $(GOFLAGS) -o e2e.pgsql.test-hook ./cmd/gitdepo-hook
 
 e2e.sqlite.test: $(GO_SOURCES)
 	$(GOTEST) $(GOTESTFLAGS) -c forgejo.org/tests/e2e -o e2e.sqlite.test -tags '$(TEST_TAGS)'
+	$(GO) build $(GOFLAGS) -tags '$(TEST_TAGS)' -o e2e.sqlite.test-hook ./cmd/gitdepo-hook
 
 .PHONY: check
 check: test
@@ -884,7 +890,7 @@ build: frontend backend
 frontend: $(WEBPACK_DEST) $(if $(SKIP_IDE),,$(IDE_DEST))
 
 .PHONY: backend
-backend: go-check generate-backend $(EXECUTABLE)
+backend: go-check generate-backend $(EXECUTABLE) $(EXECUTABLE)-hook
 
 # We generate the backend before the frontend in case we in future we want to generate things in the frontend from generated files in backend
 .PHONY: generate
@@ -905,11 +911,17 @@ merge-locales:
 $(EXECUTABLE): $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o $@
 
-forgejo: $(EXECUTABLE)
+# the lean binary the git hooks run when it is next to the main one (cmd/gitdepo-hook, modules/git/hook_generate.go)
+$(EXECUTABLE)-hook: $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags '$(TAGS)' -ldflags '$(LDFLAGS)' -o $@ ./cmd/gitdepo-hook
+
+forgejo: $(EXECUTABLE) $(EXECUTABLE)-hook
 	ln -f $(EXECUTABLE) forgejo
+	ln -f $(EXECUTABLE)-hook forgejo-hook
 
 static-executable: $(GO_SOURCES) $(TAGS_PREREQ) | verify-version
 	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -o $(EXECUTABLE)
+	CGO_CFLAGS="$(CGO_CFLAGS)" $(GO) build $(GOFLAGS) $(EXTRA_GOFLAGS) -tags 'netgo osusergo $(TAGS)' -ldflags '-linkmode external -extldflags "-static" $(LDFLAGS)' -o $(EXECUTABLE)-hook ./cmd/gitdepo-hook
 
 .PHONY: release
 release: frontend generate release-linux release-copy release-compress vendor release-sources release-check

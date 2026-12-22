@@ -29,6 +29,7 @@ import (
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/queue"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
@@ -403,7 +404,7 @@ func (c *cascade) pushEnv(ctx context.Context) []string {
 	env := repo_module.PushingEnvironment(ctx, c.merger, c.repo)
 	if c.allowBypass {
 		// the hook checks it again, see AllowsStep
-		env = append(env, repo_module.EnvMergeForwardPRID+"="+strconv.FormatInt(c.pr.ID, 10))
+		env = append(env, private.EnvMergeForwardPRID+"="+strconv.FormatInt(c.pr.ID, 10))
 	}
 	return env
 }

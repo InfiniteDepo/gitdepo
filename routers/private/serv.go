@@ -101,7 +101,7 @@ func ServNoCommand(ctx *context.PrivateContext) {
 		})
 		return
 	}
-	results := private.KeyAndOwner{}
+	results := private.KeyAndOwner[asymkey_model.PublicKey, user_model.User]{}
 
 	key, err := asymkey_model.GetPublicKeyByID(ctx, keyID)
 	if err != nil {
