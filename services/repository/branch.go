@@ -497,35 +497,33 @@ var DeleteBranchTestHook func(repo *repo_model.Repository, branchName string)
 
 var errBranchSwap = errors.New("the branch could not be deleted at the expected commit")
 
-// DeleteBranch deletes a branch only while it is at expected, the commit the caller checked (a merge, a merged-branch
-// scan, the page the doer saw); an empty expected means the tip as it is now. A branch that moved is refused with
-// ErrBranchHasNewCommits and nothing is recorded or deleted.
-func DeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName, expected string) error {
-	err := repo.MustNotBeArchived()
-	if err != nil {
-		return err
+// CheckDeleteBranch runs DeleteBranch's checks without deleting anything: it returns the commit the branch is at and
+// whether the branch has no live database record, or the error DeleteBranch would return.
+func CheckDeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName, expected string) (string, bool, error) {
+	if err := repo.MustNotBeArchived(); err != nil {
+		return "", false, err
 	}
 
 	if branchName == repo.DefaultBranch {
-		return ErrBranchIsDefault
+		return "", false, ErrBranchIsDefault
 	}
 	if pull_model.IsMergeQueueBranch(branchName) {
-		return git_model.ErrBranchIsProtected
+		return "", false, git_model.ErrBranchIsProtected
 	}
 
 	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, repo.ID, branchName)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	for _, protectBranch := range rules {
 		if !protectBranch.CanUserDelete(ctx, doer) {
-			return git_model.ErrBranchIsProtected
+			return "", false, git_model.ErrBranchIsProtected
 		}
 	}
 
 	rawBranch, err := git_model.GetBranch(ctx, repo.ID, branchName)
 	if err != nil && !git_model.IsErrBranchNotExist(err) {
-		return fmt.Errorf("GetBranch: %v", err)
+		return "", false, fmt.Errorf("GetBranch: %v", err)
 	}
 
 	// database branch record not exist or it's a deleted branch
@@ -533,15 +531,26 @@ func DeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.R
 
 	tip, err := gitRepo.GetBranchCommitID(branchName)
 	if git.IsErrNotExist(err) {
-		return git.ErrBranchNotExist{Name: branchName}
+		return "", false, git.ErrBranchNotExist{Name: branchName}
 	} else if err != nil {
-		return err
+		return "", false, err
 	}
 	if expected == "" {
 		expected = tip
 	}
 	if tip != expected {
-		return ErrBranchHasNewCommits
+		return "", false, ErrBranchHasNewCommits
+	}
+	return expected, notExist, nil
+}
+
+// DeleteBranch deletes a branch only while it is at expected, the commit the caller checked (a merge, a merged-branch
+// scan, the page the doer saw); an empty expected means the tip as it is now. A branch that moved is refused with
+// ErrBranchHasNewCommits and nothing is recorded or deleted.
+func DeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName, expected string) error {
+	expected, notExist, err := CheckDeleteBranch(ctx, doer, repo, gitRepo, branchName, expected)
+	if err != nil {
+		return err
 	}
 	if DeleteBranchTestHook != nil {
 		DeleteBranchTestHook(repo, branchName)

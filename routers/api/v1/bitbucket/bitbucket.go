@@ -6,6 +6,7 @@ package bitbucket
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
 )
@@ -78,6 +80,15 @@ func newPage[T any](values []T, start, limit int) Page[T] {
 func writeNotFound(ctx *context.APIContext, exceptionName, message string) {
 	getState(ctx.Req.Context()).shaped = true
 	ctx.JSON(http.StatusNotFound, newErrors(exceptionName, message))
+}
+
+// readJSON reads a request body of at most 64 KiB; on false it has answered 400.
+func readJSON(ctx *context.APIContext, v any) bool {
+	if err := json.NewDecoder(io.LimitReader(ctx.Req.Body, 64<<10)).Decode(v); err != nil {
+		ctx.Error(http.StatusBadRequest, "", "The request body is not valid JSON for this endpoint.")
+		return false
+	}
+	return true
 }
 
 func serverError(ctx *context.APIContext, title string, err error) {

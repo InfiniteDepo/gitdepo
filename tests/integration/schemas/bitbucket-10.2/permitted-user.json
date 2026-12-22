@@ -1,0 +1,12 @@
+{
+  "user": {
+    "name": "jcitizen",
+    "emailAddress": "jane@example.com",
+    "active": true,
+    "displayName": "Jane Citizen",
+    "id": 101,
+    "slug": "jcitizen",
+    "type": "NORMAL"
+  },
+  "permission": "PROJECT_WRITE"
+}

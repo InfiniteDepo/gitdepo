@@ -4,7 +4,11 @@
 package v1
 
 import (
+	"net/http"
+	"slices"
+
 	auth_model "forgejo.org/models/auth"
+	quota_model "forgejo.org/models/quota"
 	"forgejo.org/models/unit"
 	"forgejo.org/modules/web"
 	"forgejo.org/routers/api/shared"
@@ -21,19 +25,51 @@ func BitbucketRoutes() *web.Route {
 	m.Use(bitbucket.ErrorShape)
 	m.Use(shared.Middlewares()...)
 
+	// as the native branch create: write access, not archived, within the owner's quota
+	createBranch := slices.Clip([]any{
+		reqToken(), bitbucket.TokenOnly, reqRepoWriter(unit.TypeCode), mustNotBeArchived(),
+		context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo),
+	})
 	m.Group("", func() {
 		for _, version := range []string{"1.0", "latest"} {
 			m.Group("/api/"+version, func() {
 				m.Get("/application-properties", bitbucket.ApplicationProperties)
+				m.Get("/repos", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.SearchRepositories)
 				m.Group("/projects", func() {
-					m.Get("", bitbucket.ListProjects)
-					m.Get("/{projectKey}", bitbucket.GetProject)
-					m.Get("/{projectKey}/repos", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.ListProjectRepos)
+					m.Combo("").Get(bitbucket.ListProjects).
+						Post(reqToken(), bitbucket.TokenOnly, bitbucket.ProjectCreateAssignment, reqOrgOwnership(), bitbucket.CreateProject)
+					// writes and permissions are an organization owner's, as for native projects
+					owner := slices.Clip([]any{reqToken(), bitbucket.ProjectAssignment, reqOrgOwnership()})
+					write := slices.Clip(append([]any{bitbucket.TokenOnly}, owner...))
+					m.Combo("/{projectKey}").Get(bitbucket.GetProject).
+						Put(append(write, bitbucket.UpdateProject)...).
+						Delete(append(write, bitbucket.DeleteProject)...)
+					m.Combo("/{projectKey}/permissions/users").Get(append(owner, bitbucket.ListProjectUserPermissions)...).
+						Put(append(write, bitbucket.SetProjectUserPermission)...).
+						Delete(append(write, bitbucket.RevokeProjectUserPermission)...)
+					m.Combo("/{projectKey}/permissions/groups").Get(append(owner, bitbucket.ListProjectGroupPermissions)...).
+						Put(append(write, bitbucket.SetProjectGroupPermission)...).
+						Delete(append(write, bitbucket.RevokeProjectGroupPermission)...)
+					m.Combo("/{projectKey}/repos", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository)).Get(bitbucket.ListProjectRepos).
+						Post(reqToken(), bitbucket.TokenOnly, bitbucket.ProjectAssignment,
+							context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetOrg), bitbucket.CreateRepository)
 				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization))
 				m.Group("/projects/{projectKey}/repos/{repositorySlug}", func() {
-					m.Get("", bitbucket.GetRepository)
+					m.Combo("").Get(bitbucket.GetRepository).
+						Put(reqToken(), bitbucket.TokenOnly, reqAdmin(), bitbucket.UpdateRepository).
+						Delete(reqToken(), bitbucket.TokenOnly, tokenRequiresRepoOwnerScope(), reqOwner(), bitbucket.DeleteRepository)
+					m.Group("/permissions", func() {
+						m.Combo("/users").Get(bitbucket.ListRepoUserPermissions).
+							Put(bitbucket.TokenOnly, bitbucket.SetRepoUserPermission).
+							Delete(bitbucket.TokenOnly, bitbucket.RevokeRepoUserPermission)
+						m.Combo("/groups").Get(bitbucket.ListRepoGroupPermissions).
+							// teams and their links: organization writes
+							Put(bitbucket.TokenOnly, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization), bitbucket.SetRepoGroupPermission).
+							Delete(bitbucket.TokenOnly, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization), bitbucket.RevokeRepoGroupPermission)
+					}, reqToken(), reqAdmin())
 					m.Group("", func() {
-						m.Get("/branches", bitbucket.ListBranches)
+						m.Combo("/branches").Get(bitbucket.ListBranches).
+							Post(append(createBranch, bitbucket.CreateBranch(http.StatusOK))...)
 						m.Get("/branches/default", bitbucket.GetDefaultBranch)
 						m.Get("/default-branch", bitbucket.GetConfiguredDefaultBranch)
 						m.Get("/tags", bitbucket.ListTags)
@@ -63,6 +99,12 @@ func BitbucketRoutes() *web.Route {
 					}, reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
 				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly())
 			})
+			// branch-utils: create and delete branches
+			m.Group("/branch-utils/"+version+"/projects/{projectKey}/repos/{repositorySlug}", func() {
+				m.Combo("/branches").Post(append(createBranch, bitbucket.CreateBranch(http.StatusCreated))...).
+					Delete(reqToken(), bitbucket.TokenOnly, reqRepoWriter(unit.TypeCode), mustNotBeArchived(), bitbucket.DeleteBranch)
+			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly(),
+				reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
 			// the legacy build status API: commits of any repository the request may read (or write)
 			m.Group("/build-status/"+version+"/commits", func() {
 				// a read sent as POST: read scope, and open in read-only maintenance (MaintenanceReadRoutes)

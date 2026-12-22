@@ -15,7 +15,7 @@ import (
 // Only a protected branch refusal of the hook is a 403; other rejected pushes stay errors.
 func TestProtectedBranchRefusal(t *testing.T) {
 	refused := &git.ErrPushRejected{StdErr: "remote: \nremote: Not allowed to push to protected branch protected-1\nTo /repo\n ! [remote rejected] x -> protected-1 (pre-receive hook declined)\n"}
-	assert.Equal(t, "Not allowed to push to protected branch protected-1", protectedBranchRefusal(refused))
+	assert.Equal(t, "Not allowed to push to protected branch protected-1", ProtectedBranchRefusal(refused))
 
 	for name, err := range map[string]error{
 		"lock":       &git.ErrPushRejected{StdErr: "remote: error: cannot lock ref 'refs/heads/x'\n ! [remote rejected] x -> x (failed to update ref)\n"},
@@ -23,6 +23,6 @@ func TestProtectedBranchRefusal(t *testing.T) {
 		"no message": &git.ErrPushRejected{StdErr: " ! [remote rejected] x -> x (pre-receive hook declined)\n"},
 		"other":      errors.New("Not allowed to push to protected branch x"),
 	} {
-		assert.Empty(t, protectedBranchRefusal(err), name)
+		assert.Empty(t, ProtectedBranchRefusal(err), name)
 	}
 }
