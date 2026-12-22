@@ -4,8 +4,11 @@
 package bitbucket
 
 import (
+	"bufio"
+	"bytes"
 	"cmp"
 	gocontext "context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -158,7 +161,7 @@ func commitRange(ctx *context.APIContext, kind string) (base, head string, ok bo
 // diffPaths is the path of a diff endpoint plus its srcPath, so a rename into the path is found.
 func diffPaths(ctx *context.APIContext) []string {
 	var paths []string
-	for _, p := range []string{strings.Trim(ctx.Params("*"), "/"), ctx.FormString("srcPath")} {
+	for _, p := range []string{treePathParam(ctx), ctx.FormString("srcPath")} {
 		if p != "" {
 			paths = append(paths, p)
 		}
@@ -169,17 +172,35 @@ func diffPaths(ctx *context.APIContext) []string {
 // changeTypes maps git's status letters to Bitbucket's change types.
 var changeTypes = map[byte]string{'A': "ADD", 'D': "DELETE", 'M': "MODIFY", 'T': "MODIFY", 'R': "MOVE", 'C': "COPY"}
 
-// parseRawDiff reads `git diff --raw -z --no-abbrev` output.
-func parseRawDiff(out string) ([]*Change, error) {
-	changes := []*Change{}
-	if out == "" {
-		return changes, nil
+// readRawDiff reads `git diff --raw -z --no-abbrev` output: the n changes after the first start.
+func readRawDiff(r io.Reader, start, n int) ([]*Change, error) {
+	br := bufio.NewReader(r)
+	field := func() (string, error) {
+		s, err := br.ReadString(0)
+		if errors.Is(err, io.EOF) && s != "" {
+			err = fmt.Errorf("unexpected end of git diff --raw output: %q", s)
+		}
+		return strings.TrimSuffix(s, "\x00"), err
 	}
-	fields := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
-	for i := 0; i < len(fields); {
-		meta := strings.Fields(strings.TrimPrefix(fields[i], ":"))
-		if len(meta) != 5 || len(meta[4]) == 0 || i+1 >= len(fields) {
-			return nil, fmt.Errorf("unexpected git diff --raw record %q", fields[i])
+	// next is a field inside a record, which must be there
+	next := func() (string, error) {
+		s, err := field()
+		if errors.Is(err, io.EOF) {
+			err = errors.New("unexpected end of a git diff --raw record")
+		}
+		return s, err
+	}
+	changes := []*Change{}
+	for i := 0; len(changes) < n; i++ {
+		record, err := field()
+		if errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		meta := strings.Fields(strings.TrimPrefix(record, ":"))
+		if len(meta) != 5 || len(meta[4]) == 0 {
+			return nil, fmt.Errorf("unexpected git diff --raw record %q", record)
 		}
 		c := &Change{
 			FromContentID:    meta[2],
@@ -196,22 +217,53 @@ func parseRawDiff(out string) ([]*Change, error) {
 		if meta[0] == "160000" || meta[1] == "160000" {
 			c.NodeType = "SUBMODULE"
 		}
-		i++
 		if c.Type == "MOVE" || c.Type == "COPY" {
-			if i+1 >= len(fields) {
-				return nil, fmt.Errorf("unexpected git diff --raw record %q", meta)
+			src, err := next()
+			if err != nil {
+				return nil, err
 			}
-			c.SrcPath = toPath(fields[i])
+			c.SrcPath = toPath(src)
 			if score, err := strconv.Atoi(meta[4][1:]); err == nil {
 				c.PercentUnchanged = score
 			}
-			i++
 		}
-		c.Path = toPath(fields[i])
-		i++
-		changes = append(changes, c)
+		dst, err := next()
+		if err != nil {
+			return nil, err
+		}
+		c.Path = toPath(dst)
+		if i >= start {
+			changes = append(changes, c)
+		}
 	}
 	return changes, nil
+}
+
+// gitStream is the output of a running git command; closing it stops git.
+type gitStream struct {
+	*io.PipeReader
+	cancel gocontext.CancelFunc
+}
+
+func (s gitStream) Close() error {
+	s.cancel()
+	return s.PipeReader.Close()
+}
+
+// streamGit runs the command build makes with the context it is given and streams its output, so a caller reads only
+// what it needs.
+func streamGit(ctx gocontext.Context, dir string, build func(gocontext.Context) *git.Command) io.ReadCloser {
+	cmdCtx, cancel := gocontext.WithCancel(ctx)
+	cmd := build(cmdCtx)
+	pr, pw := io.Pipe()
+	go func() {
+		_ = pw.CloseWithError(cmd.Run(&git.RunOpts{
+			Timeout: time.Duration(setting.Git.Timeout.Default) * time.Second,
+			Dir:     dir,
+			Stdout:  pw,
+		}))
+	}()
+	return gitStream{PipeReader: pr, cancel: cancel}
 }
 
 func listChanges(ctx *context.APIContext, kind string) {
@@ -219,23 +271,17 @@ func listChanges(ctx *context.APIContext, kind string) {
 	if !ok {
 		return
 	}
-	cmd := git.NewCommand(ctx, "diff", "--raw", "-z", "--no-abbrev", "-M").AddDynamicArguments(base, head)
-	if p := strings.Trim(ctx.Params("*"), "/"); p != "" {
-		cmd.AddDashesAndList(p)
-	}
-	stdout, _, err := cmd.RunStdString(&git.RunOpts{Dir: ctx.Repo().GitRepo.Path})
+	start, limit := pageParams(ctx)
+	out := streamGit(ctx, ctx.Repo().GitRepo.Path, func(c gocontext.Context) *git.Command {
+		return git.NewCommand(c, "diff", "--raw", "-z", "--no-abbrev", "-M").AddDynamicArguments(base, head)
+	})
+	defer out.Close()
+	changes, err := readRawDiff(out, start, limit+1)
 	if err != nil {
 		serverError(ctx, "git diff --raw", err)
 		return
 	}
-	changes, parseErr := parseRawDiff(stdout)
-	if parseErr != nil {
-		serverError(ctx, "parseRawDiff", parseErr)
-		return
-	}
-	start, limit := pageParams(ctx)
-	start = min(start, len(changes))
-	ctx.JSON(http.StatusOK, newPage(changes[start:min(len(changes), start+limit+1)], start, limit))
+	ctx.JSON(http.StatusOK, newPage(changes, start, limit))
 }
 
 // CommitChanges lists the files a commit changes (compared with `since`, by default its first parent).
@@ -276,27 +322,21 @@ func writeDiff(ctx *context.APIContext, kind string) {
 			contextLines = min(n, maxContextLines)
 		}
 	}
-	cmdCtx, cancel := gocontext.WithCancel(ctx)
-	defer cancel()
 	out := &Diffs{FromHash: base, ToHash: head, ContextLines: contextLines, Whitespace: "SHOW", Diffs: []*Diff{}}
-	cmd := git.NewCommand(cmdCtx, "diff", "--src-prefix=\\a/", "--dst-prefix=\\b/", "-M").AddOptionFormat("-U%d", contextLines)
-	if strings.EqualFold(ctx.FormString("whitespace"), "ignore-all") {
-		cmd.AddArguments("-w")
+	ignoreSpace := strings.EqualFold(ctx.FormString("whitespace"), "ignore-all")
+	if ignoreSpace {
 		out.Whitespace = "IGNORE_ALL"
 	}
-	cmd.AddDynamicArguments(base, head).AddDashesAndList(diffPaths(ctx)...)
-
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	go func() {
-		err := cmd.Run(&git.RunOpts{
-			Timeout: time.Duration(setting.Git.Timeout.Default) * time.Second,
-			Dir:     ctx.Repo().GitRepo.Path,
-			Stdout:  pw,
-		})
-		_ = pw.CloseWithError(err)
-	}()
-	parsed, err := gitdiff.ParsePatch(cmdCtx, setting.Git.MaxGitDiffLines, setting.Git.MaxGitDiffLineCharacters, pr)
+	stream := streamGit(ctx, ctx.Repo().GitRepo.Path, func(c gocontext.Context) *git.Command {
+		cmd := git.NewCommand(c, "diff", "--src-prefix=\\a/", "--dst-prefix=\\b/", "-M").AddOptionFormat("-U%d", contextLines)
+		if ignoreSpace {
+			cmd.AddArguments("-w")
+		}
+		return cmd.AddDynamicArguments(base, head).AddDashesAndList(diffPaths(ctx)...)
+	})
+	defer stream.Close()
+	limited := &diffLimiter{r: bufio.NewReader(stream), maxLines: maxDiffLines, maxFiles: maxDiffFiles}
+	parsed, err := gitdiff.ParsePatch(ctx, setting.Git.MaxGitDiffLines, setting.Git.MaxGitDiffLineCharacters, limited)
 	if err != nil {
 		serverError(ctx, "ParsePatch", err)
 		return
@@ -306,7 +346,69 @@ func writeDiff(ctx *context.APIContext, kind string) {
 		out.Truncated = out.Truncated || d.Truncated
 		out.Diffs = append(out.Diffs, d)
 	}
+	if limited.cut {
+		out.Truncated = true
+		if n := len(out.Diffs); n > 0 && limited.cutInFile {
+			out.Diffs[n-1].Truncated = true
+		}
+	}
 	ctx.JSON(http.StatusOK, out)
+}
+
+// One diff answer holds at most maxDiffLines lines (Bitbucket's default) of at most maxDiffFiles files.
+const (
+	maxDiffLines = 10000
+	maxDiffFiles = 100
+)
+
+// diffLimiter passes a patch through until it holds maxLines lines or the next file would be file maxFiles+1, then
+// ends it there (cut), so a huge diff is never read in full.
+type diffLimiter struct {
+	r                  *bufio.Reader
+	maxLines, maxFiles int
+	lines, files       int
+	cut, cutInFile     bool
+	midLine            bool
+	pending            []byte
+	err                error
+}
+
+var diffHead = []byte("diff --git ")
+
+func (l *diffLimiter) Read(p []byte) (int, error) {
+	for len(l.pending) == 0 {
+		if l.cut {
+			return 0, io.EOF
+		}
+		if l.err != nil {
+			return 0, l.err
+		}
+		chunk, err := l.r.ReadSlice('\n')
+		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+			l.err = err
+		}
+		if len(chunk) == 0 {
+			continue
+		}
+		if !l.midLine {
+			newFile := bytes.HasPrefix(chunk, diffHead)
+			if newFile && l.files >= l.maxFiles || l.lines >= l.maxLines {
+				l.cut, l.cutInFile = true, !newFile
+				continue
+			}
+			if newFile {
+				l.files++
+			}
+		}
+		l.midLine = chunk[len(chunk)-1] != '\n'
+		if !l.midLine {
+			l.lines++
+		}
+		l.pending = append(l.pending[:0], chunk...)
+	}
+	n := copy(p, l.pending)
+	l.pending = l.pending[n:]
+	return n, nil
 }
 
 var segmentTypes = map[gitdiff.DiffLineType]string{

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path"
 	"strings"
 
 	"forgejo.org/modules/git"
@@ -26,6 +27,7 @@ const (
 	maxChildren     = 1000
 	defaultChildren = 500
 	maxLineBytes    = 64 << 10
+	maxPageBytes    = 5 << 20 // the text of one page of lines
 	maxPathLen      = 4096
 )
 
@@ -62,14 +64,9 @@ func entryType(e *git.TreeEntry) string {
 	return "FILE"
 }
 
-// pageParamsWith is pageParams with another default and cap.
-func pageParamsWith(ctx *context.APIContext, def, maximum int) (start, limit int) {
-	start = max(ctx.FormInt("start"), 0)
-	limit = ctx.FormInt("limit")
-	if limit <= 0 {
-		limit = def
-	}
-	return start, min(limit, maximum)
+// treePathParam is the path of the request, cleaned: `doc/../x/` is `x`, and nothing leaves the tree.
+func treePathParam(ctx *context.APIContext) string {
+	return strings.TrimPrefix(path.Clean("/"+ctx.Params("*")), "/")
 }
 
 // pathAt resolves the commit `at` names (the default branch by default) and the tree entry of the path; root is true
@@ -126,7 +123,7 @@ type fileLines struct {
 // Browse answers a directory listing or a page of a file's lines; `type=true` answers only the type and `size=true`
 // only the size.
 func Browse(ctx *context.APIContext) {
-	treePath := strings.Trim(ctx.Params("*"), "/")
+	treePath := treePathParam(ctx)
 	commit, entry, rev, ok := pathAt(ctx, treePath)
 	if !ok {
 		return
@@ -174,15 +171,14 @@ func Browse(ctx *context.APIContext) {
 		return
 	}
 	defer rc.Close()
-	lines, err := readLines(rc, start, limit+1)
+	lines, more, err := readLines(rc, start, limit, maxPageBytes)
 	if err != nil {
 		serverError(ctx, "readLines", err)
 		return
 	}
-	if len(lines) > limit {
-		lines = lines[:limit]
+	if more {
 		page.IsLastPage = false
-		next := start + limit
+		next := start + len(lines)
 		page.NextPageStart = &next
 	}
 	page.Lines = append(page.Lines, lines...)
@@ -190,12 +186,13 @@ func Browse(ctx *context.APIContext) {
 	ctx.JSON(http.StatusOK, page)
 }
 
-// readLines reads up to n lines after skipping start, each without its line ending and cut at maxLineBytes.
-func readLines(r io.Reader, start, n int) ([]line, error) {
+// readLines reads up to n lines after skipping start, each without its line ending and cut at maxLineBytes, and
+// fewer once they hold budget bytes (at least one line); more tells whether lines follow.
+func readLines(r io.Reader, start, n, budget int) (out []line, more bool, err error) {
 	br := bufio.NewReaderSize(r, 32<<10)
-	var out []line
 	var cur []byte
-	for i := 0; len(out) < n; {
+	size := 0
+	for i := 0; ; {
 		chunk, err := br.ReadSlice('\n')
 		if i >= start && len(cur) < maxLineBytes {
 			cur = append(cur, chunk[:min(len(chunk), maxLineBytes-len(cur))]...)
@@ -204,20 +201,24 @@ func readLines(r io.Reader, start, n int) ([]line, error) {
 			continue
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, err
+			return nil, false, err
 		}
 		if len(chunk) > 0 || len(cur) > 0 {
 			if i >= start {
-				out = append(out, line{Text: string(bytes.TrimRight(cur, "\r\n"))})
+				text := string(bytes.TrimRight(cur, "\r\n"))
+				if len(out) == n || len(out) > 0 && size+len(text) > budget {
+					return out, true, nil
+				}
+				out = append(out, line{Text: text})
+				size += len(text)
 			}
 			cur = cur[:0]
 			i++
 		}
 		if err != nil {
-			break
+			return out, false, nil
 		}
 	}
-	return out, nil
 }
 
 func browseDirectory(ctx *context.APIContext, commit *git.Commit, treePath, rev string) {
@@ -254,7 +255,7 @@ func browseDirectory(ctx *context.APIContext, commit *git.Commit, treePath, rev 
 
 // ListFiles lists the paths of the files under a directory (the root by default), relative to it.
 func ListFiles(ctx *context.APIContext) {
-	treePath := strings.Trim(ctx.Params("*"), "/")
+	treePath := treePathParam(ctx)
 	commit, entry, rev, ok := pathAt(ctx, treePath)
 	if !ok {
 		return
@@ -264,17 +265,11 @@ func ListFiles(ctx *context.APIContext) {
 		return
 	}
 	start, limit := pageParams(ctx)
-	cmdCtx, cancel := gocontext.WithCancel(ctx)
-	defer cancel()
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	go func() {
-		err := git.NewCommand(cmdCtx, "ls-tree", "-r", "-z", "--name-only").
-			AddDynamicArguments(commit.ID.String() + ":" + treePath).
-			Run(&git.RunOpts{Dir: ctx.Repo().GitRepo.Path, Stdout: pw})
-		_ = pw.CloseWithError(err)
-	}()
-	br := bufio.NewReader(pr)
+	out := streamGit(ctx, ctx.Repo().GitRepo.Path, func(c gocontext.Context) *git.Command {
+		return git.NewCommand(c, "ls-tree", "-r", "-z", "--name-only").AddDynamicArguments(commit.ID.String() + ":" + treePath)
+	})
+	defer out.Close()
+	br := bufio.NewReader(out)
 	files := []string{}
 	for i := 0; len(files) <= limit; i++ {
 		name, err := br.ReadString(0)
@@ -293,7 +288,7 @@ func ListFiles(ctx *context.APIContext) {
 
 // Raw answers a file's content, as the native raw endpoint does.
 func Raw(ctx *context.APIContext) {
-	treePath := strings.Trim(ctx.Params("*"), "/")
+	treePath := treePathParam(ctx)
 	commit, entry, rev, ok := pathAt(ctx, treePath)
 	if !ok {
 		return

@@ -68,7 +68,7 @@ func BitbucketRoutes() *web.Route {
 				// a read sent as POST: read scope, and open in read-only maintenance (MaintenanceReadRoutes)
 				m.Post("/stats", func(ctx *context.APIContext) {
 					apiv1_permissions.TokenRequiresScopes(ctx, []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository}, auth_model.Read)
-				}, bitbucket.LegacyMultipleBuildStats)
+				}, common.RateLimitAPIHeavy, bitbucket.LegacyMultipleBuildStats)
 				m.Group("", func() {
 					m.Get("/stats/{commitId}", bitbucket.LegacyBuildStats)
 					m.Combo("/{commitId}").Get(bitbucket.LegacyListBuildStatuses).

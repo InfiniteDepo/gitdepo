@@ -6,6 +6,7 @@ package bitbucket
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -42,12 +43,20 @@ type Page[T any] struct {
 // pageParams reads `start` and `limit`: start from 0, limit 25 by default and at most 1000. Callers fetch limit+1
 // items so newPage can tell whether this is the last page without counting.
 func pageParams(ctx *context.APIContext) (start, limit int) {
-	start = max(ctx.FormInt("start"), 0)
+	return pageParamsWith(ctx, defaultLimit, maxLimit)
+}
+
+// maxStart caps `start`, so start+limit+1 can't overflow.
+const maxStart = math.MaxInt32
+
+// pageParamsWith is pageParams with another default and cap.
+func pageParamsWith(ctx *context.APIContext, def, maximum int) (start, limit int) {
+	start = min(max(ctx.FormInt("start"), 0), maxStart)
 	limit = ctx.FormInt("limit")
 	if limit <= 0 {
-		limit = defaultLimit
+		limit = def
 	}
-	return start, min(limit, maxLimit)
+	return start, min(limit, maximum)
 }
 
 // newPage builds the page from up to limit+1 values.

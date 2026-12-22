@@ -46,8 +46,8 @@ func buildState(s api.CommitStatusState) string {
 	return "SUCCESSFUL" // skipped
 }
 
-// maxLegacyRepos caps the repositories the legacy endpoints look at for one commit.
-const maxLegacyRepos = 100
+// MaxLegacyRepos caps the repositories the legacy endpoints look at for one commit (a variable for tests).
+var MaxLegacyRepos = 100
 
 // BuildStatus is Bitbucket's RestBuildStatus; times are in milliseconds.
 type BuildStatus struct {
@@ -245,26 +245,37 @@ func legacyCommitID(ctx *context.APIContext, id string) (string, bool) {
 	return id, true
 }
 
-// legacyRepos loads the repositories (at most maxLegacyRepos, none in the trash) that cond finds by `repo_id` and
-// keeps those the request may read (write false) or write the code of. The check is the one RepoAccess makes for a
-// repository endpoint, so a repository the caller can't see is never touched or reported. checked remembers the
-// answer per repository ID (nil = refused) across calls of one request.
+// legacyRepos loads the repositories (at most MaxLegacyRepos, none in the trash) that cond finds by `repo_id` and
+// keeps those the request may read (write false) or write the code of. The cap applies after the SQL form of the
+// access rule (accessible repositories and the token's filter), so repositories the caller can't see never take the
+// places of its own; then each one gets the check RepoAccess makes for a repository endpoint, so a repository the
+// caller can't see is never touched or reported. checked remembers the answer per repository ID (nil = refused)
+// across calls of one request.
 func legacyRepos(ctx *context.APIContext, table string, cond builder.Cond, write bool, checked map[int64]*repo_model.Repository) ([]*repo_model.Repository, error) {
-	var ids []int64
-	if err := db.GetEngine(ctx).Table(table).Where(cond.And(repo_model.NotTrashedCond("repo_id"))).
-		Distinct("repo_id").OrderBy("repo_id").Limit(maxLegacyRepos).Find(&ids); err != nil {
-		return nil, err
-	}
 	var task *actions_model.ActionTask
 	doer := ctx.Doer()
-	if doer != nil && doer.ID == user_model.ActionsUserID && ctx.Authentication().ActionsTaskID().Has() {
+	reducer := ctx.Reducer()
+	visible := builder.And(builder.Eq{"`repository`.trashed_unix": 0}, reducer.RepoReadAccessFilter())
+	switch {
+	case doer != nil && doer.ID == user_model.ActionsUserID && ctx.Authentication().ActionsTaskID().Has():
 		_, taskID := ctx.Authentication().ActionsTaskID().Get()
 		var err error
 		if task, err = actions_model.GetTaskByID(ctx, taskID); err != nil {
 			return nil, err
 		}
 		// a job token reaches its own repository only
-		ids = slices.DeleteFunc(ids, func(id int64) bool { return id != task.RepoID })
+		visible = visible.And(builder.Eq{"`repository`.id": task.RepoID})
+	case doer != nil && doer.IsAccessTokenBot():
+		// an organization, project or repository token: its coverage is decided per repository below
+	case doer != nil && doer.IsAdmin && reducer.AllowAdminOverride():
+	default:
+		visible = visible.And(repo_model.AccessibleRepositoryCondition(doer, unit.TypeCode))
+	}
+	var ids []int64
+	if err := db.GetEngine(ctx).Table(table).
+		Where(cond.And(builder.In("repo_id", builder.Select("`repository`.id").From("`repository`").Where(visible)))).
+		Distinct("repo_id").OrderBy("repo_id").Limit(MaxLegacyRepos).Find(&ids); err != nil {
+		return nil, err
 	}
 	repos := make([]*repo_model.Repository, 0, len(ids))
 	for _, id := range ids {
@@ -385,21 +396,24 @@ func LegacySetBuildStatus(ctx *context.APIContext) {
 		serverError(ctx, "legacyRepos", err)
 		return
 	}
-	if len(repos) == 0 {
-		writeNotFound(ctx, exNoSuchCommit, fmt.Sprintf("Commit %s is not the head of a branch in a repository you can write to. "+
-			"Post the build status to /rest/api/1.0/projects/{projectKey}/repos/{repositorySlug}/commits/%s/builds instead.", sha, sha))
+	repoEndpoint := fmt.Sprintf("Post the build status to /rest/api/1.0/projects/{projectKey}/repos/{repositorySlug}/commits/%s/builds instead.", sha)
+	switch len(repos) {
+	case 0:
+		writeNotFound(ctx, exNoSuchCommit, fmt.Sprintf("Commit %s is not the head of a branch in a repository you can write to. %s", sha, repoEndpoint))
+		return
+	case 1:
+	default:
+		// never into several: a status in a fork or mirror could pass another repository's required check
+		ctx.Error(http.StatusConflict, "", fmt.Sprintf("Commit %s is the head of a branch in several repositories you can write to. %s", sha, repoEndpoint))
 		return
 	}
 	status, ok := readBuildStatus(ctx, true)
 	if !ok {
 		return
 	}
-	for _, repo := range repos {
-		s := *status
-		if err := commitstatus_service.CreateCommitStatus(ctx, repo, ctx.Doer(), sha, &s); err != nil {
-			serverError(ctx, "CreateCommitStatus", err)
-			return
-		}
+	if err := commitstatus_service.CreateCommitStatus(ctx, repos[0], ctx.Doer(), sha, status); err != nil {
+		serverError(ctx, "CreateCommitStatus", err)
+		return
 	}
 	ctx.Status(http.StatusNoContent)
 }

@@ -39,8 +39,8 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `GET {R}/commits/{commitId}/builds?key=` | The latest build status of `key` on the commit. |
 | `POST {R}/commits/{commitId}/builds` | Stores a build status (`key`, `state`, `url` required; `name`, `description`, `ref`, `parent`, `buildNumber` checked); `204`. Needs write access to the code. |
 | `DELETE {R}/commits/{commitId}/builds?key=` | Removes the build status of `key`; `204`. Needs repository admin, as in Bitbucket. |
-| `GET /rest/build-status/1.0/commits/{commitId}` | The latest build status of each key on the commit in every repository you can read, newest first (`orderBy` `NEWEST`, `OLDEST` or `STATUS`), with `projectKey` and `repositorySlug` for repositories in a project. `commitId` must be a full commit ID. |
-| `POST /rest/build-status/1.0/commits/{commitId}` | Stores a build status (`SUCCESSFUL`, `FAILED` or `INPROGRESS`, as the legacy API accepts) in every repository you can write the code of whose **branch head** is the commit (at most 100); `404` if there is none. Post a status for any other commit to the repository endpoint. |
+| `GET /rest/build-status/1.0/commits/{commitId}` | The latest build status of each key on the commit in every repository you can read (the first 100 of them by ID), newest first (`orderBy` `NEWEST`, `OLDEST` or `STATUS`), with `projectKey` and `repositorySlug` for repositories in a project. `commitId` must be a full commit ID. |
+| `POST /rest/build-status/1.0/commits/{commitId}` | Stores a build status (`SUCCESSFUL`, `FAILED` or `INPROGRESS`, as the legacy API accepts) in the one repository you can write the code of whose **branch head** is the commit. `404` if there is none, `409` if there are several (a fork or a mirror with the same branch head: a status there could pass that repository's required checks); post to the repository endpoint then, as for any other commit. |
 | `GET /rest/build-status/1.0/commits/stats/{commitId}` | The count of those build statuses per state. |
 | `POST /rest/build-status/1.0/commits/stats` | The counts for up to 100 commits, keyed by commit ID. A read: `read:repository` is enough, and read-only maintenance allows it. |
 
@@ -99,13 +99,15 @@ organization is not reachable through this API.
 - Build statuses keep only `key`, `state`, `url` and `description`: `name` reads back as the key, and `ref`, `parent`,
   `buildNumber`, `duration` and `testResults` are checked but not stored. `createdDate` is when the current state was
   posted.
-- The legacy build-status API stores a status per repository, not per commit: `POST` reaches only repositories whose
-  branch head is the commit, and `includeUnique` of the stats is ignored.
+- The legacy build-status API stores a status per repository, not per commit: `POST` reaches only a single repository
+  whose branch head is the commit, and `includeUnique` of the stats is ignored.
 - `browse` ignores `blame` and `noContent`; `raw` ignores `markup` and serves the file as is.
 - The diff endpoints answer JSON only, never the plain-text diff; `autoSrcPath`, `withComments`, `filter` and
   `avatarSize` are ignored, and `fromRepo` (comparing with a fork) answers `400`.
-- A diff line of an added file has `source` 0; long diffs are cut at the instance's diff limits
-  (`[git] MAX_GIT_DIFF_LINES`, `MAX_GIT_DIFF_LINE_CHARACTERS`) and marked `truncated`.
+- A diff line of an added file has `source` 0. A diff answer holds at most 10,000 lines (Bitbucket's default) of at
+  most 100 files, and a file at most the instance's `[git] MAX_GIT_DIFF_LINES` lines of `MAX_GIT_DIFF_LINE_CHARACTERS`
+  characters; anything cut is marked `truncated`.
+- A page of a file's lines also ends early once it holds 5 MB of text (`nextPageStart` points at the rest).
 
 ## Paging
 
@@ -128,8 +130,8 @@ Build status writes need write access to the code (deleting one needs repository
 and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication answer
 `401`, since a browser can send those by itself. They go through the native permission checks for each repository, so a
 token limited to public or specific repositories, a job token (its own repository only) and archived organizations
-behave as in the native API. Diffs, changes, compare and `files` count against the heavy rate-limit class
-(`[rate_limit.heavy]`), like the native diff endpoints.
+behave as in the native API. Diffs, changes, compare, `files` and `POST …/commits/stats` count against the heavy
+rate-limit class (`[rate_limit.heavy]`), like the native diff endpoints.
 
 ## Errors
 

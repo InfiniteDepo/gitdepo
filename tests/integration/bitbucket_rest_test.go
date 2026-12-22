@@ -17,12 +17,16 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+	"forgejo.org/routers/api/v1/bitbucket"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
@@ -378,7 +382,15 @@ func TestBitbucketREST(t *testing.T) {
 		assert.Equal(t, map[string]any{"type": "DIRECTORY"}, get(t, owner, base+"/browse/doc?type=true", http.StatusOK))
 		assert.Equal(t, map[string]any{"size": float64(5)}, get(t, owner, base+"/browse/a.txt?size=true", http.StatusOK))
 
-		for _, path := range []string{"/browse/a.txt?at=master", "/browse/nope", "/files/a.txt", "/raw/doc", "/raw/nope"} {
+		// paths are cleaned, and paging can't overflow
+		assert.Equal(t, []any{map[string]any{"text": "a.txt"}}, get(t, owner, base+"/browse/doc/../a.txt", http.StatusOK)["lines"])
+		huge := "?start=9223372036854775807&limit=1000"
+		assert.Empty(t, get(t, owner, base+"/browse"+huge, http.StatusOK)["children"].(map[string]any)["values"])
+		assert.Empty(t, get(t, owner, base+"/browse/a.txt"+huge, http.StatusOK)["lines"])
+		assert.Empty(t, get(t, owner, base+"/files"+huge, http.StatusOK)["values"])
+		assert.Empty(t, get(t, owner, base+"/compare/changes"+huge+"&from=feature&to=master", http.StatusOK)["values"])
+
+		for _, path := range []string{"/browse/a.txt?at=master", "/browse/nope", "/browse/doc/../x/", "/files/a.txt", "/raw/doc", "/raw/nope"} {
 			_, exception := errorOf(t, get(t, owner, base+path, http.StatusNotFound))
 			assert.Equal(t, "com.atlassian.bitbucket.content.NoSuchPathException", exception, path)
 		}
@@ -561,6 +573,46 @@ func TestBitbucketREST(t *testing.T) {
 		send(t, "POST", owner, legacy+"stats", []string{head.ID.String()}, http.StatusOK)
 		send(t, "POST", writer, base+head.ID.String()+"/builds", build, http.StatusServiceUnavailable)
 		send(t, "POST", writer, legacy+head.ID.String(), build, http.StatusServiceUnavailable)
+	})
+
+	t.Run("legacy build status across repositories", func(t *testing.T) {
+		legacy := "/rest/build-status/1.0/commits/" + head.ID.String()
+		build := map[string]any{"key": "legacy", "state": "SUCCESSFUL", "url": "https://ci.example.org/3"}
+		post := func(t *testing.T, token string, status int) map[string]any {
+			t.Helper()
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", legacy, build).AddTokenAuth(token), status)
+			v := map[string]any{}
+			if resp.Body.Len() > 0 {
+				require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v))
+			}
+			return v
+		}
+		user10 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 10})
+		require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user10, perm.AccessModeWrite))
+		reader := getUserToken(t, "user10", auth_model.AccessTokenScopeReadRepository)
+		writer10 := getUserToken(t, "user10", auth_model.AccessTokenScopeWriteRepository)
+
+		// the cap counts only repositories the caller can see: a status in user2's private repo2, first by ID, doesn't
+		// hide the one in repo3
+		require.NoError(t, db.Insert(ctx, &git_model.CommitStatus{RepoID: 2, Index: 1, SHA: head.ID.String(), Context: "elsewhere", State: "success"}))
+		resetCap := test.MockVariableValue(&bitbucket.MaxLegacyRepos, 1)
+		post(t, writer10, http.StatusNoContent)
+		assert.Equal(t, []any{"legacy"}, field(toMaps(get(t, reader, legacy, http.StatusOK)["values"]), "key"))
+		assert.EqualValues(t, 1, get(t, reader, "/rest/build-status/1.0/commits/stats/"+head.ID.String(), http.StatusOK)["successful"])
+		resetCap()
+
+		// a fork has the same branch head: a legacy write never goes into several repositories
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		fork, err := repo_service.ForkRepositoryAndUpdates(ctx, user2, user2, repo_service.ForkRepoOptions{BaseRepo: repo3, Name: "repo3-fork"})
+		require.NoError(t, err)
+		unittest.AssertExistsAndLoadBean(t, &git_model.Branch{RepoID: fork.ID, Name: "feature", CommitID: head.ID.String()})
+		writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		message, exception := errorOf(t, post(t, writer, http.StatusConflict))
+		assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
+		assert.Contains(t, message, "/rest/api/1.0/projects/{projectKey}/repos/{repositorySlug}/commits/"+head.ID.String()+"/builds")
+		unittest.AssertNotExistsBean(t, &git_model.CommitStatus{RepoID: fork.ID})
+		// user10 can write only repo3, so the commit names one repository there
+		post(t, writer10, http.StatusNoContent)
 	})
 
 	t.Run("authentication", func(t *testing.T) {

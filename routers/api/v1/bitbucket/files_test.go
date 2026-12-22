@@ -13,7 +13,7 @@ import (
 
 func TestReadLines(t *testing.T) {
 	read := func(s string, start, n int) []line {
-		lines, err := readLines(strings.NewReader(s), start, n)
+		lines, _, err := readLines(strings.NewReader(s), start, n, maxPageBytes)
 		require.NoError(t, err)
 		return lines
 	}
@@ -29,6 +29,24 @@ func TestReadLines(t *testing.T) {
 	assert.Len(t, lines[1].Text, maxLineBytes)
 	assert.Equal(t, "b", lines[2].Text)
 	assert.Equal(t, []line{{"b"}}, read("a\n"+long+"\nb", 2, 10))
+
+	// more tells whether lines follow; the byte budget ends a page early, after one line at least
+	lines, more, err := readLines(strings.NewReader("one\ntwo\nthree\n"), 0, 2, 100)
+	require.NoError(t, err)
+	assert.Equal(t, []line{{"one"}, {"two"}}, lines)
+	assert.True(t, more)
+	lines, more, err = readLines(strings.NewReader("one\ntwo\n"), 0, 2, 100)
+	require.NoError(t, err)
+	assert.Len(t, lines, 2)
+	assert.False(t, more)
+	lines, more, err = readLines(strings.NewReader("one\ntwo\nthree\n"), 0, 10, 6)
+	require.NoError(t, err)
+	assert.Equal(t, []line{{"one"}, {"two"}}, lines)
+	assert.True(t, more)
+	lines, more, err = readLines(strings.NewReader("a long line\nb\n"), 0, 10, 3)
+	require.NoError(t, err)
+	assert.Equal(t, []line{{"a long line"}}, lines)
+	assert.True(t, more)
 }
 
 func TestToPath(t *testing.T) {
