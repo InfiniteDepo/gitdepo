@@ -779,13 +779,34 @@ func TestBitbucketREST(t *testing.T) {
 			_, exception = errorOf(t, edit(t, writer, "big.txt", map[string]string{"content": strings.Repeat("x", 3<<20), "branch": "feature"}, false, http.StatusRequestEntityTooLarge))
 			assert.Equal(t, "com.atlassian.bitbucket.validation.ArgumentValidationException", exception)
 			errorOf(t, edit(t, writer, "big.txt", map[string]string{"content": strings.Repeat("x", 3<<19), "branch": "feature"}, false, http.StatusRequestEntityTooLarge))
+			// the body limit itself: small content, an oversize other field
+			errorOf(t, edit(t, writer, "big.txt", map[string]string{"content": "x", "message": strings.Repeat("m", 3<<20), "branch": "feature"}, false, http.StatusRequestEntityTooLarge))
 		}()
+		commit, err = gitRepo.GetBranchCommit("feature")
+		require.NoError(t, err)
+		_, err = commit.GetTreeEntryByPath("big.txt")
+		require.Error(t, err, "nothing committed")
 
 		// a new branch name is checked as the branch create checks it
-		for _, name := range []string{"bad..name", "-dash", strings.Repeat("b", 101)} {
+		invalid := []string{"bad..name", "-dash", "HEAD", "refs/x", strings.Repeat("b", 101)}
+		for _, name := range invalid {
 			errorOf(t, edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": name, "sourceBranch": "feature"}, false, http.StatusBadRequest))
 			assert.False(t, gitRepo.IsBranchExist(name), name)
 		}
+		// also the first branch of an empty repository
+		site := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "site"})
+		require.True(t, site.IsEmpty)
+		for _, name := range invalid {
+			body := &bytes.Buffer{}
+			mw := multipart.NewWriter(body)
+			require.NoError(t, mw.WriteField("content", "readme"))
+			require.NoError(t, mw.WriteField("branch", name))
+			require.NoError(t, mw.Close())
+			req := NewRequestWithBody(t, "PUT", "/rest/api/1.0/projects/PLAT/repos/site/browse/README.md", body)
+			req.Header.Set("Content-Type", mw.FormDataContentType())
+			MakeRequest(t, req.AddTokenAuth(writer), http.StatusBadRequest)
+		}
+		assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: site.ID}).IsEmpty, "no branch was created")
 
 		// sourceBranch creates the branch
 		edit(t, writer, "c.txt", map[string]string{"content": "c", "branch": "edits", "sourceBranch": "feature"}, false, http.StatusOK)

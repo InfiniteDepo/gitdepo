@@ -48,8 +48,10 @@ func EditFile(ctx *context.APIContext) {
 	}
 	if source == "" {
 		source = branch
-	} else if source != branch && !validNewBranchName(branch) {
-		// a new branch: the checks of the branch create
+	}
+	// the commit creates the branch (from sourceBranch, or the first branch of an empty repository): the checks of
+	// the branch create
+	if (source != branch || r.IsEmpty) && !validNewBranchName(branch) {
 		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("'%s' is not a valid branch name.", branch))
 		return
 	}
