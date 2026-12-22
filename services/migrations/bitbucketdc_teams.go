@@ -15,10 +15,11 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	repo_service "forgejo.org/services/repository"
+
+	"xorm.io/builder"
 )
 
-// ErrBitbucketTeamTaken says that a team has the name of a Bitbucket grant's team but not its shape, so it is never
-// used for the grant (adding members to it could widen their access).
+// ErrBitbucketTeamTaken says that another team has the name of a new Bitbucket grant's team.
 var ErrBitbucketTeamTaken = errors.New("a team of this name exists with another shape")
 
 // BitbucketAccess is bitbucketAccess for the REST API: the access a Bitbucket permission is granted as.
@@ -37,32 +38,57 @@ func BitbucketTeamName(group *repo_model.RepoGroup, repo *repo_model.Repository,
 	return name + "-" + mode.String()
 }
 
-// BitbucketTeam returns the team of a project's (repo nil) or a repository's grants at a mode: the existing team of
-// that name if it has exactly the importer's shape (ErrBitbucketTeamTaken if it has another), else a new one when
-// create is set, else organization.ErrTeamNotExist.
-func BitbucketTeam(ctx context.Context, doer *user_model.User, org *organization.Organization, group *repo_model.RepoGroup, repo *repo_model.Repository, mode perm.AccessMode, create bool) (*organization.Team, error) {
-	name := BitbucketTeamName(group, repo, mode)
-	team, err := organization.GetTeam(ctx, org.ID, name)
-	if organization.IsErrTeamNotExist(err) {
-		if !create {
-			return nil, err
-		}
-		return createBitbucketTeam(ctx, doer, org, name, mode, group, repo)
-	} else if err != nil {
-		return nil, err
-	}
-	var same bool
-	if repo == nil {
-		same, err = bitbucketTeamShape(ctx, team, mode, group.ID, 0)
+// BitbucketGrantTeams returns, by mode, the teams holding the Bitbucket grants of a project (repoID 0) or of a
+// repository: the teams of the importer's shape linked only to the project, or holding only the repository directly.
+// They are found by their link, not their name, so a rename or move of the project or repository keeps them.
+func BitbucketGrantTeams(ctx context.Context, orgID, groupID, repoID int64) (map[perm.AccessMode][]*organization.Team, error) {
+	sess := db.GetEngine(ctx).Table("team").Select("`team`.*").
+		Where(builder.Eq{"`team`.org_id": orgID}).And(builder.In("`team`.authorize", perm.AccessModeRead, perm.AccessModeWrite))
+	if repoID == 0 {
+		sess.Join("INNER", "team_group", "team_group.team_id = `team`.id").And(builder.Eq{"team_group.group_id": groupID})
 	} else {
-		same, err = bitbucketTeamShape(ctx, team, mode, 0, repo.ID)
+		groupID = 0
+		sess.Join("INNER", "team_repo", "team_repo.team_id = `team`.id").And(builder.Eq{"team_repo.repo_id": repoID, "team_repo.via_group": false})
 	}
-	if err != nil {
+	var found []*organization.Team
+	if err := sess.OrderBy("`team`.id").Find(&found); err != nil {
 		return nil, err
-	} else if !same {
+	}
+	teams := make(map[perm.AccessMode][]*organization.Team, 2)
+	for _, team := range found {
+		if same, err := bitbucketTeamShape(ctx, team, team.AccessMode, groupID, repoID); err != nil {
+			return nil, err
+		} else if same {
+			teams[team.AccessMode] = append(teams[team.AccessMode], team)
+		}
+	}
+	return teams, nil
+}
+
+// NewBitbucketTeam creates the team of a project's (repo nil) or a repository's grants at a mode, named as the
+// importer names it; ErrBitbucketTeamTaken if another team has that name.
+func NewBitbucketTeam(ctx context.Context, doer *user_model.User, org *organization.Organization, group *repo_model.RepoGroup, repo *repo_model.Repository, mode perm.AccessMode) (*organization.Team, error) {
+	team, err := createBitbucketTeam(ctx, doer, org, BitbucketTeamName(group, repo, mode), mode, group, repo)
+	if organization.IsErrTeamAlreadyExist(err) {
 		return nil, ErrBitbucketTeamTaken
 	}
-	return team, nil
+	return team, err
+}
+
+// DeleteBitbucketProjectTeams deletes the teams of a project's grants (BitbucketGrantTeams), as the project goes.
+func DeleteBitbucketProjectTeams(ctx context.Context, orgID, groupID int64) error {
+	teams, err := BitbucketGrantTeams(ctx, orgID, groupID, 0)
+	if err != nil {
+		return err
+	}
+	for _, list := range teams {
+		for _, team := range list {
+			if err := models.DeleteTeam(ctx, team); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // createBitbucketTeam creates a team with Code and pull requests at the mode, linked to the project (repo nil) or

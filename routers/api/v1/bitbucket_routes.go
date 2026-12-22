@@ -63,8 +63,9 @@ func BitbucketRoutes() *web.Route {
 							Put(bitbucket.TokenOnly, bitbucket.SetRepoUserPermission).
 							Delete(bitbucket.TokenOnly, bitbucket.RevokeRepoUserPermission)
 						m.Combo("/groups").Get(bitbucket.ListRepoGroupPermissions).
-							Put(bitbucket.TokenOnly, bitbucket.SetRepoGroupPermission).
-							Delete(bitbucket.TokenOnly, bitbucket.RevokeRepoGroupPermission)
+							// teams and their links: organization writes
+							Put(bitbucket.TokenOnly, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization), bitbucket.SetRepoGroupPermission).
+							Delete(bitbucket.TokenOnly, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryOrganization), bitbucket.RevokeRepoGroupPermission)
 					}, reqToken(), reqAdmin())
 					m.Group("", func() {
 						m.Combo("/branches").Get(bitbucket.ListBranches).

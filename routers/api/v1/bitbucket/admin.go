@@ -4,11 +4,13 @@
 package bitbucket
 
 import (
+	stdCtx "context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 
+	"forgejo.org/models"
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
 	access_model "forgejo.org/models/perm/access"
@@ -25,8 +27,10 @@ import (
 	"forgejo.org/routers/api/v1/repo"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
+	"forgejo.org/services/migrations"
 	repo_service "forgejo.org/services/repository"
 
+	"code.forgejo.org/go-chi/binding"
 	"xorm.io/builder"
 )
 
@@ -39,15 +43,18 @@ type projectRequest struct {
 
 // repositoryRequest is the part of RestRepository a write reads.
 type repositoryRequest struct {
-	Name          *string `json:"name"`
-	ScmID         *string `json:"scmId"`
-	Description   *string `json:"description"`
-	Public        *bool   `json:"public"`
-	Archived      *bool   `json:"archived"`
-	DefaultBranch *string `json:"defaultBranch"`
-	Project       *struct {
-		Key string `json:"key"`
-	} `json:"project"`
+	Name          *string     `json:"name"`
+	ScmID         *string     `json:"scmId"`
+	Description   *string     `json:"description"`
+	Public        *bool       `json:"public"`
+	Archived      *bool       `json:"archived"`
+	DefaultBranch *string     `json:"defaultBranch"`
+	Project       *projectRef `json:"project"`
+}
+
+// projectRef is a RestProject named by its key.
+type projectRef struct {
+	Key string `json:"key"`
 }
 
 // setOrg makes the organization the request's, for the native organization checks (reqOrgOwnership, quotas) that
@@ -200,12 +207,16 @@ func UpdateProject(ctx *context.APIContext) {
 	ctx.JSON(status, toProject(newKey, owner.Name, group))
 }
 
-// DeleteProject deletes a project that holds no repositories, trashed ones included.
+// DeleteProject deletes a project that holds no repositories, trashed ones included, with its grant teams.
 func DeleteProject(ctx *context.APIContext) {
 	if !orgWideToken(ctx) {
 		return
 	}
-	if err := repo_service.DeleteRepoGroup(ctx, ctx.Org().Organization.AsUser(), getState(ctx.Req.Context()).group); err != nil {
+	group := getState(ctx.Req.Context()).group
+	// the project's grant teams go with it: left behind, they would block grants on a project of the same name
+	if err := repo_service.DeleteRepoGroupWith(ctx, ctx.Org().Organization.AsUser(), group, func(ctx stdCtx.Context) error {
+		return migrations.DeleteBitbucketProjectTeams(ctx, group.OwnerID, group.ID)
+	}); err != nil {
 		projectWriteError(ctx, err)
 		return
 	}
@@ -227,9 +238,32 @@ func stateProject(ctx *context.APIContext) *Project {
 	return toProject(st.key, owner.Name, st.group)
 }
 
+// validRepoFields checks a native create or edit option by its binding rules (name, description, default branch),
+// else answers 400.
+func validRepoFields(ctx *context.APIContext, opts any) bool {
+	errs := binding.Validate(ctx.Req, opts)
+	if len(errs) == 0 {
+		return true
+	}
+	fields := map[string]string{"Name": "name", "Description": "description", "DefaultBranch": "defaultBranch"}
+	names := make([]string, 0, len(errs[0].FieldNames))
+	for _, f := range errs[0].FieldNames {
+		if n, ok := fields[f]; ok {
+			f = n
+		}
+		names = append(names, f)
+	}
+	ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("Invalid %s (%s).", strings.Join(names, ", "), errs[0].Classification))
+	return false
+}
+
 // CreateRepository creates a repository in the project, for someone who may create repositories in its
 // organization, as the native API's organization repository create.
 func CreateRepository(ctx *context.APIContext) {
+	// as the native migrate into a project: a project is organization-wide
+	if !orgWideToken(ctx) {
+		return
+	}
 	var req repositoryRequest
 	if !readJSON(ctx, &req) {
 		return
@@ -262,6 +296,9 @@ func CreateRepository(ctx *context.APIContext) {
 	}
 	if req.DefaultBranch != nil {
 		opts.DefaultBranch = branchName(*req.DefaultBranch)
+	}
+	if !validRepoFields(ctx, &api.CreateRepoOption{Name: opts.Name, Description: opts.Description, DefaultBranch: opts.DefaultBranch}) {
+		return
 	}
 	r, err := repo_service.CreateRepository(ctx, ctx.Doer(), owner, opts)
 	if err != nil {
@@ -299,34 +336,6 @@ func UpdateRepository(ctx *context.APIContext) {
 		return
 	}
 	r := ctx.Repo().Repository
-	var target *repo_model.RepoGroup
-	if req.Project != nil && req.Project.Key != "" && !strings.EqualFold(req.Project.Key, stateProject(ctx).Key) {
-		owner, group, err := resolveProject(ctx, strings.TrimSpace(req.Project.Key))
-		if isNotFound(err) || (err == nil && owner.ID != r.OwnerID) {
-			ctx.Error(http.StatusBadRequest, "", "The target project must be a project of the repository's organization.")
-			return
-		} else if err != nil {
-			serverError(ctx, "resolveProject", err)
-			return
-		}
-		if !orgWideToken(ctx) {
-			return
-		}
-		// refuse before the edit applies anything; MoveRepository checks again
-		if !ctx.IsUserSiteAdmin() {
-			if isOwner, err := organization.OrgFromUser(owner).IsActingOwner(ctx, ctx.Doer()); err != nil {
-				serverError(ctx, "IsActingOwner", err)
-				return
-			} else if !isOwner {
-				ctx.Error(http.StatusForbidden, "", "Only an organization owner may move a repository to another project.")
-				return
-			}
-		}
-		target = group
-	}
-	if ctx.Written() {
-		return
-	}
 	opts := api.EditRepoOption{Description: req.Description, Archived: req.Archived}
 	if req.Name != nil && *req.Name != r.Name {
 		name := strings.TrimSpace(*req.Name)
@@ -336,21 +345,20 @@ func UpdateRepository(ctx *context.APIContext) {
 		private := !*req.Public
 		opts.Private = &private
 	}
-	if !repo.ApplyEdit(ctx, opts) {
+	if !validRepoFields(ctx, &opts) {
+		return
+	}
+	target, ok := moveTarget(ctx, req.Project, opts.Name)
+	if !ok || !repo.ApplyEdit(ctx, opts) {
 		return
 	}
 	if target != nil {
+		if ctx.Repo().GitRepo != nil {
+			ctx.Repo().GitRepo.Close()
+			ctx.Repo().GitRepo = nil
+		}
 		if err := repo_service.MoveRepository(ctx, ctx.Doer(), r, target.ID); err != nil {
-			switch {
-			case errors.Is(err, util.ErrPermissionDenied):
-				ctx.Error(http.StatusForbidden, "", "Only an organization owner may move a repository to another project.")
-			case repo_model.IsErrRepoAlreadyExist(err), repo_model.IsErrRepoFilesAlreadyExist(err), errors.Is(err, util.ErrAlreadyExist):
-				ctx.Error(http.StatusConflict, "", "A repository with the same name already exists in the target project.")
-			case errors.Is(err, util.ErrInvalidArgument), organization.IsErrOrgArchived(err):
-				ctx.Error(http.StatusConflict, "", err.Error())
-			default:
-				serverError(ctx, "MoveRepository", err)
-			}
+			moveError(ctx, err)
 			return
 		}
 		st := getState(ctx.Req.Context())
@@ -363,6 +371,87 @@ func UpdateRepository(ctx *context.APIContext) {
 	}
 	if project := stateProject(ctx); project != nil {
 		ctx.JSON(http.StatusCreated, toRepository(updated, ctx.Repo().Owner, project))
+	}
+}
+
+// moveTarget resolves the project an update moves the repository to: nil when project.key is absent or names the
+// repository's own project. Before the edit applies anything it checks what the move would refuse: an organization
+// owner's move (checked before the project is looked up, so a hidden project and a missing one look the same), a
+// project of the repository's organization (else 404), a repository ready to move, and its name (newName if the
+// edit renames it) free in the target (409). On ok false it has answered.
+func moveTarget(ctx *context.APIContext, project *projectRef, newName *string) (*repo_model.RepoGroup, bool) {
+	if project == nil || strings.TrimSpace(project.Key) == "" {
+		return nil, true
+	}
+	key := strings.TrimSpace(project.Key)
+	current := stateProject(ctx)
+	if current == nil {
+		return nil, false
+	} else if strings.EqualFold(key, current.Key) { // the repository sent back as read
+		return nil, true
+	}
+	r := ctx.Repo().Repository
+	if !orgWideToken(ctx) {
+		return nil, false
+	}
+	if !ctx.IsUserSiteAdmin() {
+		if isOwner, err := organization.OrgFromUser(ctx.Repo().Owner).IsActingOwner(ctx, ctx.Doer()); err != nil {
+			serverError(ctx, "IsActingOwner", err)
+			return nil, false
+		} else if !isOwner {
+			ctx.Error(http.StatusForbidden, "", "Only an organization owner may move a repository to another project.")
+			return nil, false
+		}
+	}
+	owner, group, err := resolveProject(ctx, key)
+	if isNotFound(err) || (err == nil && owner.ID != r.OwnerID) {
+		writeNotFound(ctx, exNoSuchProject, projectMissing(key))
+		return nil, false
+	} else if err != nil {
+		serverError(ctx, "resolveProject", err)
+		return nil, false
+	}
+	if group.ID == r.GroupID {
+		return nil, true
+	}
+	if err := models.TestRepositoryReadyForTransfer(r.Status); err != nil {
+		ctx.Error(http.StatusConflict, "", "The repository is being migrated or transferred.")
+		return nil, false
+	}
+	name := r.Name
+	if newName != nil {
+		name = *newName
+	}
+	// as MoveRepository: a repository of that name, or a redirect to another repository (TakeRedirectPath)
+	taken, err := repo_model.IsRepositoryModelExistInGroup(ctx, r.OwnerID, group.ID, name)
+	if err == nil && !taken {
+		taken, err = db.GetEngine(ctx).Where("owner_id = ? AND group_id = ? AND lower_name = ? AND redirect_repo_id <> ?",
+			r.OwnerID, group.ID, strings.ToLower(name), r.ID).Exist(new(repo_model.Redirect))
+	}
+	if err != nil {
+		serverError(ctx, "IsRepositoryModelExistInGroup", err)
+		return nil, false
+	} else if taken {
+		moveError(ctx, repo_model.ErrRepoAlreadyExist{Uname: r.OwnerName, Name: name})
+		return nil, false
+	}
+	return group, true
+}
+
+func moveError(ctx *context.APIContext, err error) {
+	switch {
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden, "", "Only an organization owner may move a repository to another project.")
+	case repo_model.IsErrRepoAlreadyExist(err), repo_model.IsErrRepoFilesAlreadyExist(err), errors.Is(err, util.ErrAlreadyExist):
+		ctx.Error(http.StatusConflict, "", "A repository with the same name already exists in the target project.")
+	case models.IsErrRepoTransferInProgress(err):
+		ctx.Error(http.StatusConflict, "", "The repository is being migrated or transferred.")
+	case errors.Is(err, repo_model.ErrRepoGroupNotExist):
+		writeNotFound(ctx, exNoSuchProject, "The target project does not exist.")
+	case errors.Is(err, repo_service.ErrRepoMoved), errors.Is(err, util.ErrInvalidArgument), organization.IsErrOrgArchived(err):
+		ctx.Error(http.StatusConflict, "", err.Error())
+	default:
+		serverError(ctx, "MoveRepository", err)
 	}
 }
 

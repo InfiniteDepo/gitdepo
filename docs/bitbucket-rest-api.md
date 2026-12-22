@@ -21,10 +21,10 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `PUT {P}` | Renames the project (`name`) or changes its `description`; `200`, or `201` when the key changed with the name. A `key` in the request must be the key the project has afterwards. |
 | `DELETE {P}` | Deletes a project that holds no repositories; `204`, `409` otherwise. |
 | `GET {P}/repos` | The repositories of the project you can see, by slug. |
-| `POST {P}/repos` | Creates a repository in the project (`name`; optional `description`, `public`, `defaultBranch`; `scmId` must be `git`); `201`. Private unless `public` is true. Needs the right to create repositories in the organization. |
+| `POST {P}/repos` | Creates a repository in the project (`name`; optional `description`, `public`, `defaultBranch`; `scmId` must be `git`); `201`. Private unless `public` is true. The native create rules apply (`name` and `defaultBranch` at most 100 characters, `defaultBranch` a valid branch name, `description` at most 2048); a violation answers `400`. Needs the right to create repositories in the organization. |
 | `GET /rest/api/1.0/repos` | Searches the repositories in projects you can see, by slug: `name` and `projectname` (case-insensitive substrings), `projectkey`, `visibility` (`public`, `private`), `archived` (`ACTIVE` by default, `ARCHIVED`, `ALL`), `state` (`AVAILABLE`, `INITIALISING`, `INITIALISATION_FAILED`) and `permission` (`REPO_READ`, `REPO_WRITE`, `REPO_ADMIN`). |
 | `GET {R}` | One repository, with its `http` and `ssh` clone links. |
-| `PUT {R}` | Changes `name`, `description`, `public` or `archived` through the native repository edit, and moves the repository to another project of its organization when `project.key` names one; `201`. Needs repository admin (a move: an organization owner). |
+| `PUT {R}` | Changes `name`, `description`, `public` or `archived` through the native repository edit, and moves the repository to another project of its organization when `project.key` names one; `201`. Needs repository admin (a move: an organization owner). A move is checked before anything is changed: a missing target project answers `404`, a name already taken there or a repository being migrated or transferred `409`. |
 | `DELETE {R}` | Deletes the repository (into the trash, if the instance keeps one); `202`. Needs the native API's right to delete it. |
 | `GET`, `PUT`, `DELETE {P}/permissions/users` and `{P}/permissions/groups` | Lists, grants (`name`, repeatable, and `permission` `PROJECT_READ`, `PROJECT_WRITE` or `PROJECT_ADMIN`; `204`) and revokes (`name`; `204`) project permissions of users and user groups. `filter` narrows the list by name. Needs an organization owner. |
 | `GET`, `PUT`, `DELETE {R}/permissions/users` and `{R}/permissions/groups` | The same for a repository (`REPO_READ`, `REPO_WRITE`, `REPO_ADMIN`). Needs repository admin; groups need an organization owner. |
@@ -81,11 +81,13 @@ Permissions map to gitdepo's own, as `admin bitbucket-import` maps them, so an i
 
 `PROJECT_ADMIN` and `REPO_ADMIN` are granted as write, as the importer does: administering stays with organization
 owners and repository admins. A grant replaces the user's or group's other grant on the same project or repository;
-a membership through a user group is the group's grant and stays when a user's grant is revoked. A team of one of
-these names with any other shape (other units or access, more repositories, another project) is never used: the grant
-answers `409`. Where the instance adds team members by invitation, a project grant sends one. A list shows the
-explicit grants: members of teams linked to the project, collaborators, user groups linked to such teams, each at the
-highest access.
+a membership through a user group is the group's grant and stays when a user's grant is revoked. The grant teams are
+found by their shape and link, not their name, so they keep working after the project or repository is renamed or
+moved; a new team whose name is taken by another team answers `409`. Where the instance adds team members by
+invitation, a project grant sends one, and the user's other grant stays until it is accepted. A list shows exactly
+what a revoke removes: direct members of the grant teams, collaborators, user groups linked to the grant teams, each
+at the highest access. Inactive users can't be granted anything, but their grants can be revoked. Deleting a project
+deletes its grant teams.
 
 ## Build statuses
 
@@ -176,10 +178,10 @@ one that doesn't exist: the same `404` and body (`Project KEY does not exist.` w
 diffs and reading build statuses need read access to the repository's code.
 
 Writes need the write scope of their category (`write:organization` for projects and their permissions,
-`write:repository` for repositories, branches, permissions in them and build statuses; creating a repository needs
-both) and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication
-answer `401`, since a browser can send those by itself. Writes to a project, and repository moves, also refuse a token
-limited to public or specific repositories, as the native project endpoints do. Build status writes need write
+`write:repository` for repositories, branches, permissions in them and build statuses; creating a repository and
+repository group permissions need both) and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication
+answer `401`, since a browser can send those by itself. Writes to a project, creating a repository, repository group
+permissions and repository moves also refuse a token limited to public or specific repositories, as the native project endpoints do. Build status writes need write
 access to the code (deleting one needs repository admin). They go through the native permission checks for each repository, so a
 token limited to public or specific repositories, a job token (its own repository only) and archived organizations
 behave as in the native API. Diffs, changes, compare, `files` and `POST …/commits/stats` count against the heavy

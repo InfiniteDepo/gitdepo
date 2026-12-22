@@ -67,6 +67,12 @@ func RenameRepoGroup(ctx context.Context, owner *user_model.User, group *repo_mo
 
 // DeleteRepoGroup deletes an empty project, its deploy keys and its directory.
 func DeleteRepoGroup(ctx context.Context, owner *user_model.User, group *repo_model.RepoGroup) error {
+	return DeleteRepoGroupWith(ctx, owner, group, nil)
+}
+
+// DeleteRepoGroupWith is DeleteRepoGroup that also runs `also` (if not nil) in its transaction, once the project row
+// is locked: what `also` writes is rolled back with the delete.
+func DeleteRepoGroupWith(ctx context.Context, owner *user_model.User, group *repo_model.RepoGroup, also func(context.Context) error) error {
 	if group.OwnerID != owner.ID {
 		return repo_model.ErrRepoGroupNotExist
 	}
@@ -75,6 +81,11 @@ func DeleteRepoGroup(ctx context.Context, owner *user_model.User, group *repo_mo
 		// the project row before its keys' rows, as every change of a project key (models/repo can't import asymkey)
 		if _, err := repo_model.LockRepoGroup(ctx, group.OwnerID, group.ID); err != nil {
 			return err
+		}
+		if also != nil {
+			if err := also(ctx); err != nil {
+				return err
+			}
 		}
 		counts, err := projectDeleteCounts(ctx, group)
 		if err != nil {

@@ -751,6 +751,9 @@ func TestBitbucketREST(t *testing.T) {
 		repoLimited := getUserToken(t, "user2", append([]auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository}, auth_model.AccessTokenScopePublicOnly)...)
 		send(t, "POST", repoLimited, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~MINE"}, http.StatusForbidden)
 
+		// a grant before the project is renamed
+		send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS/permissions/users?name=user4&permission=PROJECT_READ", nil, http.StatusNoContent)
+
 		// the key follows the name: 201 says it changed
 		v = send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS", map[string]any{"description": "Tools and scripts"}, http.StatusOK)
 		assert.Equal(t, "Tools and scripts", v["description"])
@@ -762,6 +765,31 @@ func TestBitbucketREST(t *testing.T) {
 		send(t, "PUT", otherWriter, "/rest/api/1.0/projects/ORG3~DEVTOOLS", map[string]any{"description": "x"}, http.StatusNotFound)
 		send(t, "PUT", otherWriter, "/rest/api/1.0/projects/PLAT", map[string]any{"description": "x"}, http.StatusForbidden)
 		sendPassword(t, "DELETE", "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil)
+
+		// the grant teams are found by their link, not their name: after the rename the list, a downgrade and a revoke
+		// still reach the grant
+		projectUsers := "/rest/api/1.0/projects/ORG3~DEVTOOLS/permissions/users"
+		userGrants := func(t *testing.T, path string) []string {
+			t.Helper()
+			out := []string{}
+			for _, v := range page(t, get(t, writer, path, http.StatusOK), "permitted-user", "emailAddress") {
+				out = append(out, v["user"].(map[string]any)["name"].(string)+" "+v["permission"].(string))
+			}
+			return out
+		}
+		assert.Equal(t, []string{"user4 PROJECT_READ"}, userGrants(t, projectUsers))
+		send(t, "PUT", writer, projectUsers+"?name=user4&permission=PROJECT_WRITE", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"user4 PROJECT_WRITE"}, userGrants(t, projectUsers))
+		tm := unittest.AssertExistsAndLoadBean(t, &organization.Team{OrgID: 3, LowerName: "tools-read"})
+		member, err := organization.IsTeamMember(ctx, 3, tm.ID, 4)
+		require.NoError(t, err)
+		assert.False(t, member)
+		send(t, "DELETE", writer, projectUsers+"?name=user4", nil, http.StatusNoContent)
+		assert.Empty(t, userGrants(t, projectUsers))
+		// the read grant reuses the renamed project's team
+		send(t, "PUT", writer, projectUsers+"?name=user4&permission=PROJECT_READ", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"user4 PROJECT_READ"}, userGrants(t, projectUsers))
+		unittest.AssertNotExistsBean(t, &organization.Team{OrgID: 3, LowerName: "devtools-read"})
 
 		// a repository in the project, with the default branch protection the organization's new repositories get
 		repos := "/rest/api/1.0/projects/ORG3~DEVTOOLS/repos"
@@ -779,6 +807,22 @@ func TestBitbucketREST(t *testing.T) {
 		errorOf(t, send(t, "POST", writer, repos, map[string]any{"name": "hg", "scmId": "hg"}, http.StatusBadRequest))
 		send(t, "POST", otherWriter, "/rest/api/1.0/projects/PLAT/repos", map[string]any{"name": "mine"}, http.StatusForbidden)
 		sendPassword(t, "POST", repos, map[string]any{"name": "mine"})
+		// a project is organization-wide: not for a token limited to public or specific repositories
+		send(t, "POST", repoLimited, "/rest/api/1.0/projects/PLAT/repos", map[string]any{"name": "mine"}, http.StatusForbidden)
+		// the native create option's rules
+		for _, bad := range []map[string]any{
+			{"name": "mine", "defaultBranch": "a..b"},
+			{"name": "mine", "defaultBranch": strings.Repeat("b", 101)},
+			{"name": "mine", "description": strings.Repeat("d", 2049)},
+			{"name": strings.Repeat("n", 101)},
+		} {
+			errorOf(t, send(t, "POST", writer, repos, bad, http.StatusBadRequest))
+		}
+		unittest.AssertNotExistsBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "mine"})
+
+		// repository group grants, found by their link after a rename and moves
+		require.NoError(t, usergroup.CreateGroup(ctx, &organization.UserGroup{Name: "ops"}))
+		send(t, "PUT", writer, repos+"/cli/permissions/groups?name=ops&permission=REPO_READ", nil, http.StatusNoContent)
 
 		// update: name, description, visibility; a project key moves it within the organization
 		path := repos + "/cli"
@@ -794,7 +838,44 @@ func TestBitbucketREST(t *testing.T) {
 		v = send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "ORG3~DEVTOOLS"}}, http.StatusCreated)
 		assert.Equal(t, "ORG3~DEVTOOLS", v["project"].(map[string]any)["key"])
 		path = repos + "/cli2"
-		errorOf(t, send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "NOPE"}}, http.StatusBadRequest))
+		groupGrants := func(t *testing.T) []string {
+			t.Helper()
+			out := []string{}
+			for _, v := range page(t, get(t, writer, path+"/permissions/groups", http.StatusOK), "permitted-group") {
+				out = append(out, v["group"].(map[string]any)["name"].(string)+" "+v["permission"].(string))
+			}
+			return out
+		}
+		assert.Equal(t, []string{"ops REPO_READ"}, groupGrants(t))
+		send(t, "PUT", writer, path+"/permissions/groups?name=ops&permission=REPO_WRITE", nil, http.StatusNoContent)
+		assert.Equal(t, []string{"ops REPO_WRITE"}, groupGrants(t))
+		send(t, "DELETE", writer, path+"/permissions/groups?name=ops", nil, http.StatusNoContent)
+		assert.Empty(t, groupGrants(t))
+
+		description := func() string {
+			return get(t, writer, path, http.StatusOK)["description"].(string)
+		}
+		_, exception := errorOf(t, send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "NOPE"}, "description": "x"}, http.StatusNotFound))
+		assert.Equal(t, "com.atlassian.bitbucket.project.NoSuchProjectException", exception)
+		// a move the target refuses applies nothing: the (new) name is taken there
+		send(t, "PUT", writer, path, map[string]any{"project": map[string]any{"key": "PLAT"}, "name": "repo3", "description": "moved"}, http.StatusConflict)
+		assert.Equal(t, "The new CLI", description())
+		// another key of the same project is no move
+		send(t, "PUT", writer, "/rest/api/1.0/projects/PLAT/repos/repo3", map[string]any{"project": map[string]any{"key": "ORG3~PLATFORM"}}, http.StatusCreated)
+		// the native edit option's rules
+		for _, bad := range []map[string]any{{"name": strings.Repeat("n", 101)}, {"description": strings.Repeat("d", 2049)}, {"name": "bad name!"}} {
+			errorOf(t, send(t, "PUT", writer, path, bad, http.StatusBadRequest))
+		}
+		// a repository admin who isn't an organization owner can edit but not move, and can't tell a hidden project
+		// from a missing one
+		cli = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: cli.ID})
+		require.NoError(t, repo_module.AddCollaborator(ctx, cli, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4}), perm.AccessModeAdmin))
+		admin4 := getUserToken(t, "user4", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		for _, key := range []string{"NOPE", "PLAT"} {
+			send(t, "PUT", admin4, path, map[string]any{"project": map[string]any{"key": key}, "description": "x"}, http.StatusForbidden)
+		}
+		send(t, "PUT", admin4, path, map[string]any{"project": map[string]any{"key": "ORG3~DEVTOOLS"}, "description": "by an admin"}, http.StatusCreated)
+		assert.Equal(t, "by an admin", description())
 		sendPassword(t, "PUT", path, map[string]any{"description": "x"})
 		send(t, "PUT", owner, path, map[string]any{"description": "x"}, http.StatusForbidden)
 
@@ -808,6 +889,13 @@ func TestBitbucketREST(t *testing.T) {
 		send(t, "DELETE", otherWriter, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNotFound)
 		send(t, "DELETE", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNoContent)
 		send(t, "GET", writer, "/rest/api/1.0/projects/ORG3~DEVTOOLS", nil, http.StatusNotFound)
+		// with its grant teams, so a project of the same name gets grants again
+		unittest.AssertNotExistsBean(t, &organization.Team{OrgID: 3, LowerName: "tools-read"})
+		unittest.AssertNotExistsBean(t, &organization.Team{OrgID: 3, LowerName: "devtools-write"})
+		send(t, "POST", writer, "/rest/api/1.0/projects", map[string]any{"key": "ORG3~TOOLS"}, http.StatusCreated)
+		send(t, "PUT", writer, "/rest/api/1.0/projects/ORG3~TOOLS/permissions/users?name=user4&permission=PROJECT_READ", nil, http.StatusNoContent)
+		send(t, "DELETE", writer, "/rest/api/1.0/projects/ORG3~TOOLS", nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &organization.Team{OrgID: 3, LowerName: "tools-read"})
 	})
 
 	t.Run("permissions", func(t *testing.T) {
@@ -857,6 +945,30 @@ func TestBitbucketREST(t *testing.T) {
 		send(t, "DELETE", writer, project+"users?name=user4", nil, http.StatusNoContent)
 		assert.Empty(t, grants(t, project+"users", "permitted-user"))
 
+		// where members join by invitation, a change keeps the current grant until the invitation is accepted
+		send(t, "PUT", writer, project+"users?name=user4&permission=PROJECT_READ", nil, http.StatusNoContent)
+		func() {
+			defer test.MockVariableValue(&setting.Service.AddMembersByInvitations, true)()
+			send(t, "PUT", writer, project+"users?name=user4&permission=PROJECT_WRITE", nil, http.StatusNoContent)
+		}()
+		assert.Equal(t, []string{"user4"}, members(t, "platform-read"))
+		assert.Empty(t, members(t, "platform-write"))
+		assert.Equal(t, []string{"user4 PROJECT_READ"}, grants(t, project+"users", "permitted-user"))
+		unittest.AssertExistsAndLoadBean(t, &organization.TeamInvite{TeamID: unittest.AssertExistsAndLoadBean(t, &organization.Team{OrgID: 3, LowerName: "platform-write"}).ID})
+
+		// an inactive user's grants can be revoked, but not granted
+		user4 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4})
+		user4.IsActive = false
+		require.NoError(t, user_model.UpdateUserCols(ctx, user4, "is_active"))
+		send(t, "PUT", writer, project+"users?name=user4&permission=PROJECT_WRITE", nil, http.StatusNotFound)
+		send(t, "DELETE", writer, project+"users?name=user4", nil, http.StatusNoContent)
+		assert.Empty(t, grants(t, project+"users", "permitted-user"))
+		require.NoError(t, repo_module.AddCollaborator(ctx, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3}), user4, perm.AccessModeRead))
+		send(t, "DELETE", writer, "/rest/api/1.0/projects/PLAT/repos/repo3/permissions/users?name=user4", nil, http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &repo_model.Collaboration{RepoID: 3, UserID: 4})
+		user4.IsActive = true
+		require.NoError(t, user_model.UpdateUserCols(ctx, user4, "is_active"))
+
 		_, exception := errorOf(t, send(t, "PUT", writer, project+"users?name=nobody&permission=PROJECT_READ", nil, http.StatusNotFound))
 		assert.Equal(t, "com.atlassian.bitbucket.user.NoSuchUserException", exception)
 		_, exception = errorOf(t, send(t, "PUT", writer, project+"groups?name=nobody&permission=PROJECT_READ", nil, http.StatusNotFound))
@@ -890,6 +1002,13 @@ func TestBitbucketREST(t *testing.T) {
 		send(t, "DELETE", writer, repository+"groups?name=devs", nil, http.StatusNoContent)
 		assert.NotContains(t, grants(t, repository+"groups", "permitted-group"), "devs REPO_READ")
 		errorOf(t, send(t, "PUT", writer, repository+"users?name=user4&permission=PROJECT_READ", nil, http.StatusBadRequest))
+		// group grants change organization teams: the organization scope, and a token not limited to some repositories
+		repoScope := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		send(t, "PUT", repoScope, repository+"groups?name=devs&permission=REPO_READ", nil, http.StatusForbidden)
+		send(t, "DELETE", repoScope, repository+"groups?name=devs", nil, http.StatusForbidden)
+		publicOnly := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopePublicOnly)
+		send(t, "PUT", publicOnly, "/rest/api/1.0/projects/PLAT/repos/site/permissions/groups?name=devs&permission=REPO_READ", nil, http.StatusForbidden)
+		unittest.AssertNotExistsBean(t, &organization.Team{OrgID: 3, LowerName: "platform-site-read"})
 		send(t, "GET", otherWriter, repository+"users", nil, http.StatusNotFound)
 		send(t, "PUT", owner, repository+"users?name=user4&permission=REPO_READ", nil, http.StatusForbidden)
 		sendPassword(t, "PUT", repository+"users?name=user4&permission=REPO_READ", nil)

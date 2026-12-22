@@ -54,9 +54,6 @@ type PermittedGroup struct {
 	Permission string `json:"permission"`
 }
 
-// the access modes a Bitbucket grant is stored at (BitbucketAccess maps admin to write)
-var grantModes = []perm.AccessMode{perm.AccessModeRead, perm.AccessModeWrite}
-
 func toUser(ctx *context.APIContext, u *user_model.User) *User {
 	out := &User{Name: u.Name, Active: u.IsActive, DisplayName: u.DisplayName(), ID: u.ID, Slug: u.LowerName, Type: "NORMAL"}
 	// the native API's rule for a signed-in reader
@@ -141,25 +138,56 @@ func nameFilter(ctx *context.APIContext, col string) builder.Cond {
 	return builder.NewCond()
 }
 
-// ListProjectUserPermissions lists the users holding a grant on the project: members of a team linked to it, at
-// the team's access mode.
-func ListProjectUserPermissions(ctx *context.APIContext) {
-	listGrants(ctx, db.GetEngine(ctx).Table("team_user").Select("team_user.uid AS id, MAX(team.authorize) AS mode").
-		Join("INNER", "team_group", "team_group.team_id = team_user.team_id").
-		Join("INNER", "team", "team.id = team_user.team_id").
-		Join("INNER", "`user`", "`user`.id = team_user.uid").
-		Where(builder.Eq{"team_group.group_id": getState(ctx.Req.Context()).group.ID}.And(nameFilter(ctx, "`user`.lower_name"))).
-		GroupBy("team_user.uid, `user`.lower_name").OrderBy("`user`.lower_name"), false, true)
+// grantTeamIDs are the IDs of the project's (repo nil) or repository's grant teams, as revokes find them; on ok false
+// it has answered.
+func grantTeamIDs(ctx *context.APIContext, repo *repo_model.Repository) (ids []int64, ok bool) {
+	teams, ok := findGrantTeams(ctx, repo)
+	for _, list := range teams {
+		for _, team := range list {
+			ids = append(ids, team.ID)
+		}
+	}
+	return ids, ok
 }
 
-// ListProjectGroupPermissions lists the user groups linked to a team linked to the project, at the team's mode.
-func ListProjectGroupPermissions(ctx *context.APIContext) {
+// listUserGrants lists the direct members of the grant teams (a membership through a user group is the group's
+// grant), at their highest team's mode.
+func listUserGrants(ctx *context.APIContext, repo *repo_model.Repository) {
+	ids, ok := grantTeamIDs(ctx, repo)
+	if !ok {
+		return
+	}
+	viaGroup := builder.Select("1").From("user_group_user").
+		Join("INNER", "user_group_team", "user_group_team.group_id = user_group_user.group_id").
+		Where(builder.Expr("user_group_team.team_id = team_user.team_id AND user_group_user.uid = team_user.uid"))
+	listGrants(ctx, db.GetEngine(ctx).Table("team_user").Select("team_user.uid AS id, MAX(team.authorize) AS mode").
+		Join("INNER", "team", "team.id = team_user.team_id").
+		Join("INNER", "`user`", "`user`.id = team_user.uid").
+		Where(builder.In("team_user.team_id", ids).And(builder.NotExists(viaGroup), nameFilter(ctx, "`user`.lower_name"))).
+		GroupBy("team_user.uid, `user`.lower_name").OrderBy("`user`.lower_name"), false, repo == nil)
+}
+
+// listGroupGrants lists the user groups linked to the grant teams, at their highest team's mode.
+func listGroupGrants(ctx *context.APIContext, repo *repo_model.Repository) {
+	ids, ok := grantTeamIDs(ctx, repo)
+	if !ok {
+		return
+	}
 	listGrants(ctx, db.GetEngine(ctx).Table("user_group_team").Select("user_group.id AS id, MAX(team.authorize) AS mode").
-		Join("INNER", "team_group", "team_group.team_id = user_group_team.team_id").
 		Join("INNER", "team", "team.id = user_group_team.team_id").
 		Join("INNER", "user_group", "user_group.id = user_group_team.group_id").
-		Where(builder.Eq{"team_group.group_id": getState(ctx.Req.Context()).group.ID}.And(nameFilter(ctx, "user_group.lower_name"))).
-		GroupBy("user_group.id, user_group.lower_name").OrderBy("user_group.lower_name"), true, true)
+		Where(builder.In("user_group_team.team_id", ids).And(nameFilter(ctx, "user_group.lower_name"))).
+		GroupBy("user_group.id, user_group.lower_name").OrderBy("user_group.lower_name"), true, repo == nil)
+}
+
+// ListProjectUserPermissions lists the users holding a grant on the project: direct members of its grant teams.
+func ListProjectUserPermissions(ctx *context.APIContext) {
+	listUserGrants(ctx, nil)
+}
+
+// ListProjectGroupPermissions lists the user groups linked to the project's grant teams.
+func ListProjectGroupPermissions(ctx *context.APIContext) {
+	listGroupGrants(ctx, nil)
 }
 
 // ListRepoUserPermissions lists the collaborators of the repository at their mode.
@@ -170,15 +198,9 @@ func ListRepoUserPermissions(ctx *context.APIContext) {
 		OrderBy("`user`.lower_name"), false, false)
 }
 
-// ListRepoGroupPermissions lists the user groups linked to a team holding the repository itself (not through a
-// project), at the team's mode.
+// ListRepoGroupPermissions lists the user groups linked to the repository's grant teams.
 func ListRepoGroupPermissions(ctx *context.APIContext) {
-	listGrants(ctx, db.GetEngine(ctx).Table("user_group_team").Select("user_group.id AS id, MAX(team.authorize) AS mode").
-		Join("INNER", "team_repo", "team_repo.team_id = user_group_team.team_id").
-		Join("INNER", "team", "team.id = user_group_team.team_id").
-		Join("INNER", "user_group", "user_group.id = user_group_team.group_id").
-		Where(builder.Eq{"team_repo.repo_id": ctx.Repo().Repository.ID, "team_repo.via_group": false}.And(nameFilter(ctx, "user_group.lower_name"))).
-		GroupBy("user_group.id, user_group.lower_name").OrderBy("user_group.lower_name"), true, false)
+	listGroupGrants(ctx, ctx.Repo().Repository)
 }
 
 // grantRequest reads `name` (one or more) and, for a grant, `permission` (PROJECT_* on a project, REPO_* on a
@@ -211,12 +233,13 @@ func grantRequest(ctx *context.APIContext, project, grant bool) (names []string,
 	return names, mode, true
 }
 
-// grantUsers loads the named users: active individuals, else 404.
-func grantUsers(ctx *context.APIContext, names []string) ([]*user_model.User, bool) {
+// grantUsers loads the named users: individuals, and active ones for a grant (a revoke takes an inactive user's
+// grants too), else 404.
+func grantUsers(ctx *context.APIContext, names []string, grant bool) ([]*user_model.User, bool) {
 	users := make([]*user_model.User, 0, len(names))
 	for _, name := range names {
 		u, err := user_model.GetUserByName(ctx, name)
-		if user_model.IsErrUserNotExist(err) || (err == nil && (!u.IsIndividual() || !u.IsActive)) {
+		if user_model.IsErrUserNotExist(err) || (err == nil && (!u.IsIndividual() || (grant && !u.IsActive))) {
 			writeNotFound(ctx, exNoSuchUser, fmt.Sprintf("No such user '%s'.", name))
 			return nil, false
 		} else if err != nil {
@@ -245,24 +268,39 @@ func grantGroups(ctx *context.APIContext, names []string) ([]*organization.UserG
 	return groups, true
 }
 
-// grantTeams returns the teams of the project's (repo nil) or repository's grants for each mode, creating the one
-// of `create` (AccessModeNone: none); a mode without a team is missing.
-func grantTeams(ctx *context.APIContext, repo *repo_model.Repository, create perm.AccessMode) (map[perm.AccessMode]*organization.Team, bool) {
-	teams := make(map[perm.AccessMode]*organization.Team, len(grantModes))
-	for _, mode := range grantModes {
-		team, err := migrations.BitbucketTeam(ctx, ctx.Doer(), ctx.Org().Organization, getState(ctx.Req.Context()).group, repo, mode, mode == create)
-		if organization.IsErrTeamNotExist(err) {
-			continue
-		} else if errors.Is(err, migrations.ErrBitbucketTeamTaken) {
-			ctx.Error(http.StatusConflict, "", fmt.Sprintf("Team %s exists with other access: it is never used for Bitbucket permissions.",
-				migrations.BitbucketTeamName(getState(ctx.Req.Context()).group, repo, mode)))
-			return nil, false
-		} else if err != nil {
-			grantError(ctx, err)
-			return nil, false
-		}
-		teams[mode] = team
+// findGrantTeams returns the grant teams of the request's project (repo nil) or of the repository, by mode.
+func findGrantTeams(ctx *context.APIContext, repo *repo_model.Repository) (map[perm.AccessMode][]*organization.Team, bool) {
+	group := getState(ctx.Req.Context()).group
+	orgID, repoID := group.OwnerID, int64(0)
+	if repo != nil {
+		repoID = repo.ID
 	}
+	teams, err := migrations.BitbucketGrantTeams(ctx, orgID, group.ID, repoID)
+	if err != nil {
+		serverError(ctx, "BitbucketGrantTeams", err)
+		return nil, false
+	}
+	return teams, true
+}
+
+// grantTeams returns the grant teams of the project (repo nil) or the repository by mode, creating the team of
+// `create` (AccessModeNone: none) if there is none.
+func grantTeams(ctx *context.APIContext, repo *repo_model.Repository, create perm.AccessMode) (map[perm.AccessMode][]*organization.Team, bool) {
+	teams, ok := findGrantTeams(ctx, repo)
+	if !ok || create == perm.AccessModeNone || len(teams[create]) > 0 {
+		return teams, ok
+	}
+	group := getState(ctx.Req.Context()).group
+	team, err := migrations.NewBitbucketTeam(ctx, ctx.Doer(), ctx.Org().Organization, group, repo, create)
+	if errors.Is(err, migrations.ErrBitbucketTeamTaken) {
+		ctx.Error(http.StatusConflict, "", fmt.Sprintf("Team %s exists with other access: it is never used for Bitbucket permissions.",
+			migrations.BitbucketTeamName(group, repo, create)))
+		return nil, false
+	} else if err != nil {
+		grantError(ctx, err)
+		return nil, false
+	}
+	teams[create] = []*organization.Team{team}
 	return teams, true
 }
 
@@ -276,42 +314,50 @@ func grantError(ctx *context.APIContext, err error) {
 	}
 }
 
-// setUserTeams makes the users members of the team of mode (create != None) and takes their direct membership of
-// the other grant teams away; a membership through a user group is the group's grant and stays.
-func setUserTeams(ctx *context.APIContext, teams map[perm.AccessMode]*organization.Team, users []*user_model.User, create perm.AccessMode) {
+// setUserTeams makes the users members of a team of mode (create != None) and takes their direct membership of
+// the other grant teams away; a membership through a user group is the group's grant and stays. Where members are
+// added by invitation, the other memberships stay until the user is a member of the new team.
+func setUserTeams(ctx *context.APIContext, teams map[perm.AccessMode][]*organization.Team, users []*user_model.User, create perm.AccessMode) {
+	isDirectMember := func(team *organization.Team, uid int64) (bool, error) {
+		if member, err := organization.IsTeamMember(ctx, team.OrgID, team.ID, uid); err != nil || !member {
+			return false, err
+		}
+		viaGroup, err := organization.IsTeamMemberViaUserGroup(ctx, team.ID, uid)
+		return !viaGroup, err
+	}
 	for _, u := range users {
-		if team := teams[create]; team != nil {
+		if create != perm.AccessModeNone {
+			team := teams[create][0]
 			member, err := organization.IsTeamMember(ctx, team.OrgID, team.ID, u.ID)
-			if err != nil {
-				serverError(ctx, "IsTeamMember", err)
-				return
-			}
-			if !member {
+			if err == nil && !member {
 				// as the native team member API: an invitation where the instance adds members by invitation
-				if err := org_service.InviteOrAddTeamMember(ctx, ctx.Doer(), u, team); err != nil && !organization.IsErrTeamInviteAlreadyExist(err) {
-					grantError(ctx, err)
-					return
+				if err = org_service.InviteOrAddTeamMember(ctx, ctx.Doer(), u, team); organization.IsErrTeamInviteAlreadyExist(err) {
+					err = nil
+				}
+				if err == nil {
+					member, err = organization.IsTeamMember(ctx, team.OrgID, team.ID, u.ID)
 				}
 			}
-		}
-		for mode, team := range teams {
-			if team == nil || mode == create {
+			if err != nil {
+				grantError(ctx, err)
+				return
+			} else if !member {
 				continue
 			}
-			member, err := organization.IsTeamMember(ctx, team.OrgID, team.ID, u.ID)
-			if err != nil {
-				serverError(ctx, "IsTeamMember", err)
-				return
+		}
+		for mode, list := range teams {
+			if mode == create {
+				continue
 			}
-			viaGroup, err := organization.IsTeamMemberViaUserGroup(ctx, team.ID, u.ID)
-			if err != nil {
-				serverError(ctx, "IsTeamMemberViaUserGroup", err)
-				return
-			}
-			if member && !viaGroup {
-				if err := models.RemoveTeamMember(ctx, team, u.ID); err != nil {
-					grantError(ctx, err)
+			for _, team := range list {
+				if direct, err := isDirectMember(team, u.ID); err != nil {
+					serverError(ctx, "isDirectMember", err)
 					return
+				} else if direct {
+					if err := models.RemoveTeamMember(ctx, team, u.ID); err != nil {
+						grantError(ctx, err)
+						return
+					}
 				}
 			}
 		}
@@ -321,25 +367,27 @@ func setUserTeams(ctx *context.APIContext, teams map[perm.AccessMode]*organizati
 
 // setGroupTeams links the user groups to the team of mode (create != None) and unlinks them from the other grant
 // teams.
-func setGroupTeams(ctx *context.APIContext, teams map[perm.AccessMode]*organization.Team, groups []*organization.UserGroup, create perm.AccessMode) {
+func setGroupTeams(ctx *context.APIContext, teams map[perm.AccessMode][]*organization.Team, groups []*organization.UserGroup, create perm.AccessMode) {
 	for _, g := range groups {
-		for mode, team := range teams {
-			if team == nil {
-				continue
-			}
-			var err error
-			if mode == create {
-				if err = usergroup.LinkTeam(ctx, g, team); errors.Is(err, usergroup.ErrAlreadyLinked) {
-					err = nil
+		for mode, list := range teams {
+			for i, team := range list {
+				var err error
+				switch {
+				case mode != create:
+					if linked, lerr := organization.IsUserGroupLinkedToTeam(ctx, g.ID, team.ID); lerr != nil {
+						err = lerr
+					} else if linked {
+						err = usergroup.UnlinkTeam(ctx, g, team)
+					}
+				case i == 0: // another team of the mode it is linked to is the same grant
+					if err = usergroup.LinkTeam(ctx, g, team); errors.Is(err, usergroup.ErrAlreadyLinked) {
+						err = nil
+					}
 				}
-			} else if linked, lerr := organization.IsUserGroupLinkedToTeam(ctx, g.ID, team.ID); lerr != nil {
-				err = lerr
-			} else if linked {
-				err = usergroup.UnlinkTeam(ctx, g, team)
-			}
-			if err != nil {
-				grantError(ctx, err)
-				return
+				if err != nil {
+					grantError(ctx, err)
+					return
+				}
 			}
 		}
 	}
@@ -365,7 +413,7 @@ func changeProjectUsers(ctx *context.APIContext, grant bool) {
 	if !ok {
 		return
 	}
-	users, ok := grantUsers(ctx, names)
+	users, ok := grantUsers(ctx, names, grant)
 	if !ok {
 		return
 	}
@@ -408,7 +456,7 @@ func SetRepoUserPermission(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	users, ok := grantUsers(ctx, names)
+	users, ok := grantUsers(ctx, names, true)
 	if !ok {
 		return
 	}
@@ -432,7 +480,7 @@ func RevokeRepoUserPermission(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
-	users, ok := grantUsers(ctx, names)
+	users, ok := grantUsers(ctx, names, false)
 	if !ok {
 		return
 	}
@@ -458,6 +506,10 @@ func RevokeRepoGroupPermission(ctx *context.APIContext) {
 }
 
 func changeRepoGroups(ctx *context.APIContext, grant bool) {
+	// teams and their links are organization-wide, as for project grants
+	if !orgWideToken(ctx) {
+		return
+	}
 	if !ctx.IsUserSiteAdmin() {
 		if owner, err := organization.OrgFromUser(ctx.Repo().Owner).IsActingOwner(ctx, ctx.Doer()); err != nil {
 			serverError(ctx, "IsActingOwner", err)
