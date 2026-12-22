@@ -43,6 +43,22 @@ func IsValidDismissApprovalsMode(mode string) bool {
 	return mode == DismissApprovalsDiffChanged || mode == DismissApprovalsAlways || mode == DismissApprovalsCodeOwners
 }
 
+// StrictestDismissMode reports whether one of the rules dismisses stale approvals and, if several do, the strictest
+// of their modes (always, then the diff changed, then code owners): the mode that applies to the branch.
+func StrictestDismissMode(rules []*ProtectedBranch) (dismiss bool, mode string) {
+	strictness := map[string]int{DismissApprovalsCodeOwners: 0, DismissApprovalsDiffChanged: 1, DismissApprovalsAlways: 2}
+	for _, pb := range rules {
+		if !pb.DismissStaleApprovals {
+			continue
+		}
+		if !dismiss || strictness[pb.DismissStaleApprovalsMode] > strictness[mode] {
+			mode = pb.DismissStaleApprovalsMode
+		}
+		dismiss = true
+	}
+	return dismiss, mode
+}
+
 // ProtectedBranch struct
 type ProtectedBranch struct {
 	ID                            int64                  `xorm:"pk autoincr"`

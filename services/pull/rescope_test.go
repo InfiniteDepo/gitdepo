@@ -10,6 +10,7 @@ import (
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -67,4 +68,31 @@ func TestBaseDismissMode(t *testing.T) {
 		assert.True(t, dismiss)
 		assert.Equal(t, c.want, mode)
 	}
+}
+
+// "Always" dismisses every approval on a push to the source branch, except one made on the new head itself.
+func TestDismissOnUpdateAlwaysKeepsApprovalOfNewHead(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: 2})
+	require.NoError(t, pr.LoadIssue(ctx))
+	_, err := db.GetEngine(ctx).Insert(&git_model.ProtectedBranch{
+		RepoID: pr.BaseRepoID, RuleName: pr.BaseBranch, DismissStaleApprovals: true, DismissStaleApprovalsMode: git_model.DismissApprovalsAlways,
+	})
+	require.NoError(t, err)
+	const oldHead, newHead = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	approve := func(userID int64, commitID string) *issues_model.Review {
+		r, err := issues_model.CreateReview(ctx, issues_model.CreateReviewOptions{
+			Issue: pr.Issue, Reviewer: &user_model.User{ID: userID}, Type: issues_model.ReviewTypeApprove, CommitID: commitID,
+		})
+		require.NoError(t, err)
+		return r
+	}
+	before := approve(4, oldHead)
+	onHead := approve(5, newHead)
+
+	dismissOnUpdate(ctx, &user_model.User{ID: 2}, pr, nil, "", newHead, nil, true)
+
+	assert.True(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: before.ID}).Dismissed)
+	assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: onHead.ID}).Dismissed)
 }

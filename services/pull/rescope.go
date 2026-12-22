@@ -18,23 +18,14 @@ import (
 	issue_service "forgejo.org/services/issue"
 )
 
-// baseDismissMode reports whether a rule of the base branch of pr dismisses stale approvals and, if several do, the
-// strictest of their modes (always, then the diff changed, then code owners).
+// baseDismissMode reports whether a rule of the base branch of pr dismisses stale approvals and the mode that
+// applies (see git_model.StrictestDismissMode).
 func baseDismissMode(ctx context.Context, pr *issues_model.PullRequest) (dismiss bool, mode string, err error) {
 	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, "", err
 	}
-	strictness := map[string]int{git_model.DismissApprovalsCodeOwners: 0, git_model.DismissApprovalsDiffChanged: 1, git_model.DismissApprovalsAlways: 2}
-	for _, pb := range rules {
-		if !pb.DismissStaleApprovals {
-			continue
-		}
-		if !dismiss || strictness[pb.DismissStaleApprovalsMode] > strictness[mode] {
-			mode = pb.DismissStaleApprovalsMode
-		}
-		dismiss = true
-	}
+	dismiss, mode = git_model.StrictestDismissMode(rules)
 	return dismiss, mode, nil
 }
 

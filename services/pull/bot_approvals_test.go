@@ -54,19 +54,21 @@ func TestIgnoreBotApprovals(t *testing.T) {
 	assert.EqualValues(t, 4, rejecters[0].ID)
 }
 
-// An organization or project rule that dismisses stale approvals never counts them, whichever approvals it dismisses
-// (code owners mode keeps the stale approvals of the others only for repository rules).
-func TestOrgRuleNeverCountsStaleApprovals(t *testing.T) {
+// A rule that dismisses stale approvals never counts them toward approval rules, code owners or an organization or
+// project rule, whichever approvals it dismisses: code owners mode keeps a stale approval only for the plain required
+// approvals of a repository rule (see GetGrantedApprovalsCount).
+func TestDismissingRuleNeverCountsStaleApprovers(t *testing.T) {
 	f := newApprovalFixture(t)
 	f.review(t, 4, issues_model.ReviewTypeApprove, true)
 	for _, mode := range []string{git_model.DismissApprovalsDiffChanged, git_model.DismissApprovalsAlways, git_model.DismissApprovalsCodeOwners} {
-		org := &git_model.ProtectedBranch{OrgID: 3, DismissStaleApprovals: true, DismissStaleApprovalsMode: mode}
-		approvers, err := issues_model.ValidReviewers(t.Context(), org, f.pr, issues_model.ReviewTypeApprove)
-		require.NoError(t, err)
-		assert.Empty(t, approvers, mode)
+		for _, pb := range []*git_model.ProtectedBranch{{OrgID: 3}, {RepoID: f.pr.BaseRepoID}} {
+			pb.DismissStaleApprovals, pb.DismissStaleApprovalsMode = true, mode
+			approvers, err := issues_model.ValidReviewers(t.Context(), pb, f.pr, issues_model.ReviewTypeApprove)
+			require.NoError(t, err)
+			assert.Empty(t, approvers, "mode %q, org %d", mode, pb.OrgID)
+		}
 	}
-	repo := &git_model.ProtectedBranch{RepoID: f.pr.BaseRepoID, DismissStaleApprovals: true, DismissStaleApprovalsMode: git_model.DismissApprovalsCodeOwners}
-	approvers, err := issues_model.ValidReviewers(t.Context(), repo, f.pr, issues_model.ReviewTypeApprove)
+	approvers, err := issues_model.ValidReviewers(t.Context(), &git_model.ProtectedBranch{RepoID: f.pr.BaseRepoID}, f.pr, issues_model.ReviewTypeApprove)
 	require.NoError(t, err)
-	assert.Len(t, approvers, 1, "a repository rule in code owners mode keeps counting the stale approvals it kept")
+	assert.Len(t, approvers, 1, "a rule that keeps stale approvals counts them")
 }

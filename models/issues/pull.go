@@ -957,6 +957,28 @@ func HasEnoughApprovals(ctx context.Context, protectBranch *git_model.ProtectedB
 	return GetGrantedApprovalsCount(ctx, protectBranch, pr) >= protectBranch.RequiredApprovals
 }
 
+// countsStaleApprovals reports whether the required approvals of the repository rule protectBranch count stale
+// approvals that were not dismissed: never when it ignores them, and when it dismisses them only while code owners
+// mode applies to the branch, which keeps the stale approvals of reviewers who own none of the changed files (after a
+// switch to another mode they don't count, without dismissing them).
+func countsStaleApprovals(ctx context.Context, protectBranch *git_model.ProtectedBranch, pr *PullRequest) (bool, error) {
+	if protectBranch.IgnoreStaleApprovals {
+		return false, nil
+	}
+	if !protectBranch.DismissStaleApprovals {
+		return true, nil
+	}
+	if protectBranch.DismissStaleApprovalsMode != git_model.DismissApprovalsCodeOwners {
+		return false, nil
+	}
+	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	if err != nil {
+		return false, err
+	}
+	_, mode := git_model.StrictestDismissMode(rules)
+	return mode == git_model.DismissApprovalsCodeOwners, nil
+}
+
 // GetGrantedApprovalsCount returns the number of granted approvals for pr. A granted approval must be authored by a user in an approval whitelist.
 func GetGrantedApprovalsCount(ctx context.Context, protectBranch *git_model.ProtectedBranch, pr *PullRequest) int64 {
 	if protectBranch.OrgID != 0 {
@@ -968,6 +990,11 @@ func GetGrantedApprovalsCount(ctx context.Context, protectBranch *git_model.Prot
 		return int64(len(approvers))
 	}
 	// before the query is built: in a transaction the engine is one shared session, which a query of its own would consume
+	countStale, err := countsStaleApprovals(ctx, protectBranch, pr)
+	if err != nil {
+		log.Error("GetGrantedApprovalsCount: %v", err)
+		return 0
+	}
 	var pushers Pushers
 	if protectBranch.IgnorePusherApprovals {
 		var err error
@@ -983,7 +1010,7 @@ func GetGrantedApprovalsCount(ctx context.Context, protectBranch *git_model.Prot
 		And("type = ?", ReviewTypeApprove).
 		And("official = ?", true).
 		And("dismissed = ?", false)
-	if protectBranch.IgnoreStaleApprovals {
+	if !countStale {
 		sess = sess.And("stale = ?", false)
 	}
 	if protectBranch.IgnoreBotApprovals {

@@ -268,6 +268,52 @@ func TestPullRescoping(t *testing.T) {
 				"src/b.go", map[string]bool{"user4": true, "user5": true})
 		})
 
+		// a stale approval code owners mode kept counts only toward the plain required approvals, and only while the
+		// mode stays code owners: not for a rule its reviewer became an approver of later, nor after a mode switch
+		t.Run("Kept stale approvals are judged when counted", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			base := "rs-co-later"
+			e.base(base, create("CODEOWNERS", "docs/.* @user4\n"))
+			src := func(user string) []*api.ApprovalRule {
+				return []*api.ApprovalRule{{Name: "src", RequiredCount: 1, Usernames: []string{user}, PathPatterns: "src/**"}}
+			}
+			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/repo1/branch_protections", &api.CreateBranchProtectionOption{
+				RuleName: base, RequiredApprovals: 1, DismissStaleApprovals: true, DismissStaleApprovalsMode: git_model.DismissApprovalsCodeOwners,
+				ApprovalRules: src("user4"),
+			}).AddTokenAuth(e.owner.Token)
+			e.owner.Session.MakeRequest(t, req, http.StatusCreated)
+			index := e.pr(base, create("docs/a.md", "a"), create("src/b.go", "b"))
+			e.settle()
+			e.approve("user5", index)
+			e.setFile("head-"+base, "src/b.go", "changed")
+			e.settle()
+			require.Equal(t, map[string]bool{"user5": false}, e.dismissed(index), "user5 owns none of the changed files")
+
+			statuses := func() map[string]*api.PullApprovalRule {
+				m := map[string]*api.PullApprovalRule{}
+				for _, s := range e.approvals(index) {
+					m[s.Name] = s
+				}
+				return m
+			}
+			patch := func(opt api.EditBranchProtectionOption) {
+				req := NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/repo1/branch_protections/"+base, &opt).AddTokenAuth(e.owner.Token)
+				e.owner.Session.MakeRequest(t, req, http.StatusOK)
+			}
+			assert.EqualValues(t, 1, statuses()["Default"].Granted, "the kept approval counts toward the required approvals")
+
+			// the reviewer's repro: user5 becomes the src approver after their approval went stale
+			patch(api.EditBranchProtectionOption{ApprovalRules: src("user5")})
+			got := statuses()
+			assert.False(t, got["src"].Satisfied, "an approval of the old src doesn't satisfy src")
+			assert.EqualValues(t, 1, got["Default"].Granted)
+
+			// a switch to the default mode stops counting it without a sweep
+			diff := git_model.DismissApprovalsDiffChanged
+			patch(api.EditBranchProtectionOption{DismissStaleApprovalsMode: &diff})
+			assert.EqualValues(t, 0, statuses()["Default"].Granted)
+		})
+
 		t.Run("Mode is validated", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/repo1/branch_protections", &api.CreateBranchProtectionOption{
