@@ -1497,6 +1497,15 @@ func TestBitbucketREST(t *testing.T) {
 			assert.EqualValues(t, rc.ID, v["id"])
 			v = send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/rc/**")}, http.StatusOK)
 			assert.EqualValues(t, rc.ID*10+4, v["id"])
+			// a rule made in gitdepo is found by the matcher it reads back as, not by its name: rc/** reads back as
+			// refs/heads/rc/** although the request's pattern translates to rc{,/**}
+			require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, rc.ID, false))
+			native := &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "rc/**", CanPush: true}
+			require.NoError(t, git_model.UpdateProtectBranch(ctx, repo3, native, git_model.WhitelistOptions{}))
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, native.ID, v["id"])
+			assert.Nil(t, rule(t, repo3.ID, "rc{,/**}"))
+			assert.True(t, rule(t, repo3.ID, "rc/**").EnableStatusCheck)
 
 			// a move onto an overlapping branch is refused and leaves the condition where it was
 			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch("mv")}, http.StatusOK)
@@ -1510,7 +1519,7 @@ func TestBitbucketREST(t *testing.T) {
 			unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: condition})
 			assert.Nil(t, rule(t, repo3.ID, "rel/2"))
 
-			for _, name := range []string{"rel/*", "solo", "rc{,/**}", "mv"} {
+			for _, name := range []string{"rel/*", "solo", "rc/**", "mv"} {
 				require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, rule(t, repo3.ID, name).ID, false))
 			}
 		})

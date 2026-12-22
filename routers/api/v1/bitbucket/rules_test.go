@@ -50,6 +50,9 @@ func TestOverlaps(t *testing.T) {
 		{`feat\[1\]`, "feat[1]", true},
 		{`feat\[1\]`, `feat\[2\]`, false},
 		{"r*", "rel/*", true},
+		{"[!a-z]*", "x", true}, // branch "X"
+		{"[a-z]*", "main", true},
+		{`feat\[1\]`, "main", false},
 	} {
 		assert.Equal(t, c.want, overlaps(c.a, c.b), "%s %s", c.a, c.b)
 		assert.Equal(t, c.want, overlaps(c.b, c.a), "%s %s", c.b, c.a)

@@ -229,8 +229,17 @@ func overlaps(a, b string) bool {
 	return (strings.HasPrefix(pa, pb) || strings.HasPrefix(pb, pa)) && (strings.HasSuffix(sa, sb) || strings.HasSuffix(sb, sa))
 }
 
-// globMatchesFold reports whether the glob could match a branch a plain rule name matches (any case of it).
+// globMatchesFold reports whether the glob could match a branch a plain rule name matches (any case of it). A
+// character class can't be lowercased into a class of every case (a negated one, `[!a-z]`, matches "X" but not "x"),
+// so a glob with one counts as matching.
 func globMatchesFold(pattern, name string) bool {
+	for i := 0; i < len(pattern); i++ {
+		if pattern[i] == '\\' {
+			i++
+		} else if pattern[i] == '[' {
+			return true
+		}
+	}
 	for _, p := range []string{pattern, strings.ToLower(pattern)} {
 		g, err := linearglob.CompileExact(p, '/')
 		if err != nil || g.MatchString(name) || g.MatchString(strings.ToLower(name)) {
