@@ -1325,6 +1325,397 @@ func TestBitbucketREST(t *testing.T) {
 		sendPassword(t, "PUT", repository+"users?name=user4&permission=REPO_READ", nil)
 	})
 
+	t.Run("branch rules", func(t *testing.T) {
+		sendAny := func(t *testing.T, method, token, path string, body any, status int) any {
+			t.Helper()
+			req := NewRequestWithJSON(t, method, path, body)
+			if token != "" {
+				req.AddTokenAuth(token)
+			}
+			resp := MakeRequest(t, req, status)
+			if resp.Body.Len() == 0 {
+				return nil
+			}
+			var v any
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &v), resp.Body.String())
+			return v
+		}
+		branch := func(name string) map[string]any {
+			return map[string]any{"id": "refs/heads/" + name, "type": map[string]any{"id": "BRANCH"}}
+		}
+		pattern := func(id string) map[string]any {
+			return map[string]any{"id": id, "type": map[string]any{"id": "PATTERN"}}
+		}
+		anyRef := map[string]any{"id": "ANY_REF_MATCHER_ID", "type": map[string]any{"id": "ANY_REF"}}
+		admin := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		otherWriter := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		// a collaborator who writes the code but doesn't administer the repository
+		user10 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 10})
+		require.NoError(t, repo_module.AddCollaborator(ctx, repo3, user10, perm.AccessModeWrite))
+		collaborator := getUserToken(t, "user10", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository)
+		rule := func(t *testing.T, repoID int64, name string) *git_model.ProtectedBranch {
+			t.Helper()
+			r, err := git_model.GetProtectedBranchRuleByName(ctx, repoID, name)
+			require.NoError(t, err)
+			return r
+		}
+		types := func(values []map[string]any) []string {
+			out := []string{}
+			for _, v := range values {
+				out = append(out, v["matcher"].(map[string]any)["displayId"].(string)+" "+v["type"].(string))
+			}
+			return out
+		}
+
+		t.Run("restrictions", func(t *testing.T) {
+			path := "/rest/branch-permissions/2.0/projects/PLAT/repos/repo3/restrictions"
+			v := send(t, "POST", writer, path, map[string]any{"type": "read-only", "matcher": branch("release"), "users": []string{"user2"}}, http.StatusOK)
+			bitbucketShape(t, "restriction", bitbucketExample(t, "restriction"), v, "emailAddress")
+			assert.Equal(t, "read-only", v["type"])
+			assert.Equal(t, map[string]any{"resourceId": float64(repo3.ID), "type": "REPOSITORY"}, v["scope"])
+			assert.Equal(t, "refs/heads/release", v["matcher"].(map[string]any)["id"])
+			assert.Equal(t, []any{"user2"}, field(toMaps(v["users"]), "name"))
+			release := rule(t, repo3.ID, "release")
+			assert.EqualValues(t, release.ID*10+1, v["id"])
+			assert.True(t, release.EnableMergeWhitelist && release.EnableWhitelist && release.CanPush)
+			assert.Equal(t, []int64{2}, release.WhitelistUserIDs)
+			assert.Equal(t, []int64{2}, release.MergeWhitelistUserIDs)
+
+			// several at once, as application/vnd.atl.bitbucket.bulk+json sends them; userSlugs is the other form
+			list := sendAny(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("release"), "userSlugs": []string{"user2"}},
+				{"type": "pull-request-only", "matcher": pattern("refs/heads/hotfix/*")},
+			}, http.StatusOK)
+			assert.Equal(t, []string{"release no-deletes", "refs/heads/hotfix/* pull-request-only"}, types(toMaps(list)))
+			assert.Equal(t, []int64{2}, rule(t, repo3.ID, "release").DeleteAllowlistUserIDs)
+			hotfix := rule(t, repo3.ID, "hotfix/*")
+			assert.False(t, hotfix.CanPush, "nobody pushes without exemptions")
+
+			values := page(t, get(t, writer, path, http.StatusOK), "restriction", "emailAddress")
+			assert.ElementsMatch(t, []string{
+				"release read-only", "release no-deletes", "release fast-forward-only",
+				"refs/heads/hotfix/* pull-request-only", "refs/heads/hotfix/* no-deletes", "refs/heads/hotfix/* fast-forward-only",
+			}, types(values))
+			assert.Equal(t, []string{"release no-deletes"}, types(page(t, get(t, writer, path+"?type=no-deletes&matcherType=BRANCH&matcherId=refs/heads/release", http.StatusOK), "restriction", "emailAddress")))
+			v = get(t, writer, path+"?limit=2", http.StatusOK)
+			assert.Len(t, page(t, v, "restriction", "emailAddress"), 2)
+			assert.Equal(t, false, v["isLastPage"])
+			assert.EqualValues(t, 2, v["nextPageStart"])
+			v = get(t, writer, path+"?start=9999999999999&limit=5", http.StatusOK)
+			assert.Empty(t, page(t, v, "restriction"))
+			assert.Equal(t, true, v["isLastPage"])
+			id := fmt.Sprint(release.ID*10 + 2)
+			assert.Equal(t, "no-deletes", get(t, writer, path+"/"+id, http.StatusOK)["type"])
+			_, exception := errorOf(t, get(t, writer, path+"/999999993", http.StatusNotFound))
+			assert.Equal(t, "com.atlassian.bitbucket.NoSuchEntityException", exception)
+
+			// what gitdepo can't stand for answers 400
+			for _, bad := range []map[string]any{
+				{"type": "no-creates", "matcher": branch("release")},
+				{"type": "read-only", "matcher": pattern("release/*")}, // Bitbucket matches tags too
+				{"type": "read-only", "matcher": map[string]any{"id": "production", "type": map[string]any{"id": "MODEL_BRANCH"}}},
+				{"type": "read-only", "matcher": anyRef},
+				{"type": "read-only", "matcher": branch("release"), "users": []string{"user5"}},     // can't write the code
+				{"type": "read-only", "matcher": branch("release"), "users": []string{"nobody"}},    // no such user
+				{"type": "read-only", "matcher": branch("release"), "groups": []string{"nobody"}},   // no such team
+				{"type": "no-deletes", "matcher": branch("release"), "accessKeyIds": []int{999999}}, // no deploy key of the repository
+				{"type": "read-only"},
+			} {
+				errorOf(t, send(t, "POST", writer, path, bad, http.StatusBadRequest))
+			}
+			// a bulk request is checked whole before anything is written
+			errorOf(t, send(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("staging")},
+				{"type": "no-deletes", "matcher": pattern("staging")},
+			}, http.StatusBadRequest))
+			assert.Nil(t, rule(t, repo3.ID, "staging"))
+			// also against the state the earlier ones leave: read-only, then pull-request-only on the same branch
+			errorOf(t, send(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("staging")},
+				{"type": "read-only", "matcher": branch("bulk")},
+				{"type": "pull-request-only", "matcher": branch("bulk")},
+			}, http.StatusConflict))
+			assert.Nil(t, rule(t, repo3.ID, "staging"))
+			assert.Nil(t, rule(t, repo3.ID, "bulk"))
+			// a user the caller can't see is missing, like one that doesn't exist
+			message, _ := errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("staging"), "users": []string{"user31"}}, http.StatusBadRequest))
+			assert.Equal(t, "No such user 'user31'.", message)
+			// read-only includes pull-request-only
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": branch("release")}, http.StatusConflict))
+			// deletion and force pushes are blocked by every rule: they go only with the rule
+			errorOf(t, send(t, "DELETE", writer, path+"/"+id, nil, http.StatusConflict))
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(release.ID*10+1), nil, http.StatusNoContent)
+			release = rule(t, repo3.ID, "release")
+			assert.True(t, release.CanPush)
+			assert.False(t, release.EnableWhitelist || release.EnableMergeWhitelist)
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(release.ID*10+3), nil, http.StatusNoContent)
+			assert.Nil(t, rule(t, repo3.ID, "release"))
+			send(t, "GET", writer, path+"/"+id, nil, http.StatusNotFound)
+			// a rule with other settings stays: its no-deletes can't be deleted here
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(hotfix.ID*10+4), nil, http.StatusNoContent)
+			hotfix = rule(t, repo3.ID, "hotfix/*")
+			hotfix.EnableStatusCheck, hotfix.StatusCheckContexts = true, []string{"ci"}
+			require.NoError(t, git_model.UpdateProtectBranch(ctx, repo3, hotfix, git_model.WhitelistOptions{}))
+			errorOf(t, send(t, "DELETE", writer, path+"/"+fmt.Sprint(hotfix.ID*10+2), nil, http.StatusConflict))
+			require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, hotfix.ID, false))
+
+			// repository admins, with an access token and the write scope
+			send(t, "GET", other, path, nil, http.StatusNotFound)
+			send(t, "POST", otherWriter, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusNotFound)
+			send(t, "GET", collaborator, path, nil, http.StatusForbidden)
+			send(t, "POST", collaborator, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)
+			send(t, "POST", owner, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)
+			sendPassword(t, "POST", path, map[string]any{"type": "no-deletes", "matcher": branch("x")})
+			assert.Nil(t, rule(t, repo3.ID, "x"))
+		})
+
+		t.Run("overlapping rules", func(t *testing.T) {
+			// gitdepo applies only the first matching rule of a level, so a write never makes a rule that shares
+			// branches with another one: it names the existing rule by its matcher, or answers 409
+			path := "/rest/branch-permissions/2.0/projects/PLAT/repos/repo3/restrictions"
+			builds := "/rest/required-builds/latest/projects/PLAT/repos/repo3/condition"
+			reviewers := "/rest/default-reviewers/1.0/projects/PLAT/repos/repo3/condition"
+			send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/rel/*")}, http.StatusOK)
+			rel := rule(t, repo3.ID, "rel/*")
+			message, _ := errorOf(t, send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch("rel/1.0")}, http.StatusConflict))
+			assert.Contains(t, message, `"rel/*"`)
+			errorOf(t, send(t, "POST", writer, reviewers, map[string]any{"targetMatcher": branch("rel/1.0"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusConflict))
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("REL/1.0")}, http.StatusConflict))
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": pattern("refs/heads/rel/1.*")}, http.StatusConflict))
+			assert.Nil(t, rule(t, repo3.ID, "rel/1.0"))
+			assert.False(t, rule(t, repo3.ID, "rel/*").CanPush, "the pattern rule still refuses direct pushes")
+			// the pattern's own matcher names its rule
+			v := send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rel/*")}, http.StatusOK)
+			assert.EqualValues(t, rel.ID, v["id"])
+
+			// a pattern over a branch with its own rule, and a pattern that reads back in another form
+			send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("solo")}, http.StatusOK)
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/sol*")}, http.StatusConflict))
+			send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			rc := rule(t, repo3.ID, "rc{,/**}")
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, rc.ID, v["id"])
+			v = send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, rc.ID*10+4, v["id"])
+			// a rule made in gitdepo is found by the matcher it reads back as, not by its name: rc/** reads back as
+			// refs/heads/rc/** although the request's pattern translates to rc{,/**}
+			require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, rc.ID, false))
+			native := &git_model.ProtectedBranch{RepoID: repo3.ID, RuleName: "rc/**", CanPush: true}
+			require.NoError(t, git_model.UpdateProtectBranch(ctx, repo3, native, git_model.WhitelistOptions{}))
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rc/**")}, http.StatusOK)
+			assert.EqualValues(t, native.ID, v["id"])
+			assert.Nil(t, rule(t, repo3.ID, "rc{,/**}"))
+			assert.True(t, rule(t, repo3.ID, "rc/**").EnableStatusCheck)
+
+			// a move onto an overlapping branch is refused and leaves the condition where it was
+			v = send(t, "POST", writer, builds, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch("mv")}, http.StatusOK)
+			mv := fmt.Sprint(v["id"])
+			errorOf(t, send(t, "PUT", writer, builds+"/"+mv, map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": pattern("refs/heads/rel/**")}, http.StatusConflict))
+			assert.True(t, rule(t, repo3.ID, "mv").EnableStatusCheck)
+			assert.Nil(t, rule(t, repo3.ID, "rel{,/**}"))
+			v = send(t, "POST", writer, reviewers, map[string]any{"targetMatcher": branch("mv"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusOK)
+			condition := int64(v["id"].(float64))
+			errorOf(t, send(t, "PUT", writer, reviewers+"/"+fmt.Sprint(condition), map[string]any{"targetMatcher": branch("rel/2"), "reviewers": []map[string]any{{"name": "user2"}}, "requiredApprovals": 1}, http.StatusConflict))
+			unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: condition})
+			assert.Nil(t, rule(t, repo3.ID, "rel/2"))
+
+			for _, name := range []string{"rel/*", "solo", "rc/**", "mv"} {
+				require.NoError(t, git_model.DeleteProtectedBranch(ctx, repo3, rule(t, repo3.ID, name).ID, false))
+			}
+		})
+
+		t.Run("default branch protection", func(t *testing.T) {
+			site := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "site"})
+			require.NoError(t, git_model.ProtectDefaultBranch(ctx, site))
+			main := rule(t, site.ID, site.DefaultBranch)
+			require.True(t, main.DefaultBranchProtection)
+			path := "/rest/branch-permissions/latest/projects/PLAT/repos/site/restrictions"
+			assert.Equal(t, []string{
+				site.DefaultBranch + " pull-request-only", site.DefaultBranch + " no-deletes", site.DefaultBranch + " fast-forward-only",
+			}, types(page(t, get(t, writer, path, http.StatusOK), "restriction")))
+
+			// user2 owns the organization but may not relax the protection: neither lift a restriction nor add exemptions
+			_, exception := errorOf(t, send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+4), nil, http.StatusForbidden))
+			assert.Equal(t, "com.atlassian.bitbucket.AuthorisationException", exception)
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch(site.DefaultBranch), "users": []string{"user2"}}, http.StatusForbidden))
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "pull-request-only", "matcher": branch(site.DefaultBranch), "users": []string{"user2"}}, http.StatusForbidden))
+			// no-deletes goes only with the rule, after pull-request-only
+			errorOf(t, send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+2), nil, http.StatusConflict))
+			after := rule(t, site.ID, site.DefaultBranch)
+			assert.False(t, after.CanPush)
+			assert.Empty(t, after.DeleteAllowlistUserIDs)
+			// what doesn't relax it is allowed: read-only without exemptions, required builds
+			send(t, "POST", writer, path, map[string]any{"type": "read-only", "matcher": branch(site.DefaultBranch)}, http.StatusOK)
+			assert.True(t, rule(t, site.ID, site.DefaultBranch).EnableMergeWhitelist)
+			build := send(t, "POST", writer, "/rest/required-builds/latest/projects/PLAT/repos/site/condition",
+				map[string]any{"buildParentKeys": []string{"ci"}, "refMatcher": branch(site.DefaultBranch)}, http.StatusOK)
+			assert.EqualValues(t, main.ID, build["id"])
+
+			// a bulk request that would relax it writes nothing, also not its harmless first item
+			errorOf(t, send(t, "POST", writer, path, []map[string]any{
+				{"type": "no-deletes", "matcher": branch("staging")},
+				{"type": "no-deletes", "matcher": branch(site.DefaultBranch), "users": []string{"user2"}},
+			}, http.StatusForbidden))
+			assert.Nil(t, rule(t, site.ID, "staging"))
+			// deleting read-only lifts only the merge restriction for them: the branch is pull-request-only again
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+1), nil, http.StatusNoContent)
+			after = rule(t, site.ID, site.DefaultBranch)
+			assert.False(t, after.EnableMergeWhitelist)
+			assert.False(t, after.CanPush)
+			assert.Equal(t, []string{
+				site.DefaultBranch + " pull-request-only", site.DefaultBranch + " no-deletes", site.DefaultBranch + " fast-forward-only",
+			}, types(page(t, get(t, writer, path, http.StatusOK), "restriction")))
+
+			// a site administrator may relax it
+			send(t, "POST", writer, path, map[string]any{"type": "read-only", "matcher": branch(site.DefaultBranch)}, http.StatusOK)
+			send(t, "DELETE", admin, path+"/"+fmt.Sprint(main.ID*10+1), nil, http.StatusNoContent)
+			after = rule(t, site.ID, site.DefaultBranch)
+			assert.True(t, after.CanPush)
+			assert.True(t, after.DefaultBranchProtection)
+		})
+
+		t.Run("project restrictions", func(t *testing.T) {
+			path := "/rest/branch-permissions/2.0/projects/PLAT/restrictions"
+			v := send(t, "POST", writer, path, map[string]any{"type": "read-only", "matcher": branch("main"), "users": []string{"user2"}}, http.StatusOK)
+			bitbucketShape(t, "restriction", bitbucketExample(t, "restriction"), v, "emailAddress")
+			assert.Equal(t, map[string]any{"resourceId": float64(plat.ID), "type": "PROJECT"}, v["scope"])
+			main, err := git_model.GetOrgProtectedBranchRuleByName(ctx, 3, plat.ID, "main")
+			require.NoError(t, err)
+			assert.Equal(t, []int64{2}, main.WhitelistUserIDs)
+			assert.Len(t, page(t, get(t, writer, path, http.StatusOK), "restriction", "emailAddress"), 3)
+			// the repository's list holds only its own rules
+			assert.Empty(t, page(t, get(t, writer, "/rest/branch-permissions/2.0/projects/PLAT/repos/repo3/restrictions", http.StatusOK), "restriction"))
+
+			errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("main"), "accessKeyIds": []int{1}}, http.StatusBadRequest))
+			message, _ := errorOf(t, send(t, "POST", writer, path, map[string]any{"type": "no-deletes", "matcher": branch("main"), "users": []string{"user5"}}, http.StatusBadRequest))
+			assert.Equal(t, "User 'user5' is not a member of the organization.", message)
+			send(t, "GET", otherWriter, path, nil, http.StatusForbidden)
+			send(t, "POST", otherWriter, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)
+			send(t, "POST", owner, path, map[string]any{"type": "no-deletes", "matcher": branch("x")}, http.StatusForbidden)
+			publicOnly := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopePublicOnly)
+			send(t, "GET", publicOnly, path, nil, http.StatusForbidden)
+
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+1), nil, http.StatusNoContent)
+			send(t, "DELETE", writer, path+"/"+fmt.Sprint(main.ID*10+2), nil, http.StatusNoContent)
+			main, err = git_model.GetOrgProtectedBranchRuleByName(ctx, 3, plat.ID, "main")
+			require.NoError(t, err)
+			assert.Nil(t, main)
+		})
+
+		t.Run("default reviewers", func(t *testing.T) {
+			repoPath := "/rest/default-reviewers/1.0/projects/PLAT/repos/repo3"
+			condition := func(target string, required int, reviewers ...map[string]any) map[string]any {
+				return map[string]any{"sourceMatcher": anyRef, "targetMatcher": branch(target), "reviewers": reviewers, "requiredApprovals": required}
+			}
+			v := send(t, "POST", writer, repoPath+"/condition", condition("feature", 1, map[string]any{"name": "user2"}), http.StatusOK)
+			bitbucketShape(t, "reviewer-condition", bitbucketExample(t, "reviewer-condition"), v, "emailAddress")
+			first := int64(v["id"].(float64))
+			approval := unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: first})
+			assert.True(t, approval.RequestReviews)
+			assert.Equal(t, []int64{2}, approval.UserIDs)
+			assert.EqualValues(t, 1, approval.RequiredCount)
+			feature := rule(t, repo3.ID, "feature")
+			assert.Equal(t, feature.ID, approval.ProtectedBranchID)
+			assert.True(t, feature.CanPush && !feature.EnableWhitelist, "a new rule lets writers push")
+			v = send(t, "POST", writer, repoPath+"/condition", map[string]any{
+				"sourceMatcher": pattern("refs/heads/topic/*"), "targetMatcher": branch("feature"),
+				"reviewers": []map[string]any{{"id": 10}, {"slug": "user2"}}, "requiredApprovals": 2,
+			}, http.StatusOK)
+			second := int64(v["id"].(float64))
+			assert.Equal(t, "refs/heads/topic/*", v["sourceRefMatcher"].(map[string]any)["id"])
+			assert.Equal(t, "topic/*", unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: second}).SourceBranchPattern)
+
+			list := toMaps(sendAny(t, "GET", writer, repoPath+"/conditions", nil, http.StatusOK))
+			assert.Equal(t, []any{float64(first), float64(second)}, field(list, "id"))
+			for _, c := range list {
+				bitbucketShape(t, "reviewer-condition", bitbucketExample(t, "reviewer-condition"), c, "emailAddress")
+			}
+			// an update keeps the IDs of the condition and of the others on the branch
+			v = send(t, "PUT", writer, repoPath+"/condition/"+fmt.Sprint(first), condition("feature", 0, map[string]any{"name": "user10"}), http.StatusOK)
+			assert.EqualValues(t, first, v["id"])
+			assert.EqualValues(t, 0, v["requiredApprovals"])
+			unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: second})
+			// another target moves it to that branch's rule, with a new ID
+			v = send(t, "PUT", writer, repoPath+"/condition/"+fmt.Sprint(first), condition("develop", 1, map[string]any{"name": "user10"}), http.StatusOK)
+			moved := int64(v["id"].(float64))
+			assert.NotEqual(t, first, moved)
+			unittest.AssertNotExistsBean(t, &git_model.ApprovalRule{ID: first})
+			assert.Equal(t, rule(t, repo3.ID, "develop").ID, unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: moved}).ProtectedBranchID)
+
+			for _, bad := range []map[string]any{
+				condition("feature", 2, map[string]any{"name": "user2"}), // more approvals than reviewers
+				condition("feature", 1),
+				condition("feature", 1, map[string]any{"name": "user5"}), // can't write the code
+				condition("feature", 1, map[string]any{"name": "nobody"}),
+				{"targetMatcher": anyRef, "reviewers": []map[string]any{{"name": "user2"}}},
+				{"targetMatcher": branch("feature"), "reviewers": []map[string]any{{"name": "user2"}}, "reviewerGroups": []map[string]any{{"name": "devs"}}},
+			} {
+				errorOf(t, send(t, "POST", writer, repoPath+"/condition", bad, http.StatusBadRequest))
+			}
+			send(t, "PUT", writer, repoPath+"/condition/999999", condition("feature", 1, map[string]any{"name": "user2"}), http.StatusNotFound)
+			send(t, "GET", other, repoPath+"/conditions", nil, http.StatusNotFound)
+			send(t, "GET", collaborator, repoPath+"/conditions", nil, http.StatusForbidden)
+			send(t, "POST", collaborator, repoPath+"/condition", condition("feature", 1, map[string]any{"name": "user2"}), http.StatusForbidden)
+			sendPassword(t, "POST", repoPath+"/condition", condition("feature", 1, map[string]any{"name": "user2"}))
+
+			send(t, "DELETE", writer, repoPath+"/condition/"+fmt.Sprint(second), nil, http.StatusNoContent)
+			send(t, "DELETE", writer, repoPath+"/condition/"+fmt.Sprint(moved), nil, http.StatusNoContent)
+			assert.Empty(t, sendAny(t, "GET", writer, repoPath+"/conditions", nil, http.StatusOK))
+			assert.NotNil(t, rule(t, repo3.ID, "feature"), "the branch's rule stays")
+
+			// a project's conditions are approval rules of its project rules
+			v = send(t, "POST", writer, "/rest/default-reviewers/latest/projects/PLAT/condition", condition("main", 1, map[string]any{"name": "user2"}), http.StatusOK)
+			assert.Equal(t, map[string]any{"resourceId": float64(plat.ID), "type": "PROJECT"}, v["scope"])
+			main, err := git_model.GetOrgProtectedBranchRuleByName(ctx, 3, plat.ID, "main")
+			require.NoError(t, err)
+			assert.Equal(t, main.ID, unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: int64(v["id"].(float64))}).ProtectedBranchID)
+			send(t, "GET", otherWriter, "/rest/default-reviewers/latest/projects/PLAT/conditions", nil, http.StatusForbidden)
+			require.NoError(t, git_model.DeleteOrgProtectedBranch(ctx, 3, plat.ID, main.ID))
+		})
+
+		t.Run("required builds", func(t *testing.T) {
+			path := "/rest/required-builds/latest/projects/PLAT/repos/repo3"
+			v := send(t, "POST", writer, path+"/condition", map[string]any{"buildParentKeys": []string{"ci/build", "lint*"}, "refMatcher": branch("feature")}, http.StatusOK)
+			bitbucketShape(t, "required-build", bitbucketExample(t, "required-build"), v, "exemptRefMatcher")
+			feature := rule(t, repo3.ID, "feature")
+			assert.EqualValues(t, feature.ID, v["id"])
+			assert.Equal(t, []any{"ci/build", "lint*"}, v["buildParentKeys"])
+			// a key is a status context, never a pattern
+			assert.Equal(t, []string{"ci/build", `lint\*`}, feature.StatusCheckContexts)
+			assert.True(t, feature.EnableStatusCheck)
+			errorOf(t, send(t, "POST", writer, path+"/condition", map[string]any{"buildParentKeys": []string{"x"}, "refMatcher": branch("feature")}, http.StatusConflict))
+			values := page(t, get(t, writer, path+"/conditions", http.StatusOK), "required-build", "exemptRefMatcher")
+			assert.Equal(t, []any{float64(feature.ID)}, field(values, "id"))
+
+			v = send(t, "PUT", writer, path+"/condition/"+fmt.Sprint(feature.ID), map[string]any{"buildParentKeys": []string{"ci/test"}, "refMatcher": branch("feature")}, http.StatusOK)
+			assert.Equal(t, []any{"ci/test"}, v["buildParentKeys"])
+			v = send(t, "PUT", writer, path+"/condition/"+fmt.Sprint(feature.ID), map[string]any{"buildParentKeys": []string{"ci/test"}, "refMatcher": pattern("refs/heads/release/**")}, http.StatusOK)
+			moved := rule(t, repo3.ID, "release{,/**}")
+			assert.EqualValues(t, moved.ID, v["id"])
+			assert.Equal(t, "refs/heads/release/**", v["refMatcher"].(map[string]any)["id"])
+			assert.False(t, rule(t, repo3.ID, "feature").EnableStatusCheck)
+
+			for _, bad := range []map[string]any{
+				{"buildParentKeys": []string{}, "refMatcher": branch("main2")},
+				{"buildParentKeys": []string{"ci"}, "refMatcher": branch("main2"), "exemptRefMatcher": pattern("refs/heads/hotfix/*")},
+				{"buildParentKeys": []string{"ci"}, "refMatcher": branch("main2"), "requiredForPullRequest": false},
+				{"buildParentKeys": []string{"ci"}, "refMatcher": anyRef},
+			} {
+				errorOf(t, send(t, "POST", writer, path+"/condition", bad, http.StatusBadRequest))
+			}
+			assert.Nil(t, rule(t, repo3.ID, "main2"))
+			assert.Empty(t, page(t, get(t, writer, path+"/conditions?start=2147483647&limit=1000", http.StatusOK), "required-build"))
+			send(t, "GET", other, path+"/conditions", nil, http.StatusNotFound)
+			send(t, "GET", collaborator, path+"/conditions", nil, http.StatusForbidden)
+			send(t, "DELETE", collaborator, path+"/condition/"+fmt.Sprint(moved.ID), nil, http.StatusForbidden)
+			sendPassword(t, "DELETE", path+"/condition/"+fmt.Sprint(moved.ID), nil)
+
+			send(t, "DELETE", writer, path+"/condition/"+fmt.Sprint(moved.ID), nil, http.StatusNoContent)
+			assert.False(t, rule(t, repo3.ID, "release{,/**}").EnableStatusCheck)
+			send(t, "DELETE", writer, path+"/condition/"+fmt.Sprint(moved.ID), nil, http.StatusNotFound)
+		})
+	})
+
 	t.Run("authentication", func(t *testing.T) {
 		path := "/rest/api/1.0/projects/PLAT/repos/repo3"
 		// Basic with a token as the password, as Bitbucket clients send it

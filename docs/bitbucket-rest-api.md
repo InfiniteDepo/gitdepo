@@ -61,13 +61,20 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `POST /rest/build-status/1.0/commits/{commitId}` | Stores a build status (`SUCCESSFUL`, `FAILED` or `INPROGRESS`, as the legacy API accepts) in the one repository you can write the code of whose **branch head** is the commit. `404` if there is none, `409` if there are several (a fork or a mirror with the same branch head: a status there could pass that repository's required checks); post to the repository endpoint then, as for any other commit. |
 | `GET /rest/build-status/1.0/commits/stats/{commitId}` | The count of those build statuses per state. |
 | `POST /rest/build-status/1.0/commits/stats` | The counts for up to 100 commits, keyed by commit ID. A read: `read:repository` is enough, and read-only maintenance allows it. |
+| `GET`, `POST /rest/branch-permissions/2.0/projects/{projectKey}[/repos/{repositorySlug}]/restrictions` | The branch permissions of a project or repository, or creates one (an object) or several (an array of at most 100); `200`. `type`, `matcherType` and `matcherId` narrow the list. See [Branch rules](#branch-rules). |
+| `GET`, `DELETE …/restrictions/{id}` | One branch permission, or removes it; `204`. |
+| `GET /rest/default-reviewers/1.0/projects/{projectKey}[/repos/{repositorySlug}]/conditions` | The default reviewer conditions, as a list (not a page). |
+| `POST …/condition`, `PUT`, `DELETE …/condition/{id}` | Creates (`200`), changes (`200`) or removes (`204`) a default reviewer condition. |
+| `GET /rest/required-builds/latest/projects/{projectKey}/repos/{repositorySlug}/conditions` | The required builds conditions of a repository. |
+| `POST …/condition`, `PUT`, `DELETE …/condition/{id}` | Creates (`200`), changes (`200`) or removes (`204`) a required builds condition. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Not served yet: pull requests (in progress), default reviewers, required
-builds, branch permissions (`/rest/branch-permissions/2.0`), users, SSH keys and the admin endpoints (`/admin/...`).
+points at the gitdepo API (`/api/swagger`). Not served yet: pull requests (in progress), users, SSH keys and the admin
+endpoints (`/admin/...`).
 
-`/rest/build-status/latest/...`, `/rest/branch-utils/latest/...` and `/rest/git/latest/...` are the same as their
-`1.0` paths.
+`/rest/build-status/latest/...`, `/rest/branch-utils/latest/...`, `/rest/git/latest/...`,
+`/rest/default-reviewers/latest/...` and `/rest/required-builds/1.0/...` are the same as their `1.0` (or `latest`) paths,
+and `/rest/branch-permissions/latest/...` as `2.0`.
 
 ## Writes
 
@@ -141,6 +148,57 @@ A native event delivers every Bitbucket event that maps to it, so `events` reads
 with `pr:opened` lists the five pull request events. A webhook made in gitdepo lists the events it has a Bitbucket
 key for; an update keeps its branch filter.
 
+## Branch rules
+
+Branch permissions, default reviewers and required builds are views of gitdepo's branch protection rules: a
+repository's rules (Settings → Branches), or for a project the branch rules of the project. A write changes the rule of the branch or pattern it names, through the same checks, validation and audit log as
+the native API, and creates the rule if there is none. Every endpoint needs repository admin, or an organization owner
+for a project, and writes need a token with the `write:repository` (project: `write:organization`) scope.
+
+A matcher is `BRANCH` (`refs/heads/<name>` or the name) or `PATTERN`, an Ant-style pattern that must start with
+`refs/heads/` (Bitbucket matches other patterns against every ref, tags included). A pattern becomes a glob that matches
+at least what Bitbucket's does (`release/**` becomes `release{,/**}`), and a rule is shown with the pattern it was made from. A rule made in gitdepo with a glob that isn't an
+Ant pattern is shown as it is.
+
+gitdepo applies only the **first** matching rule of a level to a branch (a branch name before patterns, then the older
+rule), where Bitbucket applies every matching restriction. So a write never adds a rule that could share a branch
+with another rule of the same level: a matcher that names an existing rule (`refs/heads/rc/**` names the rule
+`rc{,/**}`) changes that rule, and any other matcher that could match a branch an existing rule matches answers `409`
+naming that rule (for example a required build on `rel/1.0` while a restriction on `refs/heads/rel/*` exists). Use
+the existing rule's matcher, or change the rules in gitdepo. For two patterns, gitdepo compares their fixed beginnings
+and ends, so it can refuse patterns that never match the same branch.
+
+| Bitbucket | gitdepo |
+| --- | --- |
+| `read-only` | Merges restricted to the exempted users and groups (merge allowlist) and pushes refused (to everyone else: the push allowlist) |
+| `pull-request-only` | Pushes refused, or allowed only to the exempted users, groups and access keys (push allowlist) |
+| `no-deletes` | Deleting the branch, allowed only to the exempted (delete allowlist) |
+| `fast-forward-only` | Force pushes, allowed only to the exempted (force push allowlist) |
+| Exempted users | Users, by slug (login) |
+| Exempted groups | Teams of the organization (at repository level, teams with access to the repository) |
+| Exempted access keys | Deploy keys with write access, by the `id` of their key (repository level only, not on `read-only`) |
+| A default reviewer condition | An approval rule of the target branch's rule that requests reviews from its reviewers; `requiredApprovals` of them must approve. The source matcher limits the review requests to pull requests from matching branches. |
+| A required builds condition | The rule's required status checks (`buildParentKeys`, matched literally) |
+
+Every gitdepo branch rule refuses deleting the branch and force pushes, so a branch with any rule always shows a
+`no-deletes` and a `fast-forward-only` restriction. Removing one of them answers `409` while the branch has other
+restrictions or settings (remove those first); otherwise it removes the rule. Removing `read-only` lifts the push and
+merge restrictions, `pull-request-only` the push restriction. A restriction's ID is the rule ID times 10 plus its type
+(1 `read-only`, 2 `no-deletes`, 3 `fast-forward-only`, 4 `pull-request-only`); a default reviewer condition's ID is
+the approval rule's, a required builds condition's the rule's. Moving a condition to another branch (`PUT` with another
+target matcher) gives it a new ID.
+
+The protection gitdepo puts on a new repository's default branch can only be weakened by those allowed to relax it
+(see [Default branch protection](default-branch-protection.md)); anyone else gets `403` for a restriction that would let more people
+push, delete or force-push there, or for removing it. Deleting `read-only` there lifts only the merge restriction for
+them, so the branch is `pull-request-only` again.
+
+These answer `400` because gitdepo has no equivalent: `ANY_REF`, `MODEL_BRANCH` and `MODEL_CATEGORY` matchers, patterns
+outside `refs/heads/`, the `no-creates` restriction type, `reviewerGroups`, `exemptRefMatcher`, `requiredForPullRequest`
+or `requiredForMergeQueue` set to `false`, and access keys on a project or on `read-only`. Reviewers and exempted users
+must be active users with write access to the code (project: organization members); a default reviewer condition needs
+at least one reviewer and at most as many required approvals as reviewers.
+
 ## Projects and repositories
 
 A Bitbucket project is a gitdepo [project](projects.md) of an organization; a repository at the root of an
@@ -201,6 +259,14 @@ organization is not reachable through this API.
   are not supported.
 - Repository search with `permission` checks each repository of the page, so a page can hold fewer than `limit`
   values (follow `nextPageStart`), and `limit` is at most 100 there; `name` and `projectname` match substrings.
+- Branch rules: a branch has one `read-only` or `pull-request-only` restriction at most (creating
+  `pull-request-only` on a `read-only` branch answers `409`), and a second restriction of a type replaces the
+  exemptions of the first. `no-deletes` and `fast-forward-only` are always present (see [Branch rules](#branch-rules)).
+  A bulk create is applied to the rules in order in memory and checked whole (conflicts, overlapping rules, the
+  default branch protection) before anything is saved. Required builds exist only per
+  repository, as in Bitbucket 10.2, and every condition is required for pull requests and the merge queue. A default
+  reviewer's source matcher limits who is asked for a review, not the approvals required. A rule that lets every
+  deploy key push shows no access keys.
 
 ## Paging
 

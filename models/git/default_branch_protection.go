@@ -135,7 +135,7 @@ func FollowDefaultBranch(ctx context.Context, repo *repo_model.Repository) error
 	})
 }
 
-// copyDefaultProtection copies the settings changesDefaultProtection compares, except the name, from src to dst.
+// copyDefaultProtection copies the settings ChangesDefaultProtection compares, except the name, from src to dst.
 func copyDefaultProtection(dst, src *ProtectedBranch) {
 	dst.CanPush, dst.EnableWhitelist, dst.WhitelistDeployKeys = src.CanPush, src.EnableWhitelist, src.WhitelistDeployKeys
 	dst.UnprotectedFilePatterns = src.UnprotectedFilePatterns
@@ -166,9 +166,9 @@ func updateDefaultRule(ctx context.Context, repo *repo_model.Repository, pb *Pro
 	return recordBranchRule(ctx, repo, pb, before)
 }
 
-// changesDefaultProtection reports whether the saved rule pb changes the settings of the default branch protection
+// ChangesDefaultProtection reports whether the saved rule pb changes the settings of the default branch protection
 // old: the branch it protects, who may push, delete or force-push, and the files a push may change without that.
-func changesDefaultProtection(old, pb *ProtectedBranch) bool {
+func ChangesDefaultProtection(old, pb *ProtectedBranch) bool {
 	return old.RuleName != pb.RuleName || old.CanPush != pb.CanPush || old.UnprotectedFilePatterns != pb.UnprotectedFilePatterns || old.EnableWhitelist != pb.EnableWhitelist ||
 		old.WhitelistDeployKeys != pb.WhitelistDeployKeys ||
 		!slices.Equal(old.WhitelistUserIDs, pb.WhitelistUserIDs) || !slices.Equal(old.WhitelistTeamIDs, pb.WhitelistTeamIDs) ||

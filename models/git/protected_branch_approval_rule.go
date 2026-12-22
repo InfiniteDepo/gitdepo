@@ -85,9 +85,19 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 	if len(rules) > MaxApprovalRules {
 		return util.NewInvalidArgumentErrorf("at most %d approval rules are allowed", MaxApprovalRules)
 	}
+	// a rule keeps its ID when it names one of this protected branch rule's approval rules, so IDs stay stable
+	var existing []int64
+	if err := db.GetEngine(ctx).Table("approval_rule").Where("protected_branch_id = ?", protectedBranchID).Cols("id").Find(&existing); err != nil {
+		return err
+	}
 	names := make(map[string]bool, len(rules))
+	kept := make(map[int64]bool, len(rules))
 	for _, r := range rules {
-		r.ID, r.ProtectedBranchID, r.Name = 0, protectedBranchID, strings.TrimSpace(r.Name)
+		if !slices.Contains(existing, r.ID) || kept[r.ID] {
+			r.ID = 0
+		}
+		kept[r.ID] = true
+		r.ProtectedBranchID, r.Name = protectedBranchID, strings.TrimSpace(r.Name)
 		switch {
 		case r.Name == "" || len(r.Name) > 255:
 			return util.NewInvalidArgumentErrorf("an approval rule needs a name of at most 255 characters")

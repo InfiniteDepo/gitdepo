@@ -1,0 +1,24 @@
+{
+  "id": 1,
+  "scope": {"resourceId": 2, "type": "REPOSITORY"},
+  "type": "read-only",
+  "matcher": {"id": "refs/heads/main", "displayId": "main", "type": {"id": "BRANCH", "name": "Branch"}},
+  "users": [
+    {
+      "name": "jcitizen",
+      "emailAddress": "jane@example.com",
+      "active": true,
+      "displayName": "Jane Citizen",
+      "id": 101,
+      "slug": "jcitizen",
+      "type": "NORMAL"
+    }
+  ],
+  "groups": ["group_a"],
+  "accessKeys": [
+    {
+      "key": {"id": 1, "label": "me@127.0.0.1", "text": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPLACEHOLDER me@127.0.0.1"},
+      "permission": "REPO_WRITE"
+    }
+  ]
+}

@@ -122,6 +122,33 @@ func TestSetApprovalRules(t *testing.T) {
 	// code owners can stand in for the approver list
 	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
 
+	// a rule that names one of the branch rule's approval rules keeps its ID; any other ID is not taken over
+	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{
+		{Name: "One", RequiredCount: 1, UserIDs: []int64{user2.ID}}, {Name: "Two", RequiredCount: 1, UserIDs: []int64{user2.ID}},
+	}))
+	kept, err := git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, kept, 2)
+	one, two := *kept[0], *kept[1]
+	one.RequiredCount = 0
+	one.RequestReviews = true
+	other := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "other-rules"}
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, other, git_model.WhitelistOptions{}))
+	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, other.ID, []*git_model.ApprovalRule{{ID: two.ID, Name: "Taken", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
+	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{&one, {ID: one.ID, Name: "Copy", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
+	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, kept[0].ID, rules[0].ID)
+	assert.True(t, rules[0].RequestReviews)
+	assert.NotEqual(t, kept[0].ID, rules[1].ID)
+	taken, err := git_model.GetApprovalRules(t.Context(), other.ID)
+	require.NoError(t, err)
+	require.Len(t, taken, 1)
+	assert.NotEqual(t, two.ID, taken[0].ID)
+	require.NoError(t, git_model.DeleteProtectedBranch(t.Context(), repo, other.ID, false))
+	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
+
 	// duplicate names and more than MaxApprovalRules
 	dup := []*git_model.ApprovalRule{valid, valid}
 	require.ErrorIs(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, dup), util.ErrInvalidArgument)

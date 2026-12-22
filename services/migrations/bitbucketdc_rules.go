@@ -61,9 +61,9 @@ type bitbucketWebhook struct {
 	Configuration map[string]string `json:"configuration"`
 }
 
-// bitbucketGlob turns an Ant-style Bitbucket pattern into a glob with separator "/": every special character is
+// BitbucketGlob turns an Ant-style Bitbucket pattern into a glob with separator "/": every special character is
 // quoted except "*" and "?", which mean the same, and "**" also matches no segment, as in Ant.
-func bitbucketGlob(p string) string {
+func BitbucketGlob(p string) string {
 	var b strings.Builder
 	for i := 0; i < len(p); i++ {
 		if c := p[i]; c != '*' && c != '?' && (syntax.Special(c) || c == ',' || c == '!') { // "," and "!" mean something in braces and classes
@@ -104,13 +104,13 @@ func bitbucketBranchRule(matcherType, id string) (rule string, tags, ok bool) {
 		case id == "" || id == "refs/heads/":
 			return "", false, false
 		case strings.HasPrefix(id, "refs/heads/"):
-			return bitbucketGlob(strings.TrimPrefix(id, "refs/heads/")), false, true
+			return BitbucketGlob(strings.TrimPrefix(id, "refs/heads/")), false, true
 		case strings.HasPrefix(id, "refs/"), strings.HasPrefix(id, "tags/"):
 			return "", false, false
 		case strings.HasPrefix(id, "heads/"):
-			return "{" + bitbucketGlob(strings.TrimPrefix(id, "heads/")) + ",**/" + bitbucketGlob(id) + "}", false, true
+			return "{" + BitbucketGlob(strings.TrimPrefix(id, "heads/")) + ",**/" + BitbucketGlob(id) + "}", false, true
 		}
-		return "{" + bitbucketGlob(id) + ",**/" + bitbucketGlob(id) + "}", true, true
+		return "{" + BitbucketGlob(id) + ",**/" + BitbucketGlob(id) + "}", true, true
 	}
 	return "", false, false
 }

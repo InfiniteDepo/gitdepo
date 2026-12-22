@@ -556,7 +556,7 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 			}
 			// the mark stays with the rule, and only those who may relax it change what it protects
 			protectBranch.DefaultBranchProtection = stored.DefaultBranchProtection
-			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && changesDefaultProtection(stored, protectBranch) {
+			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && ChangesDefaultProtection(stored, protectBranch) {
 				return ErrRelaxDefaultBranchProtection
 			}
 			if before, err = storedBranchRule(ctx, protectBranch.ID); err != nil {
