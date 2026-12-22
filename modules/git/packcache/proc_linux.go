@@ -4,6 +4,8 @@
 package packcache
 
 import (
+	"errors"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -20,4 +22,18 @@ func freeSpace(dir string) (int64, bool) {
 		return 0, false
 	}
 	return int64(st.Bavail) * st.Bsize, true
+}
+
+// preallocate reserves size bytes for the build file without changing its size (readers go by the size), so a full
+// disk refuses the build before any byte is sent. File systems without fallocate(2) are left to the write errors.
+func preallocate(f *os.File, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	const keepSize = 0x01 // FALLOC_FL_KEEP_SIZE
+	err := syscall.Fallocate(int(f.Fd()), keepSize, 0, size)
+	if errors.Is(err, syscall.ENOSPC) {
+		return errNoSpace
+	}
+	return nil
 }

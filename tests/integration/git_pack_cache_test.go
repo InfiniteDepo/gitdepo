@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,9 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The pack cache ([git.cache]) over git HTTP and SSH: a repeated clone is served from the cache, a push makes new entries,
-// a user who may not read the repository gets nothing, deleting a repository removes its packs, and with the cache
-// off nothing changes.
+// The pack cache ([git.cache]) over git HTTP and SSH: a repeated clone is served from the cache, a push makes new
+// entries, a user who may not read the repository gets nothing, deleting a repository or renaming its owner removes
+// its packs, and with the cache off nothing changes.
 func TestGitPackCache(t *testing.T) {
 	cacheDir := t.TempDir()
 	defer test.MockVariableValue(&setting.GitCache.Enabled, true)()
@@ -123,6 +124,21 @@ func TestGitPackCache(t *testing.T) {
 			require.DirExists(t, dir)
 
 			doAPIDeleteRepository(ctx)(t)
+			assert.NoDirExists(t, dir)
+		})
+
+		t.Run("owner rename purges", func(t *testing.T) {
+			repo4 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerName: "user5", Name: "repo4"})
+			r, _ := url.Parse(u.String())
+			r.Path = "/user5/repo4.git"
+			require.NoError(t, git.Clone(t.Context(), r.String(), filepath.Join(t.TempDir(), "clone"), git.CloneRepoOptions{Bare: true}))
+			dir := filepath.Join(cacheDir, strconv.FormatInt(repo4.ID, 10))
+			require.DirExists(t, dir)
+
+			token := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
+			MakeRequest(t, NewRequestWithValues(t, "POST", "/api/v1/admin/users/user5/rename", map[string]string{
+				"new_name": "user5-renamed",
+			}).AddTokenAuth(token), http.StatusNoContent)
 			assert.NoDirExists(t, dir)
 		})
 

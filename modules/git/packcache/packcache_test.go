@@ -365,7 +365,7 @@ func TestCrashDuringFill(t *testing.T) {
 	assert.Empty(t, tmpFiles(t, opts.Dir))
 }
 
-// 1a: a pack larger than MAX_SIZE is served to every request reading it, and not kept.
+// 1a: a pack larger than MAX_SIZE (its estimate was not) is served to every request reading it, and not kept.
 func TestLargerThanMaxSize(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
@@ -373,6 +373,8 @@ func TestLargerThanMaxSize(t *testing.T) {
 	opts.MaxSize = 1
 	setBuilder(t, &opts)
 	head := gitRun(t, repo, "rev-parse", "main")
+	defer func(f func(string) int64) { estimateSize = f }(estimateSize)
+	estimateSize = func(string) int64 { return 0 }
 
 	outs := make([][]byte, 4)
 	errs := make([]error, 4)
@@ -390,6 +392,29 @@ func TestLargerThanMaxSize(t *testing.T) {
 	waitIdle(t, opts.Dir)
 	assert.Empty(t, packFiles(t, opts.Dir))
 	assert.Empty(t, tmpFiles(t, opts.Dir))
+}
+
+// A pack estimated larger than MAX_SIZE is never built: it wouldn't be kept, and it could fill the cache disk.
+func TestEstimateLargerThanMaxSize(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	estimate := estimatePack(repo)
+	require.Positive(t, estimate)
+	opts.MaxSize = estimate - 1
+	setBuilder(t, &opts)
+	head := gitRun(t, repo, "rev-parse", "main")
+	out, err := serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assertPack(t, out)
+	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
+	assert.Empty(t, tmpFiles(t, opts.Dir))
+
+	opts.MaxSize = estimate
+	setBuilder(t, &opts)
+	_, err = serve(t, opts, repo, head+"\n")
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
+	waitIdle(t, opts.Dir)
 }
 
 // 1b and 2: a request whose client reads nothing doesn't hold up another, and still gets the whole pack after the
@@ -440,6 +465,9 @@ func TestCacheDiskWriteError(t *testing.T) {
 	assert.Empty(t, packFiles(t, opts.Dir))
 	assert.Empty(t, tmpFiles(t, opts.Dir))
 	require.FileExists(t, filepath.Join(opts.Dir, noSpaceFile))
+	log, err := os.ReadFile(filepath.Join(opts.Dir, builderLog))
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "no space left on device", "the builder's error is in its log")
 	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
 
 	// the disk was full: for a while no build starts, so the next request (here its builder would work) runs
@@ -460,55 +488,63 @@ func TestCacheDiskWriteError(t *testing.T) {
 	assert.Len(t, packFiles(t, opts.Dir), 1)
 }
 
-// No build starts with less free space than max(1 GiB, MaxSize/10) on the cache disk: the request runs uncached.
+// No build starts unless the cache disk keeps max(1 GiB, MaxSize/10) free besides the pack's estimate, so a pack
+// larger than the free space never fails a clone: the request runs uncached.
 func TestLowDiskSpace(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
 	head := gitRun(t, repo, "rev-parse", "main")
+	estimate := estimatePack(repo)
 	var asked string
 	defer func(f func(string) (int64, bool)) { diskFree = f }(diskFree)
-	diskFree = func(dir string) (int64, bool) {
-		asked = dir
-		return minFreeDisk - 1, true
+	free := func(n int64) {
+		diskFree = func(dir string) (int64, bool) {
+			asked = dir
+			return n, true
+		}
 	}
+	misses := func() uint64 { return GetStats(opts.Dir).Misses }
+
+	free(minFreeDisk + estimate - 1)
 	out, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
 	assertPack(t, out)
 	assert.Equal(t, opts.Dir, asked)
-	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
+	assert.Zero(t, misses(), "the pack doesn't fit")
 	assert.Empty(t, tmpFiles(t, opts.Dir))
 
 	opts.MaxSize = 100 * minFreeDisk
 	setBuilder(t, &opts)
-	diskFree = func(string) (int64, bool) { return 10*minFreeDisk - 1, true }
+	free(10*minFreeDisk + estimate - 1)
 	_, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
-	assert.Zero(t, GetStats(opts.Dir).Misses, "under MaxSize/10")
+	assert.Zero(t, misses(), "under MaxSize/10 besides the pack")
 
-	diskFree = func(string) (int64, bool) { return 10 * minFreeDisk, true }
+	free(10*minFreeDisk + estimate)
 	_, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
-	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses)
+	assert.EqualValues(t, 1, misses())
 	waitIdle(t, opts.Dir)
 }
 
-// No build starts while the entries and the builds in progress take more than MaxSize after an eviction: the disk
-// holds at most about MaxSize, however many slots there are.
+// No build starts while the entries, the builds in progress and its estimate take more than MaxSize after an
+// eviction: the disk holds at most about MaxSize, however many slots there are.
 func TestBuildsBoundedByMaxSize(t *testing.T) {
 	repo := newRepo(t)
 	opts := testOptions(t)
 	head := gitRun(t, repo, "rev-parse", "main")
+	estimate := estimatePack(repo)
 	dir := filepath.Join(opts.Dir, "5")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
-	// a build in progress elsewhere, holding its lock, and an entry eviction may remove
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "a"+tmpExt), make([]byte, 600), 0o600))
+	// a build in progress elsewhere, holding its lock, and an entry eviction may remove, each of the estimate's size
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a"+tmpExt), make([]byte, estimate), 0o600))
 	lock, err := lockPath(filepath.Join(dir, "a"+lockExt), true, false, true)
 	require.NoError(t, err)
 	defer lock.Close()
 	entry := filepath.Join(dir, "b"+packExt)
-	require.NoError(t, os.WriteFile(entry, make([]byte, 600), 0o400))
+	require.NoError(t, os.WriteFile(entry, make([]byte, estimate), 0o400))
 
-	opts.MaxSize = 500 // the build in progress alone is over it
+	opts.MaxSize = 2*estimate - 1 // the build in progress and this one are over it
 	setBuilder(t, &opts)
 	out, err := serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
@@ -516,16 +552,56 @@ func TestBuildsBoundedByMaxSize(t *testing.T) {
 	assert.Zero(t, GetStats(opts.Dir).Misses, "no build")
 	assert.Empty(t, packFiles(t, opts.Dir))
 
-	require.NoError(t, os.WriteFile(entry, make([]byte, 600), 0o400))
-	opts.MaxSize = 1000
+	require.NoError(t, os.WriteFile(entry, make([]byte, estimate), 0o400))
+	opts.MaxSize = 2 * estimate
 	setBuilder(t, &opts)
 	out, err = serve(t, opts, repo, head+"\n")
 	require.NoError(t, err)
 	assertPack(t, out)
-	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "the eviction made room")
+	assert.EqualValues(t, 1, GetStats(opts.Dir).Misses, "the eviction made room for it")
 	assert.NoFileExists(t, entry)
 	lock.Close()
 	waitIdle(t, opts.Dir)
+}
+
+// Builds that start at once count each other at their estimates (admitted under one lock, the estimate recorded
+// and allocated before the first byte), so simultaneous misses can't overrun MaxSize.
+func TestSimultaneousMissesShareMaxSize(t *testing.T) {
+	repo := newRepo(t)
+	opts := testOptions(t)
+	opts.Git = slowGit(t, "1")
+	estimate := estimatePack(repo)
+	opts.MaxSize = 2*estimate + estimate/2
+	setBuilder(t, &opts)
+	revs := strings.Fields(gitRun(t, repo, "rev-list", "main"))
+	require.Len(t, revs, 5)
+
+	errs := make([]error, len(revs))
+	var wg sync.WaitGroup
+	for i, rev := range revs {
+		wg.Go(func() {
+			var out bytes.Buffer
+			errs[i] = serveTo(t, opts, repo, rev+"\n", &out)
+		})
+	}
+	require.Eventually(t, func() bool { return len(tmpFiles(t, opts.Dir)) == 2 }, 10*time.Second, 5*time.Millisecond)
+	if runtime.GOOS == "linux" { // allocated up front where the file system can
+		fi, err := os.Stat(tmpFiles(t, opts.Dir)[0])
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, allocated(fi), estimate)
+		assert.Zero(t, fi.Size(), "readers go by the size")
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	assert.EqualValues(t, 2, GetStats(opts.Dir).Misses, "two builds fit, the others ran uncached")
+	waitIdle(t, opts.Dir)
+	for _, p := range packFiles(t, opts.Dir) {
+		fi, err := os.Stat(p)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, allocated(fi), fi.Size()+64*1024, "the allocation beyond the pack is freed")
+	}
 }
 
 // The build file is created 0600 whatever the umask, so a umask can't make a build in progress look complete.

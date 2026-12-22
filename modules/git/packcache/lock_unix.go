@@ -55,3 +55,11 @@ func keepFromChildren(fds ...int) {
 		syscall.CloseOnExec(fd)
 	}
 }
+
+// allocated is the disk space the file takes: a preallocated build file takes more than its size.
+func allocated(fi os.FileInfo) int64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return st.Blocks * 512
+	}
+	return fi.Size()
+}

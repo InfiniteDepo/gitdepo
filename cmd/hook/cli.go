@@ -228,6 +228,9 @@ func AppGlobalFlags() []cli.Flag {
 }
 
 func PrepareSubcommandWithConfig(command *cli.Command, globalFlags func() []cli.Flag) {
+	if command.Metadata[noConfig] == true {
+		return
+	}
 	command.Flags = append(globalFlags(), command.Flags...)
 	command.Action = prepareWorkPathAndCustomConf(command.Action)
 	if command.Name != "help" {
@@ -237,6 +240,10 @@ func PrepareSubcommandWithConfig(command *cli.Command, globalFlags func() []cli.
 		PrepareSubcommandWithConfig(command.Commands[i], globalFlags)
 	}
 }
+
+// noConfig marks a command that reads no settings, so PrepareSubcommandWithConfig leaves it alone: loading them could
+// fail, and its failure would reach stdout.
+const noConfig = "noConfig"
 
 // prepareWorkPathAndCustomConf wraps the Action to prepare the work path and custom config
 // It can't use "Before", because each level's sub-command's Before will be called one by one, so the "init" would be done multiple times

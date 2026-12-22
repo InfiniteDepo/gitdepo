@@ -79,7 +79,11 @@ var (
 	errNoSlot    = errors.New("no free build slot")
 	errNoSpace   = errors.New("not enough space on the cache disk")
 	errFull      = errors.New("the cache is full of builds in progress")
+	errTooLarge  = errors.New("the pack would be larger than the cache")
 )
+
+// estimateSize is estimatePack; the tests replace it.
+var estimateSize = estimatePack
 
 // diskFree returns the free bytes of the file system that holds dir; the tests replace it.
 var diskFree = freeSpace
@@ -214,35 +218,74 @@ func (e entry) serveComplete(stdout io.Writer) (bool, error) {
 	return true, err
 }
 
-// roomForBuild reports whether a build may start: the cache disk has space and the entries and builds in progress
-// take at most MaxSize, after an eviction if needed. Otherwise the request runs without the cache, as it would
-// without it, rather than failing when the disk fills mid-build.
-func roomForBuild(opts Options) error {
+// roomForBuild reports whether a build of about estimate bytes may start: the cache disk keeps max(1 GiB, MaxSize/10)
+// free besides it and the builds in progress, and the entries and builds take at most MaxSize with it, after an
+// eviction if needed. Otherwise the request runs without the cache, as it would without it, rather than failing when
+// the disk fills mid-build. It runs under the admission lock, so builds starting at once count each other.
+func roomForBuild(opts Options, estimate int64) error {
 	if fi, err := os.Stat(filepath.Join(opts.Dir, noSpaceFile)); err == nil && time.Since(fi.ModTime()) < noSpaceWait {
 		return errNoSpace
 	}
-	if free, ok := diskFree(opts.Dir); ok && free < max(minFreeDisk, opts.MaxSize/10) {
-		return errNoSpace
+	if opts.MaxSize > 0 && estimate > opts.MaxSize {
+		return errTooLarge // it wouldn't be kept
 	}
-	if opts.MaxSize <= 0 {
-		return nil
-	}
-	used := func() int64 {
-		var total int64
+	usage := func() (used, unallocated int64) {
 		entries, _ := listEntries(opts.Dir)
 		for _, e := range entries {
-			total += e.size
+			used += e.size
+			if e.building {
+				unallocated += max(0, e.size-e.allocated)
+			}
 		}
-		return total
+		return used, unallocated
 	}
-	if used() <= opts.MaxSize {
+	used, unallocated := usage()
+	if free, ok := diskFree(opts.Dir); ok && free-unallocated-estimate < max(minFreeDisk, opts.MaxSize/10) {
+		return errNoSpace
+	}
+	if opts.MaxSize <= 0 || used+estimate <= opts.MaxSize {
 		return nil
 	}
-	Evict(opts)
-	if used() > opts.MaxSize {
+	evict(opts, estimate)
+	if used, _ = usage(); used+estimate > opts.MaxSize {
 		return errFull // what is left is builds in progress
 	}
 	return nil
+}
+
+// admit creates <key>.tmp for a build of about estimate bytes if roomForBuild allows it, under the node's admission
+// lock. The estimate is recorded in <key>.lock, where listEntries reads it, and allocated on the file where the file
+// system can, so the disk refuses it before any byte is sent.
+func (e entry) admit(estimate int64) (*os.File, error) {
+	admission, err := lockPath(filepath.Join(e.opts.Dir, "admit"+lockExt), true, true, true)
+	if err != nil {
+		return nil, err
+	}
+	defer admission.Close()
+	if err := roomForBuild(e.opts, estimate); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(e.base+lockExt, 0o600) // created under the umask
+	if err := os.WriteFile(e.base+lockExt, []byte(strconv.FormatInt(estimate, 10)), 0o600); err != nil {
+		return nil, err
+	}
+	tmp := e.base + tmpExt
+	_ = os.Chmod(tmp, modeAbandoned) // left by a builder that crashed: its readers give up
+	_ = os.Remove(tmp)
+	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	err = w.Chmod(0o600) // the marks must not depend on the umask
+	if err == nil {
+		err = preallocate(w, estimate)
+	}
+	if err != nil {
+		w.Close()
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	return w, nil
 }
 
 // startBuild starts the builder with the build lock (held by the caller), a build slot, the new <key>.tmp and the
@@ -254,22 +297,12 @@ func (e entry) startBuild(build *os.File, repoDir string, args []string, input [
 		return nil, errNoSlot
 	}
 	defer slot.Close()
-	if err := roomForBuild(e.opts); err != nil {
-		return nil, err
-	}
-
-	tmp := e.base + tmpExt
-	_ = os.Chmod(tmp, modeAbandoned) // left by a builder that crashed: its readers give up
-	_ = os.Remove(tmp)
-	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	w, err := e.admit(estimateSize(repoDir))
 	if err != nil {
 		return nil, err
 	}
 	defer w.Close()
-	if err := w.Chmod(0o600); err != nil { // the marks must not depend on the umask
-		_ = os.Remove(tmp)
-		return nil, err
-	}
+	tmp := e.base + tmpExt
 	r, err := os.Open(tmp)
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -481,6 +514,10 @@ func Build(ctx context.Context, opts Options, base string, args []string, stdin 
 		abandon()
 		return errors.Join(errAbandoned, copyErr, waitErr)
 	}
+	if err := out.Truncate(n); err != nil { // frees what was allocated beyond the pack
+		abandon()
+		return err
+	}
 	if err := out.Sync(); err != nil {
 		abandon()
 		return err
@@ -549,11 +586,36 @@ func requestKey(ctx context.Context, git, repoDir string, args []string, input [
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// estimatePack is the size of the repository's objects, packed and loose: about what a full clone's pack takes, and
+// more than any fetch's. It runs on misses only.
+func estimatePack(repoDir string) int64 {
+	var total int64
+	objects := filepath.Join(repoDir, "objects")
+	dirs, _ := os.ReadDir(objects)
+	for _, d := range dirs {
+		name := d.Name()
+		if !d.IsDir() || name != "pack" && (len(name) != 2 || strings.Trim(name, "0123456789abcdef") != "") {
+			continue
+		}
+		files, _ := os.ReadDir(filepath.Join(objects, name))
+		for _, f := range files {
+			if name == "pack" && !strings.HasSuffix(f.Name(), ".pack") {
+				continue
+			}
+			if fi, err := f.Info(); err == nil && fi.Mode().IsRegular() {
+				total += fi.Size()
+			}
+		}
+	}
+	return total
+}
+
 type entryInfo struct {
-	path     string
-	size     int64
-	used     time.Time
-	building bool // a .tmp: counted, never evicted
+	path      string
+	size      int64 // a build counts as its estimate until it is larger
+	allocated int64 // disk space the file takes
+	used      time.Time
+	building  bool // a .tmp: counted, never evicted
 }
 
 func listEntries(dir string) ([]entryInfo, error) {
@@ -573,7 +635,14 @@ func listEntries(dir string) ([]entryInfo, error) {
 		if err != nil {
 			return nil // removed meanwhile
 		}
-		entries = append(entries, entryInfo{path: path, size: fi.Size(), used: fi.ModTime(), building: building})
+		e := entryInfo{path: path, size: fi.Size(), allocated: allocated(fi), used: fi.ModTime(), building: building}
+		if building {
+			if b, err := os.ReadFile(strings.TrimSuffix(path, tmpExt) + lockExt); err == nil {
+				estimate, _ := strconv.ParseInt(string(b), 10, 64)
+				e.size = max(e.size, estimate)
+			}
+		}
+		entries = append(entries, e)
 		return nil
 	})
 	return entries, err
@@ -605,6 +674,11 @@ func RunEvictions(ctx context.Context, opts Options) {
 // the builds in progress take at most MaxSize, and the files of builds that crashed. A request reading an entry
 // keeps its open file.
 func Evict(opts Options) {
+	evict(opts, 0)
+}
+
+// evict is Evict leaving room for a build of reserve bytes.
+func evict(opts Options, reserve int64) {
 	path := filepath.Join(opts.Dir, "evict"+lockExt)
 	lock, err := lockPath(path, true, false, true)
 	if err != nil || lock == nil {
@@ -629,7 +703,7 @@ func Evict(opts Options) {
 			continue
 		}
 		tooOld := opts.MaxAge > 0 && now.Sub(e.used) > opts.MaxAge
-		if !tooOld && (opts.MaxSize <= 0 || total <= opts.MaxSize) {
+		if !tooOld && (opts.MaxSize <= 0 || total+reserve <= opts.MaxSize) {
 			continue
 		}
 		if os.Remove(e.path) == nil {

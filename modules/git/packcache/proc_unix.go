@@ -6,6 +6,7 @@
 package packcache
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -16,3 +17,5 @@ func ownGroup(cmd *exec.Cmd) {
 }
 
 func freeSpace(string) (int64, bool) { return 0, false }
+
+func preallocate(*os.File, int64) error { return nil }

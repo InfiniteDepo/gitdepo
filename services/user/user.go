@@ -22,6 +22,7 @@ import (
 	system_model "forgejo.org/models/system"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/eventsource"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
@@ -187,6 +188,16 @@ func renameUser(ctx context.Context, u *user_model.User, newUserName string, doe
 		return err
 	}
 
+	// their cached packs are keyed by the old directories
+	var repoIDs []int64
+	if setting.GitCache.Enabled {
+		if err := db.GetEngine(ctx).Table("repository").Where("owner_id = ?", u.ID).Cols("id").Find(&repoIDs); err != nil {
+			u.Name = oldUserName
+			u.LowerName = strings.ToLower(oldUserName)
+			return err
+		}
+	}
+
 	// Do not fail if directory does not exist
 	if err = util.Rename(user_model.UserPath(oldUserName), user_model.UserPath(newUserName)); err != nil && !os.IsNotExist(err) {
 		u.Name = oldUserName
@@ -202,6 +213,9 @@ func renameUser(ctx context.Context, u *user_model.User, newUserName string, doe
 			return fmt.Errorf("failed to rollback directory change during failed username change from: %s to: %s. DB Error: %w. Filesystem Error: %v", oldUserName, newUserName, err, err2)
 		}
 		return err
+	}
+	for _, id := range repoIDs {
+		git.PurgePackCache(id)
 	}
 	return nil
 }
