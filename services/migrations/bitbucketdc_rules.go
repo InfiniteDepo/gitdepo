@@ -767,7 +767,6 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 	if err != nil {
 		return err
 	}
-	relax := false
 	if existing != nil {
 		// an import only raises an existing rule (the default branch protection of a new repository too), which
 		// needs no permission to relax it
@@ -779,10 +778,9 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 		}
 		rule = raised
 		if existing.DefaultBranchProtection {
-			// the model can't tell narrowing from opening: only a raise confirmed to narrow changes what it guards
-			if bitbucketOnlyNarrows(existing, rule) {
-				relax = true
-			} else {
+			// the model can't tell narrowing from opening: only a raise confirmed to narrow changes what it guards,
+			// checked again on the stored row when it is saved
+			if !bitbucketOnlyNarrows(existing, rule) {
 				copyBitbucketGuarded(rule, existing)
 				item.partial = true
 				item.Reason = joinNotes(item.Reason, "the push, delete and force push settings of the default branch protection kept")
@@ -795,7 +793,7 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 			ApprovalsUserIDs: rule.ApprovalsWhitelistUserIDs, ApprovalsTeamIDs: rule.ApprovalsWhitelistTeamIDs,
 			DeleteUserIDs: rule.DeleteAllowlistUserIDs, DeleteTeamIDs: rule.DeleteAllowlistTeamIDs, DeleteDeployKeyIDs: rule.DeleteAllowlistDeployKeyIDs,
 			ForcePushUserIDs: rule.ForcePushAllowlistUserIDs, ForcePushTeamIDs: rule.ForcePushAllowlistTeamIDs, ForcePushDeployKeyIDs: rule.ForcePushAllowlistDeployKeyIDs,
-			ApprovalRules: write, KeepStoredApprovalRules: true, RelaxDefaultBranchProtection: relax,
+			ApprovalRules: write, KeepStoredApprovalRules: true, MayChangeDefaultProtection: bitbucketOnlyNarrows,
 		}
 	} else if item.carrier {
 		rule.DefaultBranchProtection = false // a new rule never carries the mark

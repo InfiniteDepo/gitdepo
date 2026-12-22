@@ -233,6 +233,18 @@ func TestWithBitbucketConditionsEveryStatus(t *testing.T) {
 
 func TestBitbucketOnlyNarrows(t *testing.T) {
 	open := &git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, CanPush: true, DeleteAllowlistUserIDs: []int64{2, 3}}
+	// listed: pushes go only to its allowlist; each false case below differs from its have in exactly one field
+	listed := &git_model.ProtectedBranch{
+		RuleName: "main", DefaultBranchProtection: true, CanPush: true, EnableWhitelist: true,
+		WhitelistUserIDs: []int64{2}, WhitelistTeamIDs: []int64{1}, WhitelistDeployKeyIDs: []int64{5},
+		DeleteAllowlistUserIDs: []int64{2}, DeleteAllowlistTeamIDs: []int64{1}, DeleteAllowlistDeployKeyIDs: []int64{5},
+		ForcePushAllowlistUserIDs: []int64{2}, ForcePushAllowlistTeamIDs: []int64{1}, ForcePushAllowlistDeployKeyIDs: []int64{5},
+	}
+	with := func(have *git_model.ProtectedBranch, change func(*git_model.ProtectedBranch)) *git_model.ProtectedBranch {
+		r := *have
+		change(&r)
+		return &r
+	}
 	for name, c := range map[string]struct {
 		have, r *git_model.ProtectedBranch
 		want    bool
@@ -240,15 +252,22 @@ func TestBitbucketOnlyNarrows(t *testing.T) {
 		"unchanged":               {open, open, true},
 		"pushes closed":           {open, &git_model.ProtectedBranch{RuleName: "main", DeleteAllowlistUserIDs: []int64{2}}, true},
 		"allowlist turned on":     {open, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{7}}, true},
-		"pushes opened":           {&git_model.ProtectedBranch{RuleName: "main"}, open, false},
-		"delete allowed to more":  {open, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, DeleteAllowlistUserIDs: []int64{2, 4}}, false},
-		"force push to a team":    {open, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, DeleteAllowlistUserIDs: []int64{2}, ForcePushAllowlistTeamIDs: []int64{1}}, false},
-		"allowlist turned off":    {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true}, open, false},
-		"allowlist gains a user":  {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{2}}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{2, 3}}, false},
-		"allowlist loses a user":  {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{2, 3}}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{3}}, true},
-		"every deploy key on":     {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistDeployKeys: true}, false},
-		"every deploy key off":    {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistDeployKeys: true}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistDeployKeyIDs: []int64{5}}, true},
-		"unprotected files added": {open, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, UnprotectedFilePatterns: "*", DeleteAllowlistUserIDs: []int64{2}}, false},
+		"allowlist loses a user":  {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistUserIDs = nil }), true},
+		"every deploy key off":    {with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeys = true }), listed, true},
+		"pushes opened":           {&git_model.ProtectedBranch{RuleName: "main"}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true}, false},
+		"allowlist turned off":    {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true}, false},
+		"renamed":                 {listed, with(listed, func(r *git_model.ProtectedBranch) { r.RuleName = "other" }), false},
+		"unprotected files added": {listed, with(listed, func(r *git_model.ProtectedBranch) { r.UnprotectedFilePatterns = "*" }), false},
+		"every deploy key on":     {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeys = true }), false},
+		"push to more users":      {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistUserIDs = []int64{2, 3} }), false},
+		"push to a team":          {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistTeamIDs = []int64{1, 4} }), false},
+		"push to a deploy key":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeyIDs = []int64{5, 6} }), false},
+		"delete to a user":        {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistUserIDs = []int64{2, 3} }), false},
+		"delete to a team":        {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistTeamIDs = []int64{1, 4} }), false},
+		"delete to a deploy key":  {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistDeployKeyIDs = []int64{5, 6} }), false},
+		"force push to a user":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistUserIDs = []int64{2, 3} }), false},
+		"force push to a team":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistTeamIDs = []int64{1, 4} }), false},
+		"force push to a key":     {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistDeployKeyIDs = []int64{5, 6} }), false},
 	} {
 		assert.Equal(t, c.want, bitbucketOnlyNarrows(c.have, c.r), name)
 	}

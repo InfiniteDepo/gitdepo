@@ -465,6 +465,9 @@ type WhitelistOptions struct {
 	// RelaxDefaultBranchProtection lets the save change the push, delete and force-push settings of a default branch
 	// protection (MayRelaxDefaultBranchProtection of the doer).
 	RelaxDefaultBranchProtection bool
+	// MayChangeDefaultProtection, when set, allows a change of those settings that it accepts for the stored rule,
+	// read in the transaction that saves pb
+	MayChangeDefaultProtection func(stored, pb *ProtectedBranch) bool
 }
 
 // UpdateProtectBranch saves branch protection options of repository.
@@ -559,7 +562,8 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 			}
 			// the mark stays with the rule, and only those who may relax it change what it protects
 			protectBranch.DefaultBranchProtection = stored.DefaultBranchProtection
-			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && ChangesDefaultProtection(stored, protectBranch) {
+			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && ChangesDefaultProtection(stored, protectBranch) &&
+				(opts.MayChangeDefaultProtection == nil || !opts.MayChangeDefaultProtection(stored, protectBranch)) {
 				return ErrRelaxDefaultBranchProtection
 			}
 			if before, err = storedBranchRule(ctx, protectBranch.ID); err != nil {

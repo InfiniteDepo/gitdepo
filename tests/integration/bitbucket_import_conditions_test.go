@@ -395,8 +395,11 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			m := rule(t, "master")
 			m.RequiredApprovals, m.EnableStatusCheck, m.StatusCheckContexts = 3, true, []string{"deploy"}
 			require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(ctx), repo, m, git_model.WhitelistOptions{
-				ApprovalRules: []*git_model.ApprovalRule{{Name: "Security", RequiredCount: 1, UserIDs: []int64{2}}},
+				ApprovalRules: []*git_model.ApprovalRule{{Name: "Security", RequiredCount: 1, RequireCodeOwners: true, UserIDs: []int64{2}}},
 			}))
+			// a listed approver of the code owner rule lost write access since: the import keeps the rule as stored
+			_, err = db.Exec(ctx, "UPDATE approval_rule SET user_i_ds = ? WHERE protected_branch_id = ?", "[2,5]", m.ID)
+			require.NoError(t, err)
 			// and a user made a rule with allowlists, approvals and a check
 			hotfix := &git_model.ProtectedBranch{
 				RepoID: repo.ID, RuleName: "hotfix", EnableWhitelist: true, EnableMergeWhitelist: true, EnableApprovalsWhitelist: true,
@@ -439,6 +442,8 @@ func TestBitbucketImportConditionsOnExistingRules(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, approvals, 2)
 			assert.Equal(t, "Security", approvals[0].Name, "kept")
+			assert.True(t, approvals[0].RequireCodeOwners)
+			assert.Equal(t, []int64{2, 5}, approvals[0].UserIDs, "the stored rule keeps its approvers")
 			assert.Equal(t, "Default reviewers", approvals[1].Name)
 			assert.Equal(t, []int64{4}, approvals[1].UserIDs)
 
