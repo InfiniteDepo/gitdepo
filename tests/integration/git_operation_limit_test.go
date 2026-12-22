@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,6 +52,16 @@ func TestGitOperationLimit(t *testing.T) {
 			assert.Equal(t, strconv.Itoa(git.OperationRetryAfter), resp.Header.Get("Retry-After"))
 
 			assert.Equal(t, http.StatusOK, uploadPack().StatusCode)
+		})
+
+		t.Run("HTTP clone shows the message", func(t *testing.T) {
+			release, err := git.AcquireOperation(t.Context())
+			require.NoError(t, err)
+			defer release()
+			// git shows the text of a refusal only at the ref advertisement, so that's where the limit must answer
+			out, err := exec.Command(git.GitExecutable, "clone", u.String()+"user2/repo1.git", t.TempDir()).CombinedOutput()
+			require.Error(t, err)
+			assert.Contains(t, string(out), "remote: The server is busy, please try again in a moment.")
 		})
 
 		t.Run("SSH", func(t *testing.T) {

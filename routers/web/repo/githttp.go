@@ -561,12 +561,8 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 		return
 	}
 
-	release, err := git.AcquireOperation(ctx)
-	if err != nil {
-		if errors.Is(err, git.ErrServerBusy) {
-			ctx.Resp.Header().Set("Retry-After", strconv.Itoa(git.OperationRetryAfter))
-			ctx.PlainText(http.StatusServiceUnavailable, "The server is busy, please try again in a moment.")
-		}
+	release := acquireGitOperation(ctx)
+	if release == nil {
 		return
 	}
 	defer release()
@@ -619,6 +615,20 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	if service == "upload-pack" {
 		common.RecordGitRead(ctx, h.repo, service, "http", counter.n, h.isWiki, false)
 	}
+}
+
+// acquireGitOperation takes a git operation slot (git.AcquireOperation) and returns its release function, or answers
+// 503 with Retry-After and returns nil when the server is busy (or nil without an answer when the request ended).
+func acquireGitOperation(ctx *context.Context) func() {
+	release, err := git.AcquireOperation(ctx)
+	if err != nil {
+		if errors.Is(err, git.ErrServerBusy) {
+			ctx.Resp.Header().Set("Retry-After", strconv.Itoa(git.OperationRetryAfter))
+			ctx.PlainText(http.StatusServiceUnavailable, "The server is busy, please try again in a moment.")
+		}
+		return nil
+	}
+	return release
 }
 
 // countingWriter counts the bytes written through it.
@@ -683,6 +693,13 @@ func GetInfoRefs(ctx *context.Context) {
 	service := getServiceType(ctx)
 	cmd, err := prepareGitCmdWithAllowedService(ctx, service)
 	if err == nil {
+		// The ref advertisement runs git too, and git shows the text of a refusal only at this step (a refused POST is
+		// just "RPC failed; HTTP 503"), so the "server is busy" message reaches the user here, e.g. in a CI job log.
+		release := acquireGitOperation(ctx)
+		if release == nil {
+			return
+		}
+		defer release()
 		if protocol := ctx.Req.Header.Get("Git-Protocol"); protocol != "" && safeGitProtocolHeader.MatchString(protocol) {
 			h.environ = append(h.environ, "GIT_PROTOCOL="+protocol)
 		}
