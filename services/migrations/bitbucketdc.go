@@ -244,6 +244,30 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 	return json.NewDecoder(resp.Body).Decode(result)
 }
 
+// archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later). It returns the status
+// of an answer other than success; the only write the importer makes in Bitbucket.
+func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int, error) {
+	u := d.baseURL.JoinPath("rest", "api", "1.0", "projects", key, "repos", slug)
+	req, err := http.NewRequestWithContext(d.ctx, http.MethodPut, u.String(), strings.NewReader(`{"archived":true}`))
+	if err != nil {
+		return 0, err
+	}
+	if d.token != "" {
+		req.Header.Set("Authorization", "Bearer "+d.token)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return resp.StatusCode, fmt.Errorf("PUT %s: unexpected status %d", u.Path, resp.StatusCode)
+	}
+	return 0, nil
+}
+
 // GetRepoInfo returns repository information.
 // https://docs.atlassian.com/bitbucket-server/rest/latest/bitbucket-rest.html
 func (d *BitbucketDataCenterDownloader) GetRepoInfo() (*base.Repository, error) {
@@ -328,18 +352,35 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	if page > 1 {
 		start = d.prNextPageStart
 	}
+	resume := bitbucketResumeFrom(d.ctx)
+	if resume != nil && resume.err != nil {
+		return nil, false, resume.err // the cursor of the previous page wasn't stored
+	}
 	query := url.Values{
 		"state": {"ALL"},
+		"order": {"OLDEST"}, // ascending IDs, so a resumed import continues after the last one it completed
 		"start": {strconv.Itoa(start)},
 		"limit": {strconv.Itoa(perPage)},
 	}
 	if err := d.callAPI(fmt.Sprintf("api/1.0/projects/%s/repos/%s/pull-requests", d.project, d.repoSlug), query, &resp); err != nil {
 		return nil, false, err
 	}
-	d.prNextPageStart = resp.NextPageStart
 
 	prs := make([]*base.PullRequest, 0, len(resp.Values))
+	var last int64
+	if resume != nil {
+		last = resume.last
+	}
 	for _, pr := range resp.Values {
+		if resume != nil {
+			if pr.ID <= resume.cursor.PullRequest {
+				continue // imported, with its comments and reviews, by an earlier run
+			}
+			if pr.ID <= last {
+				return nil, false, fmt.Errorf("pull request %d listed after %d: the server doesn't list them in ascending order", pr.ID, last)
+			}
+			last = pr.ID
+		}
 		state := "open"
 		merged := pr.State == "MERGED"
 		var closed, mergedTime *time.Time
@@ -407,6 +448,11 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		}
 
 		prs = append(prs, result)
+	}
+	// only after the whole page, so a retried page starts where it did
+	d.prNextPageStart = resp.NextPageStart
+	if resume != nil {
+		resume.last = last
 	}
 
 	return prs, resp.IsLastPage, nil

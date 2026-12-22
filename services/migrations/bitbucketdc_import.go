@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 	"unicode"
 
 	audit_model "forgejo.org/models/audit"
@@ -19,30 +18,28 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
-	base "forgejo.org/modules/migration"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/authz"
 	"forgejo.org/services/migrations/allowlist"
-	repo_service "forgejo.org/services/repository"
 )
 
 // BitbucketImportOptions are the options of an import of Bitbucket Data Center projects into an organization.
 type BitbucketImportOptions struct {
-	Server       string
-	Token        string
-	Projects     []string // project keys; empty imports every project the token can read
-	DryRun       bool
-	PullRequests bool
-	KeyExpiry    string // YYYY-MM-DD: the latest expiry of an imported deploy key; empty for none
-	SkipUnmapped bool   // import the rest when a branch permission can't be mapped, instead of stopping
+	Server        string
+	Token         string
+	Projects      []string // project keys; empty imports every project the token can read
+	DryRun        bool
+	PullRequests  bool
+	KeyExpiry     string // YYYY-MM-DD: the latest expiry of an imported deploy key; empty for none
+	SkipUnmapped  bool   // import the rest when a branch permission can't be mapped, instead of stopping
+	ArchiveSource bool   // archive (make read-only) every Bitbucket repository that was imported whole
 }
 
 // String never prints the token.
 func (o BitbucketImportOptions) String() string {
-	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s}", o.Server, o.Projects, o.DryRun, o.KeyExpiry)
+	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s, archive source: %t}", o.Server, o.Projects, o.DryRun, o.KeyExpiry, o.ArchiveSource)
 }
 
 // GoString never prints the token.
@@ -63,13 +60,13 @@ const (
 // BitbucketImportItem is a project, repository, permission or key of an import. Text from the Bitbucket server is
 // stripped of control characters.
 type BitbucketImportItem struct {
-	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks", "pull_request" or "build_statuses"
+	Kind      string `json:"kind"`             // "project", "repository", "team", "member", "group", "collaborator", "key", "rule", "hook", "branching_model", "permission", "default_reviewers", "required_builds", "merge_strategies", "merge_checks", "pull_request", "build_statuses" or "archive"
 	Bitbucket string `json:"bitbucket"`        // KEY, KEY/slug, a user or group name, "KEY key 1", ...
 	Name      string `json:"name"`             // the path, team, login, user group or key name in gitdepo
 	Target    string `json:"target,omitempty"` // the team, repository or project a grant or key lands on
 	Access    string `json:"access,omitempty"`
 	Expires   string `json:"expires,omitempty"`
-	Status    string `json:"status"` // planned, reused, created, conflict, failed, skipped or partial
+	Status    string `json:"status"` // planned, resumed, reused, created, conflict, failed, skipped or partial
 	Reason    string `json:"reason,omitempty"`
 	OldHTTP   string `json:"old_http,omitempty"`
 	OldSSH    string `json:"old_ssh,omitempty"` // display only: never fetched
@@ -82,6 +79,9 @@ type BitbucketImportItem struct {
 	defaultBranch                     string // of a repository
 	group                             *repo_model.RepoGroup
 	repo                              *repo_model.Repository
+	cursor                            *repo_model.BitbucketImportCursor // of a resumed repository
+	archive                           *BitbucketImportItem              // of a repository, with --archive-source
+	unclean                           bool                              // a repository whose build statuses failed
 	repos                             []*BitbucketImportItem
 	public                            bool
 	bitbucketPermission
@@ -157,7 +157,7 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 	log.Info("Bitbucket import into %s by %s: %s", org.Name, doer.Name, opts) // String leaves the token out
 
 	d := newBitbucketDataCenterDownloader(ctx, server, "", "", opts.Token)
-	report, err := planBitbucketImport(ctx, d, org, opts.Projects, keyExpiry, opts.SkipUnmapped)
+	report, err := planBitbucketImport(ctx, d, org, opts.Projects, keyExpiry, opts.SkipUnmapped, opts.ArchiveSource)
 	if err != nil || report.Blocked || opts.DryRun {
 		return report, err
 	}
@@ -186,9 +186,10 @@ type bitbucketProject struct {
 }
 
 type bitbucketRepository struct {
-	Slug   string              `json:"slug"`
-	Links  bitbucketCloneLinks `json:"links"`
-	Public bool                `json:"public"`
+	Slug     string              `json:"slug"`
+	Links    bitbucketCloneLinks `json:"links"`
+	Public   bool                `json:"public"`
+	Archived bool                `json:"archived"`
 }
 
 // bitbucketProjectName turns a Bitbucket project name into a project name: lower case, every run of other characters
@@ -210,7 +211,7 @@ func bitbucketProjectName(name, key string) string {
 
 // planBitbucketImport lists the projects and repositories to import and decides, without writing, what happens to
 // each: created, reused (imported before into the same place) or a conflict, which blocks the whole import.
-func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, keys []string, keyExpiry timeutil.TimeStamp, skipUnmapped bool) (*BitbucketImportReport, error) {
+func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, keys []string, keyExpiry timeutil.TimeStamp, skipUnmapped, archive bool) (*BitbucketImportReport, error) {
 	server := d.baseURL.String()
 	projects, err := callAPIPaged[bitbucketProject](d, "api/1.0/projects")
 	if err != nil {
@@ -294,6 +295,9 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 					ritem.OldSSH = util.StripControl(c.Href) // display only
 				}
 			}
+			if archive {
+				planBitbucketArchive(report, ritem, r.Archived)
+			}
 
 			origin, err := repo_model.GetBitbucketOriginByPath(ctx, server, strings.ToUpper(p.Key), strings.ToLower(r.Slug))
 			if err != nil {
@@ -312,7 +316,24 @@ func planBitbucketImport(ctx context.Context, d *BitbucketDataCenterDownloader, 
 				ritem.set(BitbucketReused, "")
 				ritem.repo = repo
 				ritem.NewHTTP, ritem.NewSSH, ritem.NewWeb = repo.CloneLink().HTTPS, repo.CloneLink().SSH, repo.HTMLURL()
-			} else if item.group != nil {
+				continue
+			}
+			cursor, err := repo_model.GetBitbucketImportCursor(ctx, server, strings.ToUpper(p.Key), strings.ToLower(r.Slug))
+			if err != nil {
+				return nil, err
+			}
+			if cursor != nil {
+				if refused, err := planBitbucketResume(ctx, org, item.group, cursor, ritem); err != nil {
+					return nil, err
+				} else if refused != "" {
+					conflict(ritem, refused)
+					continue
+				} else if ritem.repo != nil {
+					ritem.set(BitbucketResumed, describeBitbucketCursor(cursor))
+					continue
+				}
+			}
+			if item.group != nil {
 				if taken, err := repo_model.IsNameTaken(ctx, org.ID, item.group.ID, r.Slug); err != nil {
 					return nil, err
 				} else if onDisk, err := util.IsExist(repo_model.GroupRepoPath(org.Name, item.group.Name, r.Slug)); err != nil {
@@ -349,16 +370,6 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 		}
 		item.set(BitbucketFailed, msg)
 	}
-	// purge deletes a repository whose import failed, so a rerun imports it. It runs even when ctx was cancelled (a
-	// Ctrl-C or a dropped CLI connection), which also kills the clone.
-	purge := func(item *BitbucketImportItem, repo *repo_model.Repository, err error) {
-		pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		if derr := repo_service.DeleteRepositoryPermanently(pctx, doer, repo, false); derr != nil {
-			err = fmt.Errorf("%w; deleting the half-imported repository failed too: delete %s and rerun", err, repo.FullName())
-		}
-		failure(item, err)
-	}
 	for _, item := range report.Items {
 		if item.Kind != "project" || item.Status == BitbucketConflict {
 			continue
@@ -375,61 +386,23 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			}
 		}
 		for _, ritem := range item.repos {
-			if ritem.Status != BitbucketPlanned {
+			if ritem.Status != BitbucketPlanned && ritem.Status != BitbucketResumed {
 				continue
 			}
 			if ctx.Err() != nil {
 				ritem.set(BitbucketFailed, "the import was cancelled")
-				continue
-			}
-			if item.Status == BitbucketFailed {
+			} else if item.Status == BitbucketFailed {
 				ritem.set(BitbucketFailed, "its project was not created")
-				continue
+			} else {
+				importBitbucketRepository(ctx, doer, org, d, report, item.group, ritem, opts, failure)
 			}
-			// create the repository first, as the migration task does, so a failed one can be deleted by its ID
-			repo, err := repo_service.CreateRepositoryDirectly(ctx, doer, org.AsUser(), repo_service.CreateRepoOptions{
-				Name:           ritem.slug,
-				GroupID:        item.group.ID,
-				OriginalURL:    ritem.OldWeb,
-				GitServiceType: structs.BitbucketDataCenterService,
-				IsPrivate:      true,
-				Status:         repo_model.RepositoryBeingMigrated,
-			})
-			if err != nil {
-				failure(ritem, err)
-				continue
-			}
-			notes := &bitbucketNotes{}
-			if _, err := MigrateRepository(withBitbucketNotes(ctx, notes), doer, org.Name, base.MigrateOptions{
-				CloneAddr:       ritem.OldHTTP,
-				OriginalURL:     ritem.OldWeb,
-				AuthToken:       opts.Token,
-				RepoName:        ritem.slug,
-				MigrateToRepoID: repo.ID,
-				Private:         true,
-				GitServiceType:  structs.BitbucketDataCenterService,
-				PullRequests:    opts.PullRequests,
-				Comments:        opts.PullRequests,
-			}, nil); err != nil {
-				purge(ritem, repo, err)
-				continue
-			}
-			migrated, err := repo_model.GetRepositoryByID(ctx, repo.ID)
-			if err == nil {
-				err = repo_model.InsertBitbucketOrigin(ctx, &repo_model.BitbucketOrigin{RepoID: repo.ID, ProjectKey: strings.ToUpper(ritem.key), Slug: strings.ToLower(ritem.slug), Server: server})
-			}
-			if err != nil {
-				purge(ritem, repo, fmt.Errorf("recording the origin failed: %w", err))
-				continue
-			}
-			ritem.repo = migrated
-			ritem.NewHTTP, ritem.NewSSH, ritem.NewWeb = migrated.CloneLink().HTTPS, migrated.CloneLink().SSH, migrated.HTMLURL()
-			ritem.set(BitbucketCreated, "")
-			addBitbucketPRNotes(report, ritem, notes)
-			if item := importBitbucketBuildStatuses(ctx, d, doer, migrated, ritem); item != nil {
-				report.Items = append(report.Items, item)
+			if ritem.Status == BitbucketFailed {
+				ritem.repo = nil // its permissions and rules wait for the run that completes it
 			}
 		}
 		applyBitbucketPermissions(ctx, doer, org, item, failure)
+		if opts.ArchiveSource && ctx.Err() == nil {
+			archiveBitbucketRepositories(d, item)
+		}
 	}
 }

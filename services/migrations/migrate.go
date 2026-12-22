@@ -63,6 +63,30 @@ func MigrateRepository(ctx context.Context, doer *user_model.User, ownerName str
 	return uploader.repo, nil
 }
 
+// resumePullRequests continues the migration into repo, whose git data is in, with the pull requests, and finishes it.
+func resumePullRequests(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, opts base.MigrateOptions, messenger base.Messenger) error {
+	if err := allowlist.IsMigrateURLAllowed(opts.CloneAddr, doer); err != nil {
+		return err
+	}
+	downloader, err := newDownloader(ctx, repo.OwnerName, opts)
+	if err != nil {
+		return err
+	}
+	uploader := NewGiteaLocalUploader(ctx, doer, repo.OwnerName, repo.Name)
+	uploader.gitServiceType = opts.GitServiceType
+	if err := uploader.openRepo(repo); err != nil {
+		return err
+	}
+	defer uploader.Close()
+	if downloader.SupportCommentReplyTo() {
+		uploader.EnableCommentReplyTo()
+	}
+	if err := migratePullRequests(downloader, uploader, opts, messenger); err != nil {
+		return err
+	}
+	return uploader.Finish()
+}
+
 func getFactoryFromServiceType(serviceType structs.GitServiceType) base.DownloaderFactory {
 	for _, factory := range factories {
 		if factory.GitServiceType() == serviceType {
@@ -246,10 +270,7 @@ func migrateRepository(_ context.Context, doer *user_model.User, downloader base
 		}
 	}
 
-	var (
-		commentBatchSize = uploader.MaxBatchInsertSize("comment")
-		reviewBatchSize  = uploader.MaxBatchInsertSize("review")
-	)
+	commentBatchSize := uploader.MaxBatchInsertSize("comment")
 
 	supportAllComments := downloader.SupportGetRepoComments()
 
@@ -315,90 +336,8 @@ func migrateRepository(_ context.Context, doer *user_model.User, downloader base
 		}
 	}
 
-	if opts.PullRequests {
-		log.Trace("migrating pull requests and comments")
-		messenger("migrate.in_progress.pulls")
-		prBatchSize := uploader.MaxBatchInsertSize("pullrequest")
-		var processedPrsLen int
-
-		for i := 1; ; i++ {
-			prs, isEnd, err := downloader.GetPullRequests(i, prBatchSize)
-			if err != nil {
-				if !base.IsErrNotSupported(err) {
-					return err
-				}
-				log.Warn("migrating pull requests is not supported, ignored")
-				break
-			}
-
-			if err := uploader.CreatePullRequests(prs...); err != nil {
-				return err
-			}
-
-			if opts.Comments {
-				if !supportAllComments {
-					// plain comments
-					allComments := make([]*base.Comment, 0, commentBatchSize)
-					for _, pr := range prs {
-						log.Trace("migrating pull request %d's comments", pr.Number)
-						comments, _, err := downloader.GetComments(pr)
-						if err != nil {
-							if !base.IsErrNotSupported(err) {
-								return err
-							}
-							log.Warn("migrating comments is not supported, ignored")
-						}
-
-						allComments = append(allComments, comments...)
-
-						if len(allComments) >= commentBatchSize {
-							if err = uploader.CreateComments(allComments[:commentBatchSize]...); err != nil {
-								return err
-							}
-							allComments = allComments[commentBatchSize:]
-						}
-					}
-					if len(allComments) > 0 {
-						if err = uploader.CreateComments(allComments...); err != nil {
-							return err
-						}
-					}
-				}
-
-				// migrate reviews
-				allReviews := make([]*base.Review, 0, reviewBatchSize)
-				for _, pr := range prs {
-					reviews, err := downloader.GetReviews(pr)
-					if err != nil {
-						if !base.IsErrNotSupported(err) {
-							return err
-						}
-						log.Warn("migrating reviews is not supported, ignored")
-						break
-					}
-
-					allReviews = append(allReviews, reviews...)
-
-					if len(allReviews) >= reviewBatchSize {
-						if err = uploader.CreateReviews(allReviews[:reviewBatchSize]...); err != nil {
-							return err
-						}
-						allReviews = allReviews[reviewBatchSize:]
-					}
-				}
-				if len(allReviews) > 0 {
-					if err = uploader.CreateReviews(allReviews...); err != nil {
-						return err
-					}
-				}
-			}
-
-			processedPrsLen += len(prs)
-			messenger("migrate.in_progress.pulls.progress", processedPrsLen)
-			if isEnd {
-				break
-			}
-		}
+	if err := migratePullRequests(downloader, uploader, opts, messenger); err != nil {
+		return err
 	}
 
 	if opts.Comments && supportAllComments {
@@ -420,4 +359,100 @@ func migrateRepository(_ context.Context, doer *user_model.User, downloader base
 	}
 
 	return uploader.Finish()
+}
+
+// migratePullRequests migrates the pull requests with their comments and reviews.
+func migratePullRequests(downloader base.Downloader, uploader base.Uploader, opts base.MigrateOptions, messenger base.Messenger) error {
+	if !opts.PullRequests {
+		return nil
+	}
+	var (
+		commentBatchSize   = uploader.MaxBatchInsertSize("comment")
+		reviewBatchSize    = uploader.MaxBatchInsertSize("review")
+		supportAllComments = downloader.SupportGetRepoComments()
+	)
+	log.Trace("migrating pull requests and comments")
+	messenger("migrate.in_progress.pulls")
+	prBatchSize := uploader.MaxBatchInsertSize("pullrequest")
+	var processedPrsLen int
+
+	for i := 1; ; i++ {
+		prs, isEnd, err := downloader.GetPullRequests(i, prBatchSize)
+		if err != nil {
+			if !base.IsErrNotSupported(err) {
+				return err
+			}
+			log.Warn("migrating pull requests is not supported, ignored")
+			break
+		}
+
+		if err := uploader.CreatePullRequests(prs...); err != nil {
+			return err
+		}
+
+		if opts.Comments {
+			if !supportAllComments {
+				// plain comments
+				allComments := make([]*base.Comment, 0, commentBatchSize)
+				for _, pr := range prs {
+					log.Trace("migrating pull request %d's comments", pr.Number)
+					comments, _, err := downloader.GetComments(pr)
+					if err != nil {
+						if !base.IsErrNotSupported(err) {
+							return err
+						}
+						log.Warn("migrating comments is not supported, ignored")
+					}
+
+					allComments = append(allComments, comments...)
+
+					if len(allComments) >= commentBatchSize {
+						if err = uploader.CreateComments(allComments[:commentBatchSize]...); err != nil {
+							return err
+						}
+						allComments = allComments[commentBatchSize:]
+					}
+				}
+				if len(allComments) > 0 {
+					if err = uploader.CreateComments(allComments...); err != nil {
+						return err
+					}
+				}
+			}
+
+			// migrate reviews
+			allReviews := make([]*base.Review, 0, reviewBatchSize)
+			for _, pr := range prs {
+				reviews, err := downloader.GetReviews(pr)
+				if err != nil {
+					if !base.IsErrNotSupported(err) {
+						return err
+					}
+					log.Warn("migrating reviews is not supported, ignored")
+					break
+				}
+
+				allReviews = append(allReviews, reviews...)
+
+				if len(allReviews) >= reviewBatchSize {
+					if err = uploader.CreateReviews(allReviews[:reviewBatchSize]...); err != nil {
+						return err
+					}
+					allReviews = allReviews[reviewBatchSize:]
+				}
+			}
+			if len(allReviews) > 0 {
+				if err = uploader.CreateReviews(allReviews...); err != nil {
+					return err
+				}
+			}
+		}
+
+		processedPrsLen += len(prs)
+		messenger("migrate.in_progress.pulls.progress", processedPrsLen)
+		if isEnd {
+			break
+		}
+	}
+	return nil
 }

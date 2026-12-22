@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
 	"forgejo.org/services/migrations"
 
@@ -33,8 +35,8 @@ func TestBitbucketImportToken(t *testing.T) {
 		params = bitbucketImportParams(c, "tok")
 		return nil
 	}
-	require.NoError(t, cmd.Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--key-expiry", "2030-01-02", "--project", "PAY", "--skip-unmapped", "--username", "jdoe"}), "--username is still accepted, and ignored")
-	assert.Equal(t, private.BitbucketImportParams{Doer: "user2", Org: "org3", Server: "https://bb.example.com", Token: "tok", Projects: []string{"PAY"}, PullRequests: true, KeyExpiry: "2030-01-02", SkipUnmapped: true}, params)
+	require.NoError(t, cmd.Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--key-expiry", "2030-01-02", "--project", "PAY", "--skip-unmapped", "--archive-source", "--username", "jdoe"}), "--username is still accepted, and ignored")
+	assert.Equal(t, private.BitbucketImportParams{Doer: "user2", Org: "org3", Server: "https://bb.example.com", Token: "tok", Projects: []string{"PAY"}, PullRequests: true, KeyExpiry: "2030-01-02", SkipUnmapped: true, ArchiveSource: true}, params)
 
 	t.Setenv("BITBUCKET_TOKEN", "")
 	_, err := bitbucketToken("")
@@ -75,4 +77,54 @@ func TestBitbucketImportOutput(t *testing.T) {
 	assert.True(t, strings.HasPrefix(lines[1], "project,PAY,"))
 	assert.Contains(t, lines[2], `'=HYPERLINK`)
 	assert.Contains(t, lines[2], "https://bb.example.com/scm/pay/api.git")
+}
+
+func TestBitbucketRunReports(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	item := func(kind, bitbucket, status string) *migrations.BitbucketImportItem {
+		return &migrations.BitbucketImportItem{Kind: kind, Bitbucket: bitbucket, Status: status}
+	}
+	run := func(started time.Time, org string, dryRun bool, items ...*migrations.BitbucketImportItem) *bitbucketRun {
+		return &bitbucketRun{Started: started, Server: "https://bb.example.com", Org: org, DryRun: dryRun, BitbucketImportReport: migrations.BitbucketImportReport{Items: items}}
+	}
+
+	// an interrupted run: web failed and zeta wasn't reached
+	first := run(at, "org3", false, item("project", "PAY", "created"), item("repository", "PAY/api", "created"),
+		item("repository", "PAY/web", "failed"), item("repository", "PAY/zeta", "failed"), item("rule", "PAY/api main", "partial"))
+	path, err := writeBitbucketRun(dir, first)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "bitbucket-import-org3-20261222T100000Z.json"), path)
+	assert.Equal(t, bitbucketCounts{"project": {"created": 1}, "repository": {"created": 1, "failed": 2}, "rule": {"partial": 1}}, first.Summary)
+	assert.Equal(t, first.Summary, first.Totals)
+	assert.Equal(t, 1, first.Runs)
+
+	// a dry run and a run into another organization count for nothing
+	_, err = writeBitbucketRun(dir, run(at.Add(time.Minute), "org3", true, item("repository", "PAY/web", "planned")))
+	require.NoError(t, err)
+	_, err = writeBitbucketRun(dir, run(at.Add(time.Minute), "../other", false, item("repository", "PAY/web", "created")))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "bitbucket-import-org3-garbage.json"), []byte("{"), 0o600))
+
+	// the resumed run, in the same second as the first: a new file, never the first one
+	second := run(at, "org3", false, item("project", "PAY", "reused"), item("repository", "PAY/api", "reused"),
+		item("repository", "PAY/web", "created"), item("repository", "PAY/zeta", "created"), item("rule", "PAY/api main", "partial"))
+	path, err = writeBitbucketRun(dir, second)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "bitbucket-import-org3-20261222T100000Z-1.json"), path)
+	assert.Equal(t, bitbucketCounts{"project": {"reused": 1}, "repository": {"created": 2, "reused": 1}, "rule": {"partial": 1}}, second.Summary)
+	assert.Equal(t, bitbucketCounts{"project": {"reused": 1}, "repository": {"created": 2, "reused": 1}, "rule": {"partial": 1}}, second.Totals)
+	assert.Equal(t, 2, second.Runs)
+
+	b, err := os.ReadFile(filepath.Join(dir, "bitbucket-import-org3-20261222T100000Z.json"))
+	require.NoError(t, err)
+	var stored bitbucketRun
+	require.NoError(t, json.Unmarshal(b, &stored))
+	assert.Len(t, stored.Items, 5, "the first report is kept as it was")
+	assert.FileExists(t, filepath.Join(dir, "bitbucket-import-.._other-20261222T100100Z.json"), "the organization can't leave the directory")
+
+	var out bytes.Buffer
+	printBitbucketSummary(&out, second, path)
+	assert.Contains(t, out.String(), "All 2 run(s)")
+	assert.Contains(t, out.String(), "  repository         2 created, 1 reused\n")
 }

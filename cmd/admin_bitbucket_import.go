@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
@@ -26,7 +27,9 @@ func subcmdBitbucketImport() *cli.Command {
 		Name:  "bitbucket-import",
 		Usage: "Import the projects and repositories of a Bitbucket Data Center server into an organization",
 		Description: "The access token is read from the file given with --token-file, or else from the BITBUCKET_TOKEN " +
-			"environment variable. The import runs in the server as --doer, a site admin or an owner of --org.",
+			"environment variable. The import runs in the server as --doer, a site admin or an owner of --org. " +
+			"A run with the same flags resumes an interrupted one: it skips the repositories already imported and " +
+			"continues a partial one where it stopped.",
 		Before: noDanglingArgs,
 		Action: runBitbucketImport,
 		Flags: []cli.Flag{
@@ -38,6 +41,8 @@ func subcmdBitbucketImport() *cli.Command {
 			&cli.BoolFlag{Name: "no-pull-requests", Usage: "Don't import pull requests, their comments and reviews"},
 			&cli.StringFlag{Name: "csv", Usage: "Write the old and new URLs of the repositories to this CSV file"},
 			&cli.BoolFlag{Name: "skip-unmapped", Usage: "Import the rest when a branch permission can't be mapped (branch model, tags, other refs) instead of stopping"},
+			&cli.BoolFlag{Name: "archive-source", Usage: "Archive (make read-only) each Bitbucket repository once it is imported whole; needs admin rights on it"},
+			&cli.StringFlag{Name: "report-dir", Value: ".", Usage: "Directory of the run reports: each run adds a timestamped JSON file, which also sums up the earlier runs"},
 			&cli.StringFlag{Name: "key-expiry", Usage: "Latest expiry (YYYY-MM-DD) of the imported deploy keys; needed when neither Bitbucket nor the policy sets one"},
 			&cli.StringFlag{Name: "username", Hidden: true, Usage: "Deprecated, ignored: the token is sent as a bearer"},
 			&cli.StringFlag{Name: "token-file", Usage: "File holding the Bitbucket access token"},
@@ -57,15 +62,32 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
-	text, extra := private.BitbucketImport(ctx, bitbucketImportParams(c, token))
-	if extra.HasError() {
-		return handleCliResponseExtra(extra)
+	params := bitbucketImportParams(c, token)
+	run := &bitbucketRun{
+		Started: time.Now().UTC(), Server: params.Server, Org: params.Org, Doer: params.Doer, Projects: params.Projects,
+		DryRun: params.DryRun, ArchiveSource: params.ArchiveSource,
 	}
+	text, extra := private.BitbucketImport(ctx, params)
+	run.Finished = time.Now().UTC()
 	var report migrations.BitbucketImportReport
-	if err := json.Unmarshal([]byte(text), &report); err != nil {
+	if extra.HasError() {
+		run.Error = util.StripControl(extra.UserMsg)
+	} else if err := json.Unmarshal([]byte(text), &report); err != nil {
 		return err
 	}
+	run.BitbucketImportReport = report
+	path, err := writeBitbucketRun(c.String("report-dir"), run)
+	if extra.HasError() {
+		if err == nil {
+			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Run report: %s\n", path)
+		}
+		return handleCliResponseExtra(extra)
+	}
+	if err != nil {
+		return fmt.Errorf("writing the run report: %w", err)
+	}
 	printBitbucketReport(c.Root().Writer, &report)
+	printBitbucketSummary(c.Root().Writer, run, path)
 	if path := c.String("csv"); path != "" {
 		f, err := os.Create(path)
 		if err != nil {
@@ -84,15 +106,16 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 
 func bitbucketImportParams(c *cli.Command, token string) private.BitbucketImportParams {
 	return private.BitbucketImportParams{
-		Doer:         c.String("doer"),
-		Org:          c.String("org"),
-		Server:       c.String("server"),
-		Token:        token,
-		Projects:     c.StringSlice("project"),
-		DryRun:       c.Bool("dry-run"),
-		PullRequests: !c.Bool("no-pull-requests"),
-		KeyExpiry:    c.String("key-expiry"),
-		SkipUnmapped: c.Bool("skip-unmapped"),
+		Doer:          c.String("doer"),
+		Org:           c.String("org"),
+		Server:        c.String("server"),
+		Token:         token,
+		Projects:      c.StringSlice("project"),
+		DryRun:        c.Bool("dry-run"),
+		PullRequests:  !c.Bool("no-pull-requests"),
+		KeyExpiry:     c.String("key-expiry"),
+		SkipUnmapped:  c.Bool("skip-unmapped"),
+		ArchiveSource: c.Bool("archive-source"),
 	}
 }
 
