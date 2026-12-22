@@ -23,6 +23,7 @@ import (
 func BitbucketRoutes() *web.Route {
 	m := web.NewRoute()
 	m.Use(bitbucket.ErrorShape)
+	m.Use(bitbucket.LimitEditBody)
 	m.Use(shared.Middlewares()...)
 
 	// as the native branch create: write access, not archived, within the owner's quota
@@ -30,6 +31,8 @@ func BitbucketRoutes() *web.Route {
 		reqToken(), bitbucket.TokenOnly, reqRepoWriter(unit.TypeCode), mustNotBeArchived(),
 		context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo),
 	})
+	// as the native repository edit of the default branch: repository admin
+	setDefaultBranch := slices.Clip([]any{reqToken(), bitbucket.TokenOnly, reqAdmin(), mustNotBeArchived()})
 	m.Group("", func() {
 		for _, version := range []string{"1.0", "latest"} {
 			m.Group("/api/"+version, func() {
@@ -70,8 +73,8 @@ func BitbucketRoutes() *web.Route {
 					m.Group("", func() {
 						m.Combo("/branches").Get(bitbucket.ListBranches).
 							Post(append(createBranch, bitbucket.CreateBranch(http.StatusOK))...)
-						m.Get("/branches/default", bitbucket.GetDefaultBranch)
-						m.Get("/default-branch", bitbucket.GetConfiguredDefaultBranch)
+						m.Combo("/branches/default").Get(bitbucket.GetDefaultBranch).Put(append(setDefaultBranch, bitbucket.SetDefaultBranch)...)
+						m.Combo("/default-branch").Get(bitbucket.GetConfiguredDefaultBranch).Put(append(setDefaultBranch, bitbucket.SetDefaultBranch)...)
 						m.Get("/tags", bitbucket.ListTags)
 						m.Get("/tags/*", bitbucket.GetTag)
 						m.Get("/commits", bitbucket.ListCommits)
@@ -80,7 +83,9 @@ func BitbucketRoutes() *web.Route {
 							Post(reqToken(), bitbucket.TokenOnly, reqRepoWriter(unit.TypeCode), bitbucket.SetBuildStatus).
 							Delete(reqToken(), bitbucket.TokenOnly, reqAdmin(), bitbucket.DeleteBuildStatus)
 						m.Get("/browse", bitbucket.Browse)
-						m.Get("/browse/*", bitbucket.Browse)
+						// the branch write check is the handler's, on the branch it commits to, as for the native contents API
+						m.Combo("/browse/*").Get(bitbucket.Browse).Put(reqToken(), bitbucket.TokenOnly, mustNotBeArchived(),
+							context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), bitbucket.EditFile)
 						m.Get("/raw/*", bitbucket.Raw)
 						m.Group("", func() {
 							m.Get("/files", bitbucket.ListFiles)
@@ -97,8 +102,21 @@ func BitbucketRoutes() *web.Route {
 							m.Get("/compare/diff/*", bitbucket.CompareDiff)
 						}, common.RateLimitAPIHeavy)
 					}, reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true))
+					m.Group("/webhooks", func() {
+						m.Combo("").Get(bitbucket.ListWebhooks).Post(bitbucket.TokenOnly, bitbucket.CreateWebhook)
+						m.Combo("/{webhookId}").Get(bitbucket.GetWebhook).
+							Put(bitbucket.TokenOnly, bitbucket.UpdateWebhook).
+							Delete(bitbucket.TokenOnly, bitbucket.DeleteWebhook)
+					}, reqToken(), reqAdmin(), reqWebhooksEnabled())
 				}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly())
 			})
+			// git: create and delete tags, through the release service (protected tags apply)
+			m.Group("/git/"+version+"/projects/{projectKey}/repos/{repositorySlug}/tags", func() {
+				m.Post("", context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), bitbucket.CreateTag)
+				m.Delete("/*", bitbucket.DeleteTag)
+			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly(),
+				reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true),
+				reqToken(), bitbucket.TokenOnly, reqRepoWriter(unit.TypeCode), mustNotBeArchived())
 			// branch-utils: create and delete branches
 			m.Group("/branch-utils/"+version+"/projects/{projectKey}/repos/{repositorySlug}", func() {
 				m.Combo("/branches").Post(append(createBranch, bitbucket.CreateBranch(http.StatusCreated))...).

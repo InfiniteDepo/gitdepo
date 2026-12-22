@@ -12,10 +12,12 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	webhook_model "forgejo.org/models/webhook"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAPICreateHook(t *testing.T) {
@@ -42,4 +44,16 @@ func TestAPICreateHook(t *testing.T) {
 	assert.Equal(t, "http://example.com/", apiHook.Config["url"])
 	assert.Equal(t, "http://example.com/", apiHook.URL)
 	assert.Equal(t, "Bearer s3cr3t", apiHook.AuthorizationHeader)
+
+	// an edit that sends no header keeps the stored one
+	active := false
+	req = NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/%s/%s/hooks/%d", owner.Name, repo.Name, apiHook.ID), api.EditHookOption{
+		Active: &active,
+	}).AddTokenAuth(token)
+	MakeRequest(t, req, http.StatusOK)
+	hook := unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: apiHook.ID})
+	assert.False(t, hook.IsActive)
+	header, err := hook.HeaderAuthorization()
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer s3cr3t", header)
 }

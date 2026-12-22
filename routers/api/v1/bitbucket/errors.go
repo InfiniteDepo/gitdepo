@@ -13,6 +13,7 @@ import (
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/web/middleware"
 )
 
 // Exception names of Bitbucket's error shape.
@@ -122,7 +123,18 @@ func ErrorShape(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(resp http.ResponseWriter, req *http.Request) {
 		w := &errorWriter{ResponseWriter: resp}
 		req = req.WithContext(context.WithValue(req.Context(), stateKey{}, &state{}))
-		next.ServeHTTP(w, req)
+		func() {
+			// a refused form (FormRefused) panics after writing its 400 or 413: answer it here, or the held back
+			// response would never be written
+			defer func() {
+				if p := recover(); p != nil {
+					if _, ok := p.(middleware.FormRefused); !ok {
+						panic(p)
+					}
+				}
+			}()
+			next.ServeHTTP(w, req)
+		}()
 		if w.status < http.StatusBadRequest {
 			return
 		}

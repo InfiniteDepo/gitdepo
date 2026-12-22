@@ -318,6 +318,20 @@ func TestUpdateWebhook(t *testing.T) {
 	unittest.AssertExistsAndLoadBean(t, hook)
 }
 
+func TestUpdateWebhookClearsAuthorization(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	hook := unittest.AssertExistsAndLoadBean(t, &Webhook{ID: 2})
+	hook.SetHeaderAuthorization("Bearer a-webhook-token")
+	require.NoError(t, UpdateWebhook(db.DefaultContext, hook, false, true))
+	header, err := unittest.AssertExistsAndLoadBean(t, &Webhook{ID: 2}).HeaderAuthorization()
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer a-webhook-token", header)
+
+	hook.SetHeaderAuthorization("")
+	require.NoError(t, UpdateWebhook(db.DefaultContext, hook, false, true))
+	assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &Webhook{ID: 2}).HeaderAuthorizationEncrypted)
+}
+
 func TestDeleteWebhookByRepoID(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	unittest.AssertExistsAndLoadBean(t, &Webhook{ID: 2, RepoID: 1})

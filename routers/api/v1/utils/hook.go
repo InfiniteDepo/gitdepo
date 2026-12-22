@@ -414,9 +414,11 @@ func editHook(ctx *context.APIContext, form *api.EditHookOption, w *webhook.Webh
 	w.MergeGroup = util.SliceContainsString(form.Events, string(webhook_module.HookEventMergeGroup), true)
 	w.BranchFilter = form.BranchFilter
 
-	// the request sets a new header unless it sends none and there was none; the stored one is never decrypted for this
-	authorizationChanged := form.AuthorizationHeader != "" || len(w.HeaderAuthorizationEncrypted) > 0
-	w.SetHeaderAuthorization(form.AuthorizationHeader)
+	// a request without a header keeps the stored one; the stored one is never decrypted for this
+	authorizationChanged := form.AuthorizationHeader != ""
+	if authorizationChanged {
+		w.SetHeaderAuthorization(form.AuthorizationHeader)
+	}
 
 	// Issues
 	w.Issues = issuesHook(form.Events, "issues_only")

@@ -34,6 +34,7 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `DELETE /rest/branch-utils/1.0/projects/{projectKey}/repos/{repositorySlug}/branches` | Deletes a branch (`name`; `endPoint`, the commit it must still be at; `dryRun` checks without deleting); `204`. The default branch answers `400`, a protected branch `403`, a branch that moved past `endPoint` `409`. |
 | `GET {R}/branches/default` | The default branch; `204` for an empty repository, `404` if the configured default branch doesn't exist. |
 | `GET {R}/default-branch` | The configured default branch (`id`, `displayId`, `type`), which may not exist yet. |
+| `PUT {R}/default-branch` and `PUT {R}/branches/default` | Sets the default branch (`id`, `refs/heads/<name>` or the name); `204`. The branch must exist, except in an empty repository; `404` otherwise. Needs repository admin. |
 | `GET {R}/tags` | The tags, by name (or newest first with `orderBy=MODIFICATION`); `filterText` narrows them. `hash` is the tag object of an annotated tag and is left out for a lightweight one. |
 | `GET {R}/tags/{name}` | One tag; the name may hold slashes. |
 | `GET {R}/commits` | The commits reachable from `until` (the default branch by default) and not from `since`, newest first. `path` keeps the commits that change it; `merges` is `include` (default), `exclude` or `only`. |
@@ -41,6 +42,7 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `GET {R}/compare/commits` | The commits reachable from `from` and not from `to` (the default branch by default), newest first; `path` and `merges` as for `commits`. |
 | `GET {R}/browse[/{path}]` | At `at` (a commit or ref, the default branch by default): a directory's entries (`path`, `contentId`, `type` `FILE`/`DIRECTORY`/`SUBMODULE`, `size` of files), directories first, 500 by default; or a page of a file's `lines`, 5,000 lines by default and at most, each cut at 64 KiB. A binary file answers no lines and `binary: true`. `type=true` answers only `{"type": …}`, `size=true` only `{"size": …}`. |
 | `GET {R}/files[/{path}]` | The paths of every file under the directory at `at`, relative to it. |
+| `PUT {R}/browse/{path}` | Commits a file (multipart/form-data: `content`, as a file part or a plain field; `branch`; optional `message`, `sourceCommitId`, `sourceBranch`) and answers the new commit. `sourceCommitId` is the commit the edit started from and is required when the file exists: if the file changed since then, the answer is `409`. With a `sourceBranch` other than `branch`, `branch` is created from it (`409` if it exists). `content` is at most `[repository.upload] FILE_MAX_SIZE` (`413`). Needs write access to the branch. |
 | `GET {R}/raw/{path}` | The file's content at `at`, served like the native raw endpoint (same headers, recorded as a download). |
 | `GET {R}/commits/{commitId}/changes` | The files the commit changes compared with `since` (its first parent by default, the empty tree for a root commit): `type` `ADD`, `MODIFY`, `DELETE`, `MOVE` or `COPY` (with `srcPath` and `percentUnchanged`), `contentId`, `fromContentId`, `executable`, `nodeType`. |
 | `GET {R}/changes` | The same between `since` and `until` (required). |
@@ -51,24 +53,32 @@ In the paths below, `{P}` is `/rest/api/1.0/projects/{projectKey}` and `{R}` is 
 | `GET {R}/commits/{commitId}/builds?key=` | The latest build status of `key` on the commit. |
 | `POST {R}/commits/{commitId}/builds` | Stores a build status (`key`, `state`, `url` required; `name`, `description`, `ref`, `parent`, `buildNumber` checked); `204`. Needs write access to the code. |
 | `DELETE {R}/commits/{commitId}/builds?key=` | Removes the build status of `key`; `204`. Needs repository admin, as in Bitbucket. |
+| `POST /rest/git/1.0/projects/{projectKey}/repos/{repositorySlug}/tags` | Creates a tag (`name`; `startPoint`, a commit ID or ref, the default branch if left out; `message` makes it an annotated tag) and answers it; `409` if it exists. Needs write access to the code. |
+| `DELETE /rest/git/1.0/projects/{projectKey}/repos/{repositorySlug}/tags/{name}` | Deletes a tag; `204`. A tag of a release answers `409` (delete the release in gitdepo). Needs write access to the code. |
+| `GET`, `POST {R}/webhooks` | Lists the repository's webhooks, oldest first, or creates one (`name`, `url`, `events`; optional `active`, `configuration.secret`, `credentials`); `201`. See [Webhooks](#webhooks). Needs repository admin. |
+| `GET`, `PUT`, `DELETE {R}/webhooks/{webhookId}` | One webhook, changes it (only the fields the request holds; `events` replace the events) or deletes it; `204`. Needs repository admin. |
 | `GET /rest/build-status/1.0/commits/{commitId}` | The latest build status of each key on the commit in every repository you can read (the first 100 of them by ID), newest first (`orderBy` `NEWEST`, `OLDEST` or `STATUS`), with `projectKey` and `repositorySlug` for repositories in a project. `commitId` must be a full commit ID. |
 | `POST /rest/build-status/1.0/commits/{commitId}` | Stores a build status (`SUCCESSFUL`, `FAILED` or `INPROGRESS`, as the legacy API accepts) in the one repository you can write the code of whose **branch head** is the commit. `404` if there is none, `409` if there are several (a fork or a mirror with the same branch head: a status there could pass that repository's required checks); post to the repository endpoint then, as for any other commit. |
 | `GET /rest/build-status/1.0/commits/stats/{commitId}` | The count of those build statuses per state. |
 | `POST /rest/build-status/1.0/commits/stats` | The counts for up to 100 commits, keyed by commit ID. A read: `read:repository` is enough, and read-only maintenance allows it. |
 
 Every other path under `/rest/` answers `404` with `com.atlassian.bitbucket.NoSuchEntityException` and a message that
-points at the gitdepo API (`/api/swagger`). Later releases add editing a file (`PUT {R}/browse/{path}`), pull
-requests, setting the default branch and tag writes.
+points at the gitdepo API (`/api/swagger`). Not served yet: pull requests (in progress), default reviewers, required
+builds, branch permissions (`/rest/branch-permissions/2.0`), users, SSH keys and the admin endpoints (`/admin/...`).
 
-`/rest/build-status/latest/...` and `/rest/branch-utils/latest/...` are the same as their `1.0` paths.
+`/rest/build-status/latest/...`, `/rest/branch-utils/latest/...` and `/rest/git/latest/...` are the same as their
+`1.0` paths.
 
 ## Writes
 
 Every write goes through the native service the gitdepo API and web use, with their checks: branch creation and
-deletion through the branch service, so branch protection (the [default branch protection](default-branch-protection.md)
-included), the branching model and the pre-receive hook apply as for a push; project and repository changes through
-the project and repository services, so names, organization policies, quotas, archived organizations and read-only
-maintenance refuse them as on the native API.
+deletion through the branch service, so branch protection (the [default branch
+protection](default-branch-protection.md) included), the branching model and the pre-receive hook apply as for a push;
+file edits through the files service the native contents API uses, so the same branch protection, protected files and
+the pre-receive hook apply; tags through the release service, so protected tags refuse creating and deleting a tag
+(`403`); webhooks through gitdepo's webhooks; project and repository changes through the project and repository
+services, so names, organization policies, quotas, archived organizations and read-only maintenance refuse them as on
+the native API.
 
 Permissions map to gitdepo's own, as `admin bitbucket-import` maps them, so an import and later API calls agree:
 
@@ -105,6 +115,31 @@ description. Posting the same key again replaces what the key shows. The states 
 
 A status gitdepo itself marks skipped reads as `SUCCESSFUL`, since gitdepo's merge checks let it through; only
 `SUCCESSFUL` passes a required check.
+
+## Webhooks
+
+A webhook is a gitdepo repository webhook (Settings → Webhooks), so it is delivered like any other: the payload is
+**gitdepo's JSON payload** for the native event, not Bitbucket's, signed with the secret in `X-Hub-Signature-256`
+(`sha256=<hex>`, Bitbucket uses `X-Hub-Signature`) and `X-Forgejo-Signature`; the instance's allowed host list
+(`[webhook] ALLOWED_HOST_LIST`) applies. `credentials` are sent as Basic authorization. The secret and the
+credentials are stored, never answered: `configuration` is always empty in an answer.
+
+Events map to native events; an event gitdepo has none for answers `400`, as does an unknown event:
+
+| Bitbucket | gitdepo |
+| --- | --- |
+| `repo:refs_changed` | push, branch or tag created, branch or tag deleted |
+| `repo:forked` | fork |
+| `pr:opened`, `pr:modified`, `pr:to_ref_updated`, `pr:merged`, `pr:declined` | pull request |
+| `pr:from_ref_updated` | pull request synchronized |
+| `pr:reviewer:updated` | pull request review requested |
+| `pr:reviewer:approved`, `pr:reviewer:needs_work`, `pr:reviewer:changes_requested` | pull request reviewed |
+| `pr:comment:added`, `pr:comment:edited`, `pr:comment:deleted` | pull request comment |
+| `repo:modified`, `repo:comment:*`, `repo:secret_detected`, `mirror:repo_synchronized`, `pr:deleted`, `pr:reviewer:unapproved` | not supported (`400`) |
+
+A native event delivers every Bitbucket event that maps to it, so `events` reads back all of them: a webhook created
+with `pr:opened` lists the five pull request events. A webhook made in gitdepo lists the events it has a Bitbucket
+key for; an update keeps its branch filter.
 
 ## Projects and repositories
 
@@ -157,6 +192,13 @@ organization is not reachable through this API.
   global permissions (`/admin/permissions`) are not supported.
 - Branch creation ignores `message`, and a branch name is checked as the native API checks it (at most 100
   characters).
+- A file edit takes multipart/form-data only (anything else answers `400`); the commit's author and committer are the
+  token's user. A conflict is a file whose content changed since `sourceCommitId` (also on a branch
+  created from `sourceBranch`).
+- Setting the default branch of a non-empty repository needs an existing branch.
+- Webhooks send gitdepo's payloads (see [Webhooks](#webhooks)); `sslVerificationRequired` reads back the
+  instance's `[webhook] SKIP_TLS_VERIFY` and is ignored in a request, `statistics` and the `event` filter of the list
+  are not supported.
 - Repository search with `permission` checks each repository of the page, so a page can hold fewer than `limit`
   values (follow `nextPageStart`), and `limit` is at most 100 there; `name` and `projectname` match substrings.
 
@@ -178,7 +220,8 @@ one that doesn't exist: the same `404` and body (`Project KEY does not exist.` w
 diffs and reading build statuses need read access to the repository's code.
 
 Writes need the write scope of their category (`write:organization` for projects and their permissions,
-`write:repository` for repositories, branches, permissions in them and build statuses; creating a repository and
+`write:repository` for repositories, branches, files, tags, the default branch, webhooks, permissions in them and
+build statuses; creating a repository and
 repository group permissions need both) and an **access token** (or an Actions job token): a password, also as Basic, and reverse-proxy authentication
 answer `401`, since a browser can send those by itself. Writes to a project, creating a repository, repository group
 permissions and repository moves also refuse a token limited to public or specific repositories, as the native project endpoints do. Build status writes need write
