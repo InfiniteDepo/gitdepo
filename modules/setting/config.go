@@ -61,6 +61,8 @@ type ConfigStruct struct {
 	WebhookTypes    *config.Value[WebhookTypesState]
 	RepoUnitPolicy  *config.Value[RepoUnitPolicyState]
 	PersonalRepos   *config.Value[PersonalReposState]
+	// DefaultBranchProtection protects the default branch of new repositories (organizations can override it).
+	DefaultBranchProtection *config.Value[DefaultBranchProtectionState]
 	// OrgCategoryOwnersCanAssign lets organization owners set their organization's category (site admins always can).
 	OrgCategoryOwnersCanAssign *config.Value[bool]
 	LogShipping                *config.Value[LogShippingState]
@@ -92,6 +94,7 @@ func initDefaultConfig() {
 		WebhookTypes:               config.ValueJSON[WebhookTypesState]("webhook.types"),
 		RepoUnitPolicy:             config.ValueJSON[RepoUnitPolicyState]("repository.unit_policy").WithInvalid(RepoUnitPolicyState{Invalid: true}),
 		PersonalRepos:              config.ValueJSON[PersonalReposState]("repository.personal_repos").WithInvalid(PersonalReposState{Mode: "invalid"}),
+		DefaultBranchProtection:    config.ValueJSON[DefaultBranchProtectionState]("repository.default_branch_protection").WithInvalid(DefaultBranchProtectionState{Mode: DefaultBranchProtectionOn}),
 		OrgCategoryOwnersCanAssign: config.ValueJSON[bool]("org_category.owners_can_assign"),
 		LogShipping:                config.ValueJSON[LogShippingState]("log_shipping.destinations"),
 		AuditRetention:             config.ValueJSON[AuditRetentionState]("audit.retention_days"),

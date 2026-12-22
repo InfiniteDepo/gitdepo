@@ -414,7 +414,7 @@ func TestAuditGitPushRefused(t *testing.T) {
 		t.Run("force_push", func(t *testing.T) {
 			require.NoError(t, git_model.UpdateProtectBranch(audit_model.WithCLI(t.Context()), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "branch2", CanPush: true}, git_model.WhitelistOptions{}))
 			defer func() {
-				require.NoError(t, git_model.DeleteProtectedBranch(audit_model.WithCLI(t.Context()), repo, protectedBranchID(t, repo.ID, "branch2")))
+				require.NoError(t, git_model.DeleteProtectedBranch(audit_model.WithCLI(t.Context()), repo, protectedBranchID(t, repo.ID, "branch2"), false))
 			}()
 			refused(t, "force_push", push(branch2, master, git.RefNameFromBranch("branch2")))
 		})

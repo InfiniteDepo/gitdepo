@@ -848,6 +848,8 @@ func EditBranchProtection(ctx *context.APIContext) {
 	// responses:
 	//   "200":
 	//     "$ref": "#/responses/BranchProtection"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 	//   "422":
@@ -871,8 +873,15 @@ func EditBranchProtection(ctx *context.APIContext) {
 	if !ok {
 		return
 	}
+	if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer(), repo); err != nil {
+		ctx.Error(http.StatusInternalServerError, "MayRelaxDefaultBranchProtection", err)
+		return
+	}
 	err = git_model.UpdateProtectBranch(ctx, repo, protectBranch, opts)
-	if errors.Is(err, util.ErrInvalidArgument) {
+	if errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Error(http.StatusForbidden, "UpdateProtectBranch", err)
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Error(http.StatusUnprocessableEntity, "Invalid approval rule", err)
 		return
 	} else if err != nil {
@@ -961,6 +970,8 @@ func DeleteBranchProtection(ctx *context.APIContext) {
 	// responses:
 	//   "204":
 	//     "$ref": "#/responses/empty"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 
@@ -976,7 +987,15 @@ func DeleteBranchProtection(ctx *context.APIContext) {
 		return
 	}
 
-	if err := git_model.DeleteProtectedBranch(ctx, ctx.Repo().Repository, bp.ID); err != nil {
+	mayRelax, err := git_model.MayRelaxDefaultBranchProtection(ctx, ctx.Doer(), repo)
+	if err != nil {
+		ctx.Error(http.StatusInternalServerError, "MayRelaxDefaultBranchProtection", err)
+		return
+	}
+	if err := git_model.DeleteProtectedBranch(ctx, repo, bp.ID, mayRelax); errors.Is(err, git_model.ErrRelaxDefaultBranchProtection) {
+		ctx.Error(http.StatusForbidden, "DeleteProtectedBranch", err)
+		return
+	} else if err != nil {
 		ctx.Error(http.StatusInternalServerError, "DeleteProtectedBranch", err)
 		return
 	}

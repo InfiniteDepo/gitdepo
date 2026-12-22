@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"forgejo.org/models"
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
@@ -281,7 +282,16 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 
 	if repo.IsEmpty {
 		if isEmpty, err := gitRepo.IsEmpty(); err == nil && !isEmpty {
-			_ = repo_model.UpdateRepositoryCols(ctx, &repo_model.Repository{ID: repo.ID, IsEmpty: false, DefaultBranch: opts.NewBranch}, "is_empty", "default_branch")
+			updated := *repo // the caller's repository stays as it was passed in
+			updated.IsEmpty, updated.DefaultBranch = false, opts.NewBranch
+			if err := db.WithTx(ctx, func(ctx context.Context) error {
+				if err := repo_model.UpdateRepositoryCols(ctx, &repo_model.Repository{ID: repo.ID, IsEmpty: false, DefaultBranch: opts.NewBranch}, "is_empty", "default_branch"); err != nil {
+					return err
+				}
+				return git_model.FollowDefaultBranch(ctx, &updated)
+			}); err != nil {
+				return nil, fmt.Errorf("update the default branch of %-v: %w", repo, err)
+			}
 		}
 	}
 
@@ -469,6 +479,9 @@ func VerifyBranchProtection(ctx context.Context, repo *repo_model.Repository, do
 		return err
 	}
 	for _, protectedBranch := range rules {
+		if protectedBranch.DefaultBranchProtection && repo.IsEmpty {
+			continue // the first commit creates the default branch, as a first push may (pre-receive)
+		}
 		protectedBranch.Repo = repo
 		globUnprotected := protectedBranch.GetUnprotectedFilePatterns()
 		globProtected := protectedBranch.GetProtectedFilePatterns()

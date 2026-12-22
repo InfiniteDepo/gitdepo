@@ -30,6 +30,37 @@
 			{{end}}
 		</div>
 	</div>
+	<h4 class="ui top attached header">
+		{{ctx.Locale.Tr "org.settings.default_branch_protection"}}
+	</h4>
+	<div class="ui attached segment">
+		<p class="help">{{ctx.Locale.Tr "org.settings.default_branch_protection.desc"}}</p>
+		<form class="ui form" action="{{.OrgLink}}/settings/branches/default_protection" method="post">
+			<fieldset class="grouped fields">
+				<legend>{{ctx.Locale.Tr "org.settings.default_branch_protection"}}</legend>
+				<div class="field">
+					<div class="ui radio checkbox">
+						<input id="default-protection-site" name="mode" type="radio" value="" {{if not .DefaultBranchProtectionMode}}checked{{end}}>
+						<label for="default-protection-site">{{if .SiteDefaultBranchProtection}}{{ctx.Locale.Tr "org.settings.default_branch_protection.site_on"}}{{else}}{{ctx.Locale.Tr "org.settings.default_branch_protection.site_off"}}{{end}}</label>
+					</div>
+				</div>
+				<div class="field">
+					<div class="ui radio checkbox">
+						<input id="default-protection-on" name="mode" type="radio" value="on" {{if eq .DefaultBranchProtectionMode "on"}}checked{{end}}>
+						<label for="default-protection-on">{{ctx.Locale.Tr "org.settings.default_branch_protection.on"}}</label>
+					</div>
+				</div>
+				<div class="field">
+					<div class="ui radio checkbox{{if not .MayTurnOffDefaultBranchProtection}} disabled{{end}}">
+						<input id="default-protection-off" name="mode" type="radio" value="off" {{if eq .DefaultBranchProtectionMode "off"}}checked{{end}} {{if not .MayTurnOffDefaultBranchProtection}}disabled{{end}}>
+						<label for="default-protection-off">{{ctx.Locale.Tr "org.settings.default_branch_protection.off"}}</label>
+					</div>
+					{{if not .MayTurnOffDefaultBranchProtection}}<p class="help">{{ctx.Locale.Tr "org.settings.default_branch_protection.off_refused"}}</p>{{end}}
+				</div>
+			</fieldset>
+			<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+		</form>
+	</div>
 </div>
 
 <div class="ui g-modal-confirm delete modal" id="delete-protected-branch">

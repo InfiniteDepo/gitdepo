@@ -99,6 +99,11 @@ type ProtectedBranch struct {
 	AllowedMergeStyles []string `xorm:"JSON TEXT"`
 	DefaultMergeStyle  string   `xorm:"VARCHAR(30) NOT NULL DEFAULT ''"`
 
+	// Repository rules only: the protection the site or organization setting gave the default branch of a new
+	// repository. It follows the default branch, and only those who may relax it change its push, delete and
+	// force-push settings (see MayRelaxDefaultBranchProtection).
+	DefaultBranchProtection bool `xorm:"NOT NULL DEFAULT false"`
+
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
@@ -452,6 +457,10 @@ type WhitelistOptions struct {
 
 	// ApprovalRules replace the approval rules, nil keeps them
 	ApprovalRules []*ApprovalRule
+
+	// RelaxDefaultBranchProtection lets the save change the push, delete and force-push settings of a default branch
+	// protection (MayRelaxDefaultBranchProtection of the doer).
+	RelaxDefaultBranchProtection bool
 }
 
 // UpdateProtectBranch saves branch protection options of repository.
@@ -538,6 +547,17 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 				return fmt.Errorf("Insert: %v", err)
 			}
 		} else {
+			stored, has, err := db.Get[ProtectedBranch](ctx, builder.Eq{"id": protectBranch.ID, "repo_id": repo.ID})
+			if err != nil {
+				return err
+			} else if !has {
+				return util.NewNotExistErrorf("branch rule %d does not exist", protectBranch.ID)
+			}
+			// the mark stays with the rule, and only those who may relax it change what it protects
+			protectBranch.DefaultBranchProtection = stored.DefaultBranchProtection
+			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && changesDefaultProtection(stored, protectBranch) {
+				return ErrRelaxDefaultBranchProtection
+			}
 			if before, err = storedBranchRule(ctx, protectBranch.ID); err != nil {
 				return err
 			}
@@ -680,8 +700,9 @@ func FilterWriteDeployKeyIDs(ctx context.Context, repo *repo_model.Repository, k
 	return filtered, nil
 }
 
-// DeleteProtectedBranch removes ProtectedBranch relation between the user and repository.
-func DeleteProtectedBranch(ctx context.Context, repo *repo_model.Repository, id int64) (err error) {
+// DeleteProtectedBranch removes ProtectedBranch relation between the user and repository. A default branch
+// protection is removed only with mayRelax (MayRelaxDefaultBranchProtection of the doer).
+func DeleteProtectedBranch(ctx context.Context, repo *repo_model.Repository, id int64, mayRelax bool) (err error) {
 	err = repo.MustNotBeArchived()
 	if err != nil {
 		return err
@@ -694,7 +715,14 @@ func DeleteProtectedBranch(ctx context.Context, repo *repo_model.Repository, id 
 		} else if !has {
 			return fmt.Errorf("delete protected branch ID(%v) failed", id)
 		}
-		if err := recordBranchRuleEvent(ctx, "repo.branch_protection.deleted", "org.branch_protection.deleted", repo, protectedBranch, map[string]any{"rule_name": protectedBranch.RuleName}); err != nil {
+		data := map[string]any{"rule_name": protectedBranch.RuleName}
+		if protectedBranch.DefaultBranchProtection {
+			if !mayRelax {
+				return ErrRelaxDefaultBranchProtection
+			}
+			data["default_branch_protection"] = true
+		}
+		if err := recordBranchRuleEvent(ctx, "repo.branch_protection.deleted", "org.branch_protection.deleted", repo, protectedBranch, data); err != nil {
 			return err
 		}
 

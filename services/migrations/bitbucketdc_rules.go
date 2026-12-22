@@ -403,6 +403,10 @@ func (p *bitbucketPlanner) finishRule(owner, item *BitbucketImportItem, note str
 	}
 	if same, err := sameBitbucketRuleWithApprovals(p.ctx, want, existing); err != nil {
 		return err
+	} else if !same && existing.DefaultBranchProtection {
+		// the default branch protection a new repository got gives way to the imported rule (see applyBitbucketRule)
+		p.add(item, BitbucketPlanned, note)
+		return nil
 	} else if !same {
 		p.add(item, BitbucketConflict, "a rule of this name exists in another shape")
 		return nil
@@ -484,7 +488,7 @@ func bitbucketRuleToWrite(ctx context.Context, org *organization.Organization, o
 }
 
 // applyBitbucketRule writes a rule through the paths of the web and API, then checks the open pull requests it covers.
-func applyBitbucketRule(ctx context.Context, org *organization.Organization, owner, item *BitbucketImportItem) error {
+func applyBitbucketRule(ctx context.Context, doer *user_model.User, org *organization.Organization, owner, item *BitbucketImportItem) error {
 	rule, dropped, err := bitbucketRuleToWrite(ctx, org, owner, item)
 	if err != nil {
 		return err
@@ -504,6 +508,17 @@ func applyBitbucketRule(ctx context.Context, org *organization.Organization, own
 		return pull_service.CheckPRsForOrgRule(ctx, rule)
 	}
 	rule.RepoID = owner.repo.ID
+	// the imported rule replaces the default branch protection of its branch, which only those who may relax it change
+	existing, err := git_model.GetProtectedBranchRuleByName(ctx, owner.repo.ID, rule.RuleName)
+	if err != nil {
+		return err
+	}
+	if existing != nil && existing.DefaultBranchProtection {
+		rule.ID, rule.CreatedUnix = existing.ID, existing.CreatedUnix
+		if opts.RelaxDefaultBranchProtection, err = git_model.MayRelaxDefaultBranchProtection(ctx, doer, owner.repo); err != nil {
+			return err
+		}
+	}
 	if err := git_model.UpdateProtectBranch(ctx, owner.repo, rule, opts); err != nil {
 		return err
 	}

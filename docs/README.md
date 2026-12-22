@@ -9,6 +9,7 @@
 - [`audit-log.md`](audit-log.md): the site audit log page, its filters, the API and the exports.
 - [`merge-queue.md`](merge-queue.md): the merge queue for protected branches, its settings, the `merge_group` event and the API.
 - [`personal-repositories.md`](personal-repositories.md): the site policy for repositories in users' own namespaces.
+- [`default-branch-protection.md`](default-branch-protection.md): the protection of the default branch of new repositories, its site and organization settings, and who can relax it.
 - [`web-ide.md`](web-ide.md): the Web IDE, its settings, how it is built and deployed, and its Content Security Policy.
 - [`search-engines.md`](search-engines.md): canonical URLs, structured data, robots.txt, sitemap and llms.txt for search engines and AI assistants.
 - [`releases.md`](releases.md): the release on every merge to develop, calendar versions and image tags.

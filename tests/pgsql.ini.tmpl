@@ -27,6 +27,8 @@ TYPE = immediate
 
 [repository]
 ROOT = {{REPO_TEST_DIR}}tests/{{TEST_TYPE}}/forgejo-{{TEST_TYPE}}-pgsql/forgejo-repositories
+; On by default; tests that need it turn it on (see default_branch_protection_test.go).
+DEFAULT_BRANCH_PROTECTION = false
 
 [repository.local]
 LOCAL_COPY_PATH = {{PROJECT_ROOT}}/tests/{{TEST_TYPE}}/forgejo-{{TEST_TYPE}}-pgsql/tmp/local-repo

@@ -45,6 +45,7 @@ var (
 		OrgRestrictVisibilityChange             bool
 		PersonalRepos                           string `ini:"-"` // the default of the dynamic setting repository.personal_repos
 		PersonalReposSizeLimit                  int64  `ini:"-"` // bytes, 0 = off; the default of its size limit
+		DefaultBranchProtection                 bool   `ini:"-"` // the default of the dynamic setting repository.default_branch_protection
 		OrgPrivateForkPolicy                    int    `ini:"-"` // 0 all, 1 org, 2 none: the index in user_model.PrivateForkPolicyNames
 		DefaultPrivate                          string
 		DefaultPushCreatePrivate                bool
@@ -179,6 +180,7 @@ var (
 		DefaultPushCreatePrivate:                true,
 		MaxCreationLimit:                        -1,
 		PersonalRepos:                           PersonalReposAllowed,
+		DefaultBranchProtection:                 true,
 		PreferredLicenses:                       []string{"Apache-2.0", "MIT"},
 		DisableHTTPGit:                          false,
 		AccessControlAllowOrigin:                "",
@@ -343,6 +345,11 @@ func loadRepositoryFrom(rootCfg ConfigProvider) {
 			log.Fatal("Invalid PERSONAL_REPOS_SIZE_LIMIT %q: %v", v, err)
 		}
 		Repository.PersonalReposSizeLimit = int64(size)
+	}
+	if v := sec.Key("DEFAULT_BRANCH_PROTECTION").String(); v != "" {
+		if Repository.DefaultBranchProtection, err = sec.Key("DEFAULT_BRANCH_PROTECTION").Bool(); err != nil {
+			log.Fatal("Invalid DEFAULT_BRANCH_PROTECTION %q: %v", v, err)
+		}
 	}
 	Repository.DefaultBranch = sec.Key("DEFAULT_BRANCH").MustString(Repository.DefaultBranch)
 	RepoRootPath = sec.Key("ROOT").MustString(path.Join(AppDataPath, "forgejo-repositories"))

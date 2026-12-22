@@ -21,6 +21,12 @@
 				{{ctx.Locale.Tr "repo.settings.protect_new_rule"}}
 			{{end}}
 		</h4>
+		{{if .Rule.DefaultBranchProtection}}
+			<div class="ui attached info message default-branch-protection">
+				{{ctx.Locale.Tr "repo.settings.default_branch_protection.desc"}}
+				{{if not .MayRelaxDefaultBranchProtection}}{{ctx.Locale.Tr "repo.settings.default_branch_protection.relax_admins"}}{{end}}
+			</div>
+		{{end}}
 		{{with .RuleReport}}
 			{{if .Warnings}}
 			<div class="ui attached warning message rule-warnings">

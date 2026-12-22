@@ -9,6 +9,7 @@ import (
 	"time"
 
 	asymkey_model "forgejo.org/models/asymkey"
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
@@ -23,6 +24,7 @@ import (
 	"forgejo.org/services/branchworkflow"
 	"forgejo.org/services/migrations"
 	"forgejo.org/services/migrations/allowlist"
+	repo_service "forgejo.org/services/repository"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +35,7 @@ func TestBitbucketImportRules(t *testing.T) {
 		defer test.MockVariableValueWithReset(&setting.Migrations.AllowLocalNetworks, true, func() { require.NoError(t, allowlist.Init()) })()
 		defer test.MockVariableValueWithReset(&setting.Migrations.AllowUnencrypted, true, func() { require.NoError(t, allowlist.Init()) })()
 		ctx := t.Context()
-		server := newBitbucketMock(t, nil, map[string][]string{"RUL": {"api", "lib", "ov2", "ov3", "ovl", "svc"}, "UNM": {"u"}})
+		server := newBitbucketMock(t, nil, map[string][]string{"RUL": {"api", "lib", "ov2", "ov3", "ovl", "svc"}, "UNM": {"u"}, "DBP": {"app", "tool"}})
 		defer server.Close()
 
 		page := func(values ...any) map[string]any { return map[string]any{"isLastPage": true, "values": values} }
@@ -56,7 +58,10 @@ func TestBitbucketImportRules(t *testing.T) {
 		}
 		const hookSecret, hookToken = "s3cret-hook-value-1234", "tok-in-query-5678"
 		server.pages = map[string]any{
-			"api/1.0/projects": page(map[string]any{"key": "RUL", "name": "Rules"}, map[string]any{"key": "UNM", "name": "Unmapped"}),
+			"api/1.0/projects": page(map[string]any{"key": "RUL", "name": "Rules"}, map[string]any{"key": "UNM", "name": "Unmapped"}, map[string]any{"key": "DBP", "name": "Protected"}),
+			"branch-permissions/2.0/projects/DBP/repos/app/restrictions": page(
+				restriction("read-only", "BRANCH", "refs/heads/master", nil, nil),
+			),
 			"api/1.0/projects/RUL/permissions/users": page(
 				map[string]any{"user": usr("user4"), "permission": "PROJECT_WRITE"},
 				map[string]any{"user": usr("user5"), "permission": "PROJECT_WRITE"},
@@ -415,6 +420,50 @@ func TestBitbucketImportRules(t *testing.T) {
 			require.NoError(t, err)
 
 			assert.False(t, run(t, opts).Blocked, "both are back in shape")
+		})
+
+		t.Run("the default branch protection of an imported repository", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Repository.DefaultBranchProtection, true)()
+			bumpSettingsRevision(t)
+			o := opts
+			o.Projects = []string{"DBP"}
+			report := run(t, o)
+			require.False(t, report.Blocked)
+			protected := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{OwnerID: org.ID, LowerName: "protected"})
+			rule := func(t *testing.T, name string) *git_model.ProtectedBranch {
+				t.Helper()
+				repo, err := repo_model.GetRepositoryByPath(ctx, org.ID, protected.Name, name)
+				require.NoError(t, err)
+				assert.Equal(t, "master", repo.DefaultBranch)
+				rule, err := git_model.GetProtectedBranchRuleByName(ctx, repo.ID, "master")
+				require.NoError(t, err)
+				require.NotNil(t, rule, "the protection follows the imported default branch")
+				assert.True(t, rule.DefaultBranchProtection)
+				return rule
+			}
+			assert.False(t, rule(t, "tool").CanPush)
+
+			// an organization owner may not relax it: the imported restriction is skipped
+			it := item(t, report, "rule", "DBP/app refs/heads/master")
+			assert.Equal(t, migrations.BitbucketSkipped, it.Status)
+			assert.Contains(t, it.Reason, "the default branch protection stays")
+			assert.False(t, rule(t, "app").CanPush)
+
+			// unless the site lets them: the imported restriction replaces it in place
+			admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+			require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, true, true))
+			bumpSettingsRevision(t)
+			defer func() {
+				require.NoError(t, repo_service.SetDefaultBranchProtection(audit_model.WithCLI(ctx), admin, false, false))
+				bumpSettingsRevision(t)
+			}()
+			report = run(t, o)
+			require.False(t, report.Blocked)
+			assert.Equal(t, migrations.BitbucketCreated, item(t, report, "rule", "DBP/app refs/heads/master").Status)
+			app := rule(t, "app")
+			assert.True(t, app.CanPush)
+			assert.True(t, app.EnableWhitelist, "read-only: pushes only through the allowlist")
+			assert.Empty(t, app.WhitelistUserIDs)
 		})
 	})
 }

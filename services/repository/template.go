@@ -5,6 +5,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
@@ -50,13 +51,26 @@ func GenerateProtectedBranch(ctx context.Context, templateRepo, generateRepo *re
 		return nil
 	}
 
+	// the generated repository may have its own default branch protection: it stays, and the template's rule of
+	// that name is not copied
+	ownBranches, err := git_model.FindRepoProtectedBranchRules(ctx, generateRepo.ID)
+	if err != nil {
+		return err
+	}
 	newBranches := make([]*git_model.ProtectedBranch, 0, len(templateBranches))
 	for _, templateBranch := range templateBranches {
+		if slices.ContainsFunc(ownBranches, func(pb *git_model.ProtectedBranch) bool { return pb.RuleName == templateBranch.RuleName }) {
+			continue
+		}
+		templateBranch.DefaultBranchProtection = false // a copy is an ordinary rule
 		templateBranch.ID = 0
 		templateBranch.RepoID = generateRepo.ID
 		templateBranch.UpdatedUnix = 0
 		templateBranch.CreatedUnix = 0
 		newBranches = append(newBranches, templateBranch)
+	}
+	if len(newBranches) == 0 {
+		return nil
 	}
 	return db.Insert(ctx, newBranches)
 }

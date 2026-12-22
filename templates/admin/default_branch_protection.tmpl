@@ -1,0 +1,28 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin default-branch-protection")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "admin.default_branch_protection"}}
+		</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.default_branch_protection.desc"}}</p>
+			{{if .UpdatedUnix}}
+				<p class="help">{{ctx.Locale.Tr "admin.default_branch_protection.updated" (DateUtils.AbsoluteShort .UpdatedUnix) .UpdatedBy}}</p>
+			{{end}}
+			<form class="ui form" action="{{AppSubUrl}}/admin/default-branch-protection" method="post">
+				<div class="field">
+					<div class="ui checkbox">
+						<input id="enabled" name="enabled" type="checkbox" {{if .Enabled}}checked{{end}}>
+						<label for="enabled">{{ctx.Locale.Tr "admin.default_branch_protection.enabled"}}</label>
+					</div>
+				</div>
+				<div class="field">
+					<div class="ui checkbox">
+						<input id="org_owners_can_relax" name="org_owners_can_relax" type="checkbox" {{if .OrgOwnersCanRelax}}checked{{end}}>
+						<label for="org_owners_can_relax">{{ctx.Locale.Tr "admin.default_branch_protection.org_owners_can_relax"}}</label>
+					</div>
+				</div>
+				<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+			</form>
+		</div>
+	</div>
+{{template "admin/layout_footer" .}}

@@ -424,6 +424,12 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 	objectFormat := ctx.Repo.GetObjectFormat()
 	protectBranch.Repo = repo
 
+	// The first push to an empty repository creates its default branch: the default branch protection applies from
+	// then on, as GitLab's "fully protected after initial push".
+	if protectBranch.DefaultBranchProtection && repo.IsEmpty && oldCommitID == objectFormat.EmptyObjectID().String() {
+		return true
+	}
+
 	// This ref is a protected branch.
 	//
 	// First of all we need to enforce absolutely:
