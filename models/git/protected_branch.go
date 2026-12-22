@@ -488,10 +488,16 @@ type WhitelistOptions struct {
 
 	// ApprovalRules replace the approval rules, nil keeps them
 	ApprovalRules []*ApprovalRule
+	// KeepStoredApprovalRules writes an approval rule that names a stored one exactly as stored, its approvers
+	// unchecked, so adding rules never changes the existing ones
+	KeepStoredApprovalRules bool
 
 	// RelaxDefaultBranchProtection lets the save change the push, delete and force-push settings of a default branch
 	// protection (MayRelaxDefaultBranchProtection of the doer).
 	RelaxDefaultBranchProtection bool
+	// MayChangeDefaultProtection, when set, allows a change of those settings that it accepts for the stored rule,
+	// read in the transaction that saves pb
+	MayChangeDefaultProtection func(stored, pb *ProtectedBranch) bool
 }
 
 // UpdateProtectBranch saves branch protection options of repository.
@@ -586,7 +592,8 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 			}
 			// the mark stays with the rule, and only those who may relax it change what it protects
 			protectBranch.DefaultBranchProtection = stored.DefaultBranchProtection
-			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && ChangesDefaultProtection(stored, protectBranch) {
+			if stored.DefaultBranchProtection && !opts.RelaxDefaultBranchProtection && ChangesDefaultProtection(stored, protectBranch) &&
+				(opts.MayChangeDefaultProtection == nil || !opts.MayChangeDefaultProtection(stored, protectBranch)) {
 				return ErrRelaxDefaultBranchProtection
 			}
 			if before, err = storedBranchRule(ctx, protectBranch.ID); err != nil {
@@ -598,7 +605,7 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 		}
 
 		if opts.ApprovalRules != nil {
-			if err := SetApprovalRules(ctx, repo, protectBranch.ID, opts.ApprovalRules); err != nil {
+			if err := setApprovalRules(ctx, protectBranch.ID, opts.ApprovalRules, opts.KeepStoredApprovalRules, repoApprovers(ctx, repo)); err != nil {
 				return err
 			}
 		}

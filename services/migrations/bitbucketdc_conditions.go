@@ -210,6 +210,10 @@ func (p *bitbucketPlanner) planConditions(s *bitbucketRuleSet, path string, sett
 			unmapped(item, why)
 			continue
 		}
+		if len(rule.approvals) >= git_model.MaxApprovalRules {
+			unmapped(item, fmt.Sprintf("the branch rule %s can't have more than %d approval rules", rule.Name, git_model.MaxApprovalRules))
+			continue
+		}
 		if source != "" && c.RequiredApprovals > 0 {
 			notes = append(notes, "the approvals are required of pull requests from any branch")
 		}
@@ -354,8 +358,8 @@ items:
 		}
 		status, reason := BitbucketReused, item.Reason
 		for _, rule := range item.rules {
-			if rule.conditionsKept {
-				item.set(BitbucketSkipped, "unmapped: the existing rule "+rule.Name+" kept, the approval rules don't fit on it")
+			if rule.approvalsKept && item.approval != nil {
+				item.set(BitbucketSkipped, "unmapped: the approval rules of the existing rule "+rule.Name+" can't take more")
 				continue items
 			} else if item.approval != nil && slices.Contains(rule.droppedApprovals, item.approval) {
 				item.set(BitbucketSkipped, "unmapped: a reviewer can't hold the branch rule "+rule.Name)
@@ -367,6 +371,10 @@ items:
 					status = rule.Status
 				}
 			case BitbucketReused:
+			case BitbucketPartial: // the rule kept stricter settings of its own
+				if rule.wrote && status == BitbucketReused {
+					status = BitbucketCreated
+				}
 			default:
 				status, reason = cmp.Or(rule.Status, BitbucketSkipped), strings.TrimPrefix(reason+"; its branch rule "+rule.Name+" is "+rule.Status, "; ")
 			}

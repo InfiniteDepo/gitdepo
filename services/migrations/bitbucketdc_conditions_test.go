@@ -10,6 +10,7 @@ import (
 	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	api "forgejo.org/modules/structs"
+	pull_service "forgejo.org/services/pull"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -124,12 +125,24 @@ func TestFinishConditions(t *testing.T) {
 		}
 	}
 	kept := rule(BitbucketReused)
-	kept.conditionsKept = true
+	kept.approvalsKept = true
 	item := &BitbucketImportItem{}
-	item.rules = []*BitbucketImportItem{kept}
-	finishConditions([]*BitbucketImportItem{item})
+	item.rules, item.approval = []*BitbucketImportItem{kept}, &git_model.ApprovalRule{}
+	build := &BitbucketImportItem{}
+	build.rules = []*BitbucketImportItem{kept}
+	finishConditions([]*BitbucketImportItem{item, build})
 	assert.Equal(t, BitbucketSkipped, item.Status)
-	assert.Equal(t, "unmapped: the existing rule r-reused kept, the approval rules don't fit on it", item.Reason)
+	assert.Equal(t, "unmapped: the approval rules of the existing rule r-reused can't take more", item.Reason)
+	assert.Equal(t, BitbucketReused, build.Status, "only default reviewers need room for an approval rule")
+
+	stricter := rule(BitbucketPartial)
+	for wrote, want := range map[bool]string{true: BitbucketCreated, false: BitbucketReused} {
+		stricter.wrote = wrote
+		item := &BitbucketImportItem{}
+		item.rules = []*BitbucketImportItem{stricter}
+		finishConditions([]*BitbucketImportItem{item})
+		assert.Equal(t, want, item.Status, "a rule that kept stricter settings of its own")
+	}
 
 	approval := &git_model.ApprovalRule{Name: "Default reviewers"}
 	written := rule(BitbucketCreated)
@@ -191,8 +204,152 @@ func TestWithBitbucketConditions(t *testing.T) {
 	assert.True(t, got.BlockOnIncompleteTasks)
 	assert.Equal(t, []string{"ci"}, have.StatusCheckContexts, "have is not changed")
 	assert.False(t, git_model.ChangesDefaultProtection(have, got))
+}
 
-	assert.False(t, sameBitbucketRestrictions(want, have))
-	assert.True(t, sameBitbucketRestrictions(&git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, RequiredApprovals: 1}, have))
-	assert.True(t, sameBitbucketRestrictions(&git_model.ProtectedBranch{RuleName: "main"}, have), "an imported rule never has the mark")
+func TestBitbucketOverlap(t *testing.T) {
+	planned := &BitbucketImportItem{Name: "hotfix/*"}
+	s := &bitbucketRuleSet{items: []*BitbucketImportItem{planned}, existing: git_model.ProtectedBranchRules{
+		{ID: 1, RuleName: "release/**"}, {ID: 2, RuleName: "main", DefaultBranchProtection: true}, {ID: 3, RuleName: "hotfix/*"}, {RuleName: "Develop"},
+	}}
+	assert.Contains(t, bitbucketOverlap(s, "release/1.0"), "the existing branch rule release/** could match the same branches")
+	assert.Contains(t, bitbucketOverlap(s, "**/1.0"), "release/**", "a pattern that would be shadowed by a plain rule, or shadow a pattern")
+	assert.Empty(t, bitbucketOverlap(s, "release/**"), "its own name")
+	assert.Empty(t, bitbucketOverlap(s, "m*"), "the default branch protection is left aside")
+	assert.Empty(t, bitbucketOverlap(s, "hotfix/1"), "a rule the import plans too is combined with it")
+	assert.Empty(t, bitbucketOverlap(s, "develop"), "a rule not stored yet (a new repository's protection)")
+}
+
+func TestWithBitbucketConditionsEveryStatus(t *testing.T) {
+	// a rule that requires every status: naming Bitbucket's build must not let other failing statuses through
+	got := withBitbucketConditions(&git_model.ProtectedBranch{EnableStatusCheck: true}, &git_model.ProtectedBranch{EnableStatusCheck: true, StatusCheckContexts: []string{"ci"}})
+	assert.Equal(t, []string{"*", "ci"}, got.StatusCheckContexts)
+	statuses := []*git_model.CommitStatus{{Context: "ci", State: api.CommitStatusSuccess}, {Context: "lint", State: api.CommitStatusFailure}}
+	assert.Equal(t, api.CommitStatusFailure, pull_service.MergeRequiredContextsCommitStatus(statuses, got.StatusCheckContexts), "a failing lint status still blocks")
+	assert.Equal(t, api.CommitStatusSuccess, pull_service.MergeRequiredContextsCommitStatus(statuses[:1], got.StatusCheckContexts))
+
+	got = withBitbucketConditions(&git_model.ProtectedBranch{}, &git_model.ProtectedBranch{EnableStatusCheck: true, StatusCheckContexts: []string{"ci"}})
+	assert.Equal(t, []string{"ci"}, got.StatusCheckContexts, "no status was required before")
+}
+
+func TestBitbucketOnlyNarrows(t *testing.T) {
+	open := &git_model.ProtectedBranch{RuleName: "main", DefaultBranchProtection: true, CanPush: true, DeleteAllowlistUserIDs: []int64{2, 3}}
+	// listed: pushes go only to its allowlist; each false case below differs from its have in exactly one field
+	listed := &git_model.ProtectedBranch{
+		RuleName: "main", DefaultBranchProtection: true, CanPush: true, EnableWhitelist: true,
+		WhitelistUserIDs: []int64{2}, WhitelistTeamIDs: []int64{1}, WhitelistDeployKeyIDs: []int64{5},
+		DeleteAllowlistUserIDs: []int64{2}, DeleteAllowlistTeamIDs: []int64{1}, DeleteAllowlistDeployKeyIDs: []int64{5},
+		ForcePushAllowlistUserIDs: []int64{2}, ForcePushAllowlistTeamIDs: []int64{1}, ForcePushAllowlistDeployKeyIDs: []int64{5},
+	}
+	with := func(have *git_model.ProtectedBranch, change func(*git_model.ProtectedBranch)) *git_model.ProtectedBranch {
+		r := *have
+		change(&r)
+		return &r
+	}
+	for name, c := range map[string]struct {
+		have, r *git_model.ProtectedBranch
+		want    bool
+	}{
+		"unchanged":               {open, open, true},
+		"pushes closed":           {open, &git_model.ProtectedBranch{RuleName: "main", DeleteAllowlistUserIDs: []int64{2}}, true},
+		"allowlist turned on":     {open, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{7}}, true},
+		"allowlist loses a user":  {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistUserIDs = nil }), true},
+		"every deploy key off":    {with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeys = true }), listed, true},
+		"pushes opened":           {&git_model.ProtectedBranch{RuleName: "main"}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true}, false},
+		"allowlist turned off":    {&git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true}, &git_model.ProtectedBranch{RuleName: "main", CanPush: true}, false},
+		"renamed":                 {listed, with(listed, func(r *git_model.ProtectedBranch) { r.RuleName = "other" }), false},
+		"unprotected files added": {listed, with(listed, func(r *git_model.ProtectedBranch) { r.UnprotectedFilePatterns = "*" }), false},
+		"every deploy key on":     {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeys = true }), false},
+		"push to more users":      {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistUserIDs = []int64{2, 3} }), false},
+		"push to a team":          {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistTeamIDs = []int64{1, 4} }), false},
+		"push to a deploy key":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.WhitelistDeployKeyIDs = []int64{5, 6} }), false},
+		"delete to a user":        {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistUserIDs = []int64{2, 3} }), false},
+		"delete to a team":        {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistTeamIDs = []int64{1, 4} }), false},
+		"delete to a deploy key":  {listed, with(listed, func(r *git_model.ProtectedBranch) { r.DeleteAllowlistDeployKeyIDs = []int64{5, 6} }), false},
+		"force push to a user":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistUserIDs = []int64{2, 3} }), false},
+		"force push to a team":    {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistTeamIDs = []int64{1, 4} }), false},
+		"force push to a key":     {listed, with(listed, func(r *git_model.ProtectedBranch) { r.ForcePushAllowlistDeployKeyIDs = []int64{5, 6} }), false},
+	} {
+		assert.Equal(t, c.want, bitbucketOnlyNarrows(c.have, c.r), name)
+	}
+}
+
+func TestShadowedDefaultBranch(t *testing.T) {
+	s := &bitbucketRuleSet{existing: git_model.ProtectedBranchRules{{RuleName: "release/1"}, {RuleName: "main", DefaultBranchProtection: true}}}
+	glob := &BitbucketImportItem{Name: "{m*,**/m*}"}
+	assert.Equal(t, "main", shadowedDefaultBranch(s, glob))
+	assert.Empty(t, shadowedDefaultBranch(s, &BitbucketImportItem{Name: "release/*"}))
+	assert.Empty(t, shadowedDefaultBranch(s, &BitbucketImportItem{Name: "main"}), "a plain name is the protection's own rule")
+	glob.carrier = true
+	assert.Empty(t, shadowedDefaultBranch(s, glob), "conditions are checked against the protection when they are planned")
+}
+
+func TestRaiseBitbucketRule(t *testing.T) {
+	restricted := &BitbucketImportItem{}
+	restricted.restrictsDelete, restricted.restrictsForcePush = true, true
+	// a default branch protection a user changed, and Bitbucket's read-only with exceptions, deletes and force pushes
+	have := &git_model.ProtectedBranch{
+		RuleName: "main", DefaultBranchProtection: true, RequireSignedCommits: true, DismissStaleApprovals: true, BlockOnOutdatedBranch: true,
+		EnableMergeWhitelist: true, MergeWhitelistUserIDs: []int64{2, 3}, MergeWhitelistTeamIDs: []int64{9},
+		EnableApprovalsWhitelist: true, ApprovalsWhitelistUserIDs: []int64{2}, ProtectedFilePatterns: "*.lock", RequiredApprovals: 2,
+		DeleteAllowlistUserIDs: []int64{2}, DeleteAllowlistTeamIDs: []int64{9}, ForcePushAllowlistTeamIDs: []int64{9},
+	}
+	want := &git_model.ProtectedBranch{
+		RuleName: "main", ApplyToAdmins: true, CanPush: true, EnableWhitelist: true, WhitelistUserIDs: []int64{3},
+		EnableMergeWhitelist: true, MergeWhitelistUserIDs: []int64{3, 4}, DeleteAllowlistUserIDs: []int64{2, 4}, ForcePushAllowlistUserIDs: []int64{4},
+		RequiredApprovals: 1,
+	}
+	got, kept := raiseBitbucketRule(have, want, restricted)
+	assert.Equal(t, []string{"push", "merge", "delete", "force push"}, kept)
+	assert.False(t, got.CanPush, "never opened")
+	assert.False(t, got.EnableWhitelist, "nothing to restrict where nobody pushes")
+	assert.True(t, got.EnableMergeWhitelist)
+	assert.Equal(t, []int64{3}, got.MergeWhitelistUserIDs, "intersected")
+	assert.Equal(t, []int64{9}, got.MergeWhitelistTeamIDs, "Bitbucket has no teams to compare")
+	assert.Equal(t, []int64{2}, got.DeleteAllowlistUserIDs)
+	assert.Equal(t, []int64{9}, got.DeleteAllowlistTeamIDs)
+	assert.Empty(t, got.ForcePushAllowlistUserIDs)
+	assert.Equal(t, []int64{9}, got.ForcePushAllowlistTeamIDs)
+	assert.True(t, got.ApplyToAdmins)
+	assert.EqualValues(t, 2, got.RequiredApprovals)
+	assert.True(t, got.RequireSignedCommits)
+	assert.True(t, got.DismissStaleApprovals)
+	assert.True(t, got.BlockOnOutdatedBranch)
+	assert.True(t, got.EnableApprovalsWhitelist)
+	assert.Equal(t, []int64{2}, got.ApprovalsWhitelistUserIDs)
+	assert.Equal(t, "*.lock", got.ProtectedFilePatterns)
+	assert.True(t, got.DefaultBranchProtection)
+	assert.False(t, git_model.ChangesDefaultProtection(have, got), "raising the default branch protection needs no permission to relax it")
+
+	// without no-deletes and fast-forward-only, Bitbucket doesn't restrict them: the allowlists stay
+	got, kept = raiseBitbucketRule(have, want, &BitbucketImportItem{})
+	assert.Equal(t, []string{"push", "merge"}, kept)
+	assert.Equal(t, []int64{2}, got.DeleteAllowlistUserIDs)
+
+	// an open rule takes Bitbucket's allowlists
+	open := &git_model.ProtectedBranch{RuleName: "main", CanPush: true, DeleteAllowlistUserIDs: []int64{2, 4}, ForcePushAllowlistUserIDs: []int64{4}}
+	got, kept = raiseBitbucketRule(open, want, restricted)
+	assert.Empty(t, kept)
+	assert.True(t, got.CanPush)
+	assert.True(t, got.EnableWhitelist)
+	assert.Equal(t, []int64{3}, got.WhitelistUserIDs)
+	assert.Equal(t, []int64{3, 4}, got.MergeWhitelistUserIDs)
+
+	// applying the rule to admins too stays
+	admins := &git_model.ProtectedBranch{RuleName: "main", ApplyToAdmins: true}
+	got, _ = raiseBitbucketRule(admins, &git_model.ProtectedBranch{RuleName: "main", CanPush: true}, &BitbucketImportItem{})
+	assert.True(t, got.ApplyToAdmins)
+
+	// pull requests only after read-only: merging stays restricted
+	got, kept = raiseBitbucketRule(have, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, EnableWhitelist: true}, &BitbucketImportItem{})
+	assert.True(t, got.EnableMergeWhitelist)
+	assert.Equal(t, []int64{2, 3}, got.MergeWhitelistUserIDs)
+	assert.Equal(t, []string{"merge"}, kept)
+
+	// a rule that only carries conditions brings nothing else
+	carrier := &BitbucketImportItem{}
+	carrier.carrier = true
+	got, kept = raiseBitbucketRule(have, &git_model.ProtectedBranch{RuleName: "main", CanPush: true, RequiredApprovals: 3}, carrier)
+	assert.Empty(t, kept)
+	assert.Equal(t, []int64{2}, got.DeleteAllowlistUserIDs)
+	assert.EqualValues(t, 3, got.RequiredApprovals)
 }

@@ -77,9 +77,17 @@ func TestSetApprovalRules(t *testing.T) {
 	user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	pb := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "approval-rules"}
 	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{}))
+	// rules are saved with their branch rule
+	setApprovalRules := func(t *testing.T, repo *repo_model.Repository, ruleID int64, rules []*git_model.ApprovalRule) error {
+		t.Helper()
+		pb, err := git_model.GetProtectedBranchRuleByID(t.Context(), repo.ID, ruleID)
+		require.NoError(t, err)
+		require.NotNil(t, pb)
+		return git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{ApprovalRules: rules})
+	}
 
 	valid := &git_model.ApprovalRule{Name: "Security", RequiredCount: 1, UserIDs: []int64{user2.ID}}
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{valid}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{valid}))
 	rules, err := git_model.GetApprovalRules(t.Context(), pb.ID)
 	require.NoError(t, err)
 	require.Len(t, rules, 1)
@@ -98,32 +106,34 @@ func TestSetApprovalRules(t *testing.T) {
 		"101 paths":        {Name: "A", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a;", 100) + "a"},
 		"path bytes":       {Name: "A", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a", 200) + strings.Repeat(";"+strings.Repeat("a", 200), 40)},
 	} {
-		err := git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{bad})
+		err := setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{bad})
 		require.ErrorIs(t, err, util.ErrInvalidArgument, name)
 	}
 	// an organization is no user, also the one owning the repository (which has write access to it)
 	for _, r := range []int64{1, 3} {
 		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: r})
-		err := git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Org", RequiredCount: 1, UserIDs: []int64{user2.ID, 3}}})
+		rule := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "org-approvers"}
+		require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, rule, git_model.WhitelistOptions{}))
+		err := setApprovalRules(t, repo, rule.ID, []*git_model.ApprovalRule{{Name: "Org", RequiredCount: 1, UserIDs: []int64{user2.ID, 3}}})
 		require.ErrorIs(t, err, util.ErrInvalidArgument)
 		require.ErrorContains(t, err, "org3 is an organization, not a user")
 	}
 	// 100 path patterns and 8 KiB of them are allowed
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a;", 99) + "a"}}))
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a", 200) + strings.Repeat(";"+strings.Repeat("a", 200), 39)}}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a;", 99) + "a"}}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Paths", RequiredCount: 1, UserIDs: []int64{user2.ID}, PathPatterns: strings.Repeat("a", 200) + strings.Repeat(";"+strings.Repeat("a", 200), 39)}}))
 	// 0 approvals is a request-only rule
-	require.ErrorIs(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Ask", RequestReviews: true, RequireCodeOwners: true, UserIDs: []int64{user2.ID}}}), util.ErrInvalidArgument)
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Ask", RequiredCount: 0, RequestReviews: true, SourceBranchPattern: "feature/*", UserIDs: []int64{user2.ID}}}))
+	require.ErrorIs(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Ask", RequestReviews: true, RequireCodeOwners: true, UserIDs: []int64{user2.ID}}}), util.ErrInvalidArgument)
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Ask", RequiredCount: 0, RequestReviews: true, SourceBranchPattern: "feature/*", UserIDs: []int64{user2.ID}}}))
 	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
 	require.NoError(t, err)
 	require.Len(t, rules, 1)
 	assert.True(t, rules[0].RequestReviews)
 	assert.Equal(t, "feature/*", rules[0].SourceBranchPattern)
 	// code owners can stand in for the approver list
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
 
 	// a rule that names one of the branch rule's approval rules keeps its ID; any other ID is not taken over
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{
 		{Name: "One", RequiredCount: 1, UserIDs: []int64{user2.ID}}, {Name: "Two", RequiredCount: 1, UserIDs: []int64{user2.ID}},
 	}))
 	kept, err := git_model.GetApprovalRules(t.Context(), pb.ID)
@@ -134,8 +144,8 @@ func TestSetApprovalRules(t *testing.T) {
 	one.RequestReviews = true
 	other := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "other-rules"}
 	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, other, git_model.WhitelistOptions{}))
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, other.ID, []*git_model.ApprovalRule{{ID: two.ID, Name: "Taken", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{&one, {ID: one.ID, Name: "Copy", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
+	require.NoError(t, setApprovalRules(t, repo, other.ID, []*git_model.ApprovalRule{{ID: two.ID, Name: "Taken", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{&one, {ID: one.ID, Name: "Copy", RequiredCount: 1, UserIDs: []int64{user2.ID}}}))
 	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
 	require.NoError(t, err)
 	require.Len(t, rules, 2)
@@ -147,16 +157,16 @@ func TestSetApprovalRules(t *testing.T) {
 	require.Len(t, taken, 1)
 	assert.NotEqual(t, two.ID, taken[0].ID)
 	require.NoError(t, git_model.DeleteProtectedBranch(t.Context(), repo, other.ID, false))
-	require.NoError(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
+	require.NoError(t, setApprovalRules(t, repo, pb.ID, []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true}}))
 
 	// duplicate names and more than MaxApprovalRules
 	dup := []*git_model.ApprovalRule{valid, valid}
-	require.ErrorIs(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, dup), util.ErrInvalidArgument)
+	require.ErrorIs(t, setApprovalRules(t, repo, pb.ID, dup), util.ErrInvalidArgument)
 	var many []*git_model.ApprovalRule
 	for i := range git_model.MaxApprovalRules + 1 {
 		many = append(many, &git_model.ApprovalRule{Name: fmt.Sprintf("r%d", i), RequiredCount: 1, UserIDs: []int64{user2.ID}})
 	}
-	require.ErrorIs(t, git_model.SetApprovalRules(t.Context(), repo, pb.ID, many), util.ErrInvalidArgument)
+	require.ErrorIs(t, setApprovalRules(t, repo, pb.ID, many), util.ErrInvalidArgument)
 
 	// a failed save keeps the previous rules; deleting the protection removes them
 	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
@@ -167,6 +177,40 @@ func TestSetApprovalRules(t *testing.T) {
 	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
 	require.NoError(t, err)
 	assert.Empty(t, rules)
+}
+
+// Adding rules with KeepStoredApprovalRules writes the stored ones exactly as stored: an approver who lost write
+// access since stays (a code owner rule would otherwise lose its listed approvers), and a caller can't change them.
+func TestKeepStoredApprovalRules(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	pb := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "keep-stored"}
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{
+		ApprovalRules: []*git_model.ApprovalRule{{Name: "Owners", RequiredCount: 1, RequireCodeOwners: true, UserIDs: []int64{2}}},
+	}))
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE approval_rule SET user_i_ds = ? WHERE protected_branch_id = ?", "[2,5]", pb.ID) // user 5 can't write
+	require.NoError(t, err)
+	stored, err := git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	stored[0].RequiredCount = 3 // ignored: written as stored
+
+	added := &git_model.ApprovalRule{Name: "Added", RequiredCount: 1, UserIDs: []int64{2, 5}}
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{
+		ApprovalRules: append(stored, added), KeepStoredApprovalRules: true,
+	}))
+	rules, err := git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	require.Len(t, rules, 2)
+	assert.Equal(t, []int64{2, 5}, rules[0].UserIDs, "the stored rule keeps its approvers")
+	assert.EqualValues(t, 1, rules[0].RequiredCount)
+	assert.Equal(t, []int64{2}, rules[1].UserIDs, "an added rule is checked")
+
+	// without it every rule is checked again
+	require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, git_model.WhitelistOptions{ApprovalRules: rules[:1]}))
+	rules, err = git_model.GetApprovalRules(t.Context(), pb.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, rules[0].UserIDs)
 }
 
 // A user in very many teams must not make the lookup fail: the IDs are matched in chunks, and an ID that is only

@@ -45,8 +45,9 @@ func TestStaleApprovalsFollowOrgRuleMode(t *testing.T) {
 	_, err := db.GetEngine(ctx).Insert(org)
 	require.NoError(t, err)
 	repo := &git_model.ProtectedBranch{RepoID: pr.BaseRepoID, RuleName: pr.BaseBranch, RequiredApprovals: 1}
-	require.NoError(t, git_model.UpdateProtectBranch(ctx, pr.BaseRepo, repo, git_model.WhitelistOptions{}))
-	require.NoError(t, git_model.SetApprovalRules(ctx, pr.BaseRepo, repo.ID, []*git_model.ApprovalRule{{Name: "src", RequiredCount: 1, UserIDs: []int64{4}}}))
+	require.NoError(t, git_model.UpdateProtectBranch(ctx, pr.BaseRepo, repo, git_model.WhitelistOptions{
+		ApprovalRules: []*git_model.ApprovalRule{{Name: "src", RequiredCount: 1, UserIDs: []int64{4}}},
+	}))
 
 	approvers, err := issues_model.ValidReviewers(ctx, repo, pr, issues_model.ReviewTypeApprove)
 	require.NoError(t, err)

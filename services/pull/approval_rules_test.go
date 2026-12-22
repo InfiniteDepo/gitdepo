@@ -35,8 +35,7 @@ func newApprovalFixture(t *testing.T, rules ...*git_model.ApprovalRule) *approva
 	_, err := db.GetEngine(ctx).Insert(&access_model.Access{UserID: 4, RepoID: pr.BaseRepoID, Mode: perm.AccessModeWrite})
 	require.NoError(t, err)
 	pb := &git_model.ProtectedBranch{RepoID: pr.BaseRepoID, RuleName: "approval-rules"}
-	require.NoError(t, git_model.UpdateProtectBranch(ctx, pr.BaseRepo, pb, git_model.WhitelistOptions{}))
-	require.NoError(t, git_model.SetApprovalRules(ctx, pr.BaseRepo, pb.ID, rules))
+	require.NoError(t, git_model.UpdateProtectBranch(ctx, pr.BaseRepo, pb, git_model.WhitelistOptions{ApprovalRules: rules}))
 	return &approvalFixture{pb, pr}
 }
 

@@ -150,6 +150,34 @@ func TestDefaultBranchProtectionRelax(t *testing.T) {
 		assert.True(t, stored.DefaultBranchProtection, "the rule stays the default branch protection")
 	})
 
+	t.Run("a change the caller accepts for the stored rule", func(t *testing.T) {
+		pb := defaultRule(t, repo.ID)
+		// the rule changes after pb was read: the check sees the row as stored when pb is saved
+		other := defaultRule(t, repo.ID)
+		other.RequiredApprovals = 5
+		require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, other, git_model.WhitelistOptions{}))
+
+		var seen *git_model.ProtectedBranch
+		check := func(accept bool) func(stored, pb *git_model.ProtectedBranch) bool {
+			return func(stored, _ *git_model.ProtectedBranch) bool {
+				seen = stored
+				return accept
+			}
+		}
+		opts := git_model.WhitelistOptions{DeleteUserIDs: []int64{2}, MayChangeDefaultProtection: check(false)}
+		require.ErrorIs(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, opts), git_model.ErrRelaxDefaultBranchProtection)
+		require.NotNil(t, seen)
+		assert.Equal(t, pb.ID, seen.ID)
+		assert.EqualValues(t, 5, seen.RequiredApprovals)
+		assert.Empty(t, seen.DeleteAllowlistUserIDs)
+		assert.Empty(t, defaultRule(t, repo.ID).DeleteAllowlistUserIDs)
+
+		pb = defaultRule(t, repo.ID)
+		opts.MayChangeDefaultProtection = check(true)
+		require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, pb, opts))
+		assert.Equal(t, []int64{2}, defaultRule(t, repo.ID).DeleteAllowlistUserIDs)
+	})
+
 	t.Run("deleted by someone who may", func(t *testing.T) {
 		pb := defaultRule(t, repo.ID)
 		require.ErrorIs(t, git_model.DeleteProtectedBranch(t.Context(), repo, pb.ID, false), git_model.ErrRelaxDefaultBranchProtection)
