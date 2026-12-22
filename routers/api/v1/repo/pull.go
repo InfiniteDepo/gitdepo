@@ -712,7 +712,18 @@ func EditPullRequest(ctx *context.APIContext) {
 		return
 	}
 
-	// check the new title against the new base branch before anything is written, so a refusal changes nothing
+	// check the new title against the new base branch before anything is written (and before the version is
+	// claimed), so a refusal changes nothing
+	if len(form.Title) > 0 && form.Title != issue.Title && (pr.HasMerged || len(form.Base) == 0 || form.Base == pr.BaseBranch) {
+		err = issue_service.CheckPRTitleRule(ctx, ctx.Repo().Repository, pr.BaseBranch, form.Title, false)
+		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
+			ctx.Error(http.StatusUnprocessableEntity, "PRTitleRule", message)
+			return
+		} else if err != nil {
+			ctx.Error(http.StatusInternalServerError, "CheckPRTitleRule", err)
+			return
+		}
+	}
 	if !pr.HasMerged && len(form.Base) != 0 && form.Base != pr.BaseBranch {
 		err = issue_service.CheckPRTitleRule(ctx, ctx.Repo().Repository, form.Base, cmp.Or(form.Title, issue.Title), false)
 		if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {

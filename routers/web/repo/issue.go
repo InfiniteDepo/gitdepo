@@ -2599,6 +2599,18 @@ func UpdateIssueTitle(ctx *context.Context) {
 	}
 
 	if issue.IsPull {
+		// the title rule refuses before the version is claimed, so a refusal never touches it (an unchanged title
+		// changes nothing and isn't checked, as in ChangeTitle)
+		if title != issue.Title {
+			if err := issue_service.CheckPRTitleRule(ctx, ctx.Repo.Repository, issue.PullRequest.BaseBranch, title, false); err != nil {
+				if message, ok := issue_service.PRTitleRuleMessage(ctx.Locale, err); ok {
+					ctx.JSONError(message)
+					return
+				}
+				ctx.ServerError("CheckPRTitleRule", err)
+				return
+			}
+		}
 		release, ok := claimPullVersion(ctx, issue.PullRequest)
 		if !ok {
 			return

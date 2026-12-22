@@ -142,6 +142,36 @@ func TestPullRequestVersionConflict(t *testing.T) {
 		assert.Equal(t, "master", get(t).Base.Name)
 	})
 
+	t.Run("cheap refusals come before the version", func(t *testing.T) {
+		require.NoError(t, git_model.UpsertPushRule(db.DefaultContext, &git_model.PushRule{RepoID: 1, PRTitleBannedRegex: "forbidden"}))
+		defer func() {
+			require.NoError(t, git_model.UpsertPushRule(db.DefaultContext, &git_model.PushRule{RepoID: 1}))
+		}()
+		// with an outdated version, the title rule still answers, so the check ran before the claim
+		stale := strconv.FormatInt(get(t).Version-1, 10)
+		req := NewRequestWithValues(t, "POST", "/user2/repo1/issues/3/title", map[string]string{"title": "forbidden again", "version": stale})
+		resp := session.MakeRequest(t, req, http.StatusBadRequest)
+		assert.NotContains(t, resp.Body.String(), "changed by someone else")
+		v := get(t).Version
+		req = NewRequestWithJSON(t, "PATCH", url, &api.EditPullRequestOption{Title: "forbidden in the API", Version: ptr(v - 1)}).AddTokenAuth(token)
+		MakeRequest(t, req, http.StatusUnprocessableEntity)
+		assert.Equal(t, v, get(t).Version)
+
+		// a closed pull request can't be retargeted: refused before the claim, the version untouched
+		closed := "closed"
+		MakeRequest(t, NewRequestWithJSON(t, "PATCH", url, &api.EditPullRequestOption{State: &closed}).AddTokenAuth(token), http.StatusCreated)
+		v = get(t).Version
+		for _, version := range []int64{v, v - 1} {
+			req = NewRequestWithValues(t, "POST", "/user2/repo1/pull/3/target_branch", map[string]string{"target_branch": "branch2", "version": strconv.FormatInt(version, 10)})
+			resp = session.MakeRequest(t, req, http.StatusConflict)
+			assert.NotContains(t, resp.Body.String(), "changed by someone else")
+			assert.Contains(t, resp.Body.String(), "closed")
+			assert.Equal(t, v, get(t).Version)
+		}
+		open := "open"
+		MakeRequest(t, NewRequestWithJSON(t, "PATCH", url, &api.EditPullRequestOption{State: &open}).AddTokenAuth(token), http.StatusCreated)
+	})
+
 	t.Run("a description edit gives the next version", func(t *testing.T) {
 		pr := get(t)
 		issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 3})
@@ -252,4 +282,11 @@ func TestIgnoreBotApprovalsSettings(t *testing.T) {
 	on := true
 	MakeRequest(t, NewRequestWithJSON(t, "PATCH", url+"/master", &api.EditBranchProtectionOption{IgnoreBotApprovals: &on}).AddTokenAuth(token), http.StatusOK)
 	assert.Contains(t, note(), "user4")
+
+	// a bot that then asks for changes no longer approves
+	bot := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4})
+	require.NoError(t, pr.Issue.LoadRepo(t.Context()))
+	_, _, err = issues_model.SubmitReview(t.Context(), bot, pr.Issue, issues_model.ReviewTypeReject, "needs work", "", "", false, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, note(), "user4")
 }

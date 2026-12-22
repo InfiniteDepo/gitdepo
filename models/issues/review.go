@@ -325,7 +325,7 @@ func FindBotApprovers(ctx context.Context, issueID int64) ([]*user_model.User, e
 	var bots []*user_model.User
 	err := db.GetEngine(ctx).Where("type = ?", user_model.UserTypeBot).
 		In("id", builder.Select("reviewer_id").From("review").
-			Where(builder.Eq{"issue_id": issueID, "type": ReviewTypeApprove, "dismissed": false})).
+			Where(builder.Eq{"issue_id": issueID, "type": ReviewTypeApprove, "official": true, "dismissed": false})).
 		OrderBy("lower_name").Find(&bots)
 	return bots, err
 }

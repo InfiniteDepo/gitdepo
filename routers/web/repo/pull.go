@@ -2426,12 +2426,20 @@ func UpdatePullRequestTarget(ctx *context.Context) {
 		return
 	}
 
-	release, ok := claimPullVersion(ctx, pr)
-	if !ok {
-		return
+	// the refusals that need no git work come before the version is claimed, so they never touch it; a retarget to
+	// the current target changes nothing and claims nothing
+	var err error
+	if pr.BaseBranch != targetBranch {
+		if err = pull_service.CheckTargetBranch(ctx, pr, targetBranch); err == nil {
+			release, ok := claimPullVersion(ctx, pr)
+			if !ok {
+				return
+			}
+			defer release()
+			err = pull_service.ChangeTargetBranch(ctx, pr, ctx.Doer, targetBranch)
+		}
 	}
-	defer release()
-	if err := pull_service.ChangeTargetBranch(ctx, pr, ctx.Doer, targetBranch); err != nil {
+	if err != nil {
 		if issues_model.IsErrPullRequestAlreadyExists(err) {
 			err := err.(issues_model.ErrPullRequestAlreadyExists)
 
