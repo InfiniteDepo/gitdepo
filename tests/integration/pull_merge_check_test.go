@@ -164,7 +164,7 @@ func TestPullMergeCheck(t *testing.T) {
 			for _, ref := range []string{"HEAD:refs/pull-requests/1/from", "+HEAD~2:refs/pull-requests/1/from"} {
 				stderr, err := gitPush(t, dir, "origin", ref)
 				require.Error(t, err, ref)
-				assert.Contains(t, stderr, "written by the server only", ref)
+				assert.Contains(t, stderr, "deny updating a hidden ref", ref)
 			}
 			_, err = gitPush(t, dir, "origin", "HEAD:refs/pull-requests/2/from")
 			require.Error(t, err)
@@ -172,7 +172,17 @@ func TestPullMergeCheck(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, before, after, "the pull request head is unchanged")
 			_, err = repoGit("rev-parse", "--verify", "refs/pull-requests/2/from")
-			assert.Error(t, err)
+			require.Error(t, err)
+
+			stderr, err := gitPush(t, dir, "origin", ":refs/pull-requests/1/from")
+			require.Error(t, err)
+			assert.Contains(t, stderr, "deny deleting a hidden ref")
+			target, err := repoGit("symbolic-ref", "refs/pull-requests/1/from")
+			require.NoError(t, err)
+			assert.Equal(t, "refs/pull/1/head", target)
+			after, err = repoGit("rev-parse", "refs/pull/1/head")
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
 		})
 	})
 }

@@ -1191,7 +1191,7 @@ func Routes() *web.Route {
 						m.Get("/files", common.RateLimitAPIHeavy, repo.GetPullRequestFiles)
 						m.Get("/approvals", reqRepoReader(unit.TypePullRequests), repo.GetPullRequestApprovals)
 						m.Get("/stack", repo.GetPullRequestStack)
-						m.Get("/merge-check", reqToken(), repo.GetPullRequestMergeCheck)
+						m.Get("/merge-check", reqToken(), reqRepoReader(unit.TypePullRequests), repo.GetPullRequestMergeCheck)
 						m.Combo("/merge").Get(repo.IsPullRequestMerged).
 							Post(reqToken(), mustNotBeArchived(), bind(forms.MergePullRequestForm{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeGitAll, context.QuotaTargetRepo), repo.MergePullRequest).
 							Delete(reqToken(), mustNotBeArchived(), repo.CancelScheduledAutoMerge)

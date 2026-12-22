@@ -510,7 +510,7 @@
 			{{end}}{{/* end if: pull request status */}}
 
 			{{if .MergeVetoes}}
-				<details class="item merge-vetoes">
+				<details class="merge-vetoes">
 					<summary>{{ctx.Locale.TrPluralString (len .MergeVetoes) "repo.pulls.merge_vetoes" (len .MergeVetoes)}}</summary>
 					<ul>
 						{{range .MergeVetoes}}<li>{{.}}</li>{{end}}

@@ -305,8 +305,10 @@ func syncGitConfig() (err error) {
 		}
 	}
 
-	// refs/pull/ were previously hidden
-	if err = configSet("receive.hideRefs", ""); err != nil {
+	// refs/pull/ were previously hidden. refs/pull-requests/<n>/from are symbolic refs to refs/pull/<n>/head: hidden
+	// from pushes only, so git refuses to write through them and git push --mirror leaves them alone, while fetches
+	// still see them
+	if err = configSet("receive.hideRefs", PullRequestsPrefix); err != nil {
 		return err
 	}
 
