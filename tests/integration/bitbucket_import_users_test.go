@@ -208,5 +208,32 @@ func TestBitbucketImportUsers(t *testing.T) {
 			assert.Equal(t, "reused created by an earlier import", status(report, "user", "newbie"))
 			assert.Equal(t, "reused ", status(report, "ssh_key", "newbie key 1"), "the keys of a user the import created stay in step")
 		})
+
+		t.Run("a token refused by the admin API", func(t *testing.T) {
+			defer server.refused.Store(nil)
+			noAdmin := "skipped the token has no admin rights in Bitbucket"
+			run := func(refused ...string) *migrations.BitbucketImportReport {
+				server.refused.Store(&refused)
+				report, err := migrations.ImportBitbucket(ctx, "user1", org.Name, opts)
+				require.NoError(t, err, "the import goes on")
+				assert.False(t, report.Blocked)
+				for _, item := range report.Items {
+					assert.NotEqual(t, migrations.BitbucketFailed, item.Status, "%s %s: %s", item.Kind, item.Bitbucket, item.Reason)
+				}
+				return report
+			}
+
+			// users are listed, but user keys and group members are refused
+			report := run("ssh/1.0/keys", "api/1.0/admin/groups")
+			assert.Equal(t, noAdmin, status(report, "ssh_key", "user SSH keys"))
+			assert.Equal(t, "reused members not imported: the token has no admin rights in Bitbucket", status(report, "user_group", "bb-team"))
+			assert.Equal(t, "reused created by an earlier import", status(report, "user", "newbie"))
+			assert.Equal(t, "reused ", status(report, "fork", "USR/fork forked from USR/api"))
+
+			// the user list too: everything of the admin API is skipped
+			report = run("ssh/1.0/keys", "api/1.0/admin/")
+			assert.Equal(t, noAdmin, status(report, "user", "users, groups and SSH keys"))
+			assert.Equal(t, "reused ", status(report, "fork", "USR/fork forked from USR/api"))
+		})
 	})
 }

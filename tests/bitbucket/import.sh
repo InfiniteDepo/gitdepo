@@ -65,7 +65,8 @@ gd() { "$bin" --config "$work/app.ini" --work-path "$work" "$@"; }
 
 gd migrate > /dev/null
 gd admin user create --admin --username importer --password importer-test-pass --email importer@example.com --must-change-password=false > /dev/null
-# alice and bob match their Bitbucket accounts (login and email); carol and dave don't exist, so they are reported
+# alice and bob match their Bitbucket accounts (login and email); carol and dave don't exist, so they are reported, or
+# created by --import-users where the token can list Bitbucket's users
 for u in alice bob; do
   gd admin user create --username "$u" --password "$u-test-pass" --email "$u@example.com" --must-change-password=false > /dev/null
 done
@@ -100,8 +101,8 @@ expect '^repository +created +PRJ/api -> imported/platform-team/api'
 expect '^repository +created +OPS/deploy -> imported/operations/deploy'
 expect '^pull_request +partial +PRJ/api #1 .*1 task\(s\) imported as comments.*1 outdated inline comment\(s\)'
 # mapped onto the branch rules, merge styles and commit statuses, with what was left out in the reason
-expect '^default_reviewers +partial +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\) -> main .*: reviewers dropped: carol \(no_user\)$'
-expect '^default_reviewers +partial +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: alice, dave, 0 approval\(s\) -> \{release/\*,\*\*/release/\*\} .*: reviewers dropped: dave \(no_user\)$'
+expect '^default_reviewers +partial +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\) -> main .*: reviewers dropped: carol \((no_user|created by this run)\)$'
+expect '^default_reviewers +partial +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: alice, dave, 0 approval\(s\) -> \{release/\*,\*\*/release/\*\} .*: reviewers dropped: dave \((no_user|created by this run)\)$'
 expect '^required_builds +created +PRJ/api required builds [0-9]+: ci-build on branch main -> main '
 expect '^required_builds +skipped +PRJ/api required builds [0-9]+: release-build on branch release/1.0 .*: unmapped: the branch rule \{release/\*,\*\*/release/\*\} could match the same branches'
 expect '^merge_strategies +partial +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash -> merge styles merge, rebase-merge, squash, default squash .*: unmapped: the merge strategy "ff" is not supported'
@@ -109,8 +110,9 @@ expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-on
 expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
 expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
 expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
-# a personal access token can't call Bitbucket's admin API: users and groups are skipped, the rest goes on
-expect '^user +skipped +users, groups and SSH keys .*the token has no admin rights in Bitbucket'
+# a personal access token can't call all of Bitbucket's admin API (10.2 lists users but refuses user SSH keys): what it
+# refuses is skipped, the rest goes on
+expect '^(user|ssh_key) +skipped +(users, groups and SSH keys|user SSH keys) .*the token has no admin rights in Bitbucket'
 expect '^access_token +skipped +PRJ token ci-token .*unmapped'
 expect '^repository +created +OPS/api-fork -> imported/operations/api-fork'
 expect '^fork +created +OPS/api-fork forked from PRJ/api'

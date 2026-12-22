@@ -44,6 +44,10 @@ type bitbucketPeople struct {
 	items     []*BitbucketImportItem          // users, user groups, members and keys, in the order they were found
 }
 
+// bitbucketNoAdmin is why a part of Bitbucket's admin API (users, group members, user SSH keys) is skipped: the token
+// was refused there. The import goes on without it.
+const bitbucketNoAdmin = "the token has no admin rights in Bitbucket"
+
 // bitbucketDirectoryUnavailable is the report item of an import with --import-users whose token can't read Bitbucket's
 // admin API: users, groups and their SSH keys are skipped, and permissions only go to existing users and groups.
 func bitbucketDirectoryUnavailable(reason string) *BitbucketImportItem {
@@ -55,7 +59,7 @@ func bitbucketDirectoryUnavailable(reason string) *BitbucketImportItem {
 func newBitbucketPeople(ctx context.Context, d *BitbucketDataCenterDownloader, org *organization.Organization, report *BitbucketImportReport, keyExpiry timeutil.TimeStamp) (*bitbucketPeople, error) {
 	accounts, err := callAPIPaged[bitbucketAccount](d, "api/1.0/admin/users")
 	if errors.Is(err, errBitbucketDenied) || errors.Is(err, errBitbucketNotFound) {
-		report.Items = append(report.Items, bitbucketDirectoryUnavailable("the token has no admin rights in Bitbucket"))
+		report.Items = append(report.Items, bitbucketDirectoryUnavailable(bitbucketNoAdmin))
 		return nil, errBitbucketDenied
 	} else if err != nil {
 		return nil, err
@@ -227,7 +231,7 @@ func (p *bitbucketPeople) participants(key, slug string) error {
 		Reviewers    []user `json:"reviewers"`
 		Participants []user `json:"participants"`
 	}](p.d, "api/1.0/projects/"+key+"/repos/"+slug+"/pull-requests", url.Values{"state": {"ALL"}})
-	if errors.Is(err, errBitbucketNotFound) {
+	if errors.Is(err, errBitbucketNotFound) || errors.Is(err, errBitbucketDenied) {
 		return nil
 	} else if err != nil {
 		return err
@@ -287,7 +291,10 @@ func (p *bitbucketPeople) group(name string) (*BitbucketImportItem, error) {
 	}
 
 	members, err := callAPIPaged[bitbucketAccount](p.d, "api/1.0/admin/groups/more-members", url.Values{"context": {name}})
-	if err != nil && !errors.Is(err, errBitbucketNotFound) {
+	if errors.Is(err, errBitbucketDenied) {
+		item.Reason = "members not imported: " + bitbucketNoAdmin
+		return item, nil
+	} else if err != nil && !errors.Is(err, errBitbucketNotFound) {
 		return nil, err
 	}
 	for _, m := range members {
@@ -339,7 +346,11 @@ func (p *bitbucketPeople) planKeys() error {
 			name = a.Slug
 		}
 		keys, err := callAPIPaged[bitbucketSSHKey](p.d, "ssh/1.0/keys", url.Values{"user": {name}})
-		if errors.Is(err, errBitbucketNotFound) {
+		if errors.Is(err, errBitbucketDenied) {
+			// one refusal stands for every user: the token can't read user keys
+			p.add(&BitbucketImportItem{Kind: "ssh_key", Bitbucket: "user SSH keys"}, BitbucketSkipped, bitbucketNoAdmin)
+			return nil
+		} else if errors.Is(err, errBitbucketNotFound) {
 			continue
 		} else if err != nil {
 			return err

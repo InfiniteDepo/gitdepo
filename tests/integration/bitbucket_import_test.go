@@ -49,6 +49,8 @@ type bitbucketMock struct {
 	gitHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, slug string) bool] // answers a git request when it returns true
 	// answers a REST request when it returns true; rest is the path after rest/api/1.0
 	restHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, rest []string) bool]
+	// REST paths below rest/ (prefixes) that refuse the token with 401, as Bitbucket does where it lacks rights
+	refused atomic.Pointer[[]string]
 }
 
 func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string][]string) *bitbucketMock {
@@ -91,6 +93,14 @@ func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string
 		if r.Header.Get("Authorization") != "Bearer "+bitbucketTestToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
+		}
+		if refused := m.refused.Load(); refused != nil {
+			for _, prefix := range *refused {
+				if strings.HasPrefix(strings.Join(parts[1:], "/"), prefix) {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+			}
 		}
 		query := r.URL.Query()
 		query.Del("start")
