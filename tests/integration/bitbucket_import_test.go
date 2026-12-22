@@ -45,7 +45,7 @@ const bitbucketTestToken = "bbtoken-0123456789abcdef"
 type bitbucketMock struct {
 	*httptest.Server
 	bare    string                                                                         // the git data
-	pages   map[string]any                                                                 // REST answers by path below rest/, set before the first request
+	pages   map[string]any                                                                 // REST answers by path below rest/ (with "?query" for one with other parameters than paging), set before the first request
 	gitHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, slug string) bool] // answers a git request when it returns true
 	// answers a REST request when it returns true; rest is the path after rest/api/1.0
 	restHook atomic.Pointer[func(w http.ResponseWriter, r *http.Request, rest []string) bool]
@@ -90,6 +90,13 @@ func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string
 		}
 		if r.Header.Get("Authorization") != "Bearer "+bitbucketTestToken {
 			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		query := r.URL.Query()
+		query.Del("start")
+		query.Del("limit")
+		if v, ok := m.pages[strings.Join(parts[1:], "/")+"?"+query.Encode()]; ok && len(query) > 0 { // e.g. ssh/1.0/keys?user=x
+			_ = json.NewEncoder(w).Encode(v)
 			return
 		}
 		if v, ok := m.pages[strings.Join(parts[1:], "/")]; ok {

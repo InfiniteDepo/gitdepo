@@ -84,7 +84,7 @@ api -X POST "http://127.0.0.1:$port/api/v1/orgs" -d '{"username": "imported"}' >
 # the import; the strategies, conditions and branch permissions gitdepo doesn't map must not fail it
 status=0
 gd admin bitbucket-import --server "$bitbucket" --org imported --doer importer --token-file "$token_file" \
-  --skip-unmapped --csv "$out/report.csv" --report-dir "$out" > "$out/report.txt" || status=$?
+  --skip-unmapped --import-users --csv "$out/report.csv" --report-dir "$out" > "$out/report.txt" || status=$?
 cat "$out/report.txt"
 [ "$status" = 0 ] || { echo "the import failed ($status)" >&2; exit 1; }
 
@@ -109,6 +109,11 @@ expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-on
 expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
 expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
 expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
+# a personal access token can't call Bitbucket's admin API: users and groups are skipped, the rest goes on
+expect '^user +skipped +users, groups and SSH keys .*the token has no admin rights in Bitbucket'
+expect '^access_token +skipped +PRJ token ci-token .*unmapped'
+expect '^repository +created +OPS/api-fork -> imported/operations/api-fork'
+expect '^fork +created +OPS/api-fork forked from PRJ/api'
 if grep -E '^(repository|project) +(failed|conflict)' "$out/report.txt"; then
   failed=1
 fi
@@ -132,6 +137,31 @@ if outdated != [("old.txt",)]:
     errors.append("the outdated comment on old.txt")
 if errors:
     print("::error::missing in the imported pull request: " + ", ".join(errors))
+    sys.exit(1)
+EOF
+
+# the pull request from alice's personal fork (not imported) has the fork's head commit, and OPS/api-fork is a fork of
+# PRJ/api
+python3 -I - "$work/gitdepo.db" "$work/repositories" "$bitbucket" "$token_file" << 'EOF' || failed=1
+import json, sqlite3, subprocess, sys, urllib.request
+db = sqlite3.connect(sys.argv[1])
+token = open(sys.argv[4]).read().strip()
+req = urllib.request.Request(f"{sys.argv[3]}/rest/api/1.0/projects/PRJ/repos/api/pull-requests?state=ALL&limit=100",
+                             headers={"Authorization": "Bearer " + token})
+fork_pr = [p for p in json.load(urllib.request.urlopen(req))["values"] if p["fromRef"]["repository"]["project"]["key"] == "~ALICE"][0]
+repo = f"{sys.argv[2]}/imported/platform-team/api.git"
+head = subprocess.run(["git", "-C", repo, "rev-parse", f"refs/pull/{fork_pr['id']}/head"], capture_output=True, text=True).stdout.strip()
+print("fork pull request", fork_pr["id"], "head", head, "in Bitbucket", fork_pr["fromRef"]["latestCommit"])
+errors = []
+if head != fork_pr["fromRef"]["latestCommit"]:
+    errors.append("the head of the pull request from a fork")
+forks = db.execute("""SELECT fork.is_fork, fork.fork_id = origin.id FROM repository fork, repository origin
+                      WHERE fork.lower_name = 'api-fork' AND origin.lower_name = 'api' AND origin.group_name = 'platform-team'""").fetchall()
+print("fork link:", forks)
+if forks != [(1, 1)]:
+    errors.append("the fork link of OPS/api-fork")
+if errors:
+    print("::error::not imported as expected: " + ", ".join(errors))
     sys.exit(1)
 EOF
 
@@ -175,11 +205,12 @@ count_pulls() { python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.ar
 pulls=$(count_pulls)
 status=0
 gd admin bitbucket-import --server "$bitbucket" --org imported --doer importer --token-file "$token_file" \
-  --skip-unmapped --archive-source --report-dir "$out" > "$out/rerun.txt" || status=$?
+  --skip-unmapped --import-users --archive-source --report-dir "$out" > "$out/rerun.txt" || status=$?
 cat "$out/rerun.txt"
 [ "$status" = 0 ] || { echo "the second run failed ($status)" >&2; exit 1; }
 for re in '^repository +reused +PRJ/api ' '^repository +reused +OPS/deploy ' '^archive +created +OPS/deploy ' \
-  '^archive +skipped +PRJ/api .*Bitbucket refused to archive it \(status 403\): .*open pull request' '^All 2 run\(s\)'; do
+  '^archive +skipped +PRJ/api .*Bitbucket refused to archive it \(status 403\): .*open pull request' '^fork +reused +OPS/api-fork ' \
+  '^All 2 run\(s\)'; do
   grep -qE "$re" "$out/rerun.txt" || { echo "::error::the second run has no line matching: $re"; failed=1; }
 done
 if grep -E '^(repository|project) +(created|resumed|failed|conflict)' "$out/rerun.txt"; then

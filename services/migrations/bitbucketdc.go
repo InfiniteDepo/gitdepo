@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,6 +30,8 @@ var (
 	_ base.DownloaderFactory = &BitbucketDataCenterDownloaderFactory{}
 
 	errBitbucketNotFound = errors.New("bitbucket resource not found")
+	// errBitbucketDenied is a 401 or 403: the token lacks the permission (e.g. Bitbucket's admin API)
+	errBitbucketDenied = errors.New("bitbucket refused the token")
 )
 
 func init() {
@@ -196,17 +199,23 @@ func (d *BitbucketDataCenterDownloader) cloneURL(key, slug string) string {
 // maxBitbucketPages caps the pages read from one paged list.
 const maxBitbucketPages = 1000
 
-// callAPIPaged reads every page of a paged list of the REST API into values.
-func callAPIPaged[T any](d *BitbucketDataCenterDownloader, endpoint string) ([]T, error) {
+// callAPIPaged reads every page of a paged list of the REST API into values; query adds parameters to each request.
+func callAPIPaged[T any](d *BitbucketDataCenterDownloader, endpoint string, query ...url.Values) ([]T, error) {
 	var values []T
 	start := 0
+	params := url.Values{}
+	for _, q := range query {
+		maps.Copy(params, q)
+	}
 	for range maxBitbucketPages {
 		var page struct {
 			Values        []T  `json:"values"`
 			IsLastPage    bool `json:"isLastPage"`
 			NextPageStart int  `json:"nextPageStart"`
 		}
-		if err := d.callAPI(endpoint, url.Values{"start": {strconv.Itoa(start)}, "limit": {"100"}}, &page); err != nil {
+		params.Set("start", strconv.Itoa(start))
+		params.Set("limit", "100")
+		if err := d.callAPI(endpoint, params, &page); err != nil {
 			return nil, err
 		}
 		values = append(values, page.Values...)
@@ -243,6 +252,9 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 
 	if resp.StatusCode == http.StatusNotFound {
 		return errBitbucketNotFound
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("GET %s: %w (status %d)", endpoint, errBitbucketDenied, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: unexpected status %d", endpoint, resp.StatusCode)
@@ -425,10 +437,9 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 			RepoName:  pr.FromRef.Repository.Slug,
 			OwnerName: pr.FromRef.Repository.Project.Key,
 		}
-		if head.RepoFullName() != fmt.Sprintf("%s/%s", pr.ToRef.Repository.Project.Key, pr.ToRef.Repository.Slug) {
-			// Fork pull request: the head branch must be fetched from the source repository, on the same server.
-			head.CloneURL = d.cloneURL(pr.FromRef.Repository.Project.Key, pr.FromRef.Repository.Slug)
-		}
+		// A fork pull request's head is not fetched from the fork: Bitbucket keeps it in the target repository as
+		// refs/pull-requests/<id>/from, which the mirror clone fetched, so the head commit is there even when the fork
+		// isn't imported, is gone or can't be read, and no branch of the fork is added to the repository.
 
 		result := &base.PullRequest{
 			Number:         pr.ID,

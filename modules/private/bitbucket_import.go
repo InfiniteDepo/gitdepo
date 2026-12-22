@@ -21,6 +21,7 @@ type BitbucketImportParams struct {
 	KeyExpiry     string
 	SkipUnmapped  bool
 	ArchiveSource bool
+	ImportUsers   bool
 }
 
 // String never prints the token.
