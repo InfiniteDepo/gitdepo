@@ -1581,6 +1581,7 @@ func Routes() *web.Route {
 						Delete(org.DeleteDeployKey)
 					m.Get("/repos", org.ListDeployKeyRepos)
 					m.Combo("/repos/{repo}").Put(org.AddDeployKeyRepo).Delete(org.RemoveDeployKeyRepo)
+					m.Combo("/repos/{project}/{repo}").Put(org.AddProjectDeployKeyRepo).Delete(org.RemoveProjectDeployKeyRepo)
 				})
 			}, reqToken(), org.HideInvisibleOrg, reqOrgOwnership())
 			m.Group("/tokens", func() {
