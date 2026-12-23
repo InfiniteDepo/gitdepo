@@ -1,11 +1,33 @@
-# AKS: Azure Disk, ingress-nginx, Azure Load Balancer for SSH, Azure Database for PostgreSQL.
+# AKS: three instances (docs/high-availability.md) with Azure Files NFS for the repositories, Azure Blob Storage for
+# attachments, LFS, packages and the rest, Azure Cache for Redis, ingress-nginx, Azure Load Balancer for SSH and Azure
+# Database for PostgreSQL.
 rootUrl: https://git.example.com/
 sshDomain: ssh.example.com
 database:
   host: gitdepo.postgres.database.azure.com:5432
   existingSecret: gitdepo-db
+replicaCount: 3
+ha:
+  enabled: true
+  # SECRET_KEY, JWT_SECRET and LFS_JWT_SECRET, shared by every instance. Converting an existing installation: copy
+  # them from its /var/lib/gitea/custom/conf/app.ini ([security], [oauth2], [server]) and move its other settings to
+  # config; a new SECRET_KEY makes 2FA, Actions secrets and mirror credentials unreadable (see the chart README).
+  existingSecret: gitdepo-ha
+  redis:
+    # url: rediss://:<access key>@gitdepo.redis.cache.windows.net:6380 (no database number: the chart adds it)
+    existingSecret: gitdepo-redis
+  storage:
+    type: azureblob
+    azureBlob:
+      endpoint: https://gitdepoexample.blob.core.windows.net/
+      accountName: gitdepoexample
+      container: gitdepo
+      # No account key: the workload identity below needs Storage Blob Data Contributor on the account.
 persistence:
-  storageClassName: managed-csi-premium
+  # The repositories, on every instance: an Azure Files NFS share (create the class, see the chart README).
+  storageClassName: azurefile-csi-nfs
+  accessModes: [ReadWriteMany]
+  size: 100Gi
 service:
   ssh:
     enabled: true

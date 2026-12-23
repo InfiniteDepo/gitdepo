@@ -267,3 +267,15 @@ func TestAuthenticateCertificateHardening(t *testing.T) {
 	check(t, cert(t, sha1CA), "Certificate Rejected: signed with SHA-1")
 	check(t, cert(t, must(gossh.NewSignerFromKey(rsaKey(t, 1024)))), "Certificate Rejected: its authority's key: RSA key of 1024 bits")
 }
+
+// A second instance that shares the directory leaves the first one's host key in place.
+func TestGenKeyPairKeepsExistingKey(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "gitea.rsa")
+	require.NoError(t, GenKeyPair(keyPath))
+	first, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	require.NoError(t, GenKeyPair(keyPath))
+	again, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	assert.Equal(t, first, again)
+}
