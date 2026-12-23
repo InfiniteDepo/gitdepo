@@ -5,6 +5,7 @@
 # ReadWriteMany volume (a host directory mounted into both workers), installs the chart with two replicas, then:
 #   - checks that a RUN_AT_START task ran once across both instances and a scheduled task once per tick;
 #   - creates a user, pushes a repository over HTTP and opens a pull request through the API;
+#   - checks that a container registry token issued by one instance is accepted by each;
 #   - deletes one instance and drains the node of another while a client clones and calls the API through the
 #     Service, and fails on any request that still fails after RETRIES retries.
 #
@@ -26,6 +27,12 @@ chmod 0777 "$SHARED"
 log() { printf '\n== %s\n' "$*"; }
 fail() {
 	printf '\nFAIL: %s\n' "$*" >&2
+	exit 1
+}
+cluster_up=""
+loop=""
+# on any failure (a fail, or a command that set -e stops at): the pods and the instances' logs
+dump() {
 	kubectl -n "$NS" get pods -o wide >&2 || true
 	for pod in $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=gitdepo -o name 2>/dev/null); do
 		printf '\n--- %s (previous container, if it restarted)\n' "$pod" >&2
@@ -33,9 +40,16 @@ fail() {
 		printf -- '--- %s\n' "$pod" >&2
 		kubectl -n "$NS" logs "$pod" --tail=40 >&2 || true
 	done
-	exit 1
 }
 cleanup() {
+	status=$?
+	if [ -n "$loop" ]; then
+		kill "$loop" 2>/dev/null || true
+	fi
+	if [ "$status" != 0 ] && [ -n "$cluster_up" ]; then
+		echo "exit status $status" >&2
+		dump
+	fi
 	if [ "${KEEP:-}" = 1 ]; then
 		echo "Cluster $CLUSTER kept; shared volume at $SHARED"
 		return
@@ -68,6 +82,7 @@ fi
 
 log "Creating kind cluster $CLUSTER"
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+cluster_up=1
 kind create cluster --name "$CLUSTER" --wait 120s --config - <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -85,6 +100,7 @@ kubectl create namespace "$NS"
 kubectl -n "$NS" create secret generic gitdepo-db --from-literal=password="db-$RANDOM-$RANDOM"
 kubectl -n "$NS" create secret generic gitdepo-ha \
 	--from-literal=SECRET_KEY="$(openssl rand -hex 32)" \
+	--from-literal=JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" \
 	--from-literal=LFS_JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 kubectl -n "$NS" create secret generic gitdepo-redis --from-literal=url=redis://redis:6379
 kubectl -n "$NS" apply -f - <<EOF
@@ -270,6 +286,20 @@ done
 echo "pull request 1 never became mergeable" >&2
 exit 1
 EOF
+
+log "A container registry token from one instance works on each"
+# the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens
+token=$(client <<'EOF'
+curl -fsS -u "$ADMIN:$PASS" "http://gitdepo-http:3000/v2/token?service=container_registry&scope=*" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p'
+EOF
+)
+[ -n "$token" ] || fail "no registry token"
+for pod in "${instances[@]}"; do
+	ip=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP}')
+	code=$(kubectl -n "$NS" exec client -- curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://$ip:3000/v2/")
+	echo "$pod: GET /v2/ with the token: $code"
+	[ "$code" = 200 ] || fail "$pod refused a registry token: $code"
+done
 
 log "Clones and API calls through the Service while instances go away"
 # the client loops until /tmp/stop exists; every operation gets RETRIES retries a second apart

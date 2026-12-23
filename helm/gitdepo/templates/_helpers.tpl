@@ -21,7 +21,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "gitdepo.validateHA" -}}
 {{- if .Values.ha.enabled }}
 {{- if lt (int .Values.replicaCount) 2 }}{{ fail "ha.enabled needs replicaCount >= 2" }}{{ end }}
-{{- $_ := required "ha.existingSecret (SECRET_KEY, LFS_JWT_SECRET) is required with ha.enabled" .Values.ha.existingSecret }}
+{{- $_ := required "ha.existingSecret (SECRET_KEY, JWT_SECRET, LFS_JWT_SECRET) is required with ha.enabled" .Values.ha.existingSecret }}
 {{- if not (or .Values.ha.redis.existingSecret .Values.ha.redis.internal) }}{{ fail "ha.enabled needs ha.redis.existingSecret or ha.redis.internal" }}{{ end }}
 {{- if and (not .Values.persistence.existingClaim) (not (has "ReadWriteMany" .Values.persistence.accessModes)) }}{{ fail "ha.enabled needs persistence.accessModes [ReadWriteMany]: every instance mounts the repositories" }}{{ end }}
 {{- if not (has .Values.ha.storage.type (list "shared" "azureblob")) }}{{ fail "ha.storage.type must be shared or azureblob" }}{{ end }}
@@ -50,6 +50,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
 - name: SECRET_KEY
   valueFrom: {secretKeyRef: {name: {{ .Values.ha.existingSecret }}, key: SECRET_KEY}}
+- name: GITEA__OAUTH2__JWT_SECRET
+  valueFrom: {secretKeyRef: {name: {{ .Values.ha.existingSecret }}, key: JWT_SECRET}}
 - name: GITEA__SERVER__LFS_JWT_SECRET
   valueFrom: {secretKeyRef: {name: {{ .Values.ha.existingSecret }}, key: LFS_JWT_SECRET}}
 {{- if .Values.ha.redis.internal }}

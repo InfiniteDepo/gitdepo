@@ -38,8 +38,9 @@ replicaCount: 1
 # cache and sessions on Redis, the issue indexer on the database and the code indexer off unless elasticsearch is set.
 ha:
   enabled: false
-  # Secret with the keys every instance must share: SECRET_KEY (openssl rand -hex 32) and LFS_JWT_SECRET
-  # (openssl rand -base64 32 | tr '+/' '-_' | tr -d '=').
+  # Secret with the keys every instance must share: SECRET_KEY (openssl rand -hex 32), JWT_SECRET and LFS_JWT_SECRET
+  # (each openssl rand -base64 32 | tr '+/' '-_' | tr -d '='). When an existing installation becomes HA, copy
+  # SECRET_KEY, [oauth2] JWT_SECRET and [server] LFS_JWT_SECRET from its app.ini instead (see the README).
   existingSecret: ""
   redis:
     # Secret holding the Redis address without a database number or options: redis://:<password>@host:6379 or

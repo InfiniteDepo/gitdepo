@@ -153,6 +153,8 @@ spec:
             - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
             - name: SECRET_KEY
               valueFrom: {secretKeyRef: {name: gitdepo-ha, key: SECRET_KEY}}
+            - name: GITEA__OAUTH2__JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: JWT_SECRET}}
             - name: GITEA__SERVER__LFS_JWT_SECRET
               valueFrom: {secretKeyRef: {name: gitdepo-ha, key: LFS_JWT_SECRET}}
             - {name: GITDEPO_REDIS_URL, value: "redis://gitdepo-redis:6379"}
@@ -178,7 +180,7 @@ spec:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 10
           livenessProbe:
-            httpGet: {path: /api/healthz, port: http}
+            tcpSocket: {port: http}
             periodSeconds: 20
             failureThreshold: 6
           volumeMounts:

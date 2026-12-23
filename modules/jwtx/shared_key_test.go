@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,28 +38,44 @@ func TestLoadOrCreateAsymmetricKeyShared(t *testing.T) {
 	}
 }
 
-// An instance that finds the file another one has only just created waits until it is written.
-func TestLoadNewKeyWaitsForWriter(t *testing.T) {
-	dir := t.TempDir()
-	written := filepath.Join(dir, "written.pem")
-	require.NoError(t, createAsymmetricKey(written, "ES256"))
-	content, err := os.ReadFile(written)
-	require.NoError(t, err)
+// An instance that reads the key while others create it finds no file or a whole key, never an empty or partial
+// one, and the creation leaves no temporary files behind.
+func TestLoadOrCreateAsymmetricKeyNeverPartial(t *testing.T) {
+	for range 5 {
+		dir := filepath.Join(t.TempDir(), "jwt")
+		keyPath := filepath.Join(dir, "private.pem")
+		done := make(chan struct{})
+		var readers sync.WaitGroup
+		for range 4 {
+			readers.Go(func() {
+				for {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					if _, err := os.Stat(keyPath); err != nil {
+						continue
+					}
+					_, err := loadPrivateKey(keyPath)
+					assert.NoError(t, err, "a key file that exists is whole")
+				}
+			})
+		}
+		var creators sync.WaitGroup
+		for range 8 {
+			creators.Go(func() {
+				_, err := loadOrCreateAsymmetricKey(keyPath, "RS256")
+				assert.NoError(t, err)
+			})
+		}
+		creators.Wait()
+		close(done)
+		readers.Wait()
 
-	keyPath := filepath.Join(dir, "private.pem")
-	require.NoError(t, os.WriteFile(keyPath, nil, 0o600)) // created, not written yet
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		assert.NoError(t, os.WriteFile(keyPath, content, 0o600))
-	}()
-	require.NoError(t, createAsymmetricKey(keyPath, "ES256"), "an existing file is left alone")
-	key, err := LoadNewKey(func() (any, error) { return loadPrivateKey(keyPath) })
-	require.NoError(t, err)
-	assert.NotNil(t, key)
-
-	defer func(old time.Duration) { NewKeyWait = old }(NewKeyWait)
-	NewKeyWait = 100 * time.Millisecond
-	require.NoError(t, os.WriteFile(keyPath, []byte("garbage"), 0o600))
-	_, err = LoadNewKey(func() (any, error) { return loadPrivateKey(keyPath) })
-	assert.Error(t, err, "a file that never becomes a key is an error after the wait")
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, "private.pem", entries[0].Name())
+	}
 }

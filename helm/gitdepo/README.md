@@ -58,13 +58,15 @@ With `ha.enabled: true` the chart runs `replicaCount` (at least 2) active instan
 - `[global_lock]`, queues and cache on Redis (databases 0, 1 and 2) and sessions too (database 3);
 - the issue indexer on the database, and the code indexer on Elasticsearch when `ha.indexer.elasticsearchSecret` names a Secret with its `url`, else off;
 - storage on Azure Blob Storage (`ha.storage.type: azureblob`) or on the shared volume (`shared`, `[storage] SHARED = true`); the repositories are always on the volume, so it must be `ReadWriteMany` (`persistence.accessModes`, or an `existingClaim` that is);
-- a PodDisruptionBudget (`minAvailable: 1`), rolling updates with `maxUnavailable: 0` and preferred pod anti-affinity across nodes (unless `affinity` is set).
+- a PodDisruptionBudget (`minAvailable: 1`), rolling updates with `maxUnavailable: 0` and preferred pod anti-affinity across nodes (unless `affinity` is set);
+- readiness on `/api/healthz` (database and cache), liveness on the HTTP port only, so a database or Redis outage takes the instances out of the Service without restarting them all.
 
-Each instance writes its own `app.ini` (on an `emptyDir`), so `SECRET_KEY` and the LFS JWT secret, which a single instance generates and saves there, come from a Secret every instance shares:
+Each instance writes its own `app.ini` (on an `emptyDir`), so `SECRET_KEY`, the JWT signing secret (`[oauth2] JWT_SECRET`, which signs package registry tokens and Actions runtime tokens and artifact links whatever the OAuth2 algorithm) and the LFS JWT secret, which a single instance generates and saves there, come from a Secret every instance shares:
 
 ```sh
 kubectl -n gitdepo create secret generic gitdepo-ha \
   --from-literal=SECRET_KEY="$(openssl rand -hex 32)" \
+  --from-literal=JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" \
   --from-literal=LFS_JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 # The Redis address, without a database number: the chart adds it.
 kubectl -n gitdepo create secret generic gitdepo-redis --from-literal=url='rediss://:<password>@redis.example.com:6380'
@@ -74,6 +76,8 @@ helm install gitdepo ./helm/gitdepo -n gitdepo -f my-values.yaml \
   --set ha.existingSecret=gitdepo-ha --set ha.redis.existingSecret=gitdepo-redis \
   --set 'persistence.accessModes={ReadWriteMany}' --set persistence.storageClassName=<RWX class>
 ```
+
+**Converting an existing installation.** Don't generate new secrets: put the values from its `/var/lib/gitea/custom/conf/app.ini` (on the volume) into `gitdepo-ha`: `SECRET_KEY` from `[security]`, `JWT_SECRET` from `[oauth2]` and `LFS_JWT_SECRET` from `[server]`. A new `SECRET_KEY` makes every stored secret unreadable: two-factor secrets, Actions secrets and variables, mirror and migration credentials, webhook authorization headers. New JWT secrets only end the tokens already issued. With HA the instances don't read that `app.ini` any more, so move everything else it sets (by the installer or by hand) into `config` or `extraEnv` too.
 
 `ha.redis.internal: true` adds a single Redis without a password or persistence to the release instead, for tests only. The chart refuses to render with fewer than 2 replicas, without the Secrets or Redis, with a `ReadWriteOnce` volume, or with `replicaCount` above 1 and `ha.enabled` off.
 

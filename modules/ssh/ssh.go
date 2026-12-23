@@ -12,7 +12,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
-	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -26,7 +25,6 @@ import (
 
 	asymkey_model "forgejo.org/models/asymkey"
 	"forgejo.org/modules/graceful"
-	"forgejo.org/modules/jwtx"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/ratelimit"
@@ -537,8 +535,6 @@ func loadHostKeys() []gossh.Signer {
 		if err != nil {
 			log.Fatal("Failed to generate private key: %v", err)
 		}
-		// another instance that shares the directory may have created it first and still be writing it
-		_, _ = jwtx.LoadNewKey(func() (gossh.Signer, error) { return loadHostKey(setting.SSH.ServerHostKeys[0]) })
 		logger.Trace("New private key is generated: %s", setting.SSH.ServerHostKeys[0])
 		keys = append(keys, setting.SSH.ServerHostKeys[0])
 	}
@@ -570,19 +566,10 @@ func GenKeyPair(keyPath string) error {
 	}
 
 	privateKeyPEM := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)}
-	f, err := os.OpenFile(keyPath, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if errors.Is(err, fs.ErrExist) {
-		return nil // another instance that shares the directory created it first: every instance uses that one
-	} else if err != nil {
-		return err
-	}
-	defer func() {
-		if err = f.Close(); err != nil {
-			logger.Error("Close: %v", err)
-		}
-	}()
-
-	if err := pem.Encode(f, privateKeyPEM); err != nil {
+	// another instance that shares the directory may create it at the same time: every instance uses the one that
+	// got there first, which is never seen half written
+	created, err := util.CreateFileExclusive(keyPath, pem.EncodeToMemory(privateKeyPEM), 0o600)
+	if err != nil || !created {
 		return err
 	}
 

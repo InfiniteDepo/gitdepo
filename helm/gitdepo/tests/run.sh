@@ -44,7 +44,7 @@ golden aks -f "$chart/examples/values-aks.yaml"
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
 refused "replicaCount > 1 needs ha.enabled" --set replicaCount=2
-refused "ha.existingSecret (SECRET_KEY, LFS_JWT_SECRET) is required" "${ha[@]}" --set ha.existingSecret=
+refused "ha.existingSecret (SECRET_KEY, JWT_SECRET, LFS_JWT_SECRET) is required" "${ha[@]}" --set ha.existingSecret=
 refused "ha.enabled needs ha.redis.existingSecret or ha.redis.internal" "${ha[@]}" --set ha.redis.internal=false
 refused "ha.enabled needs persistence.accessModes [ReadWriteMany]" "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}'
 refused "ha.storage.type must be shared or azureblob" "${ha[@]}" --set ha.storage.type=local

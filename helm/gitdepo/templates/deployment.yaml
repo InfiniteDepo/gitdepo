@@ -102,7 +102,13 @@ spec:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 10
           livenessProbe:
+            {{- if .Values.ha.enabled }}
+            {{- /* not /api/healthz: it checks the database and Redis, and an outage of either would restart every
+            instance at once */}}
+            tcpSocket: {port: http}
+            {{- else }}
             httpGet: {path: /api/healthz, port: http}
+            {{- end }}
             periodSeconds: 20
             failureThreshold: 6
           {{- with .Values.resources }}
