@@ -13,6 +13,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
 
@@ -215,4 +216,84 @@ func TestAggregationFirstWritesCap(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Contains(t, entries[0].Data, `"count":2`)
 	assert.Contains(t, entries[0].Data, `"overflow":true`)
+}
+
+// Several instances share one cache: the first event of a minute, and a once-a-day entry, are written once in all.
+func TestAggregationAcrossInstances(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	require.NoError(t, cache.Init())
+	audit_model.ResetActivity()
+	defer audit_model.ResetActivity()
+	timeutil.MockSet(time.Unix(1_800_000_000, 0))
+	defer timeutil.MockUnset()
+	ctx := audit_model.WithActor(t.Context(), &audit_model.Actor{Type: audit_model.ActorAnonymous, IP: "203.0.113.1"})
+
+	since := maxID(t)
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	audit_model.AnotherInstance()
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	entries := entriesSince(t, since)
+	require.Len(t, entries, 1, "the other instance doesn't write the first event again")
+
+	since = maxID(t)
+	timeutil.MockSet(time.Unix(1_800_000_061, 0))
+	audit_model.FlushAggregated(t.Context(), true)
+	entries = entriesSince(t, since)
+	require.Len(t, entries, 1, "it counts it into its own aggregate")
+	assert.Equal(t, "auth.signin.failed.aggregated", entries[0].Action)
+	assert.JSONEq(t, `{"reason":"bad_password","count":1,"first":1800000000,"last":1800000000}`, entries[0].Data)
+
+	since = maxID(t)
+	audit_model.AnotherInstance()
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	assert.Len(t, entriesSince(t, since), 1, "a new minute writes its first event again")
+
+	since = maxID(t)
+	daily := audit_model.Event{Action: "auth.refused", Result: audit_model.ResultRefused, SubjectUserID: 2, TargetType: "refusal", TargetID: 2, Data: map[string]any{"reason": "org_two_factor"}}
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	audit_model.AnotherInstance()
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	assert.Len(t, entriesSince(t, since), 1, "once a day in all")
+}
+
+// The claim of a first event takes a while: events that come meanwhile, and a flush meanwhile, lose nothing.
+func TestAggregationDuringClaim(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	require.NoError(t, cache.Init())
+	audit_model.ResetActivity()
+	defer audit_model.ResetActivity()
+	defer timeutil.MockUnset()
+	ctx := audit_model.WithActor(t.Context(), &audit_model.Actor{Type: audit_model.ActorAnonymous, IP: "203.0.113.1"})
+	claim := *audit_model.ClaimFirstEvent
+	defer func() { *audit_model.ClaimFirstEvent = claim }()
+
+	t.Run("later events keep their time", func(t *testing.T) {
+		timeutil.MockSet(time.Unix(1_800_000_000, 0))
+		*audit_model.ClaimFirstEvent = func(ctx context.Context, key string, ttl int64) bool {
+			timeutil.MockSet(time.Unix(1_800_000_005, 0))
+			audit_model.RecordAggregated(ctx, failedSignIn(2), "k") // another event while this one claims
+			return false                                            // another instance wrote the first event
+		}
+		since := maxID(t)
+		audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+		audit_model.FlushAggregated(t.Context(), true)
+		entries := entriesSince(t, since)
+		require.Len(t, entries, 1)
+		assert.JSONEq(t, `{"reason":"bad_password","count":2,"first":1800000000,"last":1800000005}`, entries[0].Data)
+	})
+
+	t.Run("a flush while claiming", func(t *testing.T) {
+		timeutil.MockSet(time.Unix(1_800_000_100, 0))
+		*audit_model.ClaimFirstEvent = func(ctx context.Context, key string, ttl int64) bool {
+			audit_model.FlushAggregated(ctx, true)
+			return false
+		}
+		since := maxID(t)
+		audit_model.RecordAggregated(ctx, failedSignIn(2), "flushed")
+		audit_model.FlushAggregated(t.Context(), true)
+		entries := entriesSince(t, since)
+		require.Len(t, entries, 1, "written, not lost")
+		assert.Equal(t, "auth.signin.failed", entries[0].Action)
+	})
 }

@@ -5,6 +5,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"forgejo.org/models/db"
@@ -133,25 +134,50 @@ func GetIndexerStatus(ctx context.Context, repo *Repository, indexerType RepoInd
 	return status, nil
 }
 
-// UpdateIndexerStatus updates indexer status
+// ErrIndexerStatusChanged means the stored indexer status is no longer the one this run read at its start: another
+// run (one that took the lock while this one was paused past its lease) stored its own result meanwhile.
+var ErrIndexerStatusChanged = errors.New("the indexer status changed meanwhile")
+
+// UpdateIndexerStatus stores sha as indexed, only if the stored status is still the one GetIndexerStatus read for
+// this repo (it is cached on the repo, so it is the status the run started from); otherwise it changes nothing and
+// returns ErrIndexerStatusChanged.
 func UpdateIndexerStatus(ctx context.Context, repo *Repository, indexerType RepoIndexerType, sha string) error {
 	status, err := GetIndexerStatus(ctx, repo, indexerType)
 	if err != nil {
 		return fmt.Errorf("UpdateIndexerStatus: Unable to getIndexerStatus for repo: %s Error: %w", repo.FullName(), err)
 	}
 
-	if len(status.CommitSha) == 0 {
-		status.CommitSha = sha
-		if err := db.Insert(ctx, status); err != nil {
+	if status.ID == 0 {
+		// no row was read: insert one, and keep it only if it is the repo's first of this type
+		row := &RepoIndexerStatus{RepoID: repo.ID, IndexerType: indexerType, CommitSha: sha}
+		if err := db.Insert(ctx, row); err != nil {
 			return fmt.Errorf("UpdateIndexerStatus: Unable to insert repoIndexerStatus for repo: %s Sha: %s Error: %w", repo.FullName(), sha, err)
 		}
+		var first int64
+		if _, err := db.GetEngine(ctx).Table("repo_indexer_status").Where("repo_id = ? AND indexer_type = ?", repo.ID, indexerType).
+			Select("MIN(id)").Get(&first); err != nil {
+			return err
+		}
+		if first != row.ID {
+			if _, err := db.GetEngine(ctx).ID(row.ID).Delete(new(RepoIndexerStatus)); err != nil {
+				return err
+			}
+			return ErrIndexerStatusChanged
+		}
+		*status = *row
 		return nil
 	}
-	status.CommitSha = sha
-	_, err = db.GetEngine(ctx).ID(status.ID).Cols("commit_sha").
-		Update(status)
+	if status.CommitSha == sha {
+		return nil // MySQL counts an unchanged row as not updated
+	}
+	n, err := db.GetEngine(ctx).Where("id = ? AND commit_sha = ?", status.ID, status.CommitSha).Cols("commit_sha").
+		Update(&RepoIndexerStatus{CommitSha: sha})
 	if err != nil {
 		return fmt.Errorf("UpdateIndexerStatus: Unable to update repoIndexerStatus for repo: %s Sha: %s Error: %w", repo.FullName(), sha, err)
 	}
+	if n != 1 {
+		return ErrIndexerStatusChanged
+	}
+	status.CommitSha = sha
 	return nil
 }

@@ -4,6 +4,7 @@
 package stats
 
 import (
+	"errors"
 	"fmt"
 
 	repo_model "forgejo.org/models/repo"
@@ -85,6 +86,11 @@ func (db *DBIndexer) Index(id int64) error {
 		return err
 	}
 	err = repo_model.UpdateLanguageStats(ctx, repo, commitID, stats)
+	if errors.Is(err, repo_model.ErrIndexerStatusChanged) {
+		// another run stored its stats while this one held the lock past its lease: nothing of this run is kept,
+		// and the queue runs it again from the stored status
+		return fmt.Errorf("%w: %w", errRetryLater, err)
+	}
 	if err != nil {
 		log.Error("Unable to update language stats for ID %s for default branch %s in %s. Error: %v", commitID, repo.DefaultBranch, repo.RepoPath(), err)
 		return err

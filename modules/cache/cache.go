@@ -4,6 +4,8 @@
 package cache
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -85,8 +87,9 @@ func GetCache() mc.Cache {
 
 // concurrencySafeGet is a single-process concurrency safe fetch from the cache, which provides the guarantee that after
 // calling `cache.Remove(key)` and then `cache.Get*(key, ...)`, the value returned from cache will never have been
-// computed **before** the `Remove` invocation.  It uses in-memory synchronization, so its guarantee does not extend to
-// a clustered configuration.
+// computed **before** the `Remove` invocation.  Within a process it uses in-memory synchronization; across instances
+// sharing the cache, every Remove writes a new generation under removedKey, and a value computed while the generation
+// changed is deleted again right after its Put.
 //
 // getFunc is the computation for the value if caching is not available.  convertFunc converts the cached value into the
 // target type, and can return `ErrInconvertible` to indicate that the value couldn't be converts and should be
@@ -126,11 +129,29 @@ func concurrencySafeGet[T any](key string, getFunc func() (T, error), convertFun
 		}
 	}
 
+	gen := conn.Get(removedKey(key))
 	value, err := getFunc()
 	if err != nil {
 		return value, err
 	}
-	return value, conn.Put(key, value, setting.CacheService.TTLSeconds())
+	if err := conn.Put(key, value, setting.CacheService.TTLSeconds()); err != nil {
+		return value, err
+	}
+	// another instance removed the key while this one computed (from data read before that change, maybe): its
+	// Remove may have run before this Put, so the value is dropped again
+	if conn.Get(removedKey(key)) != gen {
+		_ = conn.Delete(key)
+	}
+	return value, nil
+}
+
+// removedMarkerSeconds is how long a Remove is remembered for the computes that started before it: longer than any
+// get-or-compute takes.
+const removedMarkerSeconds = 300
+
+// removedKey holds a new random generation after every Remove of key, on any instance (concurrencySafeGet).
+func removedKey(key string) string {
+	return key + ":removed"
 }
 
 // GetString returns the key value from cache with callback when no key exists in cache
@@ -183,6 +204,15 @@ func GetInt64(key string, getFunc func() (int64, error)) (int64, error) {
 	return v, err
 }
 
+// PutExpiring puts a short-lived value (expire seconds, > 0), a marker or a claim: on Redis its key is left out of
+// the hash of keys that Flush deletes, which would keep the key's name after it expired.
+func PutExpiring(key string, val any, expire int64) error {
+	if r, ok := conn.(*RedisCacher); ok {
+		return r.putExpiring(key, val, expire)
+	}
+	return conn.Put(key, val, expire)
+}
+
 // Remove key from cache
 func Remove(key string) {
 	if conn == nil {
@@ -195,6 +225,11 @@ func Remove(key string) {
 	// this we need the `Remove(key)` to also lock on the key, just like `Get*(key, ...)` does when computing it.
 	defer mutexMap.Lock(key)()
 
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	if err := PutExpiring(removedKey(key), hex.EncodeToString(b), removedMarkerSeconds); err != nil {
+		log.Error("unexpected error marking key %s removed in cache: %v", key, err)
+	}
 	err := conn.Delete(key)
 	if err != nil {
 		log.Error("unexpected error deleting key %s from cache: %v", err)

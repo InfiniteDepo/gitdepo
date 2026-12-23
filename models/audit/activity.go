@@ -5,12 +5,16 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 
+	"forgejo.org/modules/cache"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/timeutil"
 
@@ -57,10 +61,63 @@ func ResetActivity() {
 		panic(err)
 	}
 	seen.Store(c)
+	claimEpoch.Add(1)
 	agg.Lock()
 	agg.buckets, agg.overflow = map[string]*aggBucket{}, map[string]*aggBucket{}
 	agg.windowStart, agg.firstWrites = 0, 0
 	agg.Unlock()
+}
+
+// claimEpoch is part of every shared claim key; ResetActivity moves it, so a test starts without claims.
+var claimEpoch atomic.Int64
+
+// ClaimShared reports whether this call is the first on any instance to claim key in the next ttl seconds. The
+// instances share the claims through the cache (Redis in a cluster), under a global lock so that two can't both win.
+// Without a cache, or when the lock or the cache fails, it reports true: an entry is written twice rather than lost.
+func ClaimShared(ctx context.Context, key string, ttl int64) bool {
+	c := cache.GetCache()
+	if c == nil {
+		return true
+	}
+	sum := sha256.Sum256([]byte(strconv.FormatInt(claimEpoch.Load(), 10) + "|" + key))
+	k := "audit_claim_" + hex.EncodeToString(sum[:16])
+	_, release, err := globallock.Lock(ctx, k)
+	defer release()
+	if err != nil {
+		return true
+	}
+	if c.IsExist(k) {
+		return false
+	}
+	if err := cache.PutExpiring(k, "1", ttl); err != nil {
+		log.Error("audit: unable to store a claim in the cache: %v", err)
+	}
+	return true
+}
+
+// releaseShared gives up a claim whose entry couldn't be written, so another call may write it.
+func releaseShared(key string) {
+	if c := cache.GetCache(); c != nil {
+		sum := sha256.Sum256([]byte(strconv.FormatInt(claimEpoch.Load(), 10) + "|" + key))
+		_ = c.Delete("audit_claim_" + hex.EncodeToString(sum[:16]))
+	}
+}
+
+// RecordOncePerDay records ev unless an entry for key was recorded today, on this pod or (through ClaimShared) any
+// other.
+func RecordOncePerDay(ctx context.Context, key string, ev Event) {
+	if SeenToday(key) {
+		return
+	}
+	if !ClaimShared(ctx, dayKey(key), 86400) {
+		MarkSeenToday(key)
+		return
+	}
+	if RecordActivity(ctx, ev) {
+		MarkSeenToday(key)
+	} else {
+		releaseShared(dayKey(key))
+	}
 }
 
 func dayKey(key string) string {

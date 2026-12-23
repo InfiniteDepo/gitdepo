@@ -32,6 +32,7 @@ type aggBucket struct {
 	start       timeutil.TimeStamp
 	count       int64 // events after the first, which was written at once
 	first, last timeutil.TimeStamp
+	claim       string // the shared claim of its first event, given up when the bucket is flushed
 }
 
 var agg struct {
@@ -42,7 +43,8 @@ var agg struct {
 }
 
 // RecordAggregated writes the first event of (action, key) in a window of one minute at once, and counts the rest
-// into one "<action>.aggregated" entry {count, first, last} written when the window ends.
+// into one "<action>.aggregated" entry {count, first, last} written when the window ends. Of several instances only
+// one writes the first event of a clock minute (ClaimShared); each writes its own aggregate of the rest.
 func RecordAggregated(ctx context.Context, ev Event, key string) {
 	now := timeutil.TimeStampNow()
 	k := ev.Action + "|" + key
@@ -82,10 +84,32 @@ func RecordAggregated(ctx context.Context, ev Event, key string) {
 		b.count, b.first, b.last = 1, now, now // only counted: too many first events in this window
 	}
 	agg.Unlock()
-	if write {
+	if !write {
+		return
+	}
+	// the first event of a minute is written by one instance of all; on the others it is counted like the rest
+	claim := "agg|" + strconv.FormatInt(int64(now)/aggregateWindow, 10) + "|" + k
+	won := claimFirstEvent(ctx, claim, 2*aggregateWindow)
+	agg.Lock()
+	kept := m[k] == b
+	if kept && won {
+		b.claim = claim
+	} else if kept {
+		// counted like the rest; events that came while this one claimed may have set last already
+		b.count++
+		b.first = now
+		if b.last == 0 {
+			b.last = now
+		}
+	}
+	agg.Unlock()
+	if won || !kept { // a bucket flushed while this event claimed can't count it any more: it is written
 		RecordActivity(ctx, ev)
 	}
 }
+
+// claimFirstEvent is ClaimShared, replaced in tests.
+var claimFirstEvent = ClaimShared
 
 // FlushAggregated writes the aggregates whose window has ended, or every pending one when all is set (shutdown).
 func FlushAggregated(ctx context.Context, all bool) {
@@ -102,6 +126,9 @@ func FlushAggregated(ctx context.Context, all bool) {
 	}
 	agg.Unlock()
 	for _, b := range done {
+		if b.claim != "" {
+			releaseShared(b.claim) // the window ended (or the instance stops): the next one writes its first event
+		}
 		if b.count == 0 {
 			continue
 		}

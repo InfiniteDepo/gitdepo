@@ -226,3 +226,32 @@ func TestDeletePushMirrorsTrashedRepo(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, entries, 1)
 }
+
+// A sync stores only its result, and only if no other sync stored one since it read the row.
+func TestUpdatePushMirrorSyncResult(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	m := &repo_model.PushMirror{RepoID: 1, RemoteName: "sync-result", LastUpdateUnix: 100, Interval: time.Hour}
+	require.NoError(t, db.Insert(ctx, m))
+
+	paused := *m // a sync that read the row and then held its lock past its lease
+	newer := *m
+	newer.LastUpdateUnix, newer.LastError = 200, ""
+	// the owner changes the interval while the syncs run
+	_, err := db.GetEngine(ctx).ID(m.ID).Cols("interval").Update(&repo_model.PushMirror{Interval: 2 * time.Hour})
+	require.NoError(t, err)
+
+	stored, err := repo_model.UpdatePushMirrorSyncResult(ctx, &newer, 100)
+	require.NoError(t, err)
+	assert.True(t, stored)
+
+	paused.LastUpdateUnix, paused.LastError = 300, "an older failure"
+	stored, err = repo_model.UpdatePushMirrorSyncResult(ctx, &paused, 100)
+	require.NoError(t, err)
+	assert.False(t, stored)
+
+	got := unittest.AssertExistsAndLoadBean(t, &repo_model.PushMirror{ID: m.ID})
+	assert.EqualValues(t, 200, got.LastUpdateUnix)
+	assert.Empty(t, got.LastError)
+	assert.Equal(t, 2*time.Hour, got.Interval, "the owner's setting stays")
+}

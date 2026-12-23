@@ -104,6 +104,37 @@ func TestGitConfigWaitsForLock(t *testing.T) {
 	assert.False(t, gitConfigContains("key-lock = held"))
 }
 
+// A lock left by an instance killed while it wrote the config doesn't stop the start once a previous start completed
+// the config; it is never removed by the start, as it may be a live instance's.
+func TestSyncConfigStaleLock(t *testing.T) {
+	defer test.MockProtect(&setting.GitConfig)()
+	defer test.MockVariableValue(&ConfigLockWait, 100*time.Millisecond)()
+	lock := filepath.Join(HomeDir(), ".gitconfig.lock")
+	require.NoError(t, os.WriteFile(lock, nil, 0o644))
+	defer os.Remove(lock)
+
+	setting.GitConfig.Options["stale-lock.key"] = "not-written"
+	require.NoError(t, syncGitConfig())
+	assert.False(t, gitConfigContains("not-written"))
+	assert.FileExists(t, lock)
+
+	// a config that a start didn't complete, or an older version wrote, is not used: the hooks path alone (set early,
+	// and by older versions too) doesn't show that receive.hideRefs or safe.directory are there
+	require.NoError(t, os.Remove(lock))
+	for _, marker := range []string{"", "0"} {
+		if marker == "" {
+			require.NoError(t, configUnsetAll("gitdepo.configversion", configVersion))
+		} else {
+			require.NoError(t, configSet("gitdepo.configversion", marker))
+		}
+		require.NoError(t, os.WriteFile(lock, nil, 0o644))
+		require.ErrorContains(t, syncGitConfig(), "was not completed by this version")
+		require.NoError(t, os.Remove(lock))
+	}
+	require.NoError(t, syncGitConfig())
+	assert.True(t, gitConfigContains("configversion = "+configVersion), "a complete sync writes the marker")
+}
+
 func TestSyncConfig(t *testing.T) {
 	defer test.MockProtect(&setting.GitConfig)()
 

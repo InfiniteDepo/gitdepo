@@ -110,10 +110,13 @@ func (m *PushMirror) Privatekey() ([]byte, error) {
 	return keying.PushMirror.Decrypt(m.PrivateKey, keying.ColumnAndID("private_key", m.ID))
 }
 
-// UpdatePushMirror updates the push-mirror
-func UpdatePushMirror(ctx context.Context, m *PushMirror) error {
-	_, err := db.GetEngine(ctx).ID(m.ID).AllCols().Update(m)
-	return err
+// UpdatePushMirrorSyncResult stores the result of a sync (last_update, last_error), only if no other sync stored
+// one since this sync read the row (its last_update is still lastUpdate): a sync that held its lock past its lease
+// can't overwrite a newer result, and the owner's settings saved during a sync are never written back.
+func UpdatePushMirrorSyncResult(ctx context.Context, m *PushMirror, lastUpdate timeutil.TimeStamp) (bool, error) {
+	n, err := db.GetEngine(ctx).Where("id = ? AND last_update = ?", m.ID, lastUpdate).Cols("last_update", "last_error").
+		Update(&PushMirror{LastUpdateUnix: m.LastUpdateUnix, LastError: m.LastError})
+	return n == 1, err
 }
 
 // UpdatePushMirrorSettings writes the cols (interval, branch_filter) of m that its owner sets, and records

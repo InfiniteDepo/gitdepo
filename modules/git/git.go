@@ -203,6 +203,16 @@ func syncGitConfig() (err error) {
 		return fmt.Errorf("unable to prepare git home directory %s, err: %w", HomeDir(), err)
 	}
 
+	// a lock left by an instance killed while it wrote the config is never removed by itself, and removing it here
+	// could break the write of an instance that is alive: start with the config a previous start completed
+	if lock := filepath.Join(HomeDir(), ".gitconfig.lock"); configLockHeld(lock) {
+		if done, _ := configGet("gitdepo.configversion"); done != configVersion {
+			return fmt.Errorf("the git config is locked by %s and was not completed by this version: if no instance is writing it, remove the lock", lock)
+		}
+		log.Error("The git config is locked by %s, kept for %v: starting with the git config as it is, without the changes of [git.config]. If no instance is writing it, remove the lock and restart.", lock, ConfigLockWait)
+		return nil
+	}
+
 	// first, write user's git config options to git config file
 	// user config options could be overwritten by builtin values later, because if a value is builtin, it must have some special purposes
 	for k, v := range setting.GitConfig.Options {
@@ -324,9 +334,17 @@ func syncGitConfig() (err error) {
 		}
 		err = configUnsetAll("uploadpack.allowAnySHA1InWant", "true")
 	}
+	if err != nil {
+		return err
+	}
 
-	return err
+	// the last step: a start that finds the config locked uses it only when this marker shows it was completed
+	return configSet("gitdepo.configversion", configVersion)
 }
+
+// configVersion marks a git config that syncGitConfig completed. Bump it whenever a key the instances need is added
+// or changed above, so a start never runs with a config written by an older version.
+const configVersion = "1"
 
 // CheckGitVersionAtLeast check git version is at least the constraint version
 func CheckGitVersionAtLeast(atLeast string) error {
@@ -361,6 +379,20 @@ func CheckGitVersionEqual(equal string) error {
 // ConfigLockWait is how long a write to the global git config waits for another process holding its lock:
 // instances that share the git home (HOME_PATH on a shared volume) write it at the same time when they start.
 var ConfigLockWait = 10 * time.Second
+
+// configLockHeld reports whether lock still exists after waiting ConfigLockWait for it to go.
+func configLockHeld(lock string) bool {
+	deadline := time.Now().Add(ConfigLockWait)
+	for {
+		if _, err := os.Stat(lock); err != nil {
+			return false
+		}
+		if time.Now().After(deadline) {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
 
 func configWrite(cmd *Command) RunStdError {
 	deadline := time.Now().Add(ConfigLockWait)
