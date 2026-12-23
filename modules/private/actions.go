@@ -19,3 +19,9 @@ func GenerateActionsRunnerToken(ctx context.Context, scope string) (*ResponseTex
 
 	return requestJSONResp(req, &ResponseText{})
 }
+
+// RotateActionsIDTokenKey asks the server to replace the Actions ID token signing key
+func RotateActionsIDTokenKey(ctx context.Context) (*ResponseText, ResponseExtra) {
+	req := newInternalRequest(ctx, "/api/internal/actions/rotate_id_token_key", "POST")
+	return requestJSONResp(req, &ResponseText{})
+}

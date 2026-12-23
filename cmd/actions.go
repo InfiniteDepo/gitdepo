@@ -20,6 +20,7 @@ func cmdActions() *cli.Command {
 		Usage: "Manage Forgejo Actions",
 		Commands: []*cli.Command{
 			subcmdActionsGenRunnerToken(),
+			subcmdActionsRotateIDTokenKey(),
 		},
 	}
 }
@@ -51,6 +52,29 @@ func runGenerateActionsRunnerToken(ctx context.Context, c *cli.Command) error {
 	scope := c.String("scope")
 
 	respText, extra := private.GenerateActionsRunnerToken(ctx, scope)
+	if extra.HasError() {
+		return handleCliResponseExtra(extra)
+	}
+	_, _ = fmt.Printf("%s\n", respText.Text)
+	return nil
+}
+
+func subcmdActionsRotateIDTokenKey() *cli.Command {
+	return &cli.Command{
+		Name:   "rotate-id-token-key",
+		Usage:  "Replace the key that signs Actions ID tokens; the old key stays published until the tokens it signed have expired",
+		Before: noDanglingArgs,
+		Action: runRotateActionsIDTokenKey,
+	}
+}
+
+func runRotateActionsIDTokenKey(ctx context.Context, c *cli.Command) error {
+	ctx, cancel := installSignals(ctx)
+	defer cancel()
+
+	setting.MustInstalled()
+
+	respText, extra := private.RotateActionsIDTokenKey(ctx)
 	if extra.HasError() {
 		return handleCliResponseExtra(extra)
 	}

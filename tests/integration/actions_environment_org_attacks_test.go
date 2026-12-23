@@ -22,7 +22,6 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/optional"
-	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	repo_service "forgejo.org/services/repository"
 
@@ -32,9 +31,6 @@ import (
 
 // Attacks on organization environments, from the security review: each subtest asserts the secure behaviour.
 func TestActionsOrgEnvironmentsAttacks(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		ctx := db.DefaultContext
 		sys := audit_model.WithSystem(ctx, "test")

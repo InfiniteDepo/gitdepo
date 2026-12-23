@@ -32,9 +32,6 @@ import (
 // Attacks on required reviewers: each subtest tries to get a gated job released, or its environment secrets, without a
 // valid approval by an eligible, distinct human reviewer.
 func TestActionsEnvironmentReviewAttacks(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user1 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}) // site admin
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2}) // repo owner

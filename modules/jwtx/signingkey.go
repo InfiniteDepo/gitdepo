@@ -349,7 +349,8 @@ func CreateSigningKey(algorithm string, key any) (SigningKey, error) {
 	}
 }
 
-func createAsymmetricKey(keyPath, algorithm string) error {
+// generateAsymmetricKeyPEM returns a new private key for algorithm, PEM encoded.
+func generateAsymmetricKeyPEM(algorithm string) ([]byte, error) {
 	key, err := func() (any, error) {
 		switch {
 		case strings.HasPrefix(algorithm, "RS"):
@@ -380,15 +381,22 @@ func createAsymmetricKey(keyPath, algorithm string) error {
 		}
 	}()
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	bytes, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	privateKeyPEM := &pem.Block{Type: "PRIVATE KEY", Bytes: bytes}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: bytes}), nil
+}
+
+func createAsymmetricKey(keyPath, algorithm string) error {
+	privateKeyPEM, err := generateAsymmetricKeyPEM(algorithm)
+	if err != nil {
+		return err
+	}
 
 	if err := os.MkdirAll(filepath.Dir(keyPath), os.ModePerm); err != nil {
 		return err
@@ -396,7 +404,7 @@ func createAsymmetricKey(keyPath, algorithm string) error {
 
 	// another instance that shares the directory may create it at the same time: every instance uses the one that
 	// got there first, which is never seen half written
-	_, err = util.CreateFileExclusive(keyPath, pem.EncodeToMemory(privateKeyPEM), 0o600)
+	_, err = util.CreateFileExclusive(keyPath, privateKeyPEM, 0o600)
 	return err
 }
 

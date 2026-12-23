@@ -11,10 +11,12 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/cache"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -132,7 +134,7 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 			return fmt.Errorf("releasedEnvironmentName: %w", err)
 		}
 
-		taskContext, err := generateTaskContext(t, unit.ActionsConfig(), environment)
+		taskContext, err := generateTaskContext(ctx, t, unit.ActionsConfig(), environment)
 		if err != nil {
 			return fmt.Errorf("generateTaskContext: %w", err)
 		}
@@ -215,7 +217,7 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 				return fmt.Errorf("releasedEnvironmentName: %w", err)
 			}
 
-			taskContext, err := generateTaskContext(t, unit.ActionsConfig(), environment)
+			taskContext, err := generateTaskContext(ctx, t, unit.ActionsConfig(), environment)
 			if err != nil {
 				return fmt.Errorf("generateTaskContext: %w", err)
 			}
@@ -246,10 +248,14 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 
 // generateTaskContext builds the context of the task for the runner. environment is the name of the environment that
 // released the job ("" for a job without one): the ID token of the job carries it, and it is not part of the context.
-func generateTaskContext(t *actions_model.ActionTask, ac *repo_model.ActionsConfig, environment string) (*structpb.Struct, error) {
+func generateTaskContext(ctx context.Context, t *actions_model.ActionTask, ac *repo_model.ActionsConfig, environment string) (*structpb.Struct, error) {
 	run := t.Job.Run
 	gitCtx, err := GenerateGiteaContext(run, t.Job)
 	if err != nil {
+		return nil, err
+	}
+	ref, _ := gitCtx["ref"].(string)
+	if gitCtx["ref_protected"], err = refProtected(ctx, run.RepoID, git.RefName(ref)); err != nil {
 		return nil, err
 	}
 	gitCtx["token"] = t.Token
@@ -288,6 +294,19 @@ func generateTaskContext(t *actions_model.ActionTask, ac *repo_model.ActionsConf
 	}
 
 	return structpb.NewStruct(gitCtx)
+}
+
+// refProtected reports whether a branch or tag protection rule (of the repository, its project or its organization) covers
+// ref when the task starts, as GitHub's ref_protected does. Any other ref, such as a pull request's
+// (refs/pull/<n>/head), is not protected.
+func refProtected(ctx context.Context, repoID int64, ref git.RefName) (bool, error) {
+	switch {
+	case ref.IsBranch():
+		return git_model.IsBranchProtected(ctx, repoID, ref.BranchName())
+	case ref.IsTag():
+		return git_model.IsTagProtected(ctx, repoID, ref.TagName())
+	}
+	return false, nil
 }
 
 func findTaskNeeds(ctx context.Context, taskJob *actions_model.ActionRunJob) (map[string]*runnerv1.TaskNeed, error) {

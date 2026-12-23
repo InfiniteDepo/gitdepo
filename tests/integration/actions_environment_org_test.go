@@ -41,9 +41,6 @@ import (
 // Environments of an organization (org3, owned by user2) that its repositories inherit: the web pages, the API, the
 // review of a run, the secrets a job gets, transfers and the threat model, through real requests.
 func TestActionsOrgEnvironments(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		mails := &deploymentMails{}
 		defer test.MockVariableValue(&mailer.SendAsync, func(msgs ...*mailer.Message) {

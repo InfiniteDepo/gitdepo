@@ -64,9 +64,6 @@ func (m *deploymentMails) body(subjectPart string) string {
 // The run page's Deployments panel, the review through the web, the mails and the deployments view, each through the
 // real Actions, web and mail code: who sees the button, who may review, what is refused and what is recorded.
 func TestActionsDeploymentsWeb(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		mails := &deploymentMails{}
 		defer test.MockVariableValue(&mailer.SendAsync, func(msgs ...*mailer.Message) {
