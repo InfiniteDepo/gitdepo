@@ -111,6 +111,20 @@ func (task *Task) UpdateCols(ctx context.Context, cols ...string) error {
 	return err
 }
 
+// ClaimTask marks a queued task as running and is false when it isn't queued any more: a queue item can be handled
+// twice (a redis queue hands it out again after IN_FLIGHT_TIMEOUT), and only the run that claimed it may run it.
+func ClaimTask(ctx context.Context, task *Task) (bool, error) {
+	start := timeutil.TimeStampNow()
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ?", task.ID, structs.TaskStatusQueued).Cols("start_time", "status").
+		Update(&Task{StartTime: start, Status: structs.TaskStatusRunning})
+	if err != nil || n != 1 {
+		return false, err
+	}
+	task.StartTime = start
+	task.Status = structs.TaskStatusRunning
+	return true, nil
+}
+
 // MigrateConfig returns task config when migrate repository
 func (task *Task) MigrateConfig() (*migration.MigrateOptions, error) {
 	if task.Type == structs.TaskTypeMigrateRepo {

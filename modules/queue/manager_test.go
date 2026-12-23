@@ -6,6 +6,7 @@ package queue
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -118,4 +119,26 @@ MAX_WORKERS = 123
 	require.NoError(t, GetManager().GetManagedQueue(qid2).FlushWithContext(t.Context(), 0))
 	require.NoError(t, GetManager().FlushAll(t.Context(), 0))
 	stop()
+}
+
+// IN_FLIGHT_TIMEOUT defaults to 10 minutes and can be set for all queues and for one.
+func TestInFlightTimeoutSetting(t *testing.T) {
+	cfgProvider, err := setting.NewConfigProviderFromData(`
+[queue]
+IN_FLIGHT_TIMEOUT = 20m
+[queue.slow]
+IN_FLIGHT_TIMEOUT = 2h
+`)
+	require.NoError(t, err)
+	for name, want := range map[string]time.Duration{"default": 20 * time.Minute, "slow": 2 * time.Hour} {
+		qs, err := setting.GetQueueSettings(cfgProvider, name)
+		require.NoError(t, err)
+		assert.Equal(t, want, qs.InFlightTimeout, name)
+		assert.Equal(t, want, toBaseConfig(name, qs).InFlightTimeout, name)
+	}
+	cfgProvider, err = setting.NewConfigProviderFromData("")
+	require.NoError(t, err)
+	qs, err := setting.GetQueueSettings(cfgProvider, "default")
+	require.NoError(t, err)
+	assert.Equal(t, 10*time.Minute, qs.InFlightTimeout)
 }

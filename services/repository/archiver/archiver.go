@@ -22,6 +22,7 @@ import (
 	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/timeutil"
 )
 
 // ArchiveRequest defines the parameters of an archive request, which notably
@@ -203,10 +204,15 @@ func doArchive(ctx context.Context, r *ArchiveRequest) (*repo_model.RepoArchiver
 	}
 
 	if archiver != nil {
-		// FIXME: If another process are generating it, we think it's not ready and just return
-		// Or we should wait until the archive generated.
+		// another process generates it; one that has been at it for longer than staleGeneratingAfter died (a pod
+		// that was killed): this process takes it over, unless another one does first
 		if archiver.Status == repo_model.ArchiverGenerating {
-			return nil, nil
+			started := archiver.CreatedUnix
+			staleBefore := timeutil.TimeStampNow().AddDuration(-staleGeneratingAfter)
+			if took, err := repo_model.TakeOverStaleRepoArchiver(ctx, archiver, staleBefore); err != nil || !took {
+				return nil, err
+			}
+			log.Warn("Archive %s of repository %d: the generation started at %s didn't finish, generating it again", r.GetArchiveName(), r.RepoID, started.AsTime())
 		}
 	} else {
 		archiver = &repo_model.RepoArchiver{
@@ -303,6 +309,11 @@ func doArchive(ctx context.Context, r *ArchiveRequest) (*repo_model.RepoArchiver
 
 var archiverQueue *queue.WorkerPoolQueue[*ArchiveRequest]
 
+// staleGeneratingAfter is how long an archive may be "generating" before another process generates it again: the
+// IN_FLIGHT_TIMEOUT of the repo-archive queue, after which a redis queue hands the request out again anyway. A
+// generation that runs longer than this may run twice; both write the same file.
+var staleGeneratingAfter = 10 * time.Minute
+
 // Init initializes archiver
 func Init(ctx context.Context) error {
 	handler := func(items ...*ArchiveRequest) []*ArchiveRequest {
@@ -317,6 +328,9 @@ func Init(ctx context.Context) error {
 		return nil
 	}
 
+	if qs, err := setting.GetQueueSettings(setting.CfgProvider, "repo-archive"); err == nil {
+		staleGeneratingAfter = qs.InFlightTimeout
+	}
 	archiverQueue = queue.CreateUniqueQueue(graceful.GetManager().ShutdownContext(), "repo-archive", handler)
 	if archiverQueue == nil {
 		return errors.New("unable to create repo-archive queue")

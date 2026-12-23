@@ -32,7 +32,7 @@ type WorkerPoolQueue[T any] struct {
 	baseConfig    *BaseConfig
 	baseQueue     baseQueue
 
-	batchChan chan []T
+	batchChan chan workerBatch[T]
 	flushChan chan flushType
 
 	batchLength     int
@@ -40,9 +40,93 @@ type WorkerPoolQueue[T any] struct {
 	workerMaxNum    int
 	workerActiveNum int
 	workerNumMu     sync.Mutex
+
+	heldMu sync.Mutex
+	held   map[string]struct{} // acks of the popped items not acknowledged yet, renewed by renewHeld
 }
 
 type flushType chan struct{}
+
+// workerBatch is a batch of items for a worker, with the acks of the items that the base queue keeps until they are
+// handled (ackQueue).
+type workerBatch[T any] struct {
+	items []T
+	acks  []string
+}
+
+// popItem pops an item from the base queue, keeping it there until it is acknowledged when the base queue can.
+func (q *WorkerPoolQueue[T]) popItem(ctx context.Context) ([]byte, string, error) {
+	if a, ok := q.baseQueue.(ackQueue); ok {
+		data, ack, err := a.popItemAck(ctx)
+		if ack != "" {
+			q.heldMu.Lock()
+			q.held[ack] = struct{}{}
+			q.heldMu.Unlock()
+		}
+		return data, ack, err
+	}
+	data, err := q.baseQueue.PopItem(ctx)
+	return data, "", err
+}
+
+// ack forgets popped items that were handled or queued again. It also runs while the queue shuts down; an item that
+// isn't acknowledged is handled again after the base queue's in-flight timeout.
+func (q *WorkerPoolQueue[T]) ack(acks ...string) {
+	a, ok := q.baseQueue.(ackQueue)
+	if !ok {
+		return
+	}
+	keep := q.release(acks...)
+	if len(keep) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(q.ctxRun), pushBlockTime)
+	defer cancel()
+	if err := a.ackItems(ctx, keep...); err != nil {
+		log.Error("Queue %q: acknowledge %d items: %v (they are handled again after the in-flight timeout)", q.GetName(), len(keep), err)
+	}
+}
+
+// release stops renewing popped items (they were acknowledged, or are left for the base queue to hand out again after
+// its in-flight timeout) and returns their non-empty acks.
+func (q *WorkerPoolQueue[T]) release(acks ...string) []string {
+	var keep []string
+	q.heldMu.Lock()
+	defer q.heldMu.Unlock()
+	for _, ack := range acks {
+		if ack != "" {
+			keep = append(keep, ack)
+			delete(q.held, ack)
+		}
+	}
+	return keep
+}
+
+// renewHeld moves the deadline of every popped item that isn't acknowledged yet, waiting for a worker or being
+// handled, every third of the base queue's in-flight timeout, until the queue has shut down: an item is handed out
+// again only when its process stopped renewing it. The shutdown stops it last.
+func (q *WorkerPoolQueue[T]) renewHeld(a ackQueue, stop <-chan struct{}) {
+	t := time.NewTicker(a.itemTimeout() / 3)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		q.heldMu.Lock()
+		acks := make([]string, 0, len(q.held))
+		for ack := range q.held {
+			acks = append(acks, ack)
+		}
+		q.heldMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(q.ctxRun), pushBlockTime)
+		if err := a.renewItems(ctx, acks...); err != nil {
+			log.Error("Queue %q: renew %d items being handled: %v", q.GetName(), len(acks), err)
+		}
+		cancel()
+	}
+}
 
 var _ ManagedWorkerPoolQueue = (*WorkerPoolQueue[any])(nil)
 
@@ -236,9 +320,10 @@ func NewWorkerPoolQueueWithContext[T any](ctx context.Context, name string, queu
 	log.Trace("Created queue %q of type %q", name, w.baseQueueType)
 
 	w.ctxRun, _, w.ctxRunCancel = process.GetManager().AddTypedContext(ctx, "Queue: "+w.GetName(), process.SystemProcessType, false)
-	w.batchChan = make(chan []T)
+	w.batchChan = make(chan workerBatch[T])
 	w.flushChan = make(chan flushType)
 	w.shutdownDone = make(chan struct{})
+	w.held = map[string]struct{}{}
 	w.shutdownTimeout.Store(int64(shutdownDefaultTimeout))
 	w.workerMaxNum = queueSetting.MaxWorkers
 	w.batchLength = queueSetting.BatchLength

@@ -6,6 +6,7 @@ package setting
 import (
 	"path/filepath"
 	"runtime"
+	"time"
 
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
@@ -24,6 +25,10 @@ type QueueSettings struct {
 
 	BatchLength int
 	MaxWorkers  int
+
+	// InFlightTimeout is how long a redis queue keeps an item that a process took before another process may take
+	// it again: the first one died, or its handler takes longer than this.
+	InFlightTimeout time.Duration
 }
 
 func GetQueueSettings(rootCfg ConfigProvider, name string) (QueueSettings, error) {
@@ -32,10 +37,11 @@ func GetQueueSettings(rootCfg ConfigProvider, name string) (QueueSettings, error
 		Datadir: "queues/common", // relative to AppDataPath
 		Length:  100000,          // queue length before a channel queue will block
 
-		QueueName:   "_queue",
-		SetName:     "_unique",
-		BatchLength: 20,
-		MaxWorkers:  runtime.NumCPU() / 2,
+		QueueName:       "_queue",
+		SetName:         "_unique",
+		BatchLength:     20,
+		MaxWorkers:      runtime.NumCPU() / 2,
+		InFlightTimeout: 10 * time.Minute,
 	}
 	if queueSettingsDefault.MaxWorkers < 1 {
 		queueSettingsDefault.MaxWorkers = 1
@@ -89,6 +95,9 @@ func GetQueueSettings(rootCfg ConfigProvider, name string) (QueueSettings, error
 	}
 	if cfg.BatchLength <= 0 {
 		cfg.BatchLength = queueSettingsDefault.BatchLength
+	}
+	if cfg.InFlightTimeout <= 0 {
+		cfg.InFlightTimeout = queueSettingsDefault.InFlightTimeout
 	}
 
 	return cfg, nil

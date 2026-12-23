@@ -99,6 +99,27 @@ func UpdateRepoArchiverStatus(ctx context.Context, archiver *RepoArchiver) error
 	return err
 }
 
+// TakeOverStaleRepoArchiver claims an archive whose generation started before staleBefore: the process generating it
+// died (or is far too slow). Of the processes that read the same row, only one wins, by a conditional update of the
+// start time; it returns whether this one did, and then archiver holds the new start time.
+func TakeOverStaleRepoArchiver(ctx context.Context, archiver *RepoArchiver, staleBefore timeutil.TimeStamp) (bool, error) {
+	if archiver.Status != ArchiverGenerating || archiver.CreatedUnix >= staleBefore {
+		return false, nil
+	}
+	now := timeutil.TimeStampNow()
+	res, err := db.GetEngine(ctx).Exec("UPDATE repo_archiver SET created_unix = ? WHERE id = ? AND status = ? AND created_unix = ?",
+		now, archiver.ID, ArchiverGenerating, archiver.CreatedUnix)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	archiver.CreatedUnix = now
+	return true, nil
+}
+
 // DeleteAllRepoArchives deletes all repo archives records
 func DeleteAllRepoArchives(ctx context.Context) error {
 	// 1=1 to enforce delete all data, otherwise it will delete nothing
