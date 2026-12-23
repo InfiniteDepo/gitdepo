@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -82,6 +84,24 @@ func TestGitConfig(t *testing.T) {
 	require.NoError(t, configSetNonExist("test.key-x", "*"))
 	require.NoError(t, configUnsetAll("test.key-x", "*"))
 	assert.False(t, gitConfigContains("key-x = *"))
+}
+
+// Instances sharing the git home write the global config at the same time when they start: a write waits for
+// another process's lock instead of failing the start.
+func TestGitConfigWaitsForLock(t *testing.T) {
+	lock := filepath.Join(HomeDir(), ".gitconfig.lock")
+	require.NoError(t, os.WriteFile(lock, nil, 0o644))
+	time.AfterFunc(200*time.Millisecond, func() { _ = os.Remove(lock) })
+	require.NoError(t, configSet("test.key-lock", "after"))
+	assert.True(t, gitConfigContains("key-lock = after"))
+	require.NoError(t, configUnsetAll("test.key-lock", "after"))
+
+	defer test.MockVariableValue(&ConfigLockWait, 100*time.Millisecond)()
+	require.NoError(t, os.WriteFile(lock, nil, 0o644))
+	defer os.Remove(lock)
+	err := configSet("test.key-lock", "held")
+	require.ErrorContains(t, err, "could not lock config file")
+	assert.False(t, gitConfigContains("key-lock = held"))
 }
 
 func TestSyncConfig(t *testing.T) {

@@ -358,6 +358,21 @@ func CheckGitVersionEqual(equal string) error {
 	return nil
 }
 
+// ConfigLockWait is how long a write to the global git config waits for another process holding its lock:
+// instances that share the git home (HOME_PATH on a shared volume) write it at the same time when they start.
+var ConfigLockWait = 10 * time.Second
+
+func configWrite(cmd *Command) RunStdError {
+	deadline := time.Now().Add(ConfigLockWait)
+	for {
+		_, _, err := cmd.RunStdString(nil)
+		if err == nil || !strings.Contains(err.Error(), "could not lock config file") || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func configGet(key string) (string, error) {
 	stdout, _, err := NewCommand(DefaultContext, "config", "--global", "--get").AddDynamicArguments(key).RunStdString(nil)
 	if err != nil && !IsErrorExitCode(err, 1) {
@@ -378,7 +393,7 @@ func configSet(key, value string) error {
 		return nil
 	}
 
-	_, _, err = NewCommand(DefaultContext, "config", "--global").AddDynamicArguments(key, value).RunStdString(nil)
+	err = configWrite(NewCommand(DefaultContext, "config", "--global").AddDynamicArguments(key, value))
 	if err != nil {
 		return fmt.Errorf("failed to set git global config %s, err: %w", key, err)
 	}
@@ -394,7 +409,7 @@ func configSetNonExist(key, value string) error {
 	}
 	if IsErrorExitCode(err, 1) {
 		// not exist, set new config
-		_, _, err = NewCommand(DefaultContext, "config", "--global").AddDynamicArguments(key, value).RunStdString(nil)
+		err = configWrite(NewCommand(DefaultContext, "config", "--global").AddDynamicArguments(key, value))
 		if err != nil {
 			return fmt.Errorf("failed to set git global config %s, err: %w", key, err)
 		}
@@ -412,7 +427,7 @@ func configAddNonExist(key, value string) error {
 	}
 	if IsErrorExitCode(err, 1) {
 		// not exist, add new config
-		_, _, err = NewCommand(DefaultContext, "config", "--global", "--add").AddDynamicArguments(key, value).RunStdString(nil)
+		err = configWrite(NewCommand(DefaultContext, "config", "--global", "--add").AddDynamicArguments(key, value))
 		if err != nil {
 			return fmt.Errorf("failed to add git global config %s, err: %w", key, err)
 		}
@@ -425,7 +440,7 @@ func configUnsetAll(key, value string) error {
 	_, _, err := NewCommand(DefaultContext, "config", "--global", "--get").AddDynamicArguments(key).RunStdString(nil)
 	if err == nil {
 		// exist, need to remove
-		_, _, err = NewCommand(DefaultContext, "config", "--global", "--unset-all").AddDynamicArguments(key, regexp.QuoteMeta(value)).RunStdString(nil)
+		err = configWrite(NewCommand(DefaultContext, "config", "--global", "--unset-all").AddDynamicArguments(key, regexp.QuoteMeta(value)))
 		if err != nil {
 			return fmt.Errorf("failed to unset git global config %s, err: %w", key, err)
 		}

@@ -27,6 +27,12 @@ log() { printf '\n== %s\n' "$*"; }
 fail() {
 	printf '\nFAIL: %s\n' "$*" >&2
 	kubectl -n "$NS" get pods -o wide >&2 || true
+	for pod in $(kubectl -n "$NS" get pods -l app.kubernetes.io/name=gitdepo -o name 2>/dev/null); do
+		printf '\n--- %s (previous container, if it restarted)\n' "$pod" >&2
+		kubectl -n "$NS" logs "$pod" --previous --tail=40 >&2 2>/dev/null || true
+		printf -- '--- %s\n' "$pod" >&2
+		kubectl -n "$NS" logs "$pod" --tail=40 >&2 || true
+	done
 	exit 1
 }
 cleanup() {
@@ -241,11 +247,18 @@ echo one >README.md && git add README.md && git commit -qm one
 git push -q "http://$ADMIN:$PASS@gitdepo-http:3000/$ADMIN/demo.git" main
 git checkout -qb feature && echo two >>README.md && git commit -qam two
 git push -q "http://$ADMIN:$PASS@gitdepo-http:3000/$ADMIN/demo.git" feature
-curl -fsS -u "$ADMIN:$PASS" -H 'Content-Type: application/json' \
-	-d '{"base":"main","head":"feature","title":"Smoke"}' "$B/api/v1/repos/$ADMIN/demo/pulls" | jq -e '.number == 1' >/dev/null
+# the image has no jq: check the JSON fields with grep. Until the push queue has processed the first push the
+# repository counts as empty, which has no pull requests (404), so retry for a while.
+for _ in $(seq 30); do
+	pr=$(curl -sS -u "$ADMIN:$PASS" -H 'Content-Type: application/json' \
+		-d '{"base":"main","head":"feature","title":"Smoke"}' "$B/api/v1/repos/$ADMIN/demo/pulls")
+	grep -q '"number":1,' <<<"$pr" && break
+	sleep 2
+done
+grep -q '"number":1,' <<<"$pr" || { echo "opening the pull request: $pr" >&2; exit 1; }
 # the conflict check runs from the Redis queue on any instance
 for _ in $(seq 60); do
-	if curl -fsS "$B/api/v1/repos/$ADMIN/demo/pulls/1" | jq -e '.mergeable == true' >/dev/null; then
+	if curl -fsS "$B/api/v1/repos/$ADMIN/demo/pulls/1" | grep -q '"mergeable":true'; then
 		echo "pull request 1 is mergeable"
 		exit 0
 	fi

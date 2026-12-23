@@ -54,6 +54,18 @@ The search indexes are not files you can share this way: bleve and zoekt keep th
 
 To run several instances on one host for tests, set `[global_lock] ALLOW_LOCAL_BACKENDS = true`: the instance then starts and logs the same list as a warning. Don't set it in production.
 
+## Kubernetes
+
+The Helm chart (`helm/gitdepo`) sets all of the above with `ha.enabled: true` and `replicaCount` of 2 or more; see [its README](../helm/gitdepo/README.md#high-availability). Besides the settings, every instance needs:
+
+- the same `SECRET_KEY` and `[server] LFS_JWT_SECRET`. A single instance generates them and saves them in its `app.ini`; several instances must get them from configuration (the chart reads them from a Secret and gives each instance its own `app.ini`, so no two instances write one file);
+- one data directory (`APP_DATA_PATH`) on the shared volume, for the key files an instance creates at its first start: the OAuth2 and Actions ID token signing keys and the built-in SSH server's host keys. They are created exclusively, so instances starting at the same time all use the one key the first of them wrote;
+- the git home (`[git] HOME_PATH`, default `APP_DATA_PATH/home`) on the shared volume or on each instance's disk; every instance rewrites its `.gitconfig` when it starts, and a write waits for another instance holding the file's lock;
+- `[oauth2] JWT_SIGNING_ALGORITHM` left at `RS256` (its key file is in the data directory), or for `HS*` the same `[oauth2] JWT_SECRET` on every instance: a single instance generates that one in its `app.ini` too;
+- probes on `/api/healthz`, which checks the database and cache.
+
+`contrib/ha/kind-smoke.sh` runs the chart with two instances on a local kind cluster (PostgreSQL, Redis and a shared host directory as the `ReadWriteMany` volume), pushes over HTTP and opens a pull request through the API, then keeps cloning and calling the API through the Service while one pod is deleted and another's node is drained, and fails if a request still fails after two retries. It also checks that a `RUN_AT_START` task ran once across the instances and that a task scheduled every 20 seconds ran at most once per tick.
+
 ## Locks across instances (`[global_lock]`)
 
 Some changes must never run twice at once for the same object, because they work on one git repository or one set of rows. gitdepo takes a lock for each of them:
