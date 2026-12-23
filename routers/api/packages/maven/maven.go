@@ -254,7 +254,8 @@ func UploadPackageFile(ctx *context.Context) {
 
 	packageName := buildPackageID(params.GroupID, params.ArtifactID)
 
-	_, release, err := globallock.Lock(ctx, "maven_upload_"+packageName)
+	// the writes use held, so they stop when the lock is lost; the reads before them are best-effort
+	held, release, err := globallock.Lock(ctx, "maven_upload_"+packageName)
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
@@ -359,7 +360,7 @@ func UploadPackageFile(ctx *context.Context) {
 					return
 				}
 				pv.MetadataJSON = string(raw)
-				if err := packages_model.UpdateVersion(ctx, pv); err != nil {
+				if err := packages_model.UpdateVersion(held, pv); err != nil {
 					apiError(ctx, http.StatusInternalServerError, err)
 					return
 				}
@@ -373,7 +374,7 @@ func UploadPackageFile(ctx *context.Context) {
 	}
 
 	_, _, err = packages_service.CreatePackageOrAddFileToExisting(
-		ctx,
+		held,
 		pvci,
 		pfci,
 	)

@@ -38,7 +38,7 @@ import (
 	notify_service "forgejo.org/services/notify"
 )
 
-// lockPull serializes the changes of one pull request (create, update, retarget, merge, conflict check) across
+// lockPull serializes the changes of one existing pull request (update, retarget, merge, conflict check) across
 // every process of the installation.
 func lockPull(ctx context.Context, id int64) (context.Context, globallock.ReleaseFunc, error) {
 	return globallock.Lock(ctx, fmt.Sprintf("pull_working_%d", id))

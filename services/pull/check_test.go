@@ -5,7 +5,10 @@
 package pull
 
 import (
+	"context"
+	"errors"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 
@@ -117,4 +121,43 @@ func TestIsMergeSigningRequired(t *testing.T) {
 			assert.Equal(t, testCase.expected, isMergeSigningRequired(testCase.mergeStyle))
 		})
 	}
+}
+
+// failOnceLocker fails its first Lock, as a Redis that is briefly unreachable would.
+type failOnceLocker struct {
+	globallock.Locker
+	failed atomic.Bool
+}
+
+func (l *failOnceLocker) Lock(ctx context.Context, key string) (context.Context, globallock.ReleaseFunc, error) {
+	if l.failed.CompareAndSwap(false, true) {
+		return ctx, func() {}, errors.New("redis unreachable")
+	}
+	return l.Locker.Lock(ctx, key)
+}
+
+// A conflict check whose lock fails is queued again, not dropped: the PR doesn't stay "checking".
+func TestPullRequestCheckRetriedAfterLockFailure(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	locker := &failOnceLocker{Locker: globallock.NewMemoryLocker()}
+	defer globallock.SetDefaultLocker(locker)()
+
+	cfg, err := setting.GetQueueSettings(setting.CfgProvider, "pr_patch_checker")
+	require.NoError(t, err)
+	prPatchCheckerQueue, err = queue.NewWorkerPoolQueueWithContext(t.Context(), "pr_patch_checker", cfg, handler, true)
+	require.NoError(t, err)
+	defer func() {
+		prPatchCheckerQueue.ShutdownWait(5 * time.Second)
+		prPatchCheckerQueue = nil
+	}()
+
+	pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: 2})
+	AddToTaskQueue(db.DefaultContext, pr)
+	go prPatchCheckerQueue.Run()
+
+	require.Eventually(t, func() bool {
+		pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: 2})
+		return pr.Status != issues_model.PullRequestStatusChecking
+	}, 30*time.Second, 100*time.Millisecond)
+	assert.True(t, locker.failed.Load(), "the first lock failed")
 }

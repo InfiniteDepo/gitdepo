@@ -288,3 +288,32 @@ func TestRedisRenewalFailures(t *testing.T) {
 		release()
 	})
 }
+
+// A SET that failed on our side may have been applied: TryLock removes the key if it holds the token it sent.
+func TestRedisSetErrorReleases(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	c := nosql.NewMockRedisClient(t)
+	var sent any
+	c.EXPECT().SetNX(mock.Anything, "gitdepo:globallock:key", mock.Anything, redisLease).RunAndReturn(
+		func(_ context.Context, _ string, value any, _ time.Duration) *redis.BoolCmd {
+			sent = value
+			cancel() // the caller gives up while the SET is on its way
+			return redis.NewBoolResult(false, context.Canceled)
+		},
+	)
+	var released []any
+	c.EXPECT().Eval(mock.Anything, redisReleaseScript, []string{"gitdepo:globallock:key"}, mock.Anything).RunAndReturn(
+		func(ctx context.Context, _ string, _ []string, args ...any) *redis.Cmd {
+			require.NoError(t, ctx.Err(), "the release runs even when the caller's context is done")
+			released = args
+			return redis.NewCmdResult(int64(1), nil)
+		},
+	)
+
+	ok, _, _, err := NewRedisLocker(c).TryLock(ctx, "key")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.False(t, ok)
+	require.NotNil(t, sent)
+	assert.Equal(t, []any{sent}, released)
+}

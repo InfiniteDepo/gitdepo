@@ -75,6 +75,9 @@ func (l *redisLocker) TryLock(ctx context.Context, key string) (bool, context.Co
 	acquired := time.Now()
 	ok, err := l.client.SetNX(ctx, rkey, token, redisLease).Result()
 	if err != nil {
+		// Redis may have applied the SET before the error (a cancelled context, a lost reply): remove the key if it
+		// holds our token, so it doesn't block everyone for a lease.
+		l.release(ctx, key, rkey, token)
 		return false, ctx, noRelease, fmt.Errorf("global lock %q: %w", key, err)
 	}
 	if !ok {
@@ -92,13 +95,18 @@ func (l *redisLocker) TryLock(ctx context.Context, key string) (bool, context.Co
 		once.Do(func() {
 			cancel(context.Canceled)
 			<-stopped
-			callCtx, done := context.WithTimeout(context.WithoutCancel(ctx), redisCallTimeout)
-			defer done()
-			if err := l.client.Eval(callCtx, redisReleaseScript, []string{rkey}, token).Err(); err != nil {
-				log.Warn("global lock %q: release failed, it expires within %v: %v", key, redisLease, err)
-			}
+			l.release(ctx, key, rkey, token)
 		})
 	}, nil
+}
+
+// release deletes rkey if it still holds token, also when ctx is done.
+func (l *redisLocker) release(ctx context.Context, key, rkey, token string) {
+	callCtx, done := context.WithTimeout(context.WithoutCancel(ctx), redisCallTimeout)
+	defer done()
+	if err := l.client.Eval(callCtx, redisReleaseScript, []string{rkey}, token).Err(); err != nil {
+		log.Warn("global lock %q: release failed, it expires within %v: %v", key, redisLease, err)
+	}
 }
 
 // renew extends the lease every third of it until held is done. It cancels held with ErrLockLost when the key no

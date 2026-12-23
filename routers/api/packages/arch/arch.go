@@ -4,6 +4,7 @@
 package arch
 
 import (
+	stdctx "context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -35,9 +36,10 @@ func apiError(ctx *context.Context, status int, obj any) {
 	})
 }
 
-func refreshLocker(ctx *context.Context, group string) (globallock.ReleaseFunc, error) {
-	_, release, err := globallock.Lock(ctx, fmt.Sprintf("pkg_%d_arch_pkg_%s", ctx.Package.Owner.ID, group))
-	return release, err
+// refreshLocker locks the group's repository files; the writes under it use the returned context, so they stop when
+// the lock is lost.
+func refreshLocker(ctx *context.Context, group string) (stdctx.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, fmt.Sprintf("pkg_%d_arch_pkg_%s", ctx.Package.Owner.ID, group))
 }
 
 func GetRepositoryKey(ctx *context.Context) {
@@ -55,7 +57,7 @@ func GetRepositoryKey(ctx *context.Context) {
 
 func PushPackage(ctx *context.Context) {
 	group := strings.Trim(ctx.Params("*"), "/")
-	releaser, err := refreshLocker(ctx, group)
+	held, releaser, err := refreshLocker(ctx, group)
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
@@ -124,7 +126,7 @@ func PushPackage(ctx *context.Context) {
 	}
 
 	version, _, err := packages_service.CreatePackageOrAddFileToExisting(
-		ctx,
+		held,
 		&packages_service.PackageCreationInfo{
 			PackageInfo: packages_service.PackageInfo{
 				Owner:       ctx.Package.Owner,
@@ -159,7 +161,7 @@ func PushPackage(ctx *context.Context) {
 		return
 	}
 	// add sign file
-	_, err = packages_service.AddFileToPackageVersionInternal(ctx, version, &packages_service.PackageFileCreationInfo{
+	_, err = packages_service.AddFileToPackageVersionInternal(held, version, &packages_service.PackageFileCreationInfo{
 		PackageFileInfo: packages_service.PackageFileInfo{
 			CompositeKey: group,
 			Filename:     fmt.Sprintf("%s-%s-%s.pkg.tar.%s.sig", p.Name, p.Version, p.FileMetadata.Arch, p.CompressType),
@@ -173,12 +175,12 @@ func PushPackage(ctx *context.Context) {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
 	}
-	if err = arch_service.BuildPacmanDB(ctx, ctx.Package.Owner.ID, group, p.FileMetadata.Arch); err != nil {
+	if err = arch_service.BuildPacmanDB(held, ctx.Package.Owner.ID, group, p.FileMetadata.Arch); err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
 	}
 	if p.FileMetadata.Arch == "any" {
-		if err = arch_service.BuildCustomRepositoryFiles(ctx, ctx.Package.Owner.ID, group); err != nil {
+		if err = arch_service.BuildCustomRepositoryFiles(held, ctx.Package.Owner.ID, group); err != nil {
 			apiError(ctx, http.StatusInternalServerError, err)
 			return
 		}
@@ -251,7 +253,7 @@ func RemovePackage(ctx *context.Context) {
 		ver = pathGroups[groupLen-2]
 		pkgArch = pathGroups[groupLen-1]
 	}
-	releaser, err := refreshLocker(ctx, group)
+	held, releaser, err := refreshLocker(ctx, group)
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
@@ -283,7 +285,7 @@ func RemovePackage(ctx *context.Context) {
 		if file.CompositeKey == group &&
 			strings.HasSuffix(file.LowerName, extName) {
 			deleted = true
-			err := packages_service.RemovePackageFileAndVersionIfUnreferenced(ctx, ctx.ContextUser, file)
+			err := packages_service.RemovePackageFileAndVersionIfUnreferenced(held, ctx.ContextUser, file)
 			if err != nil {
 				apiError(ctx, http.StatusInternalServerError, err)
 				return
@@ -291,7 +293,7 @@ func RemovePackage(ctx *context.Context) {
 		}
 	}
 	if deleted {
-		err = arch_service.BuildCustomRepositoryFiles(ctx, ctx.Package.Owner.ID, group)
+		err = arch_service.BuildCustomRepositoryFiles(held, ctx.Package.Owner.ID, group)
 		if err != nil {
 			apiError(ctx, http.StatusInternalServerError, err)
 			return
