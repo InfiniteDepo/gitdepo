@@ -20,7 +20,8 @@ rules file validation follow.
 
   A password, a session cookie or a reverse proxy's user header is refused with `401` and
   `WWW-Authenticate: Bearer`: they are credentials a person types or a browser sends by itself, not ones an assistant
-  should hold. Sudo is not supported.
+  should hold. Sudo is refused: a request with a `Sudo`, `X-Gitea-Sudo` or `X-Forgejo-Sudo` header or a `sudo` query
+  parameter gets `400`.
 
 Examples:
 
@@ -55,7 +56,7 @@ the API requests it makes.
 | Scopes | Tools |
 | --- | --- |
 | `read:organization` | `git_projects_list` |
-| `read:repository` | `git_repos_list`, `git_repo_get`, the content tools, `code_search`, `pr_list`, `pr_get`, `pr_diff`, `pr_changes`, `pr_commits`, `pr_merge_check`, `build_status_list` |
+| `read:repository` | `git_repos_list` (its `org` and `project_id` filters also need `read:organization`), `git_repo_get`, the content tools, `code_search`, `pr_list`, `pr_get`, `pr_diff`, `pr_changes`, `pr_commits`, `pr_merge_check`, `build_status_list` |
 | `read:repository` and `read:issue` | `pr_activities`, `pr_comments_list` |
 
 OAuth2 tokens without scopes and Actions job tokens see every tool.
@@ -79,7 +80,7 @@ copy for older clients. Lists take `page` (from 1) and `limit` (default 30, at m
 | `git_commits_list` | `repo`, `ref`, `path` | `GET /repos/{repo}/commits` |
 | `git_commit_get` | `repo`, `sha` | `GET /repos/{repo}/git/commits/{sha}` |
 | `git_tree_list` | `repo`, `ref`, `path` | `GET /repos/{repo}/contents/{path}`: name, path, type, size and SHA of each entry |
-| `git_file_read` | `repo`, `ref`, `path` | `GET /repos/{repo}/contents/{path}`: the text of a UTF-8 file up to 1 MiB; larger or binary files are refused |
+| `git_file_read` | `repo`, `ref`, `path` | `GET /repos/{repo}/raw/{path}`: the text of a UTF-8 file up to 1 MiB; larger or binary files are refused |
 | `git_compare` | `repo`, `base`, `head` | `GET /repos/{repo}/compare/{base}...{head}`: commits and changed files |
 | `code_search` | `repo`, `query`, `branch`, `mode` | `GET /repos/{repo}/search/code` (needs the code indexer) |
 | `pr_list` | `repo`, `state` | `GET /repos/{repo}/pulls` |
@@ -92,7 +93,8 @@ copy for older clients. Lists take `page` (from 1) and `limit` (default 30, at m
 | `pr_merge_check` | `repo`, `number` | `GET /repos/{repo}/pulls/{number}/merge-check`: whether it can be merged and every check that blocks it |
 | `build_status_list` | `repo`, `ref` | `GET /repos/{repo}/commits/{ref}/status`: the combined state and each status |
 
-A refused or failed call is a tool error (`isError: true`) with the API's status and message, for example
+A renamed or moved repository is found under its old name: a tool follows the API's redirect once, if it points into
+the API. A refused or failed call is a tool error (`isError: true`) with the API's status and message, for example
 `404 Not Found: The target couldn't be found.` An API answer above 8 MiB is refused: ask for fewer items.
 
 ## Audit log

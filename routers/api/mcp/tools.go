@@ -4,8 +4,8 @@
 package mcp
 
 import (
+	"bytes"
 	stdctx "context"
-	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	repoScope   = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository}
-	orgScope    = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryOrganization}
-	issueScope  = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryIssue}
-	closedWorld = false
+	repoScope    = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository}
+	orgScope     = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryOrganization}
+	orgRepoScope = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryOrganization}
+	issueScope   = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryIssue}
+	closedWorld  = false
 )
 
 // call is one tool call: what it names, for the audit log.
@@ -86,11 +87,14 @@ type (
 		Org string `json:"org" jsonschema:"the organization"`
 		page
 	}
+	reposSearchIn struct {
+		Query string `json:"query,omitempty" jsonschema:"text to search in repository names"`
+		page
+	}
 	reposIn struct {
-		Query     string `json:"query,omitempty" jsonschema:"text to search in repository names"`
+		reposSearchIn
 		Org       string `json:"org,omitempty" jsonschema:"only repositories of this organization"`
 		ProjectID int64  `json:"project_id,omitempty" jsonschema:"only repositories of this project of org (from git_projects_list)"`
-		page
 	}
 	repoPage struct {
 		repoRef
@@ -159,20 +163,28 @@ func newServer(c *caller) *mcp.Server {
 		k.org = in.Org
 		return k.list("/orgs/"+url.PathEscape(in.Org)+"/projects", nil, in.page)
 	})
-	add(s, c, "git_repos_list", "List or search the repositories you can read, optionally of one organization or project.", repoScope, func(k *call, in reposIn) (any, error) {
-		switch {
-		case in.ProjectID != 0:
-			if in.Org == "" {
-				return nil, errors.New("project_id needs org")
-			}
-			k.org = in.Org
-			return k.list("/orgs/"+url.PathEscape(in.Org)+"/projects/"+strconv.FormatInt(in.ProjectID, 10)+"/repos", nil, in.page)
-		case in.Org != "":
-			k.org = in.Org
-			return k.list("/orgs/"+url.PathEscape(in.Org)+"/repos", nil, in.page)
-		}
+	searchRepos := func(k *call, in reposSearchIn) (any, error) {
 		return k.list("/repos/search", url.Values{"q": {in.Query}}, in.page)
-	})
+	}
+	if c.allows(orgRepoScope) {
+		add(s, c, "git_repos_list", "List or search the repositories you can read, optionally of one organization or project.", repoScope, func(k *call, in reposIn) (any, error) {
+			switch {
+			case in.ProjectID != 0:
+				if in.Org == "" {
+					return nil, errors.New("project_id needs org")
+				}
+				k.org = in.Org
+				return k.list("/orgs/"+url.PathEscape(in.Org)+"/projects/"+strconv.FormatInt(in.ProjectID, 10)+"/repos", nil, in.page)
+			case in.Org != "":
+				k.org = in.Org
+				return k.list("/orgs/"+url.PathEscape(in.Org)+"/repos", nil, in.page)
+			}
+			return searchRepos(k, in.reposSearchIn)
+		})
+	} else {
+		// without the organization scope the organization and project filters would only be refused
+		add(s, c, "git_repos_list", "List or search the repositories you can read.", repoScope, searchRepos)
+	}
 	add(s, c, "git_repo_get", "Get a repository.", repoScope, func(k *call, in repoRef) (any, error) {
 		return k.repoObject(in, "", nil)
 	})
@@ -221,32 +233,22 @@ func newServer(c *caller) *mcp.Server {
 		if p == "" {
 			return nil, errors.New("path is required")
 		}
-		body, err := k.repoObject(in.repoRef, "/contents/"+escapePath(p), refQuery(in.Ref))
+		rp, err := k.repoPath(in.repoRef, "/raw/"+escapePath(p))
 		if err != nil {
 			return nil, err
 		}
-		var f struct {
-			Path     string  `json:"path"`
-			SHA      string  `json:"sha"`
-			Type     string  `json:"type"`
-			Size     int64   `json:"size"`
-			Encoding *string `json:"encoding"`
-			Content  *string `json:"content"`
+		w, err := k.get(rp, refQuery(in.Ref), maxText) // the API stops writing beyond 1 MiB
+		if err != nil {
+			return nil, err
 		}
-		if json.Unmarshal(body, &f) != nil || f.Type != "file" {
-			return nil, errors.New("not a file: use git_tree_list")
-		}
-		if f.Size > maxText || f.Content == nil || f.Encoding == nil || *f.Encoding != "base64" {
+		if w.over {
 			return nil, errors.New("the file is larger than 1 MiB")
 		}
-		text, err := base64.StdEncoding.DecodeString(*f.Content)
-		if err != nil {
-			return nil, err
-		}
-		if !utf8.Valid(text) || strings.ContainsRune(string(text), 0) {
+		text := w.body.Bytes()
+		if !utf8.Valid(text) || bytes.IndexByte(text, 0) >= 0 {
 			return nil, errors.New("the file is not UTF-8 text")
 		}
-		return map[string]any{"path": f.Path, "sha": f.SHA, "size": f.Size, "text": string(text)}, nil
+		return map[string]any{"path": p, "size": len(text), "text": string(text)}, nil
 	})
 	add(s, c, "git_compare", "Compare two refs: the commits of head not in base and the changed files.", repoScope, func(k *call, in compareIn) (any, error) {
 		if in.Base == "" || in.Head == "" {

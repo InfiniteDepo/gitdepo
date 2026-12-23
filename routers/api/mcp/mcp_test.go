@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"testing"
 
+	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
 	"forgejo.org/services/auth"
 	"forgejo.org/services/contexttest"
 
@@ -50,14 +52,45 @@ func TestCapture(t *testing.T) {
 	assert.Equal(t, 3, n)
 	assert.False(t, w.over)
 	n, err = w.Write([]byte("defgh"))
-	require.NoError(t, err) // dropped, not refused
-	assert.Equal(t, 5, n)
+	require.ErrorIs(t, err, errTooLarge) // refused, so the handler stops writing
+	assert.Equal(t, 2, n)
 	assert.True(t, w.over)
 	assert.Equal(t, "abcde", w.body.String())
 	w.WriteHeader(404)
 	assert.Equal(t, 200, w.status)
-	_, _ = w.Write([]byte("more"))
+	n, err = w.Write([]byte("more"))
+	require.ErrorIs(t, err, errTooLarge)
+	assert.Zero(t, n)
 	assert.Equal(t, "abcde", w.body.String())
+
+	exact := &capture{limit: 3}
+	_, err = exact.Write([]byte("abc"))
+	require.NoError(t, err)
+	assert.False(t, exact.over)
+}
+
+func TestAPIRedirect(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppSubURL, "/sub")()
+	for loc, want := range map[string]string{
+		"/sub/api/v1/repos/user2/repo1":                 "/api/v1/repos/user2/repo1",
+		"/sub/api/v1/repos/user2/repo1/raw/a%20b?ref=x": "/api/v1/repos/user2/repo1/raw/a%20b?ref=x",
+		"/sub/api/v1/repos/org/proj/api/-":              "/api/v1/repos/org/proj/api/-",
+		"/api/v1/repos/user2/repo1":                     "", // outside the sub-URL
+		"/sub/user2/repo1":                              "", // a web page
+		"/sub/api/v1":                                   "",
+		"/sub/api/forgejo/v1/version":                   "",
+		"https://evil.example/sub/api/v1/repos/a/b":     "",
+		"//evil.example/sub/api/v1/repos/a/b":           "",
+		"":                                              "",
+	} {
+		got := apiRedirect(loc)
+		if want == "" {
+			assert.Nil(t, got, loc)
+			continue
+		}
+		require.NotNil(t, got, loc)
+		assert.Equal(t, want, got.String(), loc)
+	}
 }
 
 func TestPageLimit(t *testing.T) {

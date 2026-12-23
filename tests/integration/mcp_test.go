@@ -206,6 +206,67 @@ func TestMCP(t *testing.T) {
 		assert.Equal(t, resp.Body.String(), out["diff"])
 		assert.Equal(t, false, out["truncated"])
 	})
+	t.Run("renamed repository", func(t *testing.T) {
+		// the API redirects user2/oldrepo1 to user2/repo1; the tool follows it once
+		s := mcpSession(t, "Bearer "+user2)
+		out, errText := mcpCall(t, s, "git_repo_get", map[string]any{"repo": "user2/oldrepo1"})
+		require.Empty(t, errText)
+		assert.Equal(t, "user2/repo1", out["full_name"])
+		out, errText = mcpCall(t, s, "git_file_read", map[string]any{"repo": "user2/oldrepo1", "path": "README.md"})
+		require.Empty(t, errText)
+		assert.NotEmpty(t, out["text"])
+	})
+	t.Run("large files", func(t *testing.T) {
+		writer := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		for i, f := range []struct {
+			name string
+			size int
+		}{{"exact.txt", 1 << 20}, {"over.txt", 1<<20 + 1}, {"big.txt", 7 << 20}} {
+			opts := map[string]any{"message": f.name, "content": base64.StdEncoding.EncodeToString([]byte(strings.Repeat("a", f.size)))}
+			if i == 0 {
+				opts["new_branch"] = "mcp-large"
+			} else {
+				opts["branch"] = "mcp-large"
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/repo1/contents/"+f.name, opts).AddTokenAuth(writer), http.StatusCreated)
+		}
+		s := mcpSession(t, "Bearer "+user2)
+		out, errText := mcpCall(t, s, "git_file_read", map[string]any{"repo": "user2/repo1", "ref": "mcp-large", "path": "exact.txt"})
+		require.Empty(t, errText)
+		assert.Len(t, out["text"], 1<<20)
+		for _, name := range []string{"over.txt", "big.txt"} {
+			_, errText = mcpCall(t, s, "git_file_read", map[string]any{"repo": "user2/repo1", "ref": "mcp-large", "path": name})
+			assert.Equal(t, "the file is larger than 1 MiB", errText, name)
+		}
+	})
+	t.Run("paths stay in the repository", func(t *testing.T) {
+		s := mcpSession(t, "Bearer "+user4)
+		for tool, path := range map[string]string{
+			"git_file_read": "../../repo2/README.md",
+			"git_tree_list": "../../repo2",
+		} {
+			_, errText := mcpCall(t, s, tool, map[string]any{"repo": "user2/repo1", "path": path})
+			assert.Contains(t, errText, "404", tool)
+		}
+		_, errText := mcpCall(t, s, "git_file_read", map[string]any{"repo": "user2/repo1", "path": "..%2F..%2Frepo2%2FREADME.md"})
+		assert.Contains(t, errText, "404")
+	})
+	t.Run("sudo is refused", func(t *testing.T) {
+		admin := getUserToken(t, "user1", readAll...)
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+		for _, sudo := range []struct{ header, query string }{
+			{header: "Sudo"}, {header: "X-Gitea-Sudo"}, {header: "X-Forgejo-Sudo"}, {query: "?sudo=user2"},
+		} {
+			req := NewRequestWithBody(t, "POST", "/api/mcp"+sudo.query, strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			if sudo.header != "" {
+				req.Header.Set(sudo.header, "user2")
+			}
+			resp := MakeRequest(t, req.AddTokenAuth(admin), http.StatusBadRequest)
+			assert.Contains(t, resp.Body.String(), "sudo", sudo)
+		}
+	})
 	t.Run("scopes filter the tools", func(t *testing.T) {
 		all := mcpTools(t, mcpSession(t, "Bearer "+user2))
 		assert.Subset(t, all, []string{"git_projects_list", "git_repo_get", "pr_activities", "pr_comments_list", "code_search", "build_status_list"})
@@ -215,7 +276,19 @@ func TestMCP(t *testing.T) {
 		assert.Contains(t, repoOnly, "git_repo_get")
 		assert.NotContains(t, repoOnly, "pr_activities")
 		assert.NotContains(t, repoOnly, "git_projects_list")
-		_, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "pr_activities", Arguments: map[string]any{"repo": "user2/repo1", "number": 2}})
+		// without the organization scope git_repos_list has no organization or project filter
+		tools, err := s.ListTools(t.Context(), nil)
+		require.NoError(t, err)
+		for _, tool := range tools.Tools {
+			if tool.Name == "git_repos_list" {
+				schema, err := json.Marshal(tool.InputSchema)
+				require.NoError(t, err)
+				assert.Contains(t, string(schema), `"query"`)
+				assert.NotContains(t, string(schema), `"org"`)
+				assert.NotContains(t, string(schema), `"project_id"`)
+			}
+		}
+		_, err = s.CallTool(t.Context(), &mcp.CallToolParams{Name: "pr_activities", Arguments: map[string]any{"repo": "user2/repo1", "number": 2}})
 		require.Error(t, err)
 
 		none := mcpTools(t, mcpSession(t, "Bearer "+getUserToken(t, "user2", auth_model.AccessTokenScopeReadUser)))

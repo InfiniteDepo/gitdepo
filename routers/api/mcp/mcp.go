@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,6 +57,9 @@ var tokenCredentials = map[string]bool{
 
 var schemas = mcp.NewSchemaCache()
 
+// sudoHeaders are the headers with which the API acts as another user.
+var sudoHeaders = []string{"Sudo", "X-Gitea-Sudo", "X-Forgejo-Sudo"}
+
 // Handlers serve MCP at one route; api is the native API router mounted at /api/v1, which answers the tools.
 func Handlers(api http.Handler) []any {
 	h := mcp.NewStreamableHTTPHandler(func(req *http.Request) *mcp.Server {
@@ -69,6 +73,11 @@ func Handlers(api http.Handler) []any {
 		MaxRequestBodyBytes:        maxRequestBody,
 	})
 	return append(shared.Middlewares(), common.IPAllowlistAPI, common.CredentialUsedAPI, common.MaintenanceAPI, func(ctx *context.APIContext) {
+		// sudo is never passed on to the tools: refuse it rather than answer with the admin's own view
+		if ctx.Req.URL.Query().Has("sudo") || slices.ContainsFunc(sudoHeaders, func(h string) bool { return ctx.Req.Header.Get(h) != "" }) {
+			ctx.Error(http.StatusBadRequest, "MCP", "sudo is not supported")
+			return
+		}
 		if a := audit_model.ActorFromContext(ctx); ctx.Doer() == nil || a == nil || !tokenCredentials[a.Credential.Type] {
 			ctx.Resp.Header().Set("WWW-Authenticate", `Bearer realm="`+setting.AppName+`"`)
 			ctx.Error(http.StatusUnauthorized, "MCP", "an access token or OAuth2 token is required")
@@ -108,7 +117,10 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("%d %s: %s", e.status, http.StatusText(e.status), e.message)
 }
 
-// capture keeps the first limit bytes of an API answer and drops the rest.
+// errTooLarge stops the API handler writing an answer beyond the capture's limit.
+var errTooLarge = errors.New("the answer is larger than the limit")
+
+// capture keeps the first limit bytes of an API answer; a write beyond them is refused, so the handler stops early.
 type capture struct {
 	header http.Header
 	status int
@@ -128,24 +140,68 @@ func (w *capture) WriteHeader(status int) {
 func (w *capture) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
 	if room := w.limit - w.body.Len(); len(p) > room {
-		w.body.Write(p[:max(room, 0)])
+		n, _ := w.body.Write(p[:max(room, 0)])
 		w.over = true
-		return len(p), nil // dropped, not refused: the handler ends as for any client
+		return n, errTooLarge
 	}
 	return w.body.Write(p)
 }
 
 // get sends a GET of path (escaped, below /api/v1) with query to the API as the caller, and returns its answer, at
-// most limit bytes of it.
+// most limit bytes of it. It follows one redirect within the API (a renamed or moved repository); any other answer
+// but 2xx is an error.
 func (c *caller) get(path string, query url.Values, limit int) (*capture, error) {
 	u, err := url.Parse("/api/v1" + path)
 	if err != nil {
 		return nil, err
 	}
 	u.RawQuery = query.Encode()
+	w, err := c.dispatch(u, limit)
+	if err != nil {
+		return nil, err
+	}
+	if w.status >= http.StatusMultipleChoices && w.status < http.StatusBadRequest {
+		if next := apiRedirect(w.header.Get("Location")); next != nil {
+			if w, err = c.dispatch(next, limit); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if w.status < http.StatusOK || w.status >= http.StatusMultipleChoices {
+		var body struct {
+			Message string `json:"message"`
+		}
+		if w.status >= http.StatusBadRequest {
+			_ = json.Unmarshal(w.body.Bytes(), &body)
+		}
+		return nil, &apiError{status: w.status, message: body.Message}
+	}
+	return w, nil
+}
+
+// apiRedirect is the API URL a redirect points to, or nil when it points anywhere else.
+func apiRedirect(location string) *url.URL {
+	u, err := url.Parse(location)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Opaque != "" {
+		return nil
+	}
+	p, ok := strings.CutPrefix(u.EscapedPath(), setting.AppSubURL)
+	if !ok || !strings.HasPrefix(p, "/api/v1/") {
+		return nil
+	}
+	next, err := url.Parse(p)
+	if err != nil {
+		return nil
+	}
+	next.RawQuery = u.RawQuery
+	return next
+}
+
+// dispatch serves the API request u (path below /api/v1, escaped) as the caller.
+func (c *caller) dispatch(u *url.URL, limit int) (*capture, error) {
 	outer := c.ctx.Req
 	rctx := chi.NewRouteContext()
-	rctx.RoutePath = path // as the mount at /api/v1 leaves it
+	rctx.RoutePath = strings.TrimPrefix(u.EscapedPath(), "/api/v1") // as the mount at /api/v1 leaves it
 	rctx.RoutePatterns = []string{"/api/v1/*"}
 	ctx := stdctx.WithValue(middleware.WithFormState(middleware.WithContextData(outer.Context())), chi.RouteCtxKey, rctx)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
@@ -163,13 +219,6 @@ func (c *caller) get(path string, query url.Values, limit int) (*capture, error)
 	c.api.ServeHTTP(w, req)
 	if w.status == 0 {
 		w.status = http.StatusOK
-	}
-	if w.status >= http.StatusBadRequest {
-		var body struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(w.body.Bytes(), &body)
-		return nil, &apiError{status: w.status, message: body.Message}
 	}
 	return w, nil
 }
@@ -192,6 +241,9 @@ func (c *caller) getJSON(path string, query url.Values) (rawJSON, http.Header, e
 	}
 	if w.over {
 		return nil, nil, errors.New("the answer is too large: ask for fewer items")
+	}
+	if !json.Valid(w.body.Bytes()) {
+		return nil, nil, errors.New("unexpected answer")
 	}
 	return rawJSON(w.body.Bytes()), w.header, nil
 }
