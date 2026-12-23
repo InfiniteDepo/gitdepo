@@ -10,6 +10,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/languagestats"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
@@ -23,6 +24,14 @@ type DBIndexer struct{}
 func (db *DBIndexer) Index(id int64) error {
 	ctx, _, finished := process.GetManager().AddContext(graceful.GetManager().ShutdownContext(), fmt.Sprintf("Stats.DB Index Repo[%d]", id))
 	defer finished()
+
+	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and a run that
+	// finishes after a newer one would store the stats of an older commit
+	ctx, release, err := globallock.Lock(ctx, fmt.Sprintf("repo_stats_%d", id))
+	defer release()
+	if err != nil {
+		return err
+	}
 
 	repo, err := repo_model.GetRepositoryByID(ctx, id)
 	if err != nil {

@@ -876,9 +876,12 @@ func TestFailedRefreshRequeuesWithoutDeadlock(t *testing.T) {
 			var rematched atomic.Int32
 			defer test.MockVariableValue(&RematchAlerts, func(id int64) {
 				// what Rematch does, run synchronously as an immediate queue does
-				unlock := LockRepoScan(id)
+				ctx, unlock, err := LockRepoScan(t.Context(), id)
 				defer unlock()
-				release, err := AcquireSlot(t.Context())
+				if err != nil {
+					return // not counted, so the test fails below
+				}
+				release, err := AcquireSlot(ctx)
 				if err == nil {
 					release()
 					rematched.Add(1)

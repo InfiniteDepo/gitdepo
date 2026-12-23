@@ -5,6 +5,7 @@ package code
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime/pprof"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/indexer/code/bleve"
 	"forgejo.org/modules/indexer/code/elasticsearch"
@@ -42,6 +44,13 @@ func init() {
 }
 
 func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
+	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and two runs both
+	// start from the stored indexer status, so the one that finishes last could store an older commit as indexed
+	ctx, release, err := globallock.Lock(ctx, fmt.Sprintf("code_indexer_%d", repoID))
+	defer release()
+	if err != nil {
+		return err
+	}
 	repo, err := repo_model.GetRepositoryByID(ctx, repoID)
 	if repo_model.IsErrRepoNotExist(err) {
 		return indexer.Delete(ctx, repoID)

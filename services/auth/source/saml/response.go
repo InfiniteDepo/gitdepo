@@ -11,10 +11,11 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"forgejo.org/modules/cache"
+	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/graceful"
 
 	"github.com/beevik/etree"
 	"github.com/crewjam/saml"
@@ -121,8 +122,6 @@ func checkKeyTransport(raw []byte) error {
 	return nil
 }
 
-var replayMu sync.Mutex
-
 // checkReplay refuses an assertion ID seen before, until the assertion expires. The cache is per process unless the
 // instance uses a shared cache (redis); requests started in the browser are also bound to its session.
 func checkReplay(sourceID int64, a *saml.Assertion) error {
@@ -135,7 +134,9 @@ func checkReplay(sourceID int64, a *saml.Assertion) error {
 	return useOnce("assertion", sourceID, a.ID, ttl)
 }
 
-// useOnce records a message ID for ttl and refuses one that was recorded before.
+// useOnce records a message ID for ttl and refuses one that was recorded before. The check and the record hold a
+// global lock of the ID, so two instances (one shared cache) can't both accept it; an ID being checked elsewhere at
+// the same moment is a replay too, and an unreachable lock refuses.
 func useOnce(kind string, sourceID int64, id string, ttl time.Duration) error {
 	c := cache.GetCache()
 	if c == nil {
@@ -144,9 +145,12 @@ func useOnce(kind string, sourceID int64, id string, ttl time.Duration) error {
 	sum := sha256.Sum256([]byte(id))
 	key := fmt.Sprintf("saml_%s_%d_%s", kind, sourceID, hex.EncodeToString(sum[:]))
 
-	replayMu.Lock()
-	defer replayMu.Unlock()
-	if c.IsExist(key) {
+	ok, _, release, err := globallock.TryLock(graceful.GetManager().ShutdownContext(), key)
+	defer release()
+	if err != nil {
+		return invalid("lock the %s ID: %v", kind, err)
+	}
+	if !ok || c.IsExist(key) {
 		return invalid("the %s was used before", kind)
 	}
 	if err := c.Put(key, 1, int64(ttl/time.Second)+1); err != nil {

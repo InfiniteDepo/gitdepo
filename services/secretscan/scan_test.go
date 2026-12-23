@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 	secretscan_model "forgejo.org/models/secretscan"
 	system_model "forgejo.org/models/system"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
@@ -1496,12 +1496,14 @@ func TestScansOfOneRepositoryDoNotOverlap(t *testing.T) {
 	hold, release := holdScan(t)
 	first := scanInBackground(t, repo.ID)
 	hold()
-	locked, unlock := repoScans.TryLock(strconv.FormatInt(repo.ID, 10))
+	locked, _, unlock, err := globallock.TryLock(t.Context(), repoScanKey(repo.ID))
+	require.NoError(t, err)
 	unlock()
 	assert.False(t, locked, "the repository is held while its scan runs")
 	release()
 	require.NoError(t, <-first)
-	locked, unlock = repoScans.TryLock(strconv.FormatInt(repo.ID, 10))
+	locked, _, unlock, err = globallock.TryLock(t.Context(), repoScanKey(repo.ID))
+	require.NoError(t, err)
 	unlock()
 	assert.True(t, locked, "and free afterwards")
 }

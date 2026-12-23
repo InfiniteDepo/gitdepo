@@ -18,6 +18,7 @@ import (
 	"forgejo.org/modules/git"
 	giturl "forgejo.org/modules/git/url"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
@@ -145,6 +146,15 @@ func SyncPushMirror(ctx context.Context, mirrorID int64) bool {
 		// There was a panic whilst syncPushMirror...
 		log.Error("PANIC whilst syncPushMirror[%d] Panic: %v\nStacktrace: %s", mirrorID, err, log.Stack(2))
 	}()
+
+	// one sync of a push mirror at a time, on any instance: two pushes of one remote would race. A sync queued
+	// while another runs waits and then pushes what is there by then.
+	ctx, release, err := globallock.Lock(ctx, fmt.Sprintf("mirror_push_sync_%d", mirrorID))
+	defer release()
+	if err != nil {
+		log.Error("SyncPushMirror [mirror: %d]: global lock: %v", mirrorID, err)
+		return false
+	}
 
 	// TODO: Handle "!exist" better
 	m, exist, err := db.GetByID[repo_model.PushMirror](ctx, mirrorID)

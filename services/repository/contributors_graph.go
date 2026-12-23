@@ -18,23 +18,20 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
-	"forgejo.org/modules/sync"
 
 	"code.forgejo.org/go-chi/cache"
 )
 
 const contributorStatsCacheKey = "GetContributorStats/%s/%s"
 
-var (
-	ErrAwaitGeneration  = errors.New("generation is taken place, retry later")
-	contributorDataPool = sync.MutexMap{}
-)
+var ErrAwaitGeneration = errors.New("generation is taken place, retry later")
 
 type WeekData struct {
 	Week      int64 `json:"week"`      // Starting day of the week as Unix timestamp
@@ -83,15 +80,18 @@ func GetContributorStats(ctx context.Context, cache cache.Cache, repo *repo_mode
 	cacheKey := fmt.Sprintf(contributorStatsCacheKey, repo.FullName(), revision)
 
 	// If there's no data in the cache for this repository and revision, then
-	// check if you can lock the key in the contributor data pool. If not, then
-	// there's already a goroutine working on generating the data. If you can lock
-	// it then start the goroutine and give it the release function as 'finish'
-	// function. In all cases return to the client that generation started or is
-	// still being done and they should check in later to get the result.
+	// check if you can take the key's global lock. If not, then there's already
+	// a goroutine (on this or another instance) working on generating the data.
+	// If you can lock it then start the goroutine and give it the release
+	// function as 'finish' function. In all cases return to the client that
+	// generation started or is still being done and they should check in later
+	// to get the result. The lock outlives the request, so it isn't bound to it.
 	if !cache.IsExist(cacheKey) {
-		locked, release := contributorDataPool.TryLock(cacheKey)
+		locked, _, release, err := globallock.TryLock(graceful.GetManager().ShutdownContext(), "contributor_stats_"+cacheKey)
+		if err != nil {
+			return nil, err
+		}
 		if !locked {
-			release()
 			return nil, ErrAwaitGeneration
 		}
 

@@ -9,12 +9,14 @@ package dependency
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/queue"
@@ -39,40 +41,14 @@ var (
 		running int
 		freed   chan struct{} // closed and replaced when a slot is given back
 	}
-
-	// repoScans holds the repositories being scanned in this process: the unique queue forgets an ID once it is
-	// popped, so a push during a scan queues the repository again, and the second scan must wait for the first.
-	repoScans = struct {
-		sync.Mutex
-		running map[int64]*repoScan
-	}{running: map[int64]*repoScan{}}
 )
 
-type repoScan struct {
-	mu   sync.Mutex
-	refs int
-}
-
-// LockRepoScan waits until no other scan or alert refresh of the repository runs in this process. Take it before a slot. The caller holds no database
-// connection or transaction while it waits.
-func LockRepoScan(repoID int64) (unlock func()) {
-	repoScans.Lock()
-	rs := repoScans.running[repoID]
-	if rs == nil {
-		rs = &repoScan{}
-		repoScans.running[repoID] = rs
-	}
-	rs.refs++
-	repoScans.Unlock()
-	rs.mu.Lock()
-	return func() {
-		rs.mu.Unlock()
-		repoScans.Lock()
-		if rs.refs--; rs.refs == 0 {
-			delete(repoScans.running, repoID)
-		}
-		repoScans.Unlock()
-	}
+// LockRepoScan waits until no other scan or alert refresh of the repository runs on any instance: the unique queue
+// forgets an ID once it is popped, so a push during a scan queues the repository again, and the second scan (here or
+// on another instance) must wait for the first. Take it before a slot, and do the work on the returned context. The
+// caller holds no database connection or transaction while it waits.
+func LockRepoScan(ctx context.Context, repoID int64) (context.Context, func(), error) {
+	return globallock.Lock(ctx, fmt.Sprintf("dependency_scan_%d", repoID))
 }
 
 // Init starts the queue and listens for pushes. Both are always set up, whatever the switches say: they are read

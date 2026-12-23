@@ -77,6 +77,16 @@ Some changes must never run twice at once for the same object, because they work
 | `mirror_pull_sync_<repository ID>` | a pull mirror is synced (its repack and prune must not overlap a fetch) |
 | `runner_fetch_<runner ID>_<request key>` | an Actions runner fetches tasks with a request key |
 | `maven_upload_<package>`, `pkg_<owner>_arch_pkg_<group>`, `pkg_<owner>_arch_db_<group>` | a Maven file is uploaded, an Arch package is pushed or removed and its database rebuilt (the package writes stop when the lock is lost; the lookups before them don't) |
+| `mirror_push_sync_<push mirror ID>` | a push mirror is pushed |
+| `merge_forward_<repository ID>` | a merge forward cascade runs in a repository (a second cascade goes back to the queue and is retried, so two instances never open the same step pull request twice) |
+| `secret_scan_<repository ID>` | a repository's code or text (issues, comments) is scanned for secrets |
+| `dependency_scan_<repository ID>` | a repository's dependencies are scanned or its vulnerability alerts matched again |
+| `code_indexer_<repository ID>`, `repo_stats_<repository ID>` | a repository's code search index or language statistics are updated (two runs could store an older commit after a newer one) |
+| `contributor_stats_<cache key>` | the contributors graph of a repository is computed (other instances answer "being generated") |
+| `container_upload_<owner ID>_<image>` | a container blob upload creates or finds the image's upload version |
+| `bitbucket_import_<organization ID>` | a Bitbucket import runs into an organization (a second one is refused) |
+| `saml_assertion_<source ID>_<hash>`, `saml_logout_<source ID>_<hash>` | a SAML assertion or logout request ID is checked and marked as used (a concurrent second use is refused as a replay) |
+| `secret_poster_notices_<user ID>_<day>` | the daily count of secret alert mails to a poster is read and raised |
 
 ```ini
 [global_lock]
@@ -124,8 +134,36 @@ With the default `memory` locks a single instance behaves as before: one schedul
 
 Cancelling the work when a lock is lost is cooperative and best-effort. What runs on the cancelled context stops: git commands are killed and database transactions roll back. What doesn't look at it finishes anyway: a directory rename (`os.Rename`) during a transfer, the parts of a conflict check that run without a context, and a push that `git receive-pack` has already accepted. The locks carry no fencing token, so an instance paused for longer than the lease (a long garbage-collection pause, a frozen VM) can overlap with the next holder when it resumes. Together with the Redis failover above, these are the cases where two instances can still run the same change at once.
 
-Locks that stay within one instance, and why that is safe:
+## Work in progress across instances
 
-- the trash (`LockTrash`): restore and purge already claim a row with a conditional `UPDATE` on `trashed_unix`, so only one instance wins;
-- merge forward cascades, secret scans and dependency scans of a repository: they come from queues, and moving queue items and in-progress state across instances is the next step of #23;
-- in-process caches (`modules/cache`, the contributors graph): two instances can at most compute the same value twice.
+Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same way) only drop an item that is already *waiting*: an instance removes the item from the unique set when it takes it, so the same item pushed again while another instance is working on it runs a second time, at once and in parallel. Everything that must not run twice at once therefore takes a lock or claims a row itself, whichever queue brought it. The table lists every guard against duplicate or overlapping work and what makes it hold across instances.
+
+| Guard | Where | Across instances |
+|---|---|---|
+| merge forward cascade per repository | `services/mergeforward/mergeforward.go:147` | global lock `merge_forward_` (was an in-process mutex map) |
+| push mirror sync | `services/mirror/mirror_push.go:152` | global lock `mirror_push_sync_` (had no lock) |
+| dependency scan and vulnerability rematch | `services/dependency/dependency.go:51`, `services/vulnerability/vulnerability.go:84` | global lock `dependency_scan_` (was an in-process map) |
+| secret scan of code and text | `services/secretscan/scan.go:145`, `services/secretscan/text.go:196` | global lock `secret_scan_`; a text item that finds it held is queued again later, as before |
+| SAML assertion and logout replay check | `services/auth/source/saml/response.go:148` | global lock `saml_<kind>_…` around the cache check and put (was an in-process mutex); the IDs themselves live in the cache, so use a shared cache (Redis) with several instances |
+| daily count of secret alert mails to a poster | `services/mailer/mail_secret_poster.go:157` | global lock `secret_poster_notices_` around the seed and increment of the shared cache counter |
+| Bitbucket import into an organization | `services/migrations/bitbucketdc_import.go:161` | global lock `bitbucket_import_` (was an in-process `sync.Map`) |
+| container upload version | `services/packages/container/blob.go:124` | global lock `container_upload_` per image (was one in-process mutex for every image) |
+| contributors graph generation | `services/repository/contributors_graph.go:90` | global lock `contributor_stats_` (was an in-process pool) |
+| code search index update | `modules/indexer/code/indexer.go:49` | global lock `code_indexer_` |
+| language statistics update | `modules/indexer/stats/db.go:30` | global lock `repo_stats_` |
+| pull mirror sync | `services/mirror/mirror_pull.go:359` | global lock `mirror_pull_sync_` (#693) |
+| pull request test, update, merge, auto merge | `services/pull` (`pull_working_`) | global lock (#693); `prPatchCheckerQueue.Has` (`services/pull/check.go:239`) reads the shared queue |
+| repository transfer, move, trash restore; wiki edits | `services/repository`, `services/wiki` | global locks `repo_working_`, `wiki_working_` (#693) |
+| scheduled tasks | `services/cron` | global locks `cron_tick_`, `cron_` (#693) |
+| runner task fetch | `routers/api/actions/runner` | global lock `runner_fetch_` (#693) |
+| Maven and Arch package writes | `services/packages` | global locks (#693) |
+| webhook delivery | `models/webhook/hooktask.go:189` | database: `UPDATE … WHERE is_delivered = false`, only one instance delivers |
+| Actions job pick-up | `services/actions/task.go:633` | database: the job is claimed with `UPDATE … WHERE task_id = 0` |
+| merge queue pass | `services/mergequeue/mergequeue.go:83` | the `running` map only merges passes within one instance; across instances the entry state changes are conditional updates and the merge is a push with `--force-with-lease`, so one instance wins |
+| trash restore and purge (`LockTrash`) | `services/repository/trash.go:35` | database: conditional `UPDATE` on `trashed_unix` |
+| repository archives | `services/repository/archiver/archiver.go:138`, `models/repo/archiver.go:33` | database: unique `(repo_id, type, commit_id)`; `Has` only saves a push. An instance that dies while building leaves the row "generating" until it is deleted |
+| branch and tag sync, issue indexer, repository statistics, feeds | their queues | idempotent: each run re-reads the database, a second run writes the same result |
+| vulnerability database update | `models/vulnerability/mirror.go:118` | database: `ClaimEcosystem` is a conditional update |
+| "already queued" secret scans | `services/secretscan/secretscan.go:176` | the database `MarkQueueStuck`; the in-process map only remembers when this instance first saw a repository |
+
+Per instance by design, since they limit one instance's own resources or files: the scan slots (`MAX_CONCURRENT_SCANS`) and export slots, the connection test throttle, rate limits and git operation limits, the pack cache's file locks, `authorized_keys` writes (`models/asymkey/ssh_key_authorized_keys.go:47`), log shipping, the SAML metadata cache, audit dedupe and aggregation (`models/audit/aggregate.go:37`: an event can be recorded once per instance instead of once in all), the in-process cache's compute lock (`modules/cache/cache.go:24`: two instances can compute the same value twice) and the cron tasks that run on every instance.

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -468,7 +467,8 @@ func TestScanTextBusyRepository(t *testing.T) {
 	defer test.MockVariableValue(&pushTextLater, func(item string, delay time.Duration) {
 		later = append(later, fmt.Sprintf("%s %s", item, delay))
 	})()
-	unlock := repoScans.Lock(strconv.FormatInt(repo.ID, 10))
+	_, unlock, err := lockRepoScan(t.Context(), repo.ID)
+	require.NoError(t, err)
 	item := fmt.Sprintf("i:%d:0", issue.ID)
 	require.ErrorIs(t, handleText(t.Context(), item), errTextBusy)
 	assert.Empty(t, textHandler(item))

@@ -21,12 +21,12 @@ import (
 	secretscan_model "forgejo.org/models/secretscan"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/secretdetection"
 	"forgejo.org/modules/setting"
-	sync_module "forgejo.org/modules/sync"
 	"forgejo.org/modules/timeutil"
 )
 
@@ -69,10 +69,6 @@ var (
 	errAborted    = errors.New("scan aborted")
 	errStopped    = errors.New("stopped")
 	errStoreFail  = errors.New(errStore)
-
-	// repoScans holds the repositories being scanned in this process: the unique queue forgets an ID once it is
-	// popped, so a push during a scan queues the repository again, and the second scan must wait for the first.
-	repoScans sync_module.MutexMap
 
 	// scanContent runs the detector and says whether it scanned all of the content (false: cut at the detector's size
 	// limit, or a rule ran out of its budget). It computes the keyed fingerprints, so it panics before the keying is
@@ -138,6 +134,17 @@ func Scan(ctx context.Context, repoID int64) error {
 	return err
 }
 
+// repoScanKey is the global lock of a repository's scans and text items: the unique queue forgets an ID once it is
+// popped, so a push during a scan queues the repository again, and the second scan (on this or another instance)
+// must wait for the first.
+func repoScanKey(repoID int64) string {
+	return "secret_scan_" + strconv.FormatInt(repoID, 10)
+}
+
+func lockRepoScan(ctx context.Context, repoID int64) (context.Context, func(), error) {
+	return globallock.Lock(ctx, repoScanKey(repoID))
+}
+
 func scan(ctx context.Context, repoID int64) (requeue bool, err error) {
 	if !SiteEnabled(ctx) {
 		return false, nil
@@ -153,8 +160,11 @@ func scan(ctx context.Context, repoID int64) (requeue bool, err error) {
 		return false, nil
 	}
 	// one scan of a repository at a time, and at most MAX_CONCURRENT_SCANS of all, counted only while one runs
-	unlock := repoScans.Lock(strconv.FormatInt(repo.ID, 10))
+	ctx, unlock, err := lockRepoScan(ctx, repo.ID)
 	defer unlock()
+	if err != nil {
+		return true, err
+	}
 	// read once per scan (a disable or a delete counts from the next scan on), and before the slot: loading and
 	// checking them is not scan work
 	custom, err := customRules(ctx, repo)

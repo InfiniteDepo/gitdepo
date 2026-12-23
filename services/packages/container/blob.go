@@ -10,11 +10,11 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
 	"forgejo.org/models/db"
 	packages_model "forgejo.org/models/packages"
 	container_model "forgejo.org/models/packages/container"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	packages_module "forgejo.org/modules/packages"
 	container_module "forgejo.org/modules/packages/container"
@@ -23,8 +23,6 @@ import (
 
 	oci_digest "github.com/opencontainers/go-digest"
 )
-
-var uploadVersionMutex sync.Mutex
 
 // GetLocalBlob finds a local blob if it exists, returns ErrContainerBlobNotExist otherwise
 func GetLocalBlob(ctx context.Context, ownerID int64, dig, imageName string) (*packages_model.PackageFileDescriptor, error) {
@@ -120,10 +118,15 @@ func MountBlob(ctx context.Context, pi *packages_service.PackageInfo, pb *packag
 func GetOrCreateUploadVersion(ctx context.Context, pi *packages_service.PackageInfo) (*packages_model.PackageVersion, error) {
 	var uploadVersion *packages_model.PackageVersion
 
-	// FIXME: Replace usage of mutex with database transaction
+	// FIXME: Replace usage of the lock with database transaction
 	// https://github.com/go-gitea/gitea/pull/21862
-	uploadVersionMutex.Lock()
-	err := db.WithTx(ctx, func(ctx context.Context) error {
+	// One creation per image on any instance: two first uploads of an image would both insert the package.
+	ctx, release, err := globallock.Lock(ctx, fmt.Sprintf("container_upload_%d_%s", pi.Owner.ID, strings.ToLower(pi.Name)))
+	defer release()
+	if err != nil {
+		return nil, err
+	}
+	err = db.WithTx(ctx, func(ctx context.Context) error {
 		created := true
 		p := &packages_model.Package{
 			OwnerID:   pi.Owner.ID,
@@ -172,7 +175,6 @@ func GetOrCreateUploadVersion(ctx context.Context, pi *packages_service.PackageI
 
 		return nil
 	})
-	uploadVersionMutex.Unlock()
 
 	return uploadVersion, err
 }

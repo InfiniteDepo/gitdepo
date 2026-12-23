@@ -23,6 +23,7 @@ import (
 	secretscan_model "forgejo.org/models/secretscan"
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
@@ -58,7 +59,7 @@ const (
 var maxTextItems = 2000
 
 // A text item whose scan failed (a store error, a lost connection) is queued again after a backoff, at most
-// maxTextRetries times; one whose repository is being scanned (repoScans held by a code slice, which can take
+// maxTextRetries times; one whose repository is being scanned (repoScanKey held by a code slice, which can take
 // SCAN_TIMEOUT) is queued again after textBusyDelay without waiting in a worker, and after maxTextBusy such tries it
 // waits for the lock.
 const (
@@ -181,17 +182,22 @@ type textJob struct {
 	doer   int64 // who made the change the item is about (0: unknown)
 }
 
-// lock holds the repository against its scan and the other text items (repoScans) from before its text is read until
+// lock holds the repository against its scan and the other text items (repoScanKey) from before its text is read until
 // the store, so that a pass never stores what an older read of the text found. A repository that is locked is
 // errTextBusy unless the job waits.
-func (j *textJob) lock(repoID int64) (func(), error) {
-	key := strconv.FormatInt(repoID, 10)
+func (j *textJob) lock(ctx context.Context, repoID int64) (func(), error) {
 	if j.wait {
-		return repoScans.Lock(key), nil
+		_, unlock, err := lockRepoScan(ctx, repoID)
+		if err != nil {
+			return nil, err
+		}
+		return unlock, nil
 	}
-	ok, unlock := repoScans.TryLock(key)
+	ok, _, unlock, err := globallock.TryLock(ctx, repoScanKey(repoID))
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
-		unlock()
 		return nil, errTextBusy
 	}
 	return unlock, nil
@@ -223,7 +229,7 @@ func handleText(ctx context.Context, item string) (err error) {
 		return scanCommentText(ctx, nums[0], job)
 	case parts[0] == "x" && len(parts) == 4 && len(nums) == 2:
 		job.repoID = nums[0]
-		unlock, err := job.lock(nums[0])
+		unlock, err := job.lock(ctx, nums[0])
 		if err != nil {
 			return err
 		}
@@ -283,7 +289,7 @@ func scanIssueText(ctx context.Context, id int64, job *textJob) error {
 	if !ok {
 		return nil
 	}
-	unlock, err := job.lock(repo.ID)
+	unlock, err := job.lock(ctx, repo.ID)
 	if err != nil {
 		return err
 	}
@@ -323,7 +329,7 @@ func scanCommentText(ctx context.Context, id int64, job *textJob) error {
 	if !ok || !slices.Contains(textCommentTypes, c.Type) {
 		return nil
 	}
-	unlock, err := job.lock(repo.ID)
+	unlock, err := job.lock(ctx, repo.ID)
 	if err != nil {
 		return err
 	}
