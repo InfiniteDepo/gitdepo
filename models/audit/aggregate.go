@@ -32,6 +32,7 @@ type aggBucket struct {
 	start       timeutil.TimeStamp
 	count       int64 // events after the first, which was written at once
 	first, last timeutil.TimeStamp
+	claim       string // the shared claim of its first event, given up when the bucket is flushed
 }
 
 var agg struct {
@@ -87,16 +88,21 @@ func RecordAggregated(ctx context.Context, ev Event, key string) {
 		return
 	}
 	// the first event of a minute is written by one instance of all; on the others it is counted like the rest
-	if !ClaimShared(ctx, "agg|"+strconv.FormatInt(int64(now)/aggregateWindow, 10)+"|"+k, 2*aggregateWindow) {
-		agg.Lock()
-		if m[k] == b {
+	claim := "agg|" + strconv.FormatInt(int64(now)/aggregateWindow, 10) + "|" + k
+	won := ClaimShared(ctx, claim, 2*aggregateWindow)
+	agg.Lock()
+	if m[k] == b {
+		if won {
+			b.claim = claim
+		} else {
 			b.count++
 			b.first, b.last = now, now
 		}
-		agg.Unlock()
-		return
 	}
-	RecordActivity(ctx, ev)
+	agg.Unlock()
+	if won {
+		RecordActivity(ctx, ev)
+	}
 }
 
 // FlushAggregated writes the aggregates whose window has ended, or every pending one when all is set (shutdown).
@@ -114,6 +120,9 @@ func FlushAggregated(ctx context.Context, all bool) {
 	}
 	agg.Unlock()
 	for _, b := range done {
+		if b.claim != "" {
+			releaseShared(b.claim) // the window ended (or the instance stops): the next one writes its first event
+		}
 		if b.count == 0 {
 			continue
 		}
