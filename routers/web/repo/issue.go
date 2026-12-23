@@ -2013,6 +2013,12 @@ func ViewIssue(ctx *context.Context) {
 			return
 		}
 		ctx.Data["ShowMergeInstructions"] = true
+		ctx.Data["RulesFilePath"] = git_model.RulesFilePath
+		ctx.Data["RulesFileDetails"] = ctx.Repo.CanRead(unit.TypeCode) // rules file problems quote the file
+		if ctx.Data["RulesFileChangeErrors"], err = pull_service.HeadRulesFileProblems(ctx, pull); err != nil {
+			ctx.ServerError("HeadRulesFileProblems", err)
+			return
+		}
 		if len(pbs) > 0 {
 			showMergeInstructions := ctx.Doer != nil
 			var approvalRules []*pull_service.ApprovalRuleStatus
@@ -2024,7 +2030,6 @@ func ViewIssue(ctx *context.Context) {
 				if len(pb.RulesFileErrors) > 0 {
 					ctx.Data["RulesFileErrors"] = pb.RulesFileErrors
 					ctx.Data["RulesFileBranch"] = pb.RulesFileBranch
-					ctx.Data["RulesFilePath"] = git_model.RulesFilePath
 				}
 				if ctx.Doer != nil {
 					showMergeInstructions = showMergeInstructions && pb.CanUserPush(ctx, ctx.Doer)

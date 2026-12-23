@@ -6,18 +6,26 @@ package integration
 import (
 	"encoding/base64"
 	"fmt"
+	"html"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	org_model "forgejo.org/models/organization"
+	"forgejo.org/models/perm"
+	unit_model "forgejo.org/models/unit"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/services/forms"
 	"forgejo.org/tests"
+	"forgejo.org/tests/forgery"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -195,10 +203,14 @@ func TestRulesFile(t *testing.T) {
 
 			vetoes := e.vetoes(index)
 			require.Contains(t, vetoes, "rules_file")
-			assert.Contains(t, vetoes["rules_file"], ".gitdepo/rules.yaml of the branch target is invalid")
+			assert.Contains(t, vetoes["rules_file"], ".gitdepo/rules.yaml of the branch target is invalid: ")
+			assert.Contains(t, vetoes["rules_file"], "<b>x</b>", "a code reader sees the problems")
+			assert.NotContains(t, vetoes, "rules_file_change", "the pull request doesn't change the file")
 			e.merge(index, true, http.StatusMethodNotAllowed)
 
 			resp := e.owner.Session.MakeRequest(t, NewRequestf(t, "GET", "/user2/%s/pulls/%d", e.repo.Name, index), http.StatusOK)
+			// the owner, an admin, is offered no force merge the server refuses
+			assert.Equal(t, "false", canMergeNow(t, resp.Body.String()))
 			doc := NewHTMLParser(t, resp.Body)
 			assert.Contains(t, doc.Find(".merge.box .rules-file-errors").Text(), "is invalid")
 			assert.Contains(t, doc.Find("ul.rules-file-errors li").Text(), "<b>x</b>", "shown as text")
@@ -207,6 +219,93 @@ func TestRulesFile(t *testing.T) {
 			// fixing the file on the target branch unblocks it
 			e.setFile("target", "", ".gitdepo/rules.yaml", rulesYAML("minApprovals: 0"))
 			assert.Empty(t, e.vetoes(index))
+		})
+
+		// a pull request can't merge an invalid file into the branch, which would block every merge after it
+		t.Run("InvalidChange", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			e := newRFEnv(t, "rf-invalid-change")
+			e.branch("target")
+			index := e.pr("target", "feature", ".gitdepo/rules.yaml", rulesYAML("minApprovals: <b>x</b>"))
+
+			vetoes := e.vetoes(index)
+			require.Contains(t, vetoes, "rules_file_change")
+			assert.Contains(t, vetoes["rules_file_change"], "changes the rules file .gitdepo/rules.yaml to an invalid one: ")
+			assert.Contains(t, vetoes["rules_file_change"], "<b>x</b>")
+			assert.NotContains(t, vetoes, "rules_file", "the target branch has no file")
+			e.merge(index, true, http.StatusMethodNotAllowed)
+
+			resp := e.owner.Session.MakeRequest(t, NewRequestf(t, "GET", "/user2/%s/pulls/%d", e.repo.Name, index), http.StatusOK)
+			assert.Equal(t, "false", canMergeNow(t, resp.Body.String()))
+			doc := NewHTMLParser(t, resp.Body)
+			assert.Contains(t, doc.Find(".merge.box .rules-file-change-errors").Text(), "to an invalid one")
+			assert.Contains(t, doc.Find("ul.rules-file-errors li").Text(), "<b>x</b>")
+
+			// a valid file merges, and the next pull request is checked against it
+			e.setFile("feature", "", ".gitdepo/rules.yaml", rulesYAML("minApprovals: 1"))
+			assert.NotContains(t, e.vetoes(index), "rules_file_change")
+			e.merge(index, false, http.StatusOK)
+			next := e.pr("target", "next", "b.txt", "b")
+			assert.Contains(t, e.vetoes(next), "approvals")
+		})
+
+		// the problems quote the file: a user who can read pull requests but not the code gets a generic message
+		t.Run("InvalidHiddenFromNonCodeReaders", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			owner := forgery.CreateUser(t, nil)
+			reader := forgery.CreateUser(t, nil)
+			org := forgery.CreateOrganisation(t, owner)
+			team := forgery.CreateTeam(t, org, &forgery.CreateTeamOptions{Mode: perm.AccessModeRead, Members: []*user_model.User{reader}})
+			_, err := db.GetEngine(db.DefaultContext).Where("team_id = ? AND `type` = ?", team.ID, unit_model.TypeCode).Delete(&org_model.TeamUnit{})
+			require.NoError(t, err)
+			repo := forgery.CreateRepository(t, org.AsUser(), &forgery.CreateRepositoryOptions{
+				IsPrivate: true,
+				Files:     forgery.MapFS{".gitdepo/rules.yaml": forgery.MapFile(rulesYAML("minApprovals: <b>x</b>"))},
+			})
+			stackCommit(t, owner, repo, repo.DefaultBranch, "change", "create", "a.txt", "a")
+			pr := stackPull(t, owner, repo, repo.DefaultBranch, "change")
+			stackCommit(t, owner, repo, repo.DefaultBranch, "broken", "update", ".gitdepo/rules.yaml", rulesYAML("minApprovals: <i>y</i>"))
+			broken := stackPull(t, owner, repo, repo.DefaultBranch, "broken")
+
+			for _, c := range []struct {
+				user    *user_model.User
+				details bool
+			}{{owner, true}, {reader, false}} {
+				session := loginUser(t, c.user.Name)
+				token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeReadRepository)
+				for _, p := range []struct {
+					pr      *issues_model.PullRequest
+					check   string
+					problem string
+					generic string
+				}{
+					{pr, "rules_file", "<b>x</b>", "rules file is invalid, which blocks merges into this branch."},
+					{broken, "rules_file_change", "<i>y</i>", "changes the repository"},
+				} {
+					waitPullCheck(t, p.pr)
+					req := NewRequestf(t, "GET", "/api/v1/repos/%s/pulls/%d/merge-check", repo.FullName(), p.pr.Index).AddTokenAuth(token)
+					if !c.details {
+						MakeRequest(t, req, http.StatusForbidden) // the merge check needs code read access
+					} else {
+						var check api.PullMergeCheck
+						DecodeJSON(t, MakeRequest(t, req, http.StatusOK), &check)
+						var message string
+						for _, v := range check.Vetoes {
+							if v.Check == p.check {
+								message = v.Message
+							}
+						}
+						assert.Contains(t, message, p.problem, p.check)
+					}
+
+					resp := session.MakeRequest(t, NewRequestf(t, "GET", "%s/pulls/%d", repo.Link(), p.pr.Index), http.StatusOK)
+					body := resp.Body.String()
+					assert.Equal(t, c.details, strings.Contains(body, html.EscapeString(p.problem)), c.user.Name)
+					if !c.details {
+						assert.Contains(t, body, p.generic)
+					}
+				}
+			}
 		})
 
 		t.Run("Builds", func(t *testing.T) {
@@ -356,4 +455,22 @@ func countDismissed(repoID, index int64) int64 {
 		return 0
 	}
 	return n
+}
+
+// waitPullCheck waits until the conflict check of pr is done.
+func waitPullCheck(t *testing.T, pr *issues_model.PullRequest) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		p := &issues_model.PullRequest{}
+		has, err := db.GetEngine(db.DefaultContext).ID(pr.ID).Get(p)
+		return err == nil && has && p.Status != issues_model.PullRequestStatusChecking && !pullTaskRunning()
+	}, 15*time.Second, 50*time.Millisecond)
+}
+
+// canMergeNow returns whether the merge form of a pull request page offers a merge now ("true" or "false").
+func canMergeNow(t *testing.T, body string) string {
+	t.Helper()
+	m := regexp.MustCompile(`'canMergeNow':\s*(\w+)`).FindStringSubmatch(body)
+	require.NotNil(t, m, "the page has no merge form")
+	return m[1]
 }

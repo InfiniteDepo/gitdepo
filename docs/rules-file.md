@@ -10,11 +10,17 @@ organization or project; it never removes anything they ask for.
   When the target branch has no file, the file of the **default branch** applies, so a release branch can carry its own
   rules and the others share the default branch's.
 - The file is **never read from the source branch**. A pull request that changes `rules.yaml` is checked against the
-  target's current file, and the change takes effect once it is merged.
+  target's current file, and the change takes effect once it is merged. In a stack merge, each pull request is checked
+  against the file as the ones merged before it left it.
 - An **invalid file blocks every merge** into the branches that read it. The merge box lists the problems, the
   merge check (`GET /repos/{owner}/{repo}/pulls/{index}/merge-check`) and the merge API refuse with the check
-  `rules_file` and the problems in the message. Pushes are never refused because of the file, so it can always be
-  fixed.
+  `rules_file`. Pushes are never refused because of the file, so it can always be fixed.
+- A pull request that **changes the file to an invalid one** can't be merged (check `rules_file_change`), so a merge
+  never leaves a broken file on the branch.
+- The problems quote the file, so only users who can read the code see them; others are told that the rules file is
+  invalid.
+- **Merge queue**: a queue pass reads the file of the target branch before it merges anything, and a group's build
+  must pass the file's `buildsGreen` builds as well as the branch rule's required checks.
 - **It can only tighten.** The file becomes one more rule next to the repository, project and organization rules,
   and a pull request must pass all of them: a lower count, `buildsGreen: false` or a weaker approval reset in the
   file leave a stricter UI rule as it is. The file's checks also apply to administrators; a force merge doesn't skip
@@ -58,8 +64,9 @@ defaultReviewers:                # review requests when a pull request opens, is
 - Default reviewers are advisory requests: they never block a merge. Names that don't stand for a user or a team of
   the repository's organization are left out. With `pick`, someone who already reviews or was asked counts as picked,
   so a later push asks nobody new; a request a person removed is never made again.
-- Limits: 256 KiB, 100 entries in `branches`, `defaultReviewers` and `groups`, 100 names per list, counts up to 100.
-  Unknown keys are errors.
+- Limits: 256 KiB, 100 entries in `branches`, `defaultReviewers` and `groups`, 100 names per list, counts up to 100,
+  at most 200 different users and teams in `groups` and `reviewers` together, and no name twice in one list. Unknown
+  keys are errors. Names are looked up only when reviews are requested, never for merge checks.
 
 ## Checking a file
 

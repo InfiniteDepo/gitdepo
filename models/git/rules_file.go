@@ -28,6 +28,7 @@ const (
 	MaxRulesFileSize  = 256 << 10
 	maxRulesEntries   = 100 // branches, defaultReviewers and groups
 	maxRulesNames     = 100 // members of a group, reviewers of an entry, required builds, paths
+	maxRulesReviewers = 200 // distinct users and teams named in groups and defaultReviewers, so resolving them stays cheap
 	maxRulesApprovals = 100
 	maxRulesPattern   = 255 // bytes of a branch pattern or a build name
 )
@@ -150,6 +151,8 @@ func (f *RulesFile) validate() (problems []string) {
 	if len(f.Groups) > maxRulesEntries {
 		add("groups: more than %d groups", maxRulesEntries)
 	}
+	// every user and team the file names, each looked up once when reviews are requested
+	names := map[string]bool{}
 	for _, name := range sortedKeys(f.Groups) {
 		if !rulesGroupName.MatchString(name) {
 			add("groups.%q: a group name is 1 to 64 letters, digits, '_', '.' or '-'", name)
@@ -158,10 +161,15 @@ func (f *RulesFile) validate() (problems []string) {
 		if len(members) == 0 || len(members) > maxRulesNames {
 			add("groups.%s: a group has 1 to %d members", name, maxRulesNames)
 		}
+		seen := map[string]bool{}
 		for _, m := range members {
 			if !rulesUserName.MatchString(m) && !rulesTeamName.MatchString(m) {
 				add("groups.%s: %q is no \"@user\" or \"@org/team\"", name, m)
+			} else if seen[strings.ToLower(m)] {
+				add("groups.%s: %q is listed twice", name, m)
 			}
+			seen[strings.ToLower(m)] = true
+			names[strings.ToLower(m)] = true
 		}
 	}
 
@@ -223,18 +231,28 @@ func (f *RulesFile) validate() (problems []string) {
 		if len(r.Reviewers) == 0 || len(r.Reviewers) > maxRulesNames {
 			add("%s.reviewers: 1 to %d reviewers", at, maxRulesNames)
 		}
+		seen := map[string]bool{}
 		for _, name := range r.Reviewers {
+			if seen[strings.ToLower(name)] {
+				add("%s.reviewers: %q is listed twice", at, name)
+			}
+			seen[strings.ToLower(name)] = true
 			if group, ok := strings.CutPrefix(name, "@@"); ok {
 				if _, ok := f.Groups[group]; !ok {
 					add("%s.reviewers: the group %q is not in groups", at, group)
 				}
 			} else if !rulesUserName.MatchString(name) && !rulesTeamName.MatchString(name) {
 				add("%s.reviewers: %q is no \"@user\", \"@org/team\" or \"@@group\"", at, name)
+			} else {
+				names[strings.ToLower(name)] = true
 			}
 		}
 		if r.Pick != nil && (r.Pick.Random < 1 || r.Pick.Random > maxRulesNames) {
 			add("%s.pick.random: must be 1 to %d", at, maxRulesNames)
 		}
+	}
+	if len(names) > maxRulesReviewers {
+		add("groups and defaultReviewers: more than %d different users and teams", maxRulesReviewers)
 	}
 	return problems
 }

@@ -1522,6 +1522,8 @@ func mergeVetoText(ctx *context.Context, check string) template.HTML {
 		return ctx.Tr("repo.pulls.veto.dependencies")
 	case pull_service.VetoRulesFile:
 		return ctx.Tr("repo.pulls.veto.rules_file")
+	case pull_service.VetoRulesFileChange:
+		return ctx.Tr("repo.pulls.veto.rules_file_change")
 	}
 	return ctx.Tr("repo.pulls.veto.other") // merged and closed pull requests have no merge box
 }

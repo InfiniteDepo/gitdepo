@@ -5,12 +5,20 @@ package git
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
 	"forgejo.org/modules/json"
 
+	"code.forgejo.org/xorm/xorm/contexts"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,6 +77,19 @@ func schemaAccepts(t *testing.T, s *jsonschema.Schema, content string) bool {
 	return s.Validate(inst) == nil
 }
 
+// manyGroups returns n groups of size distinct users each, as YAML flow mapping entries.
+func manyGroups(n, size int) string {
+	var groups []string
+	for g := range n {
+		var members []string
+		for m := range size {
+			members = append(members, fmt.Sprintf("'@u%d-%d'", g, m))
+		}
+		groups = append(groups, fmt.Sprintf("g%d: [%s]", g, strings.Join(members, ", ")))
+	}
+	return strings.Join(groups, ", ")
+}
+
 func TestParseRulesFile(t *testing.T) {
 	f, problems := ParseRulesFile([]byte(rulesFileExample))
 	require.Empty(t, problems)
@@ -103,6 +124,9 @@ func TestParseRulesFile(t *testing.T) {
 		"pick":           {"version: 1\ndefaultReviewers: [{target: main, reviewers: ['@a'], pick: {random: 0}}]", "pick.random", false},
 		"path":           {"version: 1\ndefaultReviewers: [{target: main, reviewers: ['@a'], paths: ['a;b']}]", "must not be empty or hold ';'", false},
 		"group member":   {"version: 1\ngroups: {g: ['@@h']}", `"@@h" is no`, false},
+		"twice in group": {"version: 1\ngroups: {g: ['@a', '@A']}", `groups.g: "@A" is listed twice`, true},
+		"twice in entry": {"version: 1\ngroups: {g: ['@a']}\ndefaultReviewers: [{target: main, reviewers: ['@@g', '@b', '@@g']}]", `defaultReviewers[0].reviewers: "@@g" is listed twice`, false},
+		"too many names": {"version: 1\ngroups: {" + manyGroups(3, 100) + "}", "more than 200 different users and teams", true},
 		"large":          {"version: 1\n#" + strings.Repeat("x", MaxRulesFileSize), "larger than 256 KiB", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -193,4 +217,78 @@ branches:
 	f.applyTo(pb, "main")
 	assert.Equal(t, DismissApprovalsDiffChanged, pb.DismissStaleApprovalsMode)
 	assert.True(t, pb.DismissStaleApprovals)
+}
+
+type countingHook struct{ n *atomic.Int64 }
+
+func (h countingHook) BeforeProcess(c *contexts.ContextHook) (context.Context, error) {
+	h.n.Add(1)
+	return db.TracingHook{}.BeforeProcess(c) // xorm keeps the context of the last hook, and db.TracingHook needs its own
+}
+
+func (countingHook) AfterProcess(*contexts.ContextHook) error { return nil }
+
+var (
+	queryCount     atomic.Int64
+	queryCountOnce sync.Once
+)
+
+// countQueries returns the number of queries f runs.
+func countQueries(t *testing.T, f func()) int64 {
+	t.Helper()
+	queryCountOnce.Do(func() {
+		engine, err := db.GetMasterEngine(db.GetEngine(db.DefaultContext))
+		require.NoError(t, err)
+		engine.AddHook(countingHook{&queryCount})
+	})
+	before := queryCount.Load()
+	f()
+	return queryCount.Load() - before
+}
+
+// Reviewer names cost a lookup each, so only review requests resolve them, and each distinct name once.
+func TestRulesFileReviewersResolvedLazily(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	require.NoError(t, repo.LoadOwner(ctx))
+
+	f, problems := ParseRulesFile([]byte(`version: 1
+groups:
+  g: ["@user2", "@user4", "@nobody", "@USER4x"]
+branches:
+  - match: main
+    checks: {minApprovals: 1}
+defaultReviewers:
+  - {target: main, reviewers: ["@@g"]}
+  - {target: main, reviewers: ["@@g", "@user2"]}
+  - {target: main, paths: ["docs/**"], reviewers: ["@@g"]}
+  - {target: other, reviewers: ["@user5"]}
+`))
+	require.Empty(t, problems)
+
+	var pb *ProtectedBranch
+	assert.Zero(t, countQueries(t, func() { pb = rulesFileRule(repo, "main", "main", f, nil) }), "the rule needs no lookups")
+	rules, err := pb.ApprovalRules(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, rules, "merge checks and pages see no reviewer rules")
+
+	var reviewRules []*ApprovalRule
+	queries := countQueries(t, func() {
+		reviewRules, err = pb.RulesFileReviewRules(ctx)
+		require.NoError(t, err)
+	})
+	assert.EqualValues(t, 4, queries, "one lookup per distinct name")
+	require.Len(t, reviewRules, 3)
+	for _, r := range reviewRules {
+		assert.True(t, r.RequestReviews)
+		assert.Equal(t, []int64{2, 4}, r.UserIDs)
+	}
+	assert.Equal(t, "docs/**", reviewRules[2].PathPatterns)
+
+	// a branch only defaultReviewers name gets a rule that checks nothing, and one no entry names gets none
+	pb = rulesFileRule(repo, "other", "main", f, nil)
+	require.NotNil(t, pb)
+	assert.Zero(t, pb.RequiredApprovals)
+	assert.Nil(t, rulesFileRule(repo, "none", "main", f, nil))
 }

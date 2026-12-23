@@ -13,7 +13,6 @@ import (
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
-	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/util"
@@ -38,19 +37,18 @@ type parsedRulesFile struct {
 
 // GetPullRequestRules returns the rules a pull request into branch must pass: the rules GetMatchedProtectedBranchRules
 // returns and, if a rules file applies, the rule it gives as the last one. The file adds a rule, so it can only add
-// requirements; every check of the other rules stays.
+// requirements; every check of the other rules stays. The file is read on every call (its parsed form is cached by
+// blob), never kept for a request: a merge in the same request (a stack) can change it.
 func GetPullRequestRules(ctx context.Context, repoID int64, branch string) (ProtectedBranchRules, error) {
 	rules, err := GetMatchedProtectedBranchRules(ctx, repoID, branch)
 	if err != nil {
 		return nil, err
 	}
-	fileRule, err := cache.GetWithContextCache(ctx, "rules_file_rule", fmt.Sprintf("%d:%s", repoID, branch), func() (*ProtectedBranch, error) {
-		repo, err := repo_model.GetRepositoryByID(ctx, repoID)
-		if err != nil {
-			return nil, err
-		}
-		return GetRulesFileRule(ctx, repo, branch)
-	})
+	repo, err := repo_model.GetRepositoryByID(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	fileRule, err := GetRulesFileRule(ctx, repo, branch)
 	if err != nil || fileRule == nil {
 		return rules, err
 	}
@@ -85,28 +83,96 @@ func ReadRulesFile(ctx context.Context, repo *repo_model.Repository, branch stri
 		} else if err != nil {
 			return nil, nil, "", err
 		}
-		if parsed, ok := rulesFileCache.Get(blob.ID.String()); ok {
-			return parsed.file, parsed.problems, from, nil
-		}
-		rc, size, err := blob.NewTruncatedReader(MaxRulesFileSize)
+		parsed, err := parseRulesBlob(blob)
 		if err != nil {
 			return nil, nil, "", err
 		}
-		content, err := io.ReadAll(rc)
-		rc.Close()
-		if err != nil {
-			return nil, nil, "", err
-		}
-		parsed := &parsedRulesFile{}
-		if size > MaxRulesFileSize {
-			parsed.problems = []string{fmt.Sprintf("the file is larger than %d KiB", MaxRulesFileSize>>10)}
-		} else {
-			parsed.file, parsed.problems = ParseRulesFile(content)
-		}
-		rulesFileCache.Add(blob.ID.String(), parsed)
 		return parsed.file, parsed.problems, from, nil
 	}
 	return nil, nil, "", nil //nolint:nilnil // an empty from: no file
+}
+
+func parseRulesBlob(blob *git.Blob) (*parsedRulesFile, error) {
+	if parsed, ok := rulesFileCache.Get(blob.ID.String()); ok {
+		return parsed, nil
+	}
+	rc, size, err := blob.NewTruncatedReader(MaxRulesFileSize)
+	if err != nil {
+		return nil, err
+	}
+	content, err := io.ReadAll(rc)
+	rc.Close()
+	if err != nil {
+		return nil, err
+	}
+	parsed := &parsedRulesFile{}
+	if size > MaxRulesFileSize {
+		parsed.problems = []string{fmt.Sprintf("the file is larger than %d KiB", MaxRulesFileSize>>10)}
+	} else {
+		parsed.file, parsed.problems = ParseRulesFile(content)
+	}
+	rulesFileCache.Add(blob.ID.String(), parsed)
+	return parsed, nil
+}
+
+// RulesFileChangeProblems returns the problems of the rules file at commit head (a pull request's head) when the pull
+// request changes it: merging it would leave an invalid file on branch. nil when head has no file, the file of branch or
+// of the merge base, or a valid one.
+func RulesFileChangeProblems(ctx context.Context, repo *repo_model.Repository, branch, head string) ([]string, error) {
+	gitRepo, closer, err := gitrepo.RepositoryFromContextOrOpen(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer closer.Close()
+	commit, err := gitRepo.GetCommit(head)
+	if err != nil {
+		return nil, err
+	}
+	blob, err := commit.GetBlobByPath(RulesFilePath)
+	if git.IsErrNotExist(err) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	// the pull request changes the file when head's differs from the merge base's: a head branch cut before the target
+	// branch changed its file still has the old one, which the merge doesn't bring back
+	tip, err := gitRepo.GetBranchCommitID(branch)
+	if git.IsErrNotExist(err) {
+		tip = ""
+	} else if err != nil {
+		return nil, err
+	}
+	sameAt := func(commitID string) (bool, error) {
+		if commitID == "" {
+			return false, nil
+		}
+		c, err := gitRepo.GetCommit(commitID)
+		if err != nil {
+			return false, err
+		}
+		b, err := c.GetBlobByPath(RulesFilePath)
+		if git.IsErrNotExist(err) {
+			return false, nil
+		}
+		return err == nil && b.ID.String() == blob.ID.String(), err
+	}
+	if same, err := sameAt(tip); err != nil || same {
+		return nil, err // unchanged: the target branch's own file decides
+	}
+	if tip != "" {
+		mergeBase, err := gitRepo.GetMergeBaseSimple(tip, head)
+		if err != nil {
+			mergeBase = "" // unrelated histories: the head's file counts as changed
+		}
+		if same, err := sameAt(mergeBase); err != nil || same {
+			return nil, err
+		}
+	}
+	parsed, err := parseRulesBlob(blob)
+	if err != nil {
+		return nil, err
+	}
+	return parsed.problems, nil
 }
 
 // GetRulesFileRule returns the rule the rules file (see ReadRulesFile) gives pull requests into branch, nil if there
@@ -116,6 +182,11 @@ func GetRulesFileRule(ctx context.Context, repo *repo_model.Repository, branch s
 	if err != nil || from == "" {
 		return nil, err
 	}
+	return rulesFileRule(repo, branch, from, file, problems), nil
+}
+
+// rulesFileRule builds the rule of GetRulesFileRule without any query: names are only resolved by RulesFileReviewRules.
+func rulesFileRule(repo *repo_model.Repository, branch, from string, file *RulesFile, problems []string) *ProtectedBranch {
 	pb := &ProtectedBranch{
 		RepoID:          repo.ID,
 		Repo:            repo,
@@ -127,15 +198,25 @@ func GetRulesFileRule(ctx context.Context, repo *repo_model.Repository, branch s
 	}
 	if len(problems) > 0 {
 		pb.RulesFileErrors = problems
-		return pb, nil
+		return pb
 	}
 	matched := file.applyTo(pb, branch)
-	reviewers, err := file.reviewerRules(ctx, repo, branch)
-	if err != nil || !matched && len(reviewers) == 0 {
-		return nil, err
+	if slices.ContainsFunc(file.DefaultReviewers, func(r RulesReviewers) bool { return matchesBranch(r.Target, branch) }) {
+		pb.rulesFile, pb.rulesFileTarget = file, branch // names are looked up only when reviews are requested
+	} else if !matched {
+		return nil
 	}
-	pb.rulesFileApprovals = append(pb.rulesFileApprovals, reviewers...)
-	return pb, nil
+	return pb
+}
+
+// RulesFileReviewRules returns the defaultReviewers entries of the rules file that name the target branch, as approval
+// rules that only request reviews; nil for any other rule. Only review requests need them: resolving the names costs
+// a lookup per user and team, so merge checks and pages never call it.
+func (protectBranch *ProtectedBranch) RulesFileReviewRules(ctx context.Context) ([]*ApprovalRule, error) {
+	if protectBranch.rulesFile == nil {
+		return nil, nil
+	}
+	return protectBranch.rulesFile.reviewerRules(ctx, protectBranch.Repo, protectBranch.rulesFileTarget)
 }
 
 // applyTo adds the checks of every entry that names branch to pb, the strictest of each: the highest counts, every
@@ -189,7 +270,11 @@ func (f *RulesFile) applyTo(pb *ProtectedBranch, branch string) bool {
 // reviewerRules returns the entries of defaultReviewers that name branch, as approval rules that only request
 // reviews. A user or team that doesn't exist (any more) is left out: requests are advisory.
 func (f *RulesFile) reviewerRules(ctx context.Context, repo *repo_model.Repository, branch string) ([]*ApprovalRule, error) {
+	if err := repo.LoadOwner(ctx); err != nil {
+		return nil, err
+	}
 	var rules []*ApprovalRule
+	resolved := map[string]resolvedName{} // each name is looked up once, however many entries and groups name it
 	for i, r := range f.DefaultReviewers {
 		if !matchesBranch(r.Target, branch) {
 			continue
@@ -204,7 +289,7 @@ func (f *RulesFile) reviewerRules(ctx context.Context, repo *repo_model.Reposito
 			rule.PickRandom = r.Pick.Random
 		}
 		var err error
-		if rule.UserIDs, rule.TeamIDs, err = f.resolveNames(ctx, repo, r.Reviewers); err != nil {
+		if rule.UserIDs, rule.TeamIDs, err = f.resolveNames(ctx, repo, r.Reviewers, resolved); err != nil {
 			return nil, err
 		}
 		if len(rule.UserIDs)+len(rule.TeamIDs) > 0 {
@@ -214,9 +299,13 @@ func (f *RulesFile) reviewerRules(ctx context.Context, repo *repo_model.Reposito
 	return rules, nil
 }
 
+type resolvedName struct {
+	userID, teamID int64 // both 0: the name stands for nobody
+}
+
 // resolveNames returns the users and teams names ("@user", "@org/team" of the repository's owner, "@@group") stand
-// for. A name that stands for none is left out.
-func (f *RulesFile) resolveNames(ctx context.Context, repo *repo_model.Repository, names []string) (userIDs, teamIDs []int64, err error) {
+// for. A name that stands for none is left out. resolved holds the names looked up so far; validate caps their number.
+func (f *RulesFile) resolveNames(ctx context.Context, repo *repo_model.Repository, names []string, resolved map[string]resolvedName) (userIDs, teamIDs []int64, err error) {
 	var expanded []string
 	for _, name := range names {
 		if group, ok := strings.CutPrefix(name, "@@"); ok {
@@ -225,35 +314,44 @@ func (f *RulesFile) resolveNames(ctx context.Context, repo *repo_model.Repositor
 			expanded = append(expanded, name)
 		}
 	}
-	if err := repo.LoadOwner(ctx); err != nil {
-		return nil, nil, err
-	}
 	for _, name := range expanded {
-		owner, team, isTeam := strings.Cut(strings.TrimPrefix(name, "@"), "/")
-		if isTeam {
-			if !repo.Owner.IsOrganization() || !strings.EqualFold(owner, repo.Owner.Name) {
-				continue
-			}
-			t, err := organization.GetTeam(ctx, repo.OwnerID, team)
-			if organization.IsErrTeamNotExist(err) {
-				continue
-			} else if err != nil {
+		key := strings.ToLower(name)
+		r, ok := resolved[key]
+		if !ok {
+			if r, err = resolveName(ctx, repo, name); err != nil {
 				return nil, nil, err
 			}
-			if !slices.Contains(teamIDs, t.ID) {
-				teamIDs = append(teamIDs, t.ID)
-			}
-			continue
+			resolved[key] = r
 		}
-		u, err := user_model.GetUserByName(ctx, owner)
-		if user_model.IsErrUserNotExist(err) || err == nil && !u.IsIndividual() {
-			continue
-		} else if err != nil {
-			return nil, nil, err
+		if r.teamID != 0 && !slices.Contains(teamIDs, r.teamID) {
+			teamIDs = append(teamIDs, r.teamID)
 		}
-		if !slices.Contains(userIDs, u.ID) {
-			userIDs = append(userIDs, u.ID)
+		if r.userID != 0 && !slices.Contains(userIDs, r.userID) {
+			userIDs = append(userIDs, r.userID)
 		}
 	}
 	return userIDs, teamIDs, nil
+}
+
+func resolveName(ctx context.Context, repo *repo_model.Repository, name string) (resolvedName, error) {
+	owner, team, isTeam := strings.Cut(strings.TrimPrefix(name, "@"), "/")
+	if isTeam {
+		if !repo.Owner.IsOrganization() || !strings.EqualFold(owner, repo.Owner.Name) {
+			return resolvedName{}, nil
+		}
+		t, err := organization.GetTeam(ctx, repo.OwnerID, team)
+		if organization.IsErrTeamNotExist(err) {
+			return resolvedName{}, nil
+		} else if err != nil {
+			return resolvedName{}, err
+		}
+		return resolvedName{teamID: t.ID}, nil
+	}
+	u, err := user_model.GetUserByName(ctx, owner)
+	if user_model.IsErrUserNotExist(err) || err == nil && !u.IsIndividual() {
+		return resolvedName{}, nil
+	} else if err != nil {
+		return resolvedName{}, err
+	}
+	return resolvedName{userID: u.ID}, nil
 }

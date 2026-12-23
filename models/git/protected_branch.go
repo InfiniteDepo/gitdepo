@@ -146,6 +146,8 @@ type ProtectedBranch struct {
 	// RulesFileBranch is the branch the rules file was read from: the target branch, or the default branch.
 	RulesFileBranch    string          `xorm:"-"`
 	rulesFileApprovals []*ApprovalRule `xorm:"-"`
+	rulesFile          *RulesFile      `xorm:"-"` // set when defaultReviewers name rulesFileTarget
+	rulesFileTarget    string          `xorm:"-"`
 }
 
 // ApprovalRules returns the approval rules of the rule, oldest first.

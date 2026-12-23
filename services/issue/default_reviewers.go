@@ -47,6 +47,11 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 		if err != nil {
 			return nil, err
 		}
+		fileRules, err := pb.RulesFileReviewRules(ctx)
+		if err != nil {
+			return nil, err
+		}
+		approvalRules = append(approvalRules, fileRules...)
 		for _, r := range approvalRules {
 			// the source branch is chosen by the author: it only limits requests, never what a rule requires
 			if r.RequestReviews && r.MatchesSourceBranch(pr.HeadBranch) {
