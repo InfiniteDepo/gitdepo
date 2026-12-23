@@ -86,18 +86,9 @@ func orgRepoIDsByName(ctx *context.APIContext, names []string) ([]int64, bool) {
 }
 
 // OrgRepoByPath resolves a repository of the organization of the request by its path within it, "project/repo" or
-// "repo" (Repository.PathInOwner), with repo_model.GetRepositoryByRef, so a root repository never stands in for a
-// repository in a project of the same leaf name. A malformed path is ErrRepoNotExist too.
+// "repo", with utils.RepoByPathInOwner.
 func OrgRepoByPath(ctx *context.APIContext, path string) (*repo_model.Repository, error) {
-	parts := strings.Split(path, "/")
-	if len(parts) > 2 || slices.Contains(parts, "") {
-		return nil, repo_model.ErrRepoNotExist{Name: path}
-	}
-	group := ""
-	if len(parts) == 2 {
-		group = parts[0]
-	}
-	return repo_model.GetRepositoryByRef(ctx, ctx.Org().Organization.Name, group, parts[len(parts)-1])
+	return utils.RepoByPathInOwner(ctx, ctx.Org().Organization.Name, path)
 }
 
 // toActionEnvironments converts environments of the repository or organization of the request (with the
