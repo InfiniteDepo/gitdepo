@@ -264,6 +264,86 @@ func (_c *MockRedisClient_Del_Call) RunAndReturn(run func(ctx context.Context, k
 	return _c
 }
 
+// Eval provides a mock function for the type MockRedisClient
+func (_mock *MockRedisClient) Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd {
+	var tmpRet mock.Arguments
+	if len(args) > 0 {
+		tmpRet = _mock.Called(ctx, script, keys, args)
+	} else {
+		tmpRet = _mock.Called(ctx, script, keys)
+	}
+	ret := tmpRet
+
+	if len(ret) == 0 {
+		panic("no return value specified for Eval")
+	}
+
+	var r0 *redis.Cmd
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []string, ...any) *redis.Cmd); ok {
+		r0 = returnFunc(ctx, script, keys, args...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*redis.Cmd)
+		}
+	}
+	return r0
+}
+
+// MockRedisClient_Eval_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Eval'
+type MockRedisClient_Eval_Call struct {
+	*mock.Call
+}
+
+// Eval is a helper method to define mock.On call
+//   - ctx context.Context
+//   - script string
+//   - keys []string
+//   - args ...any
+func (_e *MockRedisClient_Expecter) Eval(ctx, script, keys any, args ...any) *MockRedisClient_Eval_Call {
+	return &MockRedisClient_Eval_Call{Call: _e.mock.On("Eval",
+		append([]any{ctx, script, keys}, args...)...)}
+}
+
+func (_c *MockRedisClient_Eval_Call) Run(run func(ctx context.Context, script string, keys []string, args ...any)) *MockRedisClient_Eval_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 []string
+		if args[2] != nil {
+			arg2 = args[2].([]string)
+		}
+		var arg3 []any
+		var variadicArgs []any
+		if len(args) > 3 {
+			variadicArgs = args[3].([]any)
+		}
+		arg3 = variadicArgs
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3...,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRedisClient_Eval_Call) Return(cmd *redis.Cmd) *MockRedisClient_Eval_Call {
+	_c.Call.Return(cmd)
+	return _c
+}
+
+func (_c *MockRedisClient_Eval_Call) RunAndReturn(run func(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd) *MockRedisClient_Eval_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Exists provides a mock function for the type MockRedisClient
 func (_mock *MockRedisClient) Exists(ctx context.Context, keys ...string) *redis.IntCmd {
 	var tmpRet mock.Arguments
@@ -1235,6 +1315,77 @@ func (_c *MockRedisClient_Set_Call) Return(statusCmd *redis.StatusCmd) *MockRedi
 }
 
 func (_c *MockRedisClient_Set_Call) RunAndReturn(run func(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd) *MockRedisClient_Set_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SetNX provides a mock function for the type MockRedisClient
+func (_mock *MockRedisClient) SetNX(ctx context.Context, key string, value any, expiration time.Duration) *redis.BoolCmd {
+	ret := _mock.Called(ctx, key, value, expiration)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetNX")
+	}
+
+	var r0 *redis.BoolCmd
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, any, time.Duration) *redis.BoolCmd); ok {
+		r0 = returnFunc(ctx, key, value, expiration)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*redis.BoolCmd)
+		}
+	}
+	return r0
+}
+
+// MockRedisClient_SetNX_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetNX'
+type MockRedisClient_SetNX_Call struct {
+	*mock.Call
+}
+
+// SetNX is a helper method to define mock.On call
+//   - ctx context.Context
+//   - key string
+//   - value any
+//   - expiration time.Duration
+func (_e *MockRedisClient_Expecter) SetNX(ctx, key, value, expiration any) *MockRedisClient_SetNX_Call {
+	return &MockRedisClient_SetNX_Call{Call: _e.mock.On("SetNX", ctx, key, value, expiration)}
+}
+
+func (_c *MockRedisClient_SetNX_Call) Run(run func(ctx context.Context, key string, value any, expiration time.Duration)) *MockRedisClient_SetNX_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 any
+		if args[2] != nil {
+			arg2 = args[2].(any)
+		}
+		var arg3 time.Duration
+		if args[3] != nil {
+			arg3 = args[3].(time.Duration)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRedisClient_SetNX_Call) Return(boolCmd *redis.BoolCmd) *MockRedisClient_SetNX_Call {
+	_c.Call.Return(boolCmd)
+	return _c
+}
+
+func (_c *MockRedisClient_SetNX_Call) RunAndReturn(run func(ctx context.Context, key string, value any, expiration time.Duration) *redis.BoolCmd) *MockRedisClient_SetNX_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -17,15 +17,17 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
-	"forgejo.org/modules/sync"
 	asymkey_service "forgejo.org/services/asymkey"
 	repo_service "forgejo.org/services/repository"
 )
 
-// TODO: use clustered lock (unique queue? or *abuse* cache)
-var wikiWorkingPool = sync.MutexMap{}
+// lockWiki serializes the changes of a repository's wiki across every process.
+func lockWiki(ctx context.Context, repoID int64) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, fmt.Sprintf("wiki_working_%d", repoID))
+}
 
 const (
 	DefaultRemote = "origin"
@@ -135,7 +137,11 @@ func updateWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model
 	if err = validateWebPath(newWikiName); err != nil {
 		return err
 	}
-	defer wikiWorkingPool.Lock(fmt.Sprint(repo.ID))()
+	ctx, release, err := lockWiki(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if err = InitWiki(ctx, repo); err != nil {
 		return fmt.Errorf("InitWiki: %w", err)
@@ -304,7 +310,11 @@ func DeleteWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model
 		return err
 	}
 
-	defer wikiWorkingPool.Lock(fmt.Sprint(repo.ID))()
+	ctx, release, err := lockWiki(ctx, repo.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if err = InitWiki(ctx, repo); err != nil {
 		return fmt.Errorf("InitWiki: %w", err)

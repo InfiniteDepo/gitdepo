@@ -220,9 +220,13 @@ func MergeForwardSkipped(ctx context.Context) bool {
 // Merge merges pull request to base repository.
 // Caller should check PR is ready to be merged (review and status checks)
 func Merge(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, baseGitRepo *git.Repository, mergeStyle repo_model.MergeStyle, expectedHeadCommitID, message string, wasAutoMerged bool) error {
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+	ctx, release, err := lockPull(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
-	pr, err := issues_model.GetPullRequestByID(ctx, pr.ID)
+	pr, err = issues_model.GetPullRequestByID(ctx, pr.ID)
 	if err != nil {
 		log.Error("Unable to load pull request itself: %v", err)
 		return fmt.Errorf("unable to load pull request itself: %w", err)

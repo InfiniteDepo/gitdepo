@@ -27,17 +27,12 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
-	"forgejo.org/modules/sync"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/branchworkflow"
 	notify_service "forgejo.org/services/notify"
 
 	"xorm.io/builder"
 )
-
-// repoWorkingPool represents a working pool to order the parallel changes to the same repository
-// TODO: use clustered lock (unique queue? or *abuse* cache)
-var repoWorkingPool = sync.MutexMap{}
 
 // checkNotArchivedOrg refuses moving a repository out of or into an archived organization. The owners are
 // loaded fresh: a pending transfer may be accepted long after the organization was archived.
@@ -79,11 +74,11 @@ func TransferOwnership(ctx context.Context, doer, newOwner *user_model.User, rep
 
 	oldPlace := path.Dir(repo.FullName()) // the owner, and the project if any
 
-	unlock, err := lockRepo(ctx, repo)
+	lockCtx, unlock, err := lockRepo(ctx, repo)
 	if err != nil {
 		return err
 	}
-	if err := transferOwnership(ctx, doer, newOwner.Name, repo); err != nil {
+	if err := transferOwnership(lockCtx, doer, newOwner.Name, repo); err != nil {
 		unlock()
 		return err
 	}
@@ -507,11 +502,11 @@ func ChangeRepositoryName(ctx context.Context, doer *user_model.User, repo *repo
 	// repo so that we can atomically rename the repo path and updates the
 	// local copy's origin accordingly.
 
-	unlock, err := lockRepo(ctx, repo)
+	lockCtx, unlock, err := lockRepo(ctx, repo)
 	if err != nil {
 		return err
 	}
-	if err := changeRepositoryName(ctx, repo, newRepoName); err != nil {
+	if err := changeRepositoryName(lockCtx, repo, newRepoName); err != nil {
 		unlock()
 		return err
 	}

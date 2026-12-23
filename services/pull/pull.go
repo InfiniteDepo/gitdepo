@@ -26,20 +26,23 @@ import (
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/sync"
 	app_context "forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
 	notify_service "forgejo.org/services/notify"
 )
 
-// TODO: use clustered lock (unique queue? or *abuse* cache)
-var pullWorkingPool = sync.MutexMap{}
+// lockPull serializes the changes of one existing pull request (update, retarget, merge, conflict check) across
+// every process of the installation.
+func lockPull(ctx context.Context, id int64) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, fmt.Sprintf("pull_working_%d", id))
+}
 
 // NewPullRequest creates new pull request with labels for repository.
 func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *issues_model.Issue, labelIDs []int64, uuids []string, pr *issues_model.PullRequest, assigneeIDs []int64) error {
@@ -250,7 +253,11 @@ func checkTargetBranch(ctx context.Context, pr *issues_model.PullRequest, target
 // of a stack that was based on and has been merged: when pr was made against its head commit, the reviews of pr stay
 // fresh although its merge base moves to a commit they never saw.
 func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, targetBranch string, checkTitleRule bool, mergedParent *issues_model.PullRequest) (err error) {
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+	ctx, release, err := lockPull(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	// Current target branch is already the same
 	if pr.BaseBranch == targetBranch {

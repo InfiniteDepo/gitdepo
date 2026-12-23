@@ -331,31 +331,46 @@ func InitializePullRequests(ctx context.Context) {
 	}
 }
 
-// handle passed PR IDs and test the PRs
-func handler(items ...string) []string {
+// handle passed PR IDs and test the PRs. A PR whose lock could not be taken is returned, so the queue pushes it
+// again: dropping it would leave the PR "checking" until the next push.
+func handler(items ...string) (unhandled []string) {
 	for _, s := range items {
 		id, _ := strconv.ParseInt(s, 10, 64)
-		testPR(id)
+		if !testPR(id) {
+			unhandled = append(unhandled, s)
+		}
 	}
-	return nil
+	return unhandled
 }
 
-func testPR(id int64) {
+// testPR tests the PR, and is false if it could not lock it.
+func testPR(id int64) bool {
 	ctx, _, finished := process.GetManager().AddContext(graceful.GetManager().HammerContext(), fmt.Sprintf("Test PR[%d] from patch checking queue", id))
 	defer finished()
 
-	if pr, updated := testPRProtected(ctx, id); pr != nil && updated {
+	pr, updated, err := testPRProtected(ctx, id)
+	if err != nil {
+		return false
+	}
+	if pr != nil && updated {
 		shared_automerge.AddToQueueIfMergeable(ctx, pr)
 	}
+	return true
 }
 
-func testPRProtected(ctx context.Context, id int64) (*issues_model.PullRequest, bool) {
-	defer pullWorkingPool.Lock(fmt.Sprint(id))()
+// testPRProtected tests the PR under its lock. The error is only that of taking the lock: the test was not run.
+func testPRProtected(ctx context.Context, id int64) (*issues_model.PullRequest, bool, error) {
+	ctx, release, err := lockPull(ctx, id)
+	if err != nil {
+		log.Error("Unable to lock PR[%d] for testPR, it is queued again: %v", id, err)
+		return nil, false, err
+	}
+	defer release()
 
 	pr, err := issues_model.GetPullRequestByID(ctx, id)
 	if err != nil {
 		log.Error("Unable to GetPullRequestByID[%d] for testPR: %v", id, err)
-		return nil, false
+		return nil, false, nil
 	}
 
 	log.Trace("Testing %-v", pr)
@@ -365,12 +380,12 @@ func testPRProtected(ctx context.Context, id int64) (*issues_model.PullRequest, 
 
 	if pr.HasMerged {
 		log.Trace("%-v is already merged (status: %s, merge commit: %s)", pr, pr.Status, pr.MergedCommitID)
-		return nil, false
+		return nil, false, nil
 	}
 
 	if manuallyMerged(ctx, pr) {
 		log.Trace("%-v is manually merged (status: %s, merge commit: %s)", pr, pr.Status, pr.MergedCommitID)
-		return nil, false
+		return nil, false, nil
 	}
 
 	if err := TestPatch(pr); err != nil {
@@ -379,10 +394,10 @@ func testPRProtected(ctx context.Context, id int64) (*issues_model.PullRequest, 
 		if err := pr.UpdateCols(ctx, "status"); err != nil {
 			log.Error("update pr [%-v] status to PullRequestStatusError failed: %v", pr, err)
 		}
-		return nil, false
+		return nil, false, nil
 	}
 
-	return pr, checkAndUpdateStatus(ctx, pr)
+	return pr, checkAndUpdateStatus(ctx, pr), nil
 }
 
 // CheckPRsForBaseBranch check all pulls with baseBrannch

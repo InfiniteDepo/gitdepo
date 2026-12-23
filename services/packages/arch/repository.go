@@ -18,10 +18,10 @@ import (
 
 	packages_model "forgejo.org/models/packages"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	packages_module "forgejo.org/modules/packages"
 	arch_module "forgejo.org/modules/packages/arch"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/sync"
 	"forgejo.org/modules/util"
 	packages_service "forgejo.org/services/packages"
 
@@ -29,8 +29,6 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
-
-var locker = sync.MutexMap{}
 
 func GetOrCreateRepositoryVersion(ctx context.Context, ownerID int64) (*packages_model.PackageVersion, error) {
 	return packages_service.GetOrCreateInternalPackageVersion(ctx, ownerID, packages_model.TypeArch, arch_module.RepositoryPackage, arch_module.RepositoryVersion)
@@ -106,7 +104,11 @@ func NewFileSign(ctx context.Context, ownerID int64, input io.Reader) (*packages
 // BuildPacmanDB Create db signature cache
 func BuildPacmanDB(ctx context.Context, ownerID int64, group, arch string) error {
 	key := fmt.Sprintf("pkg_%d_arch_db_%s", ownerID, group)
-	defer locker.Lock(key)()
+	ctx, release, err := globallock.Lock(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer release()
 	pv, err := GetOrCreateRepositoryVersion(ctx, ownerID)
 	if err != nil {
 		return err

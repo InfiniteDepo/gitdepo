@@ -21,11 +21,11 @@ import (
 	"strings"
 
 	packages_model "forgejo.org/models/packages"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	packages_module "forgejo.org/modules/packages"
 	maven_module "forgejo.org/modules/packages/maven"
-	"forgejo.org/modules/sync"
 	"forgejo.org/routers/api/packages/helper"
 	"forgejo.org/services/context"
 	packages_service "forgejo.org/services/packages"
@@ -236,8 +236,6 @@ func servePackageFile(ctx *context.Context, params parameters, serveContent bool
 	helper.ServePackageFile(ctx, s, u, pf, opts)
 }
 
-var mavenUploadLock = sync.MutexMap{}
-
 // UploadPackageFile adds a file to the package. If the package does not exist, it gets created.
 func UploadPackageFile(ctx *context.Context) {
 	params, err := extractPathParameters(ctx)
@@ -256,7 +254,13 @@ func UploadPackageFile(ctx *context.Context) {
 
 	packageName := buildPackageID(params.GroupID, params.ArtifactID)
 
-	defer mavenUploadLock.Lock(packageName)()
+	// the writes use held, so they stop when the lock is lost; the reads before them are best-effort
+	held, release, err := globallock.Lock(ctx, "maven_upload_"+packageName)
+	if err != nil {
+		apiError(ctx, http.StatusInternalServerError, err)
+		return
+	}
+	defer release()
 
 	buf, err := packages_module.CreateHashedBufferFromReader(ctx.Req.Body)
 	if err != nil {
@@ -356,7 +360,7 @@ func UploadPackageFile(ctx *context.Context) {
 					return
 				}
 				pv.MetadataJSON = string(raw)
-				if err := packages_model.UpdateVersion(ctx, pv); err != nil {
+				if err := packages_model.UpdateVersion(held, pv); err != nil {
 					apiError(ctx, http.StatusInternalServerError, err)
 					return
 				}
@@ -370,7 +374,7 @@ func UploadPackageFile(ctx *context.Context) {
 	}
 
 	_, _, err = packages_service.CreatePackageOrAddFileToExisting(
-		ctx,
+		held,
 		pvci,
 		pfci,
 	)

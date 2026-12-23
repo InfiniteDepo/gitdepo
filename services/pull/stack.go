@@ -355,7 +355,7 @@ func testChecking(ctx context.Context, pr *issues_model.PullRequest) (*issues_mo
 		return pr, nil
 	}
 	// a push to the base branch may have queued a check of the pull request: run it now
-	testPRProtected(ctx, pr.ID)
+	_, _, _ = testPRProtected(ctx, pr.ID) // if it can't be locked, the PR is still checking: ErrIsChecking below
 	fresh, err := issues_model.GetPullRequestByID(ctx, pr.ID)
 	if err != nil {
 		return nil, err

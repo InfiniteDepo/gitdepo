@@ -98,9 +98,13 @@ func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, do
 // on top of expectedOld, as doer. The push runs the hooks: they check the branch protection again and mark pr merged.
 // An error after the push is only logged: the branch has moved.
 func MergeQueued(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, base, expectedOld, sha string, record bool) error {
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+	ctx, release, err := lockPull(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
-	pr, err := issues_model.GetPullRequestByID(ctx, pr.ID)
+	pr, err = issues_model.GetPullRequestByID(ctx, pr.ID)
 	if err != nil {
 		return err
 	}
