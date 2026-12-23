@@ -720,3 +720,29 @@ func TestResetTextScansOneRepository(t *testing.T) {
 	assert.Equal(t, other.Version, after.Version)
 	assert.JSONEq(t, `{"i":5}`, after.ScannedTips)
 }
+
+// A live scan of a text that was edited after it was read stores nothing (#23): the scan of the newer version wins even
+// when the older one flushes last.
+func TestScanTextStaleFlush(t *testing.T) {
+	repo := enableText(t)
+	tok := token("text-stale")
+	issue := newIssue(t, repo, "stale", "x: "+tok)
+	require.NoError(t, handleText(t.Context(), fmt.Sprintf("i:%d:0", issue.ID)))
+	locs := textPlaces(t, repo.ID)
+	require.Len(t, locs, 1)
+	require.Zero(t, locs[0].RemovedUnix)
+
+	old := *issue
+	setText(t, "issue", issue.ID, "content", "clean now")
+	require.NoError(t, handleText(t.Context(), fmt.Sprintf("i:%d:0", issue.ID)))
+	require.NotZero(t, textPlaces(t, repo.ID)[0].RemovedUnix)
+
+	_, cfg, ok := textRepo(t.Context(), repo.ID, false)
+	require.True(t, ok)
+	late, err := newTextScan(t.Context(), repo, cfg)
+	require.NoError(t, err)
+	late.addIssue(&old)
+	late.unchanged = issueUnchanged(&old)
+	require.NoError(t, late.flushLive())
+	assert.NotZero(t, textPlaces(t, repo.ID)[0].RemovedUnix, "the older version's scan doesn't bring the place back")
+}

@@ -151,20 +151,26 @@ func ActiveForUser(ctx context.Context, doer *user_model.User, anonDismissed map
 	return banners, nil
 }
 
+// forget drops the cached list once the write is visible: inside a transaction a reader could otherwise cache the old
+// rows again between the removal and the commit.
+func forget(ctx context.Context, err error) error {
+	if err == nil {
+		db.AfterTx(ctx, func() { cache.Remove(cacheKey) })
+	}
+	return err
+}
+
 // Create creates an announcement
 func Create(ctx context.Context, a *system_model.Announcement) error {
-	defer cache.Remove(cacheKey)
-	return system_model.InsertAnnouncement(ctx, a)
+	return forget(ctx, system_model.InsertAnnouncement(ctx, a))
 }
 
 // Update saves the changes to an announcement
 func Update(ctx context.Context, a *system_model.Announcement) error {
-	defer cache.Remove(cacheKey)
-	return system_model.UpdateAnnouncement(ctx, a)
+	return forget(ctx, system_model.UpdateAnnouncement(ctx, a))
 }
 
 // Delete deletes an announcement
 func Delete(ctx context.Context, id int64) error {
-	defer cache.Remove(cacheKey)
-	return system_model.DeleteAnnouncement(ctx, id)
+	return forget(ctx, system_model.DeleteAnnouncement(ctx, id))
 }

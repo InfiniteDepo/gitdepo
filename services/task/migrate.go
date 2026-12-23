@@ -110,12 +110,19 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 
 	// check whether the task should be canceled, this goroutine is also managed by process manager
 	go func() {
+		lastBeat := time.Now()
 		for {
 			select {
 			case <-time.After(2 * time.Second):
 				break
 			case <-ctx.Done():
 				return
+			}
+			if time.Since(lastBeat) >= taskHeartbeat {
+				if err := admin_model.TouchTask(ctx, t.ID); err != nil {
+					log.Warn("MigrateTask[%d]: heartbeat: %v", t.ID, err)
+				}
+				lastBeat = time.Now()
 			}
 			task, _ := admin_model.GetMigratingTask(ctx, t.RepoID)
 			if task != nil && task.Status != structs.TaskStatusRunning {

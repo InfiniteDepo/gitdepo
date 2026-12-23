@@ -35,6 +35,7 @@ type Task struct {
 	PayloadContent string             `xorm:"TEXT"`
 	Message        string             `xorm:"TEXT"` // if task failed, saved the error reason, it could be a JSON string of TranslatableMessage or a plain message
 	Created        timeutil.TimeStamp `xorm:"created"`
+	Updated        timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"` // a running migration's heartbeat, see TouchTask
 }
 
 func init() {
@@ -122,6 +123,26 @@ func ClaimTask(ctx context.Context, task *Task) (bool, error) {
 	}
 	task.StartTime = start
 	task.Status = structs.TaskStatusRunning
+	return true, nil
+}
+
+// TouchTask records that the running task is still alive.
+func TouchTask(ctx context.Context, id int64) error {
+	_, err := db.GetEngine(ctx).Where("id = ? AND status = ?", id, structs.TaskStatusRunning).Cols("updated").
+		Update(&Task{Updated: timeutil.TimeStampNow()})
+	return err
+}
+
+// ClaimStaleTask marks a running task without a heartbeat since cutoff as failed, so it can be retried, and is false
+// when the task isn't such a task any more: its run is alive, or someone else claimed it.
+func ClaimStaleTask(ctx context.Context, task *Task, cutoff timeutil.TimeStamp) (bool, error) {
+	n, err := db.GetEngine(ctx).NoAutoTime().Where("id = ? AND status = ? AND updated < ?", task.ID, structs.TaskStatusRunning, cutoff).
+		Cols("status", "message", "end_time").
+		Update(&Task{Status: structs.TaskStatusFailed, Message: "abandoned", EndTime: timeutil.TimeStampNow()})
+	if err != nil || n != 1 {
+		return false, err
+	}
+	task.Status = structs.TaskStatusFailed
 	return true, nil
 }
 

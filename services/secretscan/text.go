@@ -306,6 +306,7 @@ func scanIssueText(ctx context.Context, id int64, job *textJob) error {
 	}
 	t.addIssue(issue)
 	t.doer = job.doer
+	t.unchanged = issueUnchanged(issue)
 	return t.flushLive()
 }
 
@@ -349,6 +350,7 @@ func scanCommentText(ctx context.Context, id int64, job *textJob) error {
 	}
 	t.addComment(c)
 	t.doer = job.doer
+	t.unchanged = commentUnchanged(c)
 	return t.flushLive()
 }
 
@@ -428,6 +430,35 @@ type textScan struct {
 	read     int64 // bytes of text added
 	meta     map[secretscan_model.TextSource]textMeta
 	doer     int64 // who wrote the text as it is now (0: unknown); only that person is told by mail
+	// unchanged, set by a live scan, locks the scanned text's row and tells whether it still holds what was scanned:
+	// an edit queues a scan of its own, so a scan of an older version stores nothing (it would mark the newer
+	// version's places removed, or restore places a redaction removed)
+	unchanged func(ctx context.Context) (bool, error)
+}
+
+// errTextChanged is flush's answer when the text was edited after it was read.
+var errTextChanged = errors.New("the text changed while it was scanned")
+
+func issueUnchanged(issue *issues_model.Issue) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		if _, err := db.Exec(ctx, "UPDATE issue SET id = id WHERE id = ?", issue.ID); err != nil {
+			return false, err
+		}
+		var now issues_model.Issue
+		has, err := db.GetEngine(ctx).ID(issue.ID).Cols("name", "content").Get(&now)
+		return has && now.Title == issue.Title && now.Content == issue.Content, err
+	}
+}
+
+func commentUnchanged(c *issues_model.Comment) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		if _, err := db.Exec(ctx, "UPDATE `comment` SET id = id WHERE id = ?", c.ID); err != nil {
+			return false, err
+		}
+		var now issues_model.Comment
+		has, err := db.GetEngine(ctx).ID(c.ID).Cols("content").Get(&now)
+		return has && now.Content == c.Content, err
+	}
 }
 
 // textMeta is what the notice to a poster needs of a text.
@@ -532,6 +563,11 @@ func (t *textScan) flush(more func(ctx context.Context, left int64) error) error
 		if owner != t.repo.OwnerID {
 			return errOwnerMoved
 		}
+		if t.unchanged != nil {
+			if ok, err := t.unchanged(ctx); err != nil || !ok {
+				return cmp.Or(err, errTextChanged)
+			}
+		}
 		var posters []int64
 		for _, byKey := range t.cands {
 			for _, c := range byKey {
@@ -593,6 +629,9 @@ func (t *textScan) flushLive() error {
 		}
 	}
 	if err := t.flush(nil); err != nil || !hasFound {
+		if errors.Is(err, errTextChanged) {
+			return nil // the scan of the newer version stores and notifies
+		}
 		return err
 	}
 	stored, err := secretscan_model.StoredTextPlaces(t.ctx, t.repo.ID, t.found)

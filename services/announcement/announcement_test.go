@@ -4,10 +4,12 @@
 package announcement
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"forgejo.org/models/db"
 	system_model "forgejo.org/models/system"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -146,4 +148,25 @@ func TestDismissCookie(t *testing.T) {
 	assert.Contains(t, parsed, int64(11))
 	assert.Contains(t, parsed, int64(30))
 	assert.LessOrEqual(t, len(v), 512)
+}
+
+// The cached list is dropped only once the write is committed (#23): a reader in between would cache the old rows again.
+func TestCacheRemovedAfterCommit(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	defer test.MockVariableValue(&setting.CacheService.Cache, setting.Cache{Adapter: "memory", TTL: time.Hour})()
+	require.NoError(t, cache.Init())
+	cache.Remove(cacheKey)
+	cached := func(fresh string) string {
+		v, err := cache.GetString(cacheKey, func() (string, error) { return fresh, nil })
+		require.NoError(t, err)
+		return v
+	}
+	assert.Equal(t, "old", cached("old"))
+
+	require.NoError(t, db.WithTx(t.Context(), func(ctx context.Context) error {
+		require.NoError(t, Create(ctx, &system_model.Announcement{Message: "after commit", CreatedByID: 1}))
+		assert.Equal(t, "old", cached("new"), "still cached inside the transaction")
+		return nil
+	}))
+	assert.Equal(t, "new", cached("new"))
 }

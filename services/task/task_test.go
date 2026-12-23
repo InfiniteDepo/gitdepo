@@ -5,8 +5,10 @@ package task
 
 import (
 	"testing"
+	"time"
 
 	admin_model "forgejo.org/models/admin"
+	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
@@ -16,6 +18,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -103,6 +106,60 @@ func TestRetryMigrateTask(t *testing.T) {
 	})
 }
 
+// A migration left running by an instance that died can be retried once its heartbeat is stale (#23).
+func TestRetryStaleMigrateTask(t *testing.T) {
+	defer unittest.OverrideFixtures("services/task/fixtures/TestRetryMigrateTask/")()
+	require.NoError(t, unittest.PrepareTestDatabase())
+
+	pushed := 0
+	testQueue, err := queue.NewWorkerPoolQueueWithContext(t.Context(), "task", setting.QueueSettings{Type: "immediate"}, func(items ...*admin_model.Task) []*admin_model.Task {
+		pushed += len(items)
+		return nil
+	}, true)
+	require.NoError(t, err)
+	defer test.MockVariableValue(&taskQueue, testQueue)()
+
+	setRunning := func(updated timeutil.TimeStamp) {
+		_, err := db.GetEngine(t.Context()).Exec("UPDATE task SET status = ?, updated = ? WHERE id = 1002", structs.TaskStatusRunning, updated)
+		require.NoError(t, err)
+	}
+
+	t.Run("Alive", func(t *testing.T) {
+		setRunning(timeutil.TimeStampNow().AddDuration(-staleTaskAfter() + time.Minute))
+		require.NoError(t, RetryMigrateTask(t.Context(), 20))
+		assert.Zero(t, pushed)
+		unittest.AssertExistsIf(t, true, &admin_model.Task{ID: 1002, Status: structs.TaskStatusRunning})
+		unittest.AssertExistsIf(t, true, &issues_model.Issue{RepoID: 20})
+	})
+
+	t.Run("Heartbeat", func(t *testing.T) {
+		setRunning(1)
+		require.NoError(t, admin_model.TouchTask(t.Context(), 1002))
+		require.NoError(t, RetryMigrateTask(t.Context(), 20))
+		assert.Zero(t, pushed, "a heartbeat keeps the run")
+	})
+
+	t.Run("Stale", func(t *testing.T) {
+		setRunning(timeutil.TimeStampNow().AddDuration(-staleTaskAfter() - time.Minute))
+		require.NoError(t, RetryMigrateTask(t.Context(), 20))
+		assert.Equal(t, 1, pushed)
+		unittest.AssertExistsIf(t, true, &admin_model.Task{ID: 1002, Status: structs.TaskStatusQueued})
+		unittest.AssertExistsIf(t, false, &issues_model.Issue{RepoID: 20})
+	})
+
+	t.Run("Claimed once", func(t *testing.T) {
+		setRunning(1)
+		task := unittest.AssertExistsAndLoadBean(t, &admin_model.Task{ID: 1002})
+		cutoff := timeutil.TimeStampNow()
+		claimed, err := admin_model.ClaimStaleTask(t.Context(), task, cutoff)
+		require.NoError(t, err)
+		assert.True(t, claimed)
+		claimed, err = admin_model.ClaimStaleTask(t.Context(), task, cutoff)
+		require.NoError(t, err)
+		assert.False(t, claimed, "another retry already took it")
+	})
+}
+
 // A queue may hand out a task twice (#23): only the run that claims the queued task runs it.
 func TestMigrateTaskRunsOnce(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
@@ -124,4 +181,5 @@ func TestMigrateTaskRunsOnce(t *testing.T) {
 	assert.Equal(t, structs.TaskStatusRunning, stored.Status)
 	assert.Zero(t, stored.EndTime)
 	assert.Equal(t, task.StartTime, stored.StartTime)
+	assert.NotZero(t, stored.Updated, "claiming starts the heartbeat")
 }
