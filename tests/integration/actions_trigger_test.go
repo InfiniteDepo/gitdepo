@@ -749,10 +749,6 @@ jobs:
 		})
 
 		t.Run("local reusable workflow is resolved from base when job is later queued by dynamic expansion", func(t *testing.T) {
-			if !setting.Database.Type.IsSQLite3() {
-				// mockRunner only supported with sqlite
-				t.Skip()
-			}
 			defer tests.PrintCurrentTest(t)()
 			user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2}) // owner of the base repo
 			org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})  // owner of the forked repo

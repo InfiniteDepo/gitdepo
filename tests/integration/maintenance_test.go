@@ -394,9 +394,6 @@ func TestMaintenanceBanner(t *testing.T) {
 
 // AC12: new Actions jobs don't start while the mode is on, and start after it
 func TestMaintenanceActions(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		session := loginUser(t, user2.Name)

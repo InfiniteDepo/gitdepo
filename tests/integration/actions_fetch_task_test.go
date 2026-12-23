@@ -16,7 +16,6 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/container"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	"forgejo.org/tests/forgery"
@@ -56,11 +55,6 @@ func createFetchTaskTestRepository(
 }
 
 func TestActionFetchTask_TaskCapacity(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
@@ -115,11 +109,6 @@ jobs:
 }
 
 func TestActionFetchTask_Idempotent(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
@@ -207,11 +196,6 @@ jobs:
 }
 
 func TestActionFetchTask_IdempotentConcurrent(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
@@ -292,11 +276,6 @@ jobs:
 }
 
 func TestActionFetchTask_RequestedJob(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
@@ -368,11 +347,6 @@ jobs:
 }
 
 func TestActionFetchTask_EphemeralRunnerAssignedAlready(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
@@ -424,11 +398,6 @@ jobs:
 }
 
 func TestActionFetchTask_RunAndJobPropertyChanges(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		startDate1 := time.Date(2026, 9, 20, 19, 30, 44, 0, time.UTC)
 

@@ -10,12 +10,12 @@
   commit_sha: "c2d72f548424103f01ee1dc02889c1e2bff816b0"
   event: "workflow_dispatch"
   trigger_event: "workflow_dispatch"
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   status: 6 # running
   started: 1683636528
   created: 1683636108
   updated: 1683636626
-  need_approval: 0
+  need_approval: false
   approved_by: 0
   event_payload: '{}'
 
@@ -31,12 +31,12 @@
   commit_sha: "c2d72f548424103f01ee1dc02889c1e2bff816b0"
   event: "workflow_dispatch"
   trigger_event: "workflow_dispatch"
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   status: 6 # running
   started: 1683636528
   created: 1683636108
   updated: 1683636626
-  need_approval: 0
+  need_approval: false
   approved_by: 0
   event_payload: '{}'
 
@@ -51,11 +51,11 @@
   ref: "refs/heads/main"
   commit_sha: "c2d72f548424103f01ee1dc02889c1e2bff816b0"
   event: "push"
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   status: 5 # waiting
   started: 0
   created: 1683636108
   updated: 1683636108
-  need_approval: 0
+  need_approval: false
   approved_by: 0
   event_payload: '{"head_commit":{"id":"c2d72f548424103f01ee1dc02889c1e2bff816b0"}}'

@@ -21,7 +21,6 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/private"
-	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	actions_service "forgejo.org/services/actions"
@@ -326,9 +325,6 @@ func TestAuditRunnerAPIAndPrivate(t *testing.T) {
 }
 
 func TestAuditRunnerRPC(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		session := loginUser(t, "user2")
