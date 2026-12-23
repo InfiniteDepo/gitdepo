@@ -31,6 +31,12 @@ type Locker interface {
 	Lock(ctx context.Context, key string) (context.Context, ReleaseFunc, error)
 	// TryLock is Lock without waiting: ok is false while another holder has key.
 	TryLock(ctx context.Context, key string) (ok bool, held context.Context, release ReleaseFunc, err error)
+	// RLock waits until it holds key shared or ctx is done: any number of shared holders at once, never while an
+	// exclusive holder has key or waits for it. Shared keys are apart from the keys of Lock and TryLock.
+	RLock(ctx context.Context, key string) (context.Context, ReleaseFunc, error)
+	// WLock waits until it holds key exclusively or ctx is done. While it waits, new shared holders wait too, so a
+	// stream of them can't keep it waiting forever; it gives up when ctx is done.
+	WLock(ctx context.Context, key string) (context.Context, ReleaseFunc, error)
 }
 
 var (
@@ -66,6 +72,16 @@ func Lock(ctx context.Context, key string) (context.Context, ReleaseFunc, error)
 // TryLock tries to lock key with the DefaultLocker.
 func TryLock(ctx context.Context, key string) (bool, context.Context, ReleaseFunc, error) {
 	return DefaultLocker().TryLock(ctx, key)
+}
+
+// RLock takes key shared with the DefaultLocker.
+func RLock(ctx context.Context, key string) (context.Context, ReleaseFunc, error) {
+	return DefaultLocker().RLock(ctx, key)
+}
+
+// WLock takes key exclusively with the DefaultLocker.
+func WLock(ctx context.Context, key string) (context.Context, ReleaseFunc, error) {
+	return DefaultLocker().WLock(ctx, key)
 }
 
 func noRelease() {}
