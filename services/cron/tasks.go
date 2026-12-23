@@ -15,11 +15,14 @@ import (
 	"forgejo.org/models/db"
 	system_model "forgejo.org/models/system"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/translation"
+
+	robfig "github.com/robfig/cron/v3"
 )
 
 var (
@@ -63,19 +66,88 @@ func (t *Task) GetConfig() Config {
 	return reflect.New(reflect.TypeOf(t.config)).Elem().Interface().(Config)
 }
 
-// Run will run the task incrementing the cron counter with no user defined
+// Run runs the task on its schedule (and at start). With several instances, only the one that claims the tick runs
+// it: the claim lasts most of the interval, so the instances whose scheduler fires a moment later (or at another
+// phase of an "@every" schedule) skip it.
 func (t *Task) Run() {
-	t.RunWithUser(context.Background(), &user_model.User{
+	t.run(context.Background(), &user_model.User{
 		ID:        -1,
 		Name:      "(Cron)",
 		LowerName: "(cron)",
-	}, t.config)
+	}, t.config, true)
 }
 
-// RunWithUser will run the task incrementing the cron counter at the time with User
 // RunWithUser runs the task. A run started by a user (ctx is their request) records them as the audit actor;
-// scheduled runs record the system actor "cron:<task>".
+// scheduled runs record the system actor "cron:<task>". It doesn't run while the task runs on any instance.
 func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Config) {
+	t.run(ctx, doer, config, false)
+}
+
+// cronTickMargin bounds how long before the next scheduled run a tick claim ends, so the next tick is always free.
+var cronTickMargin = time.Minute
+
+// tickClaim is how long a scheduled run started at start keeps its tick: until shortly before the next run.
+func tickClaim(schedule string, start time.Time) time.Duration {
+	parse := robfig.ParseStandard
+	if scheduleHasSeconds(schedule) {
+		parse = robfig.NewParser(robfig.Second | robfig.Minute | robfig.Hour | robfig.Dom | robfig.Month | robfig.Dow | robfig.Descriptor).Parse
+	}
+	sched, err := parse(schedule)
+	if err != nil {
+		return 0
+	}
+	interval := sched.Next(start).Sub(start)
+	return interval - min(interval/10, cronTickMargin)
+}
+
+// perInstance are the tasks that change only the state of their own process, so every instance runs them.
+var perInstance = map[string]bool{
+	"reload_log_shipping": true, // swaps this process's log writers
+}
+
+// claimRun takes the locks of a run on locker: for a scheduled run the tick ("cron_tick_<task>", released only when
+// the tick claim ends), then the run itself ("cron_<task>", held while it runs). ok is false when another instance
+// has the tick or the run, or the lock service failed: the run is skipped, never run unlocked.
+func (t *Task) claimRun(locker globallock.Locker, scheduled bool) (held context.Context, release func(), ok bool) {
+	ctx := graceful.GetManager().ShutdownContext()
+	if perInstance[t.Name] {
+		return ctx, func() {}, true
+	}
+	releaseTick := func() {}
+	if scheduled {
+		claim := tickClaim(t.config.GetSchedule(), time.Now())
+		got, _, releaseClaim, err := locker.TryLock(ctx, "cron_tick_"+t.Name)
+		if err != nil || !got {
+			if err != nil {
+				log.Error("Skipping cron task %s: %v", t.Name, err)
+			}
+			return nil, nil, false
+		}
+		releaseTick = func() {
+			if claim <= 0 {
+				releaseClaim()
+			} else {
+				time.AfterFunc(claim, releaseClaim)
+			}
+		}
+	}
+	got, runCtx, releaseRun, err := locker.TryLock(ctx, "cron_"+t.Name)
+	if err != nil || !got {
+		if err != nil {
+			log.Error("Skipping cron task %s: %v", t.Name, err)
+		} else {
+			log.Debug("Skipping cron task %s: it runs on another instance", t.Name)
+		}
+		releaseTick() // still running elsewhere since an earlier tick: this tick is skipped everywhere
+		return nil, nil, false
+	}
+	return runCtx, func() {
+		releaseRun()
+		releaseTick()
+	}, true
+}
+
+func (t *Task) run(ctx context.Context, doer *user_model.User, config Config, scheduled bool) {
 	actor := audit_model.SystemActor("cron:" + t.Name)
 	if requestActor := audit_model.ActorFromContext(ctx); requestActor != nil && doer != nil && doer.ID > 0 {
 		run := *requestActor
@@ -90,15 +162,19 @@ func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Co
 	if !taskStatusTable.StartIfNotRunning(t.Name) {
 		return
 	}
+	defer taskStatusTable.Stop(t.Name)
+	// the run's locks across instances come before any bookkeeping, so an instance that skips the run writes none
+	held, release, ok := t.claimRun(globallock.DefaultLocker(), scheduled)
+	if !ok {
+		return
+	}
+	defer release()
 	t.lock.Lock()
 	if config == nil {
 		config = t.config
 	}
 	t.ExecTimes++
 	t.lock.Unlock()
-	defer func() {
-		taskStatusTable.Stop(t.Name)
-	}()
 	if actor.Type == audit_model.ActorUser {
 		// a run started by hand is recorded once it starts, and not run when it can't be recorded
 		if err := audit_model.Record(audit_model.WithActor(ctx, actor), audit_model.Event{
@@ -109,7 +185,7 @@ func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Co
 			return
 		}
 	}
-	graceful.GetManager().RunWithShutdownContext(func(baseCtx context.Context) {
+	graceful.GetManager().RunWithShutdownContext(func(context.Context) {
 		defer func() {
 			if err := recover(); err != nil {
 				// Recover a panic within the execution of the task.
@@ -129,7 +205,7 @@ func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Co
 			doerName = doer.Name
 		}
 
-		ctx, _, finished := pm.AddContext(audit_model.WithActor(baseCtx, actor), config.FormatMessage(translation.NewLocale("en-US"), t.Name, "process", doerName))
+		ctx, _, finished := pm.AddContext(audit_model.WithActor(held, actor), config.FormatMessage(translation.NewLocale("en-US"), t.Name, "process", doerName))
 		defer finished()
 
 		if err := t.fun(ctx, doer, config); err != nil {
