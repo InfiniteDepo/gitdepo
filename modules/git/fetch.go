@@ -28,7 +28,10 @@ func (repo *Repository) Fetch(remoteURL, refspec string) (string, error) {
 		return "", err
 	}
 
-	cmd := NewCommand(repo.Ctx, "fetch")
+	// fetch.writeCommitGraph is set globally, and the commit graph has one lock: a fetch that writes it fails while
+	// another holds it, so pull requests opened at once in one repository failed. The graph is a cache (gc and other
+	// fetches refresh it), so this fetch leaves it alone.
+	cmd := NewCommand(repo.Ctx, "-c", "fetch.writeCommitGraph=false", "fetch")
 	if SupportFetchPorcelain {
 		cmd.AddArguments("--porcelain")
 	} else if !strings.Contains(refspec, ":") {
