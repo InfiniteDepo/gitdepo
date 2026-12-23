@@ -7,6 +7,7 @@
 - [`projects.md`](projects.md): web, git, LFS and API URLs of repositories in projects, redirects, and moving from Bitbucket Data Center.
 - [`bitbucket-rest-api.md`](bitbucket-rest-api.md): the Bitbucket Data Center REST API subset under `/rest/`, its endpoints, keys, paging and errors.
 - [`audit-log.md`](audit-log.md): the site audit log page, its filters, the API and the exports.
+- [`mcp.md`](mcp.md): the MCP server for AI assistants at `/api/mcp`, its authentication, tools and audit entries.
 - [`merge-queue.md`](merge-queue.md): the merge queue for protected branches, its settings, the `merge_group` event and the API.
 - [`personal-repositories.md`](personal-repositories.md): the site policy for repositories in users' own namespaces.
 - [`default-branch-protection.md`](default-branch-protection.md): the protection of the default branch of new repositories, its site and organization settings, and who can relax it.
