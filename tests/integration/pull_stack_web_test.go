@@ -214,7 +214,7 @@ func TestPullStackWeb(t *testing.T) {
 			values := stackValues(stackFormHeads(stackPage(t, owner, repo, b)), false)
 			values.Set("do", "squash")
 			flash := postMergeStack(t, owner, repo, b, values)
-			assert.Equal(t, fmt.Sprintf("Merged 1 of 2 pull requests, then stopped at #%[2]d: it is not in a mergeable state, for example because of merge conflicts. #%[1]d is merged into main. #%[2]d is still open and now targets main. Fix #%[2]d, then merge it again.", a.Index, b.Index), flash)
+			assert.Equal(t, fmt.Sprintf("Merged 1 of 2 pull requests, then stopped at #%[2]d: it still carried the commits of the pull request merged before it, which conflict with the target branch now, so only its own commits were rebased onto the target branch (restacked). Its checks and reviews now apply to the new head: merge it again once they are done. #%[1]d is merged into main. #%[2]d is still open and now targets main. Fix #%[2]d, then merge it again.", a.Index, b.Index), flash)
 		})
 
 		t.Run("Conflict", func(t *testing.T) {

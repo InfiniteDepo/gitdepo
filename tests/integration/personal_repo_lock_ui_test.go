@@ -39,6 +39,7 @@ var refusedWrites = map[string]*regexp.Regexp{
 	"notes":          regexp.MustCompile(`/notes$`),
 	"merge":          regexp.MustCompile(`/pulls/\d+/merge$`),
 	"merge stack":    regexp.MustCompile(`/pulls/\d+/merge_stack$`),
+	"restack":        regexp.MustCompile(`/pulls/\d+/restack$`),
 	"revert":         regexp.MustCompile(`/pulls/\d+/revert$`),
 	"update":         regexp.MustCompile(`/pulls/\d+/update`),
 	"suggestion":     regexp.MustCompile(`/apply_suggestion`),

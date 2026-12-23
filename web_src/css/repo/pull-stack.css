@@ -63,6 +63,15 @@
   border-top: 1px solid var(--color-secondary);
 }
 
+.pull-stack-restack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--color-secondary);
+}
+
 .pull-stack-merge {
   display: flex;
   flex-direction: column;
