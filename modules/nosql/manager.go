@@ -46,6 +46,7 @@ type RedisClient interface {
 	Decr(ctx context.Context, key string) *redis.IntCmd
 	Incr(ctx context.Context, key string) *redis.IntCmd
 	Set(ctx context.Context, key string, value any, expiration time.Duration) *redis.StatusCmd
+	SetNX(ctx context.Context, key string, value any, expiration time.Duration) *redis.BoolCmd
 	Get(ctx context.Context, key string) *redis.StringCmd
 
 	// redis.HashCmdable
@@ -57,6 +58,9 @@ type RedisClient interface {
 	SAdd(ctx context.Context, key string, members ...any) *redis.IntCmd
 	SRem(ctx context.Context, key string, members ...any) *redis.IntCmd
 	SIsMember(ctx context.Context, key string, member any) *redis.BoolCmd
+
+	// redis.Scripter
+	Eval(ctx context.Context, script string, keys []string, args ...any) *redis.Cmd
 
 	// redis.Cmdable
 	DBSize(ctx context.Context) *redis.IntCmd

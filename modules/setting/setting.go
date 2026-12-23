@@ -208,6 +208,9 @@ func loadCommonSettingsFrom(cfg ConfigProvider) error {
 	}
 	loadAdminFrom(cfg)
 	loadMaintenanceFrom(cfg)
+	if err := loadGlobalLockFrom(cfg); err != nil {
+		return err
+	}
 	loadIPAllowlistFrom(cfg)
 	loadAPIFrom(cfg)
 	loadBadgesFrom(cfg)

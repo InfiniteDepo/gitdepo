@@ -14,9 +14,9 @@ import (
 	"strings"
 
 	packages_model "forgejo.org/models/packages"
+	"forgejo.org/modules/globallock"
 	packages_module "forgejo.org/modules/packages"
 	arch_module "forgejo.org/modules/packages/arch"
-	"forgejo.org/modules/sync"
 	"forgejo.org/modules/util"
 	"forgejo.org/routers/api/packages/helper"
 	"forgejo.org/services/context"
@@ -27,8 +27,6 @@ import (
 var (
 	archPkgOrSig = regexp.MustCompile(`^.*\.pkg\.tar\.\w+(\.sig)*$`)
 	archDBOrSig  = regexp.MustCompile(`^.*.(db|files)(\.tar\.gz)*(\.sig)*$`)
-
-	locker = sync.MutexMap{}
 )
 
 func apiError(ctx *context.Context, status int, obj any) {
@@ -37,9 +35,9 @@ func apiError(ctx *context.Context, status int, obj any) {
 	})
 }
 
-func refreshLocker(ctx *context.Context, group string) func() {
-	key := fmt.Sprintf("pkg_%d_arch_pkg_%s", ctx.Package.Owner.ID, group)
-	return locker.Lock(key)
+func refreshLocker(ctx *context.Context, group string) (globallock.ReleaseFunc, error) {
+	_, release, err := globallock.Lock(ctx, fmt.Sprintf("pkg_%d_arch_pkg_%s", ctx.Package.Owner.ID, group))
+	return release, err
 }
 
 func GetRepositoryKey(ctx *context.Context) {
@@ -57,7 +55,11 @@ func GetRepositoryKey(ctx *context.Context) {
 
 func PushPackage(ctx *context.Context) {
 	group := strings.Trim(ctx.Params("*"), "/")
-	releaser := refreshLocker(ctx, group)
+	releaser, err := refreshLocker(ctx, group)
+	if err != nil {
+		apiError(ctx, http.StatusInternalServerError, err)
+		return
+	}
 	defer releaser()
 	upload, needToClose, err := ctx.UploadStream()
 	if err != nil {
@@ -249,7 +251,11 @@ func RemovePackage(ctx *context.Context) {
 		ver = pathGroups[groupLen-2]
 		pkgArch = pathGroups[groupLen-1]
 	}
-	releaser := refreshLocker(ctx, group)
+	releaser, err := refreshLocker(ctx, group)
+	if err != nil {
+		apiError(ctx, http.StatusInternalServerError, err)
+		return
+	}
 	defer releaser()
 	pv, err := packages_model.GetVersionByNameAndVersion(
 		ctx, ctx.Package.Owner.ID, packages_model.TypeArch, pkg, ver,

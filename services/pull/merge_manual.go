@@ -5,7 +5,6 @@ package pull
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"forgejo.org/models/db"
@@ -21,7 +20,11 @@ import (
 
 // MergedManually mark pr as merged manually
 func MergedManually(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, baseGitRepo *git.Repository, commitID string) error {
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+	ctx, release, err := lockPull(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		if err := pr.LoadBaseRepo(ctx); err != nil {

@@ -14,6 +14,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 
@@ -33,14 +34,22 @@ func RenameRepoGroup(ctx context.Context, owner *user_model.User, group *repo_mo
 		return err
 	}
 	// the project's lock first, then its repositories' by ascending ID, the order of lockRepo
-	defer repoWorkingPool.Lock(groupLockKey(group.ID))()
+	ctx, release, err := lockWorking(ctx, groupLockKey(group.ID))
+	if err != nil {
+		return err
+	}
+	defer release()
 	var repoIDs []int64
 	if err := db.GetEngine(ctx).Table("repository").Where("owner_id = ? AND group_id = ?", owner.ID, group.ID).
 		OrderBy("id").Cols("id").Find(&repoIDs); err != nil {
 		return err
 	}
 	for _, id := range repoIDs {
-		defer repoWorkingPool.Lock(fmt.Sprint(id))()
+		var release globallock.ReleaseFunc
+		if ctx, release, err = lockWorking(ctx, fmt.Sprint(id)); err != nil {
+			return err
+		}
+		defer release()
 	}
 
 	oldPath, newPath := repo_model.GroupPath(owner.Name, group.Name), repo_model.GroupPath(owner.Name, newName)

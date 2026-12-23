@@ -46,7 +46,8 @@ func TestAddLsRemoteArgs(t *testing.T) {
 // A request queued while a sync of the same repository runs waits for it (repack/prune must not overlap a fetch) and
 // then loads the mirror, so it sees what was saved meanwhile.
 func TestSyncPullMirrorWaitsForRunningSync(t *testing.T) {
-	unlock := pullSyncLocks.Lock("424242")
+	_, unlock, err := lockPullSync(t.Context(), 424242)
+	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

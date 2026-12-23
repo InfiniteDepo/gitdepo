@@ -163,7 +163,7 @@ func MoveTrashedRepository(ctx context.Context, doer, newOwner *user_model.User,
 	}
 	repo.Owner = owner
 
-	unlock, err := lockRepo(ctx, repo)
+	ctx, unlock, err := lockRepo(ctx, repo)
 	if err != nil {
 		return err
 	}

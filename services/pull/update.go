@@ -39,7 +39,11 @@ func Update(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.
 		}
 	}
 
-	defer pullWorkingPool.Lock(fmt.Sprint(pr.ID))()
+	ctx, release, err := lockPull(ctx, pr.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	diffCount, err := GetDiverging(ctx, pr)
 	if err != nil {

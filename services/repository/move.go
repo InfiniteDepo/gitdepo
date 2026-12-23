@@ -18,6 +18,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 	notify_service "forgejo.org/services/notify"
@@ -31,24 +32,40 @@ func groupLockKey(id int64) string {
 	return fmt.Sprintf("group-%d", id)
 }
 
-// lockRepo takes the process locks for a change of the repository: those of its project and of the projects in
+// lockWorking takes the working lock of a repository (its ID) or project (groupLockKey) across every process. ctx
+// is the context of the locks taken before, so the returned one is cancelled when any of them is lost.
+func lockWorking(ctx context.Context, key string) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, "repo_working_"+key)
+}
+
+// lockRepo takes the working locks for a change of the repository: those of its project and of the projects in
 // groupIDs by ascending ID, then the repository's. RenameRepoGroup takes its project's lock, then those of its
 // repositories by ascending ID: one order everywhere, so two changes never wait for each other. The repository's
-// project is read again once locked: ErrRepoMoved if it changed meanwhile, and its name is refreshed.
-func lockRepo(ctx context.Context, repo *repo_model.Repository, groupIDs ...int64) (func(), error) {
+// project is read again once locked: ErrRepoMoved if it changed meanwhile, and its name is refreshed. The work under
+// the locks uses the returned context.
+func lockRepo(ctx context.Context, repo *repo_model.Repository, groupIDs ...int64) (context.Context, func(), error) {
 	ids := append([]int64{repo.GroupID}, groupIDs...)
 	slices.Sort(ids)
-	var unlocks []func()
-	for _, id := range slices.Compact(ids) {
-		if id != 0 {
-			unlocks = append(unlocks, repoWorkingPool.Lock(groupLockKey(id)))
-		}
-	}
-	unlocks = append(unlocks, repoWorkingPool.Lock(fmt.Sprint(repo.ID)))
+	var unlocks []globallock.ReleaseFunc
 	unlock := func() {
 		for _, unlock := range slices.Backward(unlocks) {
 			unlock()
 		}
+	}
+	keys := []string{}
+	for _, id := range slices.Compact(ids) {
+		if id != 0 {
+			keys = append(keys, groupLockKey(id))
+		}
+	}
+	for _, key := range append(keys, fmt.Sprint(repo.ID)) {
+		held, release, err := lockWorking(ctx, key)
+		if err != nil {
+			unlock()
+			return nil, nil, err
+		}
+		ctx = held
+		unlocks = append(unlocks, release)
 	}
 	var row struct {
 		GroupID   int64
@@ -56,13 +73,13 @@ func lockRepo(ctx context.Context, repo *repo_model.Repository, groupIDs ...int6
 	}
 	if _, err := db.GetEngine(ctx).Table("repository").Where("id = ?", repo.ID).Cols("group_id", "group_name").Get(&row); err != nil {
 		unlock()
-		return nil, err
+		return nil, nil, err
 	} else if row.GroupID != repo.GroupID {
 		unlock()
-		return nil, ErrRepoMoved
+		return nil, nil, ErrRepoMoved
 	}
 	repo.GroupName = row.GroupName // the project may have been renamed meanwhile
-	return unlock, nil
+	return ctx, unlock, nil
 }
 
 // MoveRepository moves a repository of an organization into the organization's project groupID, or to its root
@@ -93,7 +110,7 @@ func MoveRepository(ctx context.Context, doer *user_model.User, repo *repo_model
 		return util.NewInvalidArgumentErrorf("the repository is there already")
 	}
 
-	unlock, err := lockRepo(ctx, repo, groupID)
+	ctx, unlock, err := lockRepo(ctx, repo, groupID)
 	if err != nil {
 		return err
 	}

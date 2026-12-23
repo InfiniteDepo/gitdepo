@@ -350,7 +350,12 @@ func testPR(id int64) {
 }
 
 func testPRProtected(ctx context.Context, id int64) (*issues_model.PullRequest, bool) {
-	defer pullWorkingPool.Lock(fmt.Sprint(id))()
+	ctx, release, err := lockPull(ctx, id)
+	if err != nil {
+		log.Error("Unable to lock PR[%d] for testPR: %v", id, err)
+		return nil, false
+	}
+	defer release()
 
 	pr, err := issues_model.GetPullRequestByID(ctx, id)
 	if err != nil {

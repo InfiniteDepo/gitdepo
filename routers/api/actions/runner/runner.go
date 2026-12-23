@@ -14,9 +14,9 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/actions"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/sync"
 	"forgejo.org/modules/util"
 	actions_service "forgejo.org/services/actions"
 
@@ -38,7 +38,6 @@ var _ runnerv1connect.RunnerServiceClient = (*Service)(nil)
 
 type Service struct {
 	runnerv1connect.UnimplementedRunnerServiceHandler
-	runnerRequestKeyMutexMap sync.MutexMap
 }
 
 // Register for new runner.
@@ -169,12 +168,17 @@ func (s *Service) FetchTask(
 		// Forgejo, and the client sends request (B).  In that case, we need to protect against reading from the
 		// database and sending only *some* of the tasks for the request key back to the runner, as they get assigned
 		// and committed to the database from request (A), but while request (A) is still running and request (B) is
-		// received.  To do this, we lock on the request key with a MutexMap.
+		// received.  To do this, we lock on the runner and request key with a global lock, as the requests may reach
+		// different processes.
 		//
 		// The lock must be held for the entirety of `FetchTask`, so even if the request key isn't used to recover
 		// tasks, the lock is held while new tasks are picked.
-		locked, cleanup := s.runnerRequestKeyMutexMap.TryLock(*requestKey)
+		locked, held, cleanup, err := globallock.TryLock(ctx, fmt.Sprintf("runner_fetch_%d_%s", runner.ID, *requestKey))
+		if err != nil {
+			return nil, connect.NewError(connect.CodeInternal, err)
+		}
 		defer cleanup()
+		ctx = held
 		if !locked {
 			// Another goroutine is currently processing some work for this request key.  Provide an error to the
 			// client.  This will allow the client to retry with the same request key at its typical fetch interval.

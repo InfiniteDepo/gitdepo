@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,13 +18,13 @@ import (
 	"forgejo.org/modules/git"
 	giturl "forgejo.org/modules/git/url"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/proxy"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/sync"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	migrations_allowlist "forgejo.org/services/migrations/allowlist"
@@ -356,8 +355,10 @@ func recheckPullPermitted(ctx context.Context, m *repo_model.Mirror, remoteURL *
 	return migrations_allowlist.IsMigrateURLAllowed(remoteURL.String(), m.Repo.Owner)
 }
 
-// pullSyncLocks serializes the syncs of one repository.
-var pullSyncLocks sync.MutexMap
+// lockPullSync serializes the syncs of one repository across every process.
+func lockPullSync(ctx context.Context, repoID int64) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, fmt.Sprintf("mirror_pull_sync_%d", repoID))
+}
 
 // addFetchArgs adds the fetch arguments. Without filters it is the plain `fetch [--prune] --tags origin`; with filters
 // only the given refspecs are fetched (never an empty list, which would make git fall back to the configured mirror
@@ -646,7 +647,12 @@ func SyncPullMirror(ctx context.Context, repoID int64) bool {
 	// One sync per repository at a time: applyRefFilter repacks and prunes, which must not overlap a fetch. The mirror
 	// queue only deduplicates waiting requests, so this guards a request queued while a sync runs. It waits (bounded by
 	// the git timeouts) and loads the mirror only afterwards, so a filter saved meanwhile is the one this sync uses.
-	defer pullSyncLocks.Lock(strconv.FormatInt(repoID, 10))()
+	ctx, release, err := lockPullSync(ctx, repoID)
+	if err != nil {
+		log.Error("SyncMirrors [repo_id: %v]: lock: %v", repoID, err)
+		return false
+	}
+	defer release()
 
 	defer func() {
 		err := recover()
