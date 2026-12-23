@@ -22,11 +22,15 @@ import (
 )
 
 var (
-	repoScope    = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository}
-	orgScope     = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryOrganization}
-	orgRepoScope = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryOrganization}
-	issueScope   = []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryIssue}
-	closedWorld  = false
+	repoScope      = auth_model.GetRequiredScopes(auth_model.Read, auth_model.AccessTokenScopeCategoryRepository)
+	orgScope       = auth_model.GetRequiredScopes(auth_model.Read, auth_model.AccessTokenScopeCategoryOrganization)
+	orgRepoScope   = auth_model.GetRequiredScopes(auth_model.Read, auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryOrganization)
+	issueScope     = auth_model.GetRequiredScopes(auth_model.Read, auth_model.AccessTokenScopeCategoryRepository, auth_model.AccessTokenScopeCategoryIssue)
+	repoWriteScope = auth_model.GetRequiredScopes(auth_model.Write, auth_model.AccessTokenScopeCategoryRepository)
+	// a comment is written through the issue routes, after reading the pull request through the repository routes
+	issueWriteScope = append(auth_model.GetRequiredScopes(auth_model.Read, auth_model.AccessTokenScopeCategoryRepository),
+		auth_model.GetRequiredScopes(auth_model.Write, auth_model.AccessTokenScopeCategoryIssue)...)
+	closedWorld = false
 )
 
 // call is one tool call: what it names, for the audit log.
@@ -35,17 +39,31 @@ type call struct {
 	repo, org string
 }
 
-// add registers a read-only tool, only if the token's scopes allow every category it reads: discovery shows what a
-// call may use, and the API checks the call again.
-func add[In any](s *mcp.Server, c *caller, name, desc string, cats []auth_model.AccessTokenScopeCategory, run func(*call, In) (any, error)) {
-	if !c.allows(cats) {
-		return
-	}
-	mcp.AddTool(s, &mcp.Tool{
+// add registers a read-only tool, only if the token has every scope it needs: discovery shows what a call may use,
+// and the API checks the call again.
+func add[In any](s *mcp.Server, c *caller, name, desc string, scopes []auth_model.AccessTokenScope, run func(*call, In) (any, error)) {
+	register(s, c, &mcp.Tool{
 		Name:        name,
 		Description: desc,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true, OpenWorldHint: &closedWorld},
-	}, func(_ stdctx.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, out any, err error) {
+	}, scopes, run)
+}
+
+// addWrite registers a write tool, only if the token has every scope it needs.
+func addWrite[In any](s *mcp.Server, c *caller, name, desc string, destructive bool, scopes []auth_model.AccessTokenScope, run func(*call, In) (any, error)) {
+	register(s, c, &mcp.Tool{
+		Name:        name,
+		Description: desc,
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closedWorld},
+	}, scopes, run)
+}
+
+func register[In any](s *mcp.Server, c *caller, tool *mcp.Tool, scopes []auth_model.AccessTokenScope, run func(*call, In) (any, error)) {
+	if !c.allows(scopes) {
+		return
+	}
+	name := tool.Name
+	mcp.AddTool(s, tool, func(_ stdctx.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, out any, err error) {
 		k := &call{caller: c}
 		defer func() {
 			// the SDK calls tools on goroutines of its own, where a panic would end the process
@@ -72,6 +90,15 @@ func (k *call) repoObject(r repoRef, rest string, q url.Values) (rawJSON, error)
 		return nil, err
 	}
 	return k.object(p, q)
+}
+
+// repoSend sends a write to a fixed route of the repository.
+func (k *call) repoSend(method string, r repoRef, rest string, body any) (rawJSON, error) {
+	p, err := k.repoPath(r, rest)
+	if err != nil {
+		return nil, err
+	}
+	return k.send(method, p, body, maxResponse)
 }
 
 func (k *call) repoList(r repoRef, rest string, q url.Values, pg page) (any, error) {
@@ -346,6 +373,7 @@ func newServer(c *caller) *mcp.Server {
 		}
 		return k.repoObject(in.repoRef, "/commits/"+url.PathEscape(in.Ref)+"/status", nil)
 	})
+	addWriteTools(s, c)
 	return s
 }
 

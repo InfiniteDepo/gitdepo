@@ -119,3 +119,104 @@ func TestToolPanic(t *testing.T) {
 	assert.True(t, res.IsError)
 	assert.Equal(t, "500 Internal Server Error", res.Content[0].(*mcp.TextContent).Text)
 }
+
+// toolClient serves newServer for a caller whose API is api, and connects a client to it.
+func toolClient(t *testing.T, api http.HandlerFunc) *mcp.ClientSession {
+	t.Helper()
+	ctx, _ := contexttest.MockAPIContext(t, "/api/mcp")
+	ctx.SetAuthentication(&auth.UnauthenticatedResult{})
+	st, ct := mcp.NewInMemoryTransports()
+	_, err := newServer(&caller{api: api, ctx: ctx}).Connect(t.Context(), st, nil)
+	require.NoError(t, err)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(t.Context(), ct, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+func callText(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any) (bool, string) {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	require.NoError(t, err)
+	return res.IsError, res.Content[0].(*mcp.TextContent).Text
+}
+
+func TestWriteToolChecks(t *testing.T) {
+	defer test.MockVariableValue(&setting.Maintenance.Mode, setting.MaintenanceOff)()
+	sent := 0
+	cs := toolClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			sent++
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	commit := func(f map[string]any) string {
+		isErr, text := callText(t, cs, "git_commit_create", map[string]any{"repo": "a/b", "message": "m", "files": []any{f}})
+		assert.True(t, isErr, text)
+		return text
+	}
+	for _, op := range []string{"", "move", "CREATE"} {
+		assert.Contains(t, commit(map[string]any{"operation": op, "path": "a.txt", "content": "x"}), "operation is create, update or delete")
+	}
+	for _, p := range []map[string]any{
+		{"operation": "create", "path": "/etc/passwd", "content": "x"},
+		{"operation": "create", "path": "a/../../b", "content": "x"},
+		{"operation": "create", "path": "..", "content": "x"},
+		{"operation": "create", "path": "", "content": "x"},
+		{"operation": "update", "path": "a.txt", "from_path": "../a.txt", "content": "x", "sha": "1"},
+		{"operation": "update", "path": "a.txt", "from_path": "/a.txt", "content": "x", "sha": "1"},
+	} {
+		assert.Contains(t, commit(p), "relative to the repository root", p)
+	}
+
+	isErr, text := callText(t, cs, "pr_merge", map[string]any{"repo": "a/b", "number": 1})
+	assert.True(t, isErr)
+	assert.Equal(t, "head_commit_id is required: the head you checked", text)
+	isErr, text = callText(t, cs, "pr_review", map[string]any{"repo": "a/b", "number": 1, "event": "approve"})
+	assert.True(t, isErr)
+	assert.Contains(t, text, "commit_id is required")
+	isErr, _ = callText(t, cs, "pr_review", map[string]any{"repo": "a/b", "number": 1, "event": "comment", "body": "x"})
+	assert.False(t, isErr) // only an approval pins the head
+	assert.Equal(t, 1, sent)
+}
+
+func TestCommitSlots(t *testing.T) {
+	defer test.MockVariableValue(&setting.Maintenance.Mode, setting.MaintenanceOff)()
+	cs := toolClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"commit":{"sha":"1"},"files":[]}`))
+	})
+	args := map[string]any{"repo": "a/b", "message": "m", "files": []any{map[string]any{"operation": "create", "path": "a", "content": "x"}}}
+	for range cap(commitSlots) {
+		commitSlots <- struct{}{}
+	}
+	isErr, text := callText(t, cs, "git_commit_create", args)
+	assert.True(t, isErr)
+	assert.Equal(t, "503 Service Unavailable: busy: too many commits at once, retry shortly", text)
+	<-commitSlots
+	isErr, text = callText(t, cs, "git_commit_create", args)
+	assert.False(t, isErr, text)
+	for range cap(commitSlots) - 1 {
+		<-commitSlots
+	}
+	assert.Empty(t, commitSlots)
+}
+
+// TestTruncatedWrite checks that a write whose answer is cut off reports success: an error would make the agent send
+// it again.
+func TestTruncatedWrite(t *testing.T) {
+	defer test.MockVariableValue(&setting.Maintenance.Mode, setting.MaintenanceOff)()
+	big := make([]byte, maxResponse+1)
+	for i := range big {
+		big[i] = 'x'
+	}
+	cs := toolClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(big)
+	})
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: "git_branch_create", Arguments: map[string]any{"repo": "a/b", "name": "x"}})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	assert.Equal(t, map[string]any{"ok": true, "truncated": true}, res.StructuredContent)
+}
