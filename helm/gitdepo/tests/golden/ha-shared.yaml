@@ -1,0 +1,256 @@
+---
+# Source: gitdepo/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: gitdepo/templates/pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Source: gitdepo/templates/redis.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-redis
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    app.kubernetes.io/name: gitdepo-redis
+    app.kubernetes.io/instance: gitdepo
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
+---
+# Source: gitdepo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-http
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      serviceAccountName: gitdepo
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitdepo
+          image: "ghcr.io/infinitedepo/gitdepo:261018.09.04"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: GITEA__SERVER__ROOT_URL, value: "https://git.example.com/"}
+            - {name: GITEA__SERVER__SSH_PORT, value: "22"}
+            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+            # mounted at /run/forgejo: let it create a folder of its own there
+            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+            - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
+            - {name: GITEA__DATABASE__HOST, value: "postgres.example.com:5432"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__USER, value: "gitdepo"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - name: GITEA__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+            # app.ini of each instance, written from this environment at start: a shared one would race
+            - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
+            - name: SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: SECRET_KEY}}
+            - name: GITEA__SERVER__LFS_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: LFS_JWT_SECRET}}
+            - {name: GITDEPO_REDIS_URL, value: "redis://gitdepo-redis:6379"}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+            - {name: GITEA__QUEUE__TYPE, value: redis}
+            - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
+            - {name: GITEA__CACHE__ADAPTER, value: redis}
+            - {name: GITEA__CACHE__HOST, value: "$(GITDEPO_REDIS_URL)/2"}
+            - {name: GITEA__SESSION__PROVIDER, value: redis}
+            - {name: GITEA__SESSION__PROVIDER_CONFIG, value: "$(GITDEPO_REDIS_URL)/3"}
+            - {name: GITEA__INDEXER__ISSUE_INDEXER_TYPE, value: db}
+            - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "false"}
+            - {name: GITEA__STORAGE__SHARED, value: "true"}
+          ports:
+            - {name: http, containerPort: 3000}
+            - {name: ssh, containerPort: 2222}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gitdepo
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gitdepo
+                    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/redis.yaml
+# A single Redis without a password or persistence, for tests: use ha.redis.existingSecret in production.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo-redis
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-redis
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo-redis
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: "redis:7.4-alpine"
+          args: ["--save", "", "--appendonly", "no"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            tcpSocket: {port: redis}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {}

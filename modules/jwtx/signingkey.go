@@ -12,12 +12,15 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
@@ -394,8 +397,10 @@ func createAsymmetricKey(keyPath, algorithm string) error {
 		return err
 	}
 
-	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
+	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil // another instance that shares the directory created it first: every instance uses that one
+	} else if err != nil {
 		return err
 	}
 	defer func() {
@@ -405,6 +410,22 @@ func createAsymmetricKey(keyPath, algorithm string) error {
 	}()
 
 	return pem.Encode(f, privateKeyPEM)
+}
+
+// NewKeyWait is how long a new key file may take to be written by the instance that created it.
+var NewKeyWait = 10 * time.Second
+
+// LoadNewKey loads a key file that this or another instance has just created, waiting up to NewKeyWait while it
+// can't be read yet: another instance may still be writing it.
+func LoadNewKey[T any](load func() (T, error)) (T, error) {
+	deadline := time.Now().Add(NewKeyWait)
+	for {
+		key, err := load()
+		if err == nil || time.Now().After(deadline) {
+			return key, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func loadPrivateKey(keyPath string) (any, error) {
@@ -435,6 +456,7 @@ func loadOrCreateAsymmetricKey(keyPath, algorithm string) (any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("Error generating private key %s: %v", keyPath, err)
 		}
+		return LoadNewKey(func() (any, error) { return loadPrivateKey(keyPath) })
 	}
 	return loadPrivateKey(keyPath)
 }

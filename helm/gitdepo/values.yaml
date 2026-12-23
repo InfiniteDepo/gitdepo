@@ -30,6 +30,39 @@ config: {}
 extraEnv: []
 extraEnvFrom: []
 
+# Number of instances. More than 1 needs ha.enabled.
+replicaCount: 1
+
+# Several active instances behind the Service (docs/high-availability.md). Needs replicaCount >= 2, a ReadWriteMany
+# volume (persistence.accessModes, for the repositories), Redis and ha.existingSecret. Renders [global_lock], queues,
+# cache and sessions on Redis, the issue indexer on the database and the code indexer off unless elasticsearch is set.
+ha:
+  enabled: false
+  # Secret with the keys every instance must share: SECRET_KEY (openssl rand -hex 32) and LFS_JWT_SECRET
+  # (openssl rand -base64 32 | tr '+/' '-_' | tr -d '=').
+  existingSecret: ""
+  redis:
+    # Secret holding the Redis address without a database number or options: redis://:<password>@host:6379 or
+    # rediss://:<password>@host:6380. Databases 0-3 are used for locks, queues, cache and sessions.
+    existingSecret: ""
+    secretKey: url
+    # A single Redis in the release, without a password or persistence: for tests only.
+    internal: false
+    image: redis:7.4-alpine
+  storage:
+    # shared: attachments, LFS, avatars, packages, archives and Actions data stay on the ReadWriteMany volume
+    # ([storage] SHARED = true). azureblob: they go to Azure Blob Storage.
+    type: shared
+    azureBlob:
+      endpoint: ""
+      accountName: ""
+      container: gitdepo
+      # Secret with the account key (key accountKey); empty to use the workload identity.
+      existingSecret: ""
+  indexer:
+    # Secret with an Elasticsearch URL (key url) for the code indexer; empty leaves the code indexer off.
+    elasticsearchSecret: ""
+
 persistence:
   size: 20Gi
   storageClassName: ""

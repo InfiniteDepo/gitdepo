@@ -1,6 +1,7 @@
 {{- $_ := required "rootUrl is required" .Values.rootUrl }}
 {{- $_ := required "database.host is required" .Values.database.host }}
 {{- $_ := required "database.existingSecret is required" .Values.database.existingSecret }}
+{{- include "gitdepo.validateHA" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,9 +9,18 @@ metadata:
   labels:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
+  {{- if .Values.ha.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- else }}
   replicas: 1
   strategy:
     type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "gitdepo.selector" . | nindent 6 }}
@@ -65,6 +75,9 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.database.existingSecret }}
                   key: {{ .Values.database.secretKey }}
+            {{- if .Values.ha.enabled }}
+            {{- include "gitdepo.haEnv" . | nindent 12 }}
+            {{- end }}
             {{- range $section, $keys := .Values.config }}
             {{- range $key, $value := $keys }}
             - name: {{ printf "GITEA__%s__%s" ($section | upper | replace "." "_0X2E_") ($key | upper) }}
@@ -112,9 +125,19 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- if .Values.affinity }}
       affinity:
-        {{- toYaml . | nindent 8 }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- else if .Values.ha.enabled }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "gitdepo.selector" . | nindent 20 }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

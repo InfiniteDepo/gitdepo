@@ -1,0 +1,5 @@
+# Values shared by every test render.
+rootUrl: https://git.example.com/
+database:
+  host: postgres.example.com:5432
+  existingSecret: gitdepo-db
