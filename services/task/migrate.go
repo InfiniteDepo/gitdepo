@@ -126,7 +126,11 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 				return
 			}
 			if time.Since(lastBeat) >= taskHeartbeat {
-				if err := admin_model.TouchTask(ctx, t.ID); err != nil {
+				if err := t.TouchTask(ctx); errors.Is(err, admin_model.ErrTaskTakenOver) {
+					log.Warn("MigrateTask[%d] to RepoID[%d] was taken over or cancelled: stopping", t.ID, t.RepoID)
+					cancel()
+					return
+				} else if err != nil {
 					log.Warn("MigrateTask[%d]: heartbeat: %v", t.ID, err)
 				}
 				lastBeat = time.Now()
@@ -140,6 +144,7 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 		}
 	}()
 
+	ctx = migration.WithClaimCheck(ctx, t.CheckClaimed)
 	t.Repo, err = migrations.MigrateRepository(ctx, t.Doer, t.Owner.Name, *opts, func(format string, args ...any) {
 		message := admin_model.TranslatableMessage{
 			Format: format,

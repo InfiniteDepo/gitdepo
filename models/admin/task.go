@@ -142,17 +142,33 @@ func (task *Task) UpdateColsIfClaimed(ctx context.Context, cols ...string) error
 	return err
 }
 
-// TouchTask records that the running task is still alive.
-func TouchTask(ctx context.Context, id int64) error {
-	_, err := db.GetEngine(ctx).Where("id = ? AND status = ?", id, structs.TaskStatusRunning).Cols("updated").
-		Update(&Task{Updated: timeutil.TimeStampNow()})
+// TouchTask records that the run that claimed the task is still alive; it is ErrTaskTakenOver when the task no longer
+// runs under that claim.
+func (task *Task) TouchTask(ctx context.Context) error {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND start_time = ?", task.ID, structs.TaskStatusRunning, task.StartTime).
+		Cols("updated").Update(&Task{Updated: timeutil.TimeStampNow()})
+	if err == nil && n != 1 {
+		err = ErrTaskTakenOver
+	}
+	return err
+}
+
+// CheckClaimed is ErrTaskTakenOver when the task no longer runs under the claim of this run.
+func (task *Task) CheckClaimed(ctx context.Context) error {
+	var now Task
+	has, err := db.GetEngine(ctx).ID(task.ID).Cols("status", "start_time").Get(&now)
+	if err == nil && (!has || now.Status != structs.TaskStatusRunning || now.StartTime != task.StartTime) {
+		err = ErrTaskTakenOver
+	}
 	return err
 }
 
 // ClaimStaleTask marks a running task without a heartbeat since cutoff as failed, so it can be retried, and is false
-// when the task isn't such a task any more: its run is alive, or someone else claimed it.
+// when the task isn't such a task any more: its run is alive, or someone else claimed it. A task without any heartbeat
+// (updated = 0: it was running before the upgrade that added it, or an older version runs it) is never stale; Cancel
+// and then Retry recover it.
 func ClaimStaleTask(ctx context.Context, task *Task, cutoff timeutil.TimeStamp) (bool, error) {
-	n, err := db.GetEngine(ctx).NoAutoTime().Where("id = ? AND status = ? AND updated < ?", task.ID, structs.TaskStatusRunning, cutoff).
+	n, err := db.GetEngine(ctx).NoAutoTime().Where("id = ? AND status = ? AND updated > 0 AND updated < ?", task.ID, structs.TaskStatusRunning, cutoff).
 		Cols("status", "message", "end_time").
 		Update(&Task{Status: structs.TaskStatusFailed, Message: "abandoned", EndTime: timeutil.TimeStampNow()})
 	if err != nil || n != 1 {

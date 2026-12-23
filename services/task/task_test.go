@@ -134,9 +134,17 @@ func TestRetryStaleMigrateTask(t *testing.T) {
 
 	t.Run("Heartbeat", func(t *testing.T) {
 		setRunning(1)
-		require.NoError(t, admin_model.TouchTask(t.Context(), 1002))
+		task := unittest.AssertExistsAndLoadBean(t, &admin_model.Task{ID: 1002})
+		require.NoError(t, task.TouchTask(t.Context()))
 		require.NoError(t, RetryMigrateTask(t.Context(), 20))
 		assert.Zero(t, pushed, "a heartbeat keeps the run")
+	})
+
+	t.Run("No heartbeat yet", func(t *testing.T) {
+		setRunning(0) // running since before the upgrade, or run by an older version: Cancel and Retry recover it
+		require.NoError(t, RetryMigrateTask(t.Context(), 20))
+		assert.Zero(t, pushed)
+		unittest.AssertExistsIf(t, true, &admin_model.Task{ID: 1002, Status: structs.TaskStatusRunning})
 	})
 
 	t.Run("Stale", func(t *testing.T) {
@@ -186,6 +194,10 @@ func TestMigrateTaskTakenOver(t *testing.T) {
 	require.True(t, claimed)
 	oldRun.Status = structs.TaskStatusRunning
 
+	require.ErrorIs(t, oldRun.TouchTask(t.Context()), admin_model.ErrTaskTakenOver, "the old run's heartbeat stops it")
+	require.ErrorIs(t, migration.CheckClaim(migration.WithClaimCheck(t.Context(), oldRun.CheckClaimed)), admin_model.ErrTaskTakenOver, "nor may it clear the repository")
+	require.NoError(t, migration.CheckClaim(migration.WithClaimCheck(t.Context(), newRun.CheckClaimed)))
+	require.NoError(t, newRun.TouchTask(t.Context()))
 	require.ErrorIs(t, admin_model.FinishMigrateTask(t.Context(), &oldRun), admin_model.ErrTaskTakenOver)
 	oldRun.Status, oldRun.Message = structs.TaskStatusFailed, "late error"
 	require.ErrorIs(t, oldRun.UpdateColsIfClaimed(t.Context(), "status", "message", "end_time"), admin_model.ErrTaskTakenOver)
