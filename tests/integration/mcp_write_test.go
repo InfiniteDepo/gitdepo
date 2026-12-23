@@ -175,6 +175,40 @@ func TestMCPWrite(t *testing.T) {
 		assert.Contains(t, resp.Body.String(), `"merged":true`)
 	})
 
+	t.Run("merge follows the rules file of the target branch", func(t *testing.T) {
+		// rf-base has no branch protection: only its .gitdepo/rules.yaml asks for two approvals
+		call(t, "git_commit_create", map[string]any{"branch": "master", "new_branch": "rf-base", "message": "rules", "files": []map[string]any{
+			{"operation": "create", "path": ".gitdepo/rules.yaml", "content": "version: 1\nbranches:\n  - match: \"rf-base\"\n    checks: {minApprovals: 2}\n"},
+		}})
+		out := call(t, "git_commit_create", map[string]any{"branch": "rf-base", "new_branch": "rf-head", "message": "change", "files": []map[string]any{
+			{"operation": "create", "path": "rf.txt", "content": "rf\n"},
+		}})
+		head := out["commit"].(map[string]any)["sha"].(string)
+		out = call(t, "pr_create", map[string]any{"head": "rf-head", "base": "rf-base", "title": "rules file"})
+		n := out["number"].(float64)
+		pull := fmt.Sprintf("/api/v1/repos/%s/pulls/%d", repo, int(n))
+
+		refused := func(t *testing.T) {
+			t.Helper()
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", pull+"/merge", map[string]string{"Do": "merge", "head_commit_id": head}).AddTokenAuth(owner), NoExpectedStatus)
+			require.GreaterOrEqual(t, resp.Code, 400)
+			_, errText := mcpCall(t, ws, "pr_merge", map[string]any{"repo": repo, "number": n, "head_commit_id": head})
+			assert.True(t, strings.HasPrefix(errText, fmt.Sprintf("%d ", resp.Code)), "%q, the API answered %d", errText, resp.Code)
+		}
+		refused(t) // no approval
+		_, errText := mcpCall(t, mcpSession(t, "Bearer "+approver), "pr_review", map[string]any{"repo": repo, "number": n, "event": "approve", "commit_id": head})
+		require.Empty(t, errText)
+		refused(t) // one of two
+		out = call(t, "pr_merge_check", map[string]any{"number": n})
+		assert.Contains(t, fmt.Sprint(out), "approval")
+
+		_, errText = mcpCall(t, mcpSession(t, "Bearer "+admin), "pr_review", map[string]any{"repo": repo, "number": n, "event": "approve", "commit_id": head})
+		require.Empty(t, errText)
+		call(t, "pr_merge", map[string]any{"number": n, "head_commit_id": head})
+		resp := MakeRequest(t, NewRequest(t, "GET", pull).AddTokenAuth(owner), http.StatusOK)
+		assert.Contains(t, resp.Body.String(), `"merged":true`)
+	})
+
 	t.Run("commit paths and operations", func(t *testing.T) {
 		for _, f := range []map[string]any{
 			{"operation": "create", "path": "/abs.txt", "content": "x"},
