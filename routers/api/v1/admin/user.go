@@ -171,7 +171,7 @@ func EditUser(ctx *context.APIContext) {
 	// ---
 	// summary: Edit an existing user
 	// description: When the change deactivates the user or prohibits their login, and they are among the last who can
-	//   approve an approval rule or a deployment environment, the response has X-Gitea-Warning headers with a notice, then
+	//   approve an approval rule or a deployment environment, the response has warning headers (see docs/features.md) with a notice, then
 	//   up to 5 approval rules or environments left without enough approvers and how many more there are. The
 	//   warning never blocks the change.
 	// consumes:
@@ -345,7 +345,7 @@ func DeleteUser(ctx *context.APIContext) {
 	// ---
 	// summary: Delete user account
 	// description: When the user is among the last who can approve an approval rule or a deployment environment, the
-	//   response has X-Gitea-Warning headers with a notice, then up to 5 approval rules or environments left without
+	//   response has warning headers (see docs/features.md) with a notice, then up to 5 approval rules or environments left without
 	//   enough approvers and how many more there are.
 	// produces:
 	// - application/json
