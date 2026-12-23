@@ -4,12 +4,14 @@
 package actions
 
 import (
-	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/jwtx"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/web"
 	web_types "forgejo.org/modules/web/types"
@@ -20,7 +22,6 @@ import (
 
 type oidcRoutes struct {
 	openIDConfiguration openIDConfiguration
-	jwks                map[string][]map[string]string
 }
 
 type openIDConfiguration struct {
@@ -37,30 +38,12 @@ type oidcContextKeyType struct{}
 
 var oidcContextKey = oidcContextKeyType{}
 
-// jwtSigningKey is the default signing key for JWTs.
-var jwtSigningKey jwtx.SigningKey
-
-// jwk is the JWK format of the jwtSigningKey.
-var jwk map[string]string
-
 type OIDCContext struct {
 	*context.Base
 }
 
 func InitOIDC() error {
-	var err error
-	jwtSigningKey, err = jwtx.InitSigningKey(&setting.Actions.IDTokenKeyCfg.Signing)
-	if err != nil {
-		return err
-	}
-
-	jwk, err = jwtSigningKey.ToJWK()
-	if err != nil {
-		return fmt.Errorf("Error getting JWK from default signing key: %v", err)
-	}
-	jwk["use"] = "sig"
-
-	return nil
+	return actions_service.InitIDTokenKeys()
 }
 
 func init() {
@@ -97,6 +80,7 @@ func OIDCRoutes(prefix string) *web.Route {
 		"iat",
 		"iss",
 		"nbf",
+		"jti",
 	}
 
 	// Add custom claims by iterating over [actions_service.IDTokenCustomClaims]
@@ -114,18 +98,12 @@ func OIDCRoutes(prefix string) *web.Route {
 
 	o := &oidcRoutes{
 		openIDConfiguration: openIDConfiguration{
-			Issuer:                           setting.AppURL + prefix,
-			JwksURI:                          setting.AppURL + prefix + "/.well-known/keys",
-			SubjectTypesSupported:            []string{"public"},
-			ResponseTypesSupported:           []string{"id_token"},
-			ClaimsSupported:                  claimsSupported,
-			IDTokenSigningAlgValuesSupported: []string{jwtSigningKey.SigningMethod().Alg()},
-			ScopesSupported:                  []string{"openid"},
-		},
-		jwks: map[string][]map[string]string{
-			"keys": {
-				jwk,
-			},
+			Issuer:                 setting.AppURL + prefix,
+			JwksURI:                setting.AppURL + prefix + "/.well-known/keys",
+			SubjectTypesSupported:  []string{"public"},
+			ResponseTypesSupported: []string{"id_token"},
+			ClaimsSupported:        claimsSupported,
+			ScopesSupported:        []string{"openid"},
 		},
 	}
 
@@ -138,11 +116,30 @@ func OIDCRoutes(prefix string) *web.Route {
 }
 
 func (o *oidcRoutes) configuration(ctx *OIDCContext) {
-	ctx.JSON(http.StatusOK, o.openIDConfiguration)
+	config := o.openIDConfiguration
+	for _, key := range actions_service.IDTokenKeys().Keys(time.Now()) {
+		if alg := key.SigningMethod().Alg(); !slices.Contains(config.IDTokenSigningAlgValuesSupported, alg) {
+			config.IDTokenSigningAlgValuesSupported = append(config.IDTokenSigningAlgValuesSupported, alg)
+		}
+	}
+	ctx.JSON(http.StatusOK, config)
 }
 
+// keys publishes the current signing key and the rotated keys whose tokens may not have expired yet.
 func (o *oidcRoutes) keys(ctx *OIDCContext) {
-	ctx.JSON(http.StatusOK, o.jwks)
+	keys := actions_service.IDTokenKeys().Keys(time.Now())
+	jwks := make([]map[string]string, 0, len(keys))
+	for _, key := range keys {
+		jwk, err := key.ToJWK()
+		if err != nil {
+			log.Error("ToJWK: %v", err)
+			ctx.Error(http.StatusInternalServerError, "Error getting JWK")
+			return
+		}
+		jwk["use"] = "sig"
+		jwks = append(jwks, jwk)
+	}
+	ctx.JSON(http.StatusOK, map[string][]map[string]string{"keys": jwks})
 }
 
 // Register Actions OIDC as an internal issuer for authorized integrations.  This allows an authorized integration to
@@ -155,5 +152,11 @@ func (internalIssuer) IssuerPlaceholder() string {
 }
 
 func (internalIssuer) SigningKey() jwtx.SigningKey {
-	return jwtSigningKey
+	return actions_service.IDTokenKeys().Current
+}
+
+// SigningKeyByID returns the published key kid (the current one or a rotated one that is not retired), or nil, so a
+// token signed before a rotation is accepted until it expires.
+func (internalIssuer) SigningKeyByID(kid string) jwtx.SigningKey {
+	return actions_service.IDTokenKeys().Key(kid, time.Now())
 }

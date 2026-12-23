@@ -16,6 +16,7 @@ var Actions = map[string]string{
 	"account.webhook.deleted":                  CategoryAccount,
 	"account.webhook.updated":                  CategoryAccount,
 	"admin.actions.artifacts_expired":          CategoryAdmin,
+	"admin.actions.id_token_key_rotated":       CategoryAdmin,
 	"admin.actions.logs_expired":               CategoryAdmin,
 	"admin.actions_variable.created":           CategoryAdmin,
 	"admin.actions_variable.deleted":           CategoryAdmin,

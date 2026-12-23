@@ -6,10 +6,13 @@ import (
 	"time"
 
 	actions_model "forgejo.org/models/actions"
+	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	"forgejo.org/models/user"
 	"forgejo.org/modules/actions"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/timeutil"
 	notify_service "forgejo.org/services/notify"
 
@@ -68,7 +71,7 @@ jobs:
 	t.Run("openid connect enabled", func(t *testing.T) {
 		task := createTask(fmt.Sprintf(workflowFormat, "true"), false, "push")
 
-		taskContext, err := generateTaskContext(task, &repo_model.ActionsConfig{}, "")
+		taskContext, err := generateTaskContext(t.Context(), task, &repo_model.ActionsConfig{}, "")
 		require.NoError(t, err)
 		require.NotEmpty(t, taskContext.Fields["forgejo_actions_id_token_request_token"].GetStringValue())
 		require.NotEmpty(t, taskContext.Fields["forgejo_actions_id_token_request_url"].GetStringValue())
@@ -79,7 +82,7 @@ jobs:
 	t.Run("openid connect enabled from fork with pull_request_target event", func(t *testing.T) {
 		task := createTask(fmt.Sprintf(workflowFormat, "true"), true, "pull_request_target")
 
-		taskContext, err := generateTaskContext(task, &repo_model.ActionsConfig{}, "")
+		taskContext, err := generateTaskContext(t.Context(), task, &repo_model.ActionsConfig{}, "")
 		require.NoError(t, err)
 		require.NotEmpty(t, taskContext.Fields["forgejo_actions_id_token_request_token"].GetStringValue())
 		require.NotEmpty(t, taskContext.Fields["forgejo_actions_id_token_request_url"].GetStringValue())
@@ -90,7 +93,7 @@ jobs:
 	t.Run("openid connect enabled from fork with pull_request event", func(t *testing.T) {
 		task := createTask(fmt.Sprintf(workflowFormat, "true"), true, "pull_request")
 
-		taskContext, err := generateTaskContext(task, &repo_model.ActionsConfig{}, "")
+		taskContext, err := generateTaskContext(t.Context(), task, &repo_model.ActionsConfig{}, "")
 		require.NoError(t, err)
 		require.Empty(t, taskContext.Fields["forgejo_actions_id_token_request_token"].GetStringValue())
 		require.Empty(t, taskContext.Fields["forgejo_actions_id_token_request_url"].GetStringValue())
@@ -101,7 +104,7 @@ jobs:
 	t.Run("openid connect disabled", func(t *testing.T) {
 		task := createTask(fmt.Sprintf(workflowFormat, "false"), false, "push")
 
-		taskContext, err := generateTaskContext(task, &repo_model.ActionsConfig{}, "")
+		taskContext, err := generateTaskContext(t.Context(), task, &repo_model.ActionsConfig{}, "")
 		require.NoError(t, err)
 		require.Empty(t, taskContext.Fields["forgejo_actions_id_token_request_token"].GetStringValue())
 		require.Empty(t, taskContext.Fields["forgejo_actions_id_token_request_url"].GetStringValue())
@@ -423,4 +426,52 @@ func TestCreateTaskForRunner(t *testing.T) {
 		runOne = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: runOne.ID})
 		assert.Equal(t, originalStartDate, runOne.Started)
 	})
+}
+
+// ref_protected says whether a branch or tag protection rule covers the ref when the task starts, in the task context
+// and in the ID token claims.
+func TestGenerateTaskContextRefProtected(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	// repository rules on repo1 (its tag rule v-* is a fixture), an organization rule on org3 (owner of repo3)
+	require.NoError(t, db.Insert(t.Context(), &git_model.ProtectedBranch{RepoID: 1, RuleName: "main"}))
+	require.NoError(t, db.Insert(t.Context(), &git_model.ProtectedBranch{OrgID: 3, RuleName: "release/*"}))
+
+	workflow := []byte("on: push\nenable-openid-connect: true\njobs:\n  job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n")
+	for _, tc := range []struct {
+		repoID    int64
+		event     string
+		ref       string
+		protected bool
+	}{
+		{1, "push", "refs/heads/main", true},
+		{1, "push", "refs/heads/feature", false},
+		{1, "push", "refs/tags/v-1.0", true},
+		{1, "push", "refs/tags/1.0", false},
+		{1, "pull_request", "refs/pull/1/merge", false},
+		{3, "push", "refs/heads/release/1.0", true},
+		{3, "push", "refs/heads/main", false},
+	} {
+		t.Run(fmt.Sprintf("%d %s", tc.repoID, tc.ref), func(t *testing.T) {
+			repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: tc.repoID})
+			task := &actions_model.ActionTask{
+				ID: 47,
+				Job: &actions_model.ActionRunJob{
+					ID: 2, RunID: 1, WorkflowPayload: workflow,
+					Run: &actions_model.ActionRun{
+						ID: 1, Index: 42, RepoID: repo.ID, Repo: repo, TriggerUser: &user.User{ID: 1, Name: "user1"},
+						TriggerEvent: tc.event, Ref: tc.ref, CommitSHA: "abc123", WorkflowID: "w.yaml", EventPayload: "{}",
+					},
+				},
+			}
+			taskContext, err := generateTaskContext(t.Context(), task, &repo_model.ActionsConfig{}, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.protected, taskContext.Fields["ref_protected"].GetBoolValue())
+
+			claims, err := decodeTokenClaims(taskContext.Fields["forgejo_actions_id_token_request_token"].GetStringValue())
+			require.NoError(t, err)
+			var extra IDTokenCustomClaims
+			require.NoError(t, json.Unmarshal([]byte(claims.OIDCExtra), &extra))
+			assert.Equal(t, fmt.Sprint(tc.protected), extra.RefProtected)
+		})
+	}
 }

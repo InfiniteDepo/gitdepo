@@ -147,6 +147,23 @@ func GetProtectedTagByNamePattern(ctx context.Context, repoID int64, pattern str
 	return tag, nil
 }
 
+// IsTagProtected reports whether a tag protection rule of the repository matches tagName.
+func IsTagProtected(ctx context.Context, repoID int64, tagName string) (bool, error) {
+	tags, err := GetProtectedTags(ctx, repoID)
+	if err != nil {
+		return false, err
+	}
+	for _, tag := range tags {
+		if err := tag.EnsureCompiledPattern(); err != nil {
+			return false, err
+		}
+		if tag.matchString(tagName) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // IsUserAllowedToControlTag checks if a user can control the specific tag.
 // It returns true if the tag name is not protected or the user is allowed to control it.
 func IsUserAllowedToControlTag(ctx context.Context, tags []*ProtectedTag, tagName string, userID int64) (bool, error) {
