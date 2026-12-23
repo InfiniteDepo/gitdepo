@@ -52,7 +52,7 @@ type Secret struct {
 	RepoID        int64              `xorm:"INDEX UNIQUE(owner_repo_name) NOT NULL DEFAULT 0"`
 	EnvironmentID int64              `xorm:"UNIQUE(owner_repo_name) NOT NULL DEFAULT 0"`
 	Name          string             `xorm:"UNIQUE(owner_repo_name) NOT NULL"`
-	Data          []byte             `xorm:"BLOB"` // encrypted data
+	Data          []byte             `xorm:"LONGBLOB"` // encrypted data; MaxValueSize plus the encryption overhead is more than a MySQL BLOB holds
 	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
 }
 

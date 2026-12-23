@@ -11,6 +11,7 @@ import (
 	"time"
 
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 
@@ -113,9 +114,6 @@ func (r *mockRunner) setRequestKey(requestKey string) {
 }
 
 func (r *mockRunner) registerAsRepoRunner(t *testing.T, ownerName, repoName, runnerName string, labels []string) {
-	if !setting.Database.Type.IsSQLite3() {
-		assert.FailNow(t, "registering a mock runner when using a database other than SQLite leaves leftovers")
-	}
 	session := loginUser(t, ownerName)
 	token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
 	req := NewRequest(t, "GET", fmt.Sprintf("/api/v1/repos/%s/%s/actions/runners/registration-token", ownerName, repoName)).AddTokenAuth(token)
@@ -125,12 +123,10 @@ func (r *mockRunner) registerAsRepoRunner(t *testing.T, ownerName, repoName, run
 	}
 	DecodeJSON(t, resp, &registrationToken)
 	r.doRegister(t, runnerName, registrationToken.Token, labels)
+	r.removeOnCleanup(t, registrationToken.Token)
 }
 
 func (r *mockRunner) registerAsEphemeralRepoRunner(t *testing.T, ownerName, repoName, runnerName string, labels []string) {
-	if !setting.Database.Type.IsSQLite3() {
-		assert.FailNow(t, "registering a mock runner when using a database other than SQLite leaves leftovers")
-	}
 	session := loginUser(t, ownerName)
 	token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
 	req := NewRequest(t, "GET", fmt.Sprintf("/api/v1/repos/%s/%s/actions/runners/registration-token", ownerName, repoName)).AddTokenAuth(token)
@@ -140,6 +136,24 @@ func (r *mockRunner) registerAsEphemeralRepoRunner(t *testing.T, ownerName, repo
 	}
 	DecodeJSON(t, resp, &registrationToken)
 	r.doRegisterEphemeral(t, runnerName, registrationToken.Token, labels)
+	r.removeOnCleanup(t, registrationToken.Token)
+}
+
+// removeOnCleanup deletes the registered runner and its registration token when the test ends and checks that the
+// runner is gone, so no runner is left for later tests on any database.
+func (r *mockRunner) removeOnCleanup(t *testing.T, registrationToken string) {
+	uuid := r.uuid
+	t.Cleanup(func() {
+		e := db.GetEngine(db.DefaultContext)
+		_, err := e.Exec("DELETE FROM action_runner WHERE uuid = ?", uuid)
+		require.NoError(t, err)
+		_, err = e.Exec("DELETE FROM action_runner_token WHERE token = ?", registrationToken)
+		require.NoError(t, err)
+		var left int64
+		_, err = e.SQL("SELECT COUNT(*) FROM action_runner WHERE uuid = ?", uuid).Get(&left)
+		require.NoError(t, err)
+		assert.Zero(t, left, "the mock runner %s is left behind", uuid)
+	})
 }
 
 func (r *mockRunner) updateLastTasksVersion(msg *runnerv1.FetchTaskResponse) {

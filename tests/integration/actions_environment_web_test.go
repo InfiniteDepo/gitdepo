@@ -41,9 +41,6 @@ import (
 // The web settings pages of Actions environments: every handler through real requests, with the rows and audit
 // entries they leave.
 func TestActionsEnvironmentsWeb(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		ownerToken := getUserToken(t, user2.Name, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser)
@@ -641,9 +638,6 @@ func TestActionsEnvironmentsWebQueries(t *testing.T) {
 // auditors are never offered, a stranger can't be added and shows the one answer of a non-member whatever their
 // account (deactivated, login prohibited, with or without 2FA), and a list of any length is bounded before a lookup.
 func TestActionsEnvironmentsWebOutsiders(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	defer tests.PrepareTestEnv(t)()
 	ctx := db.DefaultContext
 	ownerTok := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser, auth_model.AccessTokenScopeWriteOrganization)
