@@ -25845,6 +25845,247 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/storage/moves": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the moves of a repository to other storage locations, newest first",
+        "operationId": "repoListStorageMoves",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RepoStorageMoveList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "description": "The repository is copied while it stays usable, then switched over; changes of its git data wait for the switch. The doer must be an administrator of the repository and allowed to create repositories where the target share belongs.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Start moving a repository to another storage location",
+        "operationId": "repoCreateStorageMove",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/CreateRepoStorageMoveOption"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/RepoStorageMove"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/storage/moves/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get the state of a move of a repository to another storage location",
+        "operationId": "repoGetStorageMove",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the move",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RepoStorageMove"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/storage/moves/{id}/cancel": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Cancel a move of a repository to another storage location before its switch",
+        "operationId": "repoCancelStorageMove",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the move",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/RepoStorageMove"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/storage/moves/{id}/rollback": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Move a repository back to where a done move took it from, while its old copy is kept",
+        "operationId": "repoRollbackStorageMove",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the done move to roll back",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/RepoStorageMove"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/subscribers": {
       "get": {
         "produces": [
@@ -37225,6 +37466,21 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateRepoStorageMoveOption": {
+      "description": "CreateRepoStorageMoveOption options to move a repository to another storage location",
+      "type": "object",
+      "required": [
+        "target_share"
+      ],
+      "properties": {
+        "target_share": {
+          "description": "share to move the repository to: p-\u003cproject ID\u003e, o-\u003corganization ID\u003e-direct or u-\u003cuser ID\u003e",
+          "type": "string",
+          "x-go-name": "TargetShare"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateStatusOption": {
       "description": "CreateStatusOption holds the information needed to create a new CommitStatus for a Commit",
       "type": "object",
@@ -44270,6 +44526,68 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RepoStorageMove": {
+      "description": "RepoStorageMove is a move of a repository to another storage location (share)",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "error": {
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "finished_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Finished"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "retain_until": {
+          "description": "when the kept old copy of a done move is removed; a rollback is possible until then",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "RetainUntil"
+        },
+        "rollback_of": {
+          "description": "the move this one rolls back, if any",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RollbackOf"
+        },
+        "rounds": {
+          "description": "fetches into the target so far",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Rounds"
+        },
+        "source_share": {
+          "type": "string",
+          "x-go-name": "SourceShare"
+        },
+        "state": {
+          "description": "queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back",
+          "type": "string",
+          "x-go-name": "State"
+        },
+        "target_share": {
+          "type": "string",
+          "x-go-name": "TargetShare"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RepoTargetOption": {
       "type": "object",
       "required": [
@@ -48362,6 +48680,21 @@
       "description": "RepoNewIssuePinsAllowed",
       "schema": {
         "$ref": "#/definitions/NewIssuePinsAllowed"
+      }
+    },
+    "RepoStorageMove": {
+      "description": "RepoStorageMove",
+      "schema": {
+        "$ref": "#/definitions/RepoStorageMove"
+      }
+    },
+    "RepoStorageMoveList": {
+      "description": "RepoStorageMoveList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RepoStorageMove"
+        }
       }
     },
     "RepoVulnerabilityAlertList": {

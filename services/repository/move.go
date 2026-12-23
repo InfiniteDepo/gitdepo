@@ -86,6 +86,12 @@ func lockRepo(ctx context.Context, repo *repo_model.Repository, groupIDs ...int6
 	return ctx, unlock, nil
 }
 
+// LockRepoWorking takes the working locks of a repository as a transfer, rename or project move does (see lockRepo),
+// so a change of its storage never runs at the same time as one of them.
+func LockRepoWorking(ctx context.Context, repo *repo_model.Repository) (context.Context, func(), error) {
+	return lockRepo(ctx, repo)
+}
+
 // MoveRepository moves a repository of an organization into the organization's project groupID, or to its root
 // (0). Only an acting owner of the organization or a site admin may. The old path redirects to the new one, and the
 // move is recorded in the feed like a transfer.

@@ -338,6 +338,11 @@ func SyncBranchesToDB(ctx context.Context, repoID, pusherID int64, branchNames, 
 
 // CreateNewBranchFromCommit creates a new repository branch
 func CreateNewBranchFromCommit(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, commitID, branchName string) (err error) {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	err = repo.MustNotBeArchived()
 	if err != nil {
 		return err
@@ -368,7 +373,12 @@ func CreateNewBranchFromCommit(ctx context.Context, doer *user_model.User, repo 
 
 // RenameBranch rename a branch
 func RenameBranch(ctx context.Context, repo *repo_model.Repository, doer *user_model.User, gitRepo *git.Repository, from, to string) (string, error) {
-	err := repo.MustNotBeArchived()
+	ctx, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, repo, gitRepo)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	err = repo.MustNotBeArchived()
 	if err != nil {
 		return "", err
 	}
@@ -548,6 +558,11 @@ func CheckDeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_mo
 // scan, the page the doer saw); an empty expected means the tip as it is now. A branch that moved is refused with
 // ErrBranchHasNewCommits and nothing is recorded or deleted.
 func DeleteBranch(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, gitRepo *git.Repository, branchName, expected string) error {
+	ctx, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, repo, gitRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	expected, notExist, err := CheckDeleteBranch(ctx, doer, repo, gitRepo, branchName, expected)
 	if err != nil {
 		return err
@@ -784,6 +799,11 @@ func AddAllRepoBranchesToSyncQueue(ctx context.Context) error {
 }
 
 func SetRepoDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, newBranchName string) error {
+	ctx, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, repo, gitRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if repo.DefaultBranch == newBranchName {
 		return nil
 	}

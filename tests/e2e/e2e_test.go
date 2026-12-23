@@ -67,6 +67,7 @@ func TestMain(m *testing.M) {
 	})
 
 	exitVal := m.Run()
+	tests.RemoveTempDirs()
 
 	if err := testlogger.WriterCloser.Reset(); err != nil {
 		fmt.Printf("testlogger.WriterCloser.Reset: error ignored: %v\n", err)

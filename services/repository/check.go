@@ -46,6 +46,9 @@ func GitFsckRepos(ctx context.Context, timeout time.Duration, args git.TrustedCm
 
 // GitFsckRepo calls 'git fsck' to check an individual repository's health.
 func GitFsckRepo(ctx context.Context, repo *repo_model.Repository, timeout time.Duration, args git.TrustedCmdArgs) error {
+	if moving, err := repo_model.HasActiveRepoMove(ctx, repo.ID); err != nil || moving {
+		return err // checked once it has moved
+	}
 	log.Trace("Running health check on repository %-v", repo)
 	repoPath := repo.RepoPath()
 	if err := git.Fsck(ctx, repoPath, timeout, args); err != nil {
@@ -84,6 +87,10 @@ func GitGcRepos(ctx context.Context, timeout time.Duration, args git.TrustedCmdA
 
 // GitGcRepo calls 'git gc' to remove unnecessary files and optimize the local repository
 func GitGcRepo(ctx context.Context, repo *repo_model.Repository, timeout time.Duration, args git.TrustedCmdArgs) error {
+	// a repository being moved is skipped: its copy is filled with fetches that pruning could break
+	if moving, err := repo_model.HasActiveRepoMove(ctx, repo.ID); err != nil || moving {
+		return err
+	}
 	log.Trace("Running git gc on %-v", repo)
 	command := git.NewCommand(ctx, "gc").AddArguments(args...).
 		SetDescription(fmt.Sprintf("Repository Garbage Collection: %s", repo.FullName()))

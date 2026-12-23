@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/log"
 )
@@ -26,9 +27,15 @@ var RepoStorage = struct {
 	Layout     string
 	Provider   string // of the shares; only "local" (directories under SharesRoot)
 	SharesRoot string // "" = <ROOT>/.shares, read through RepoSharesRoot
+	// MoveLockTimeout is how long a change of git data waits for a repository's storage switch before it is refused.
+	MoveLockTimeout time.Duration
+	// MoveRetention is how long the old copy of a moved repository is kept, read-only, for a rollback.
+	MoveRetention time.Duration
 }{
-	Layout:   RepoStorageLegacy,
-	Provider: "local",
+	Layout:          RepoStorageLegacy,
+	Provider:        "local",
+	MoveLockTimeout: time.Minute,
+	MoveRetention:   7 * 24 * time.Hour,
 }
 
 func loadRepoStorageFrom(rootCfg ConfigProvider) {
@@ -40,6 +47,12 @@ func loadRepoStorageFrom(rootCfg ConfigProvider) {
 	RepoStorage.Provider = sec.Key("STORAGE_PROVIDER").MustString("local")
 	if RepoStorage.Provider != "local" {
 		log.Fatal("Invalid [repository] STORAGE_PROVIDER %q: only local is supported", RepoStorage.Provider)
+	}
+	var errTimeout, errRetention error
+	RepoStorage.MoveLockTimeout, errTimeout = sec.Key("STORAGE_MOVE_LOCK_TIMEOUT").MustDuration(time.Minute)
+	RepoStorage.MoveRetention, errRetention = sec.Key("STORAGE_MOVE_RETENTION").MustDuration(7 * 24 * time.Hour)
+	if errTimeout != nil || errRetention != nil || RepoStorage.MoveLockTimeout <= 0 || RepoStorage.MoveRetention < 0 {
+		log.Fatal("Invalid [repository] STORAGE_MOVE_LOCK_TIMEOUT or STORAGE_MOVE_RETENTION: the timeout must be positive, the retention not negative")
 	}
 	RepoStorage.SharesRoot = sec.Key("STORAGE_SHARES_ROOT").String()
 	if RepoStorage.SharesRoot != "" {

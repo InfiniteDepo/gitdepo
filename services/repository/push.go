@@ -183,7 +183,9 @@ func pushUpdates(optsList []*repo_module.PushUpdateOptions) error {
 						repo.DefaultBranch = refName
 						repo.IsEmpty = false
 						if repo.DefaultBranch != setting.Repository.DefaultBranch {
-							if err := gitrepo.SetDefaultBranch(ctx, repo, repo.DefaultBranch); err != nil {
+							if err := repo_module.WithWriteWait(ctx, repo, func(ctx context.Context) error {
+								return gitrepo.SetDefaultBranch(ctx, repo, repo.DefaultBranch)
+							}); err != nil {
 								return err
 							}
 						}

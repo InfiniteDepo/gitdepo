@@ -35,6 +35,8 @@ func cmdAdmin() *cli.Command {
 			subcmdBitbucketHostKeys(),
 			subcmdAudit(),
 			subcmdGitCache(),
+			subcmdRepoMove(),
+			subcmdRules(),
 		},
 	}
 }

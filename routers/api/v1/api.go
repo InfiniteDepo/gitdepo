@@ -1112,6 +1112,13 @@ func Routes() *web.Route {
 					m.Combo("/{id}").Get(repo.GetDeployKey).
 						Delete(repo.DeleteDeploykey)
 				}, reqToken(), reqAdmin())
+				m.Group("/storage/moves", func() {
+					m.Combo("").Get(repo.ListStorageMoves).
+						Post(bind(api.CreateRepoStorageMoveOption{}), repo.CreateStorageMove)
+					m.Get("/{id}", repo.GetStorageMove)
+					m.Post("/{id}/cancel", repo.CancelStorageMove)
+					m.Post("/{id}/rollback", repo.RollbackStorageMove)
+				}, reqToken(), reqAdmin())
 				m.Group("/tokens", func() {
 					m.Combo("").Get(repo.ListAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), repo.CreateAccessToken)
