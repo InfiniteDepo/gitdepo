@@ -21,6 +21,11 @@ on:
       - cmd/admin_bitbucket_import*
       - modules/private/bitbucket_import.go
       - routers/private/bitbucket_import.go
+      - models/repo/bitbucket_*.go
+      - models/user/bitbucket_*.go
+      - models/forgejo_migrations/v18zzzg_*
+      - models/forgejo_migrations/v18zzzh_*
+      - services/repository/delete.go
       - tests/bitbucket/**
       - .github/workflows/bitbucket-import.yml
   schedule:
