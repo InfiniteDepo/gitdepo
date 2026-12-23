@@ -92,6 +92,7 @@ func (r *mockRunner) doRegister(t *testing.T, name, token string, labels []strin
 	r.uuid = resp.Msg.Runner.Uuid
 	r.token = resp.Msg.Runner.Token
 	r.client = newMockRunnerClient(r.uuid, r.token)
+	removeRunnerOnCleanup(t, r.uuid)
 }
 
 func (r *mockRunner) doRegisterEphemeral(t *testing.T, name, token string, labels []string) {
@@ -107,6 +108,7 @@ func (r *mockRunner) doRegisterEphemeral(t *testing.T, name, token string, label
 	r.uuid = resp.Msg.Runner.Uuid
 	r.token = resp.Msg.Runner.Token
 	r.client = newMockRunnerClient(r.uuid, r.token)
+	removeRunnerOnCleanup(t, r.uuid)
 }
 
 func (r *mockRunner) setRequestKey(requestKey string) {
@@ -123,7 +125,7 @@ func (r *mockRunner) registerAsRepoRunner(t *testing.T, ownerName, repoName, run
 	}
 	DecodeJSON(t, resp, &registrationToken)
 	r.doRegister(t, runnerName, registrationToken.Token, labels)
-	r.removeOnCleanup(t, registrationToken.Token)
+	removeRegistrationTokenOnCleanup(t, registrationToken.Token)
 }
 
 func (r *mockRunner) registerAsEphemeralRepoRunner(t *testing.T, ownerName, repoName, runnerName string, labels []string) {
@@ -136,23 +138,28 @@ func (r *mockRunner) registerAsEphemeralRepoRunner(t *testing.T, ownerName, repo
 	}
 	DecodeJSON(t, resp, &registrationToken)
 	r.doRegisterEphemeral(t, runnerName, registrationToken.Token, labels)
-	r.removeOnCleanup(t, registrationToken.Token)
+	removeRegistrationTokenOnCleanup(t, registrationToken.Token)
 }
 
-// removeOnCleanup deletes the registered runner and its registration token when the test ends and checks that the
-// runner is gone, so no runner is left for later tests on any database.
-func (r *mockRunner) removeOnCleanup(t *testing.T, registrationToken string) {
-	uuid := r.uuid
+// removeRunnerOnCleanup deletes the registered runner when the test ends and checks that it is gone, so no runner is
+// left for later tests on any database.
+func removeRunnerOnCleanup(t *testing.T, uuid string) {
 	t.Cleanup(func() {
 		e := db.GetEngine(db.DefaultContext)
 		_, err := e.Exec("DELETE FROM action_runner WHERE uuid = ?", uuid)
-		require.NoError(t, err)
-		_, err = e.Exec("DELETE FROM action_runner_token WHERE token = ?", registrationToken)
 		require.NoError(t, err)
 		var left int64
 		_, err = e.SQL("SELECT COUNT(*) FROM action_runner WHERE uuid = ?", uuid).Get(&left)
 		require.NoError(t, err)
 		assert.Zero(t, left, "the mock runner %s is left behind", uuid)
+	})
+}
+
+// removeRegistrationTokenOnCleanup deletes a registration token the registration helpers fetched when the test ends.
+func removeRegistrationTokenOnCleanup(t *testing.T, token string) {
+	t.Cleanup(func() {
+		_, err := db.GetEngine(db.DefaultContext).Exec("DELETE FROM action_runner_token WHERE token = ?", token)
+		require.NoError(t, err)
 	})
 }
 

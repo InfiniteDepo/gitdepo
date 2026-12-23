@@ -26,9 +26,6 @@ import (
 )
 
 func TestActionsDownloadTaskLogs(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	now := time.Now()
 	testCases := []struct {
 		treePath    string
@@ -165,9 +162,6 @@ jobs:
 }
 
 func TestActionsDownloadTaskRerunLogs(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	now := time.Now()
 	treePath := ".gitea/workflows/download-task-logs.yml"
 	fileContent := `name: download-task-logs

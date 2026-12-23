@@ -241,6 +241,22 @@ func TestPullStackWeb(t *testing.T) {
 			assert.True(t, disabled)
 		})
 
+		// a rules file that a merged pull request of the stack adds applies to the pull requests merged after it
+		t.Run("RulesFile", func(t *testing.T) {
+			repo := forgery.CreateRepository(t, user2, &forgery.CreateRepositoryOptions{
+				Files: forgery.MapFS{"README.md": forgery.MapFile("stack")},
+			})
+			stackCommit(t, user2, repo, "main", "a", "create", ".gitdepo/rules.yaml", rulesYAML("minApprovals: 1"))
+			a := stackPull(t, user2, repo, "main", "a")
+			stackCommit(t, user2, repo, "a", "b", "create", "b.txt", "b")
+			b := stackPull(t, user2, repo, "a", "b")
+
+			flash := postMergeStack(t, owner, repo, b, stackValues(stackFormHeads(stackPage(t, owner, repo, b)), false))
+			assert.Contains(t, flash, fmt.Sprintf("Merged 1 of 2 pull requests, then stopped at #%d", b.Index))
+			assertMerged(t, true, a)
+			assertMerged(t, false, b)
+		})
+
 		t.Run("Merge", func(t *testing.T) {
 			repo, prs := newPullStack(t, user2, nil)
 			doc := stackPage(t, owner, repo, prs[2])

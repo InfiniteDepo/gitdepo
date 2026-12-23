@@ -2066,6 +2066,10 @@
 	"repo.settings.block_on_incomplete_tasks": "Block merge while tasks are open",
 	"repo.settings.block_on_incomplete_tasks_desc": "Merging will not be possible while a task of the pull request is not done.",
 	"repo.pulls.blocked_by_incomplete_tasks": "This pull request has tasks that are not done.",
+	"repo.pulls.blocked_by_rules_file": "The rules file <code>%s</code> of the branch <code>%s</code> is invalid, which blocks merges into this branch:",
+	"repo.pulls.blocked_by_rules_file_hidden": "The repository's rules file is invalid, which blocks merges into this branch.",
+	"repo.pulls.blocked_by_rules_file_change": "This pull request changes the rules file <code>%s</code> to an invalid one, which would block every later merge into this branch:",
+	"repo.pulls.blocked_by_rules_file_change_hidden": "This pull request changes the repository's rules file to an invalid one.",
 	"repo.pulls.attention.title": "Attention",
 	"repo.pulls.attention.empty": "Not waiting on anyone",
 	"repo.pulls.attention.username": "Choose a person",
@@ -4890,5 +4894,7 @@
 	"repo.pulls.veto.protected_files": "Protected files are changed.",
 	"repo.pulls.veto.signing": "The branch rules require signed commits, but this merge would not be signed.",
 	"repo.pulls.veto.dependencies": "An open dependency blocks the pull request.",
+	"repo.pulls.veto.rules_file": "The rules file of the target branch is invalid.",
+	"repo.pulls.veto.rules_file_change": "This pull request changes the rules file to an invalid one.",
 	"repo.pulls.veto.other": "Another check blocks the merge."
 }

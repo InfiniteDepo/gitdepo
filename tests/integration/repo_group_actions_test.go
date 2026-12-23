@@ -259,9 +259,6 @@ func TestRepoGroupActionsDelete(t *testing.T) {
 // A job gets the secrets and variables of the project its repository is in when the job is fetched: a move starts the
 // new project's and stops the old one's.
 func TestRepoGroupActionsFetchTask(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip() // mock repo runner only supported on SQLite testing
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		ctx := db.DefaultContext
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})

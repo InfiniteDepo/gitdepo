@@ -25079,6 +25079,52 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/rules-file/validate": {
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Check a rules file (.gitdepo/rules.yaml), given or read from a branch",
+        "operationId": "repoValidateRulesFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RulesFileValidateOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RulesFileValidation"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/sbom": {
       "get": {
         "description": "Answers 404 while the dependency graph is turned off, and 409 while the repository has not been scanned yet (it is queued). The document is made from the stored dependencies, as a file to save.",
@@ -27962,6 +28008,26 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/rules-file/schema.json": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Get the JSON Schema of the rules file (.gitdepo/rules.yaml), for editors",
+        "operationId": "getRulesFileSchema",
+        "responses": {
+          "200": {
+            "description": "The JSON Schema",
+            "schema": {
+              "type": "object"
+            }
           }
         }
       }
@@ -43005,7 +43071,9 @@
             "incomplete_tasks",
             "protected_files",
             "signing",
-            "dependencies"
+            "dependencies",
+            "rules_file",
+            "rules_file_change"
           ],
           "x-go-name": "Check"
         },
@@ -44769,6 +44837,53 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "ExpiresAt"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RulesFileValidateOption": {
+      "description": "RulesFileValidateOption names the rules file (.gitdepo/rules.yaml) to check",
+      "type": "object",
+      "properties": {
+        "content": {
+          "description": "the content of a rules file to check; if empty, the rules file of `ref` is read from the repository",
+          "type": "string",
+          "x-go-name": "Content"
+        },
+        "ref": {
+          "description": "the branch whose rules file is checked when `content` is empty, as a pull request into it would read it\n(its own file, else the default branch's); the default branch if empty",
+          "type": "string",
+          "x-go-name": "Ref"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RulesFileValidation": {
+      "description": "RulesFileValidation is the result of checking a rules file",
+      "type": "object",
+      "properties": {
+        "branch": {
+          "description": "the branch the file was read from, empty when `content` was given or no file was found",
+          "type": "string",
+          "x-go-name": "Branch"
+        },
+        "errors": {
+          "description": "the problems of the file; an invalid file blocks merges into the branches that read it",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Errors"
+        },
+        "found": {
+          "description": "a file was given or found",
+          "type": "boolean",
+          "x-go-name": "Found"
+        },
+        "valid": {
+          "description": "the file was found and has no errors",
+          "type": "boolean",
+          "x-go-name": "Valid"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48292,6 +48407,12 @@
         "items": {
           "$ref": "#/definitions/Repository"
         }
+      }
+    },
+    "RulesFileValidation": {
+      "description": "RulesFileValidation",
+      "schema": {
+        "$ref": "#/definitions/RulesFileValidation"
       }
     },
     "RunJobList": {

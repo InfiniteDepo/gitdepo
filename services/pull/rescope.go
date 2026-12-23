@@ -21,7 +21,7 @@ import (
 // baseDismissMode reports whether a rule of the base branch of pr dismisses stale approvals and the mode that
 // applies (see git_model.StrictestDismissMode).
 func baseDismissMode(ctx context.Context, pr *issues_model.PullRequest) (dismiss bool, mode string, err error) {
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, "", err
 	}
@@ -111,14 +111,14 @@ func (c *codeOwnerCheck) load(ctx context.Context) {
 		c.loadFailed = true
 		return
 	}
-	pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, c.pr.BaseRepoID, c.pr.BaseBranch)
+	pbs, err := git_model.GetPullRequestRules(ctx, c.pr.BaseRepoID, c.pr.BaseBranch)
 	if err != nil {
 		log.Error("%-v GetMatchedProtectedBranchRules: %v", c.pr, err)
 		c.loadFailed = true
 		return
 	}
 	for _, pb := range pbs {
-		rules, err := git_model.GetApprovalRules(ctx, pb.ID)
+		rules, err := pb.ApprovalRules(ctx)
 		if err != nil {
 			log.Error("%-v GetApprovalRules: %v", c.pr, err)
 			c.loadFailed = true

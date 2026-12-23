@@ -415,7 +415,7 @@ func processOnce(ctx context.Context, repoID int64, branch string) (again bool, 
 		return false, nil
 	}
 
-	if p.rules, err = git_model.GetMatchedProtectedBranchRules(ctx, repoID, branch); err != nil {
+	if p.rules, err = git_model.GetPullRequestRules(ctx, repoID, branch); err != nil {
 		return false, err
 	}
 	rule := git_model.MergeQueueRule(p.rules)
