@@ -102,3 +102,26 @@ func TestRetryMigrateTask(t *testing.T) {
 		unittest.AssertExistsIf(t, false, &issues_model.Issue{RepoID: 20})
 	})
 }
+
+// A queue may hand out a task twice (#23): only the run that claims the queued task runs it.
+func TestMigrateTaskRunsOnce(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+
+	task := &admin_model.Task{DoerID: 2, OwnerID: 2, RepoID: 1, Type: structs.TaskTypeMigrateRepo, Status: structs.TaskStatusQueued, PayloadContent: "{}"}
+	require.NoError(t, admin_model.CreateTask(t.Context(), task))
+
+	again := *task
+	claimed, err := admin_model.ClaimTask(t.Context(), task)
+	require.NoError(t, err)
+	assert.True(t, claimed)
+	claimed, err = admin_model.ClaimTask(t.Context(), &again)
+	require.NoError(t, err)
+	assert.False(t, claimed)
+
+	// the second run leaves the running task alone: it neither finishes nor fails it
+	require.NoError(t, runMigrateTask(t.Context(), &again))
+	stored := unittest.AssertExistsAndLoadBean(t, &admin_model.Task{ID: task.ID})
+	assert.Equal(t, structs.TaskStatusRunning, stored.Status)
+	assert.Zero(t, stored.EndTime)
+	assert.Equal(t, task.StartTime, stored.StartTime)
+}

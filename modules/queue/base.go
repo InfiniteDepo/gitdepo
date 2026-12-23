@@ -26,6 +26,10 @@ type ackQueue interface {
 	popItemAck(ctx context.Context) (data []byte, ack string, err error)
 	// ackItems forgets the popped items: they were handled or queued again.
 	ackItems(ctx context.Context, acks ...string) error
+	// renewItems moves the deadline of popped items that are still being handled.
+	renewItems(ctx context.Context, acks ...string) error
+	// itemTimeout is how long a popped item is kept without a renewal.
+	itemTimeout() time.Duration
 }
 
 // poppedItem is an item popped from a base queue, with its ack ("" when the base queue doesn't keep popped items).

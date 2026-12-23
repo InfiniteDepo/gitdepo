@@ -47,6 +47,12 @@ func handleCreateError(owner *user_model.User, err error) error {
 }
 
 func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
+	if claimed, err := admin_model.ClaimTask(ctx, t); err != nil || !claimed {
+		if err == nil {
+			log.Warn("Migrate task %d is not queued any more, another run has it", t.ID)
+		}
+		return err
+	}
 	defer func(ctx context.Context) {
 		if e := recover(); e != nil {
 			err = fmt.Errorf("PANIC whilst trying to do migrate task: %v", e)
@@ -101,12 +107,6 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 	pm := process.GetManager()
 	ctx, cancel, finished := pm.AddContext(graceful.GetManager().ShutdownContext(), fmt.Sprintf("MigrateTask: %s/%s", t.Owner.Name, opts.RepoName))
 	defer finished()
-
-	t.StartTime = timeutil.TimeStampNow()
-	t.Status = structs.TaskStatusRunning
-	if err = t.UpdateCols(ctx, "start_time", "status"); err != nil {
-		return err
-	}
 
 	// check whether the task should be canceled, this goroutine is also managed by process manager
 	go func() {

@@ -197,3 +197,146 @@ func TestWorkerPoolQueueRedisReclaim(t *testing.T) {
 	defer mu.Unlock()
 	assert.Equal(t, want, handled, "none handled again")
 }
+
+// A handler that runs longer than the in-flight timeout keeps its item, and so does the item waiting for the busy
+// worker: the queue renews both, so no process takes them again while it runs.
+func TestWorkerPoolQueueRedisRenewsLongHandler(t *testing.T) {
+	name, qs := redisInFlightSettings(t, 300*time.Millisecond)
+	other := redisProcess(t, name, qs, false)
+
+	var mu sync.Mutex
+	handled := map[string]int{}
+	handler := func(items ...string) []string {
+		for _, it := range items {
+			mu.Lock()
+			handled[it]++
+			mu.Unlock()
+			if it == "long" {
+				time.Sleep(1200 * time.Millisecond) // four timeouts
+			}
+		}
+		return nil
+	}
+	q, err := newWorkerPoolQueueForTest(name, qs, handler, false)
+	require.NoError(t, err)
+	stop := runWorkerPoolQueue(q)
+	defer stop()
+	require.NoError(t, q.Push("long"))
+	require.NoError(t, q.Push("next"))
+
+	// another process reclaims all the while: nothing of the running queue is due
+	reclaimed := 0
+	for end := time.Now().Add(1500 * time.Millisecond); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		n, err := other.reclaim(t.Context())
+		require.NoError(t, err)
+		reclaimed += n
+	}
+	assert.Zero(t, reclaimed)
+	assert.Eventually(t, func() bool { return inFlightCount(other) == 0 }, 5*time.Second, 20*time.Millisecond, "all acknowledged")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, map[string]int{"long": 1, "next": 1}, handled)
+}
+
+// Renewing an item that was reclaimed already doesn't bring it back: the process that reclaimed it owns it now.
+func TestRedisRenewDoesNotReviveReclaimed(t *testing.T) {
+	name, qs := redisInFlightSettings(t, 300*time.Millisecond)
+	ctx := t.Context()
+	slow := redisProcess(t, name, qs, false)
+	require.NoError(t, slow.PushItem(ctx, []byte("item")))
+	_, ack, err := popAck(t, slow)
+	require.NoError(t, err)
+	time.Sleep(350 * time.Millisecond)
+	n, err := slow.reclaim(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+
+	require.NoError(t, slow.renewItems(ctx, ack))
+	assert.Zero(t, inFlight(t, slow))
+}
+
+// An item the handler hands back stays in flight when it can't be queued again, to be reclaimed, instead of being
+// acknowledged and lost; one that is waiting already counts as queued again.
+func TestWorkerPoolQueueRedisRequeueFailureKeepsItem(t *testing.T) {
+	name, qs := redisInFlightSettings(t, time.Minute)
+	qs.Length = 1
+	oldDuration := unhandledItemRequeueDuration.Load()
+	unhandledItemRequeueDuration.Store(0)
+	defer unhandledItemRequeueDuration.Store(oldDuration)
+	oldBlock := pushBlockTime
+	pushBlockTime = 30 * time.Millisecond
+	defer func() { pushBlockTime = oldBlock }()
+
+	q, err := newWorkerPoolQueueForTest(name, qs, func(items ...string) []string { return items }, false)
+	require.NoError(t, err)
+	base := q.baseQueue.(*baseRedis)
+	t.Cleanup(func() { _ = base.RemoveAll(context.Background()) })
+
+	require.NoError(t, q.Push("a"))
+	_, ack, err := q.popItem(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, q.Push("filler")) // the queue is full now: "a" can't be pushed back
+
+	assert.False(t, q.basePushForShutdown("a"))
+	q.doWorkerHandle(workerBatch[string]{items: []string{"a"}, acks: []string{ack}})
+	assert.EqualValues(t, 1, inFlight(t, base), "left for the reclaim")
+	assert.Empty(t, q.held, "no longer renewed")
+
+	qs.Length = 100
+	unique, err := newWorkerPoolQueueForTest(name+"-unique", qs, func(items ...string) []string { return items }, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = unique.baseQueue.RemoveAll(context.Background()) })
+	require.NoError(t, unique.Push("b"))
+	assert.True(t, unique.basePushForShutdown("b"), "waiting already")
+}
+
+// At shutdown without a timeout the queue handles the items it holds; the ones the handler hands back stay in flight.
+func TestWorkerPoolQueueRedisShutdownKeepsUnhandled(t *testing.T) {
+	name, qs := redisInFlightSettings(t, time.Minute)
+	qs.BatchLength = 10
+	started, release := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	q, err := newWorkerPoolQueueForTest(name, qs, func(items ...string) []string {
+		blocked := false
+		first.Do(func() { blocked = true })
+		if blocked { // the worker's batch: it is handled, after the shutdown
+			close(started)
+			<-release
+			return nil
+		}
+		return items // the shutdown's own call hands everything back
+	}, false)
+	require.NoError(t, err)
+	base := q.baseQueue.(*baseRedis)
+	t.Cleanup(func() { _ = base.RemoveAll(context.Background()) })
+	go q.Run()
+	require.NoError(t, q.Push("block"))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "the worker didn't start")
+	}
+	require.NoError(t, q.Push("x"))
+	assert.Eventually(t, func() bool { return inFlightCount(base) == 2 }, 5*time.Second, 10*time.Millisecond)
+
+	q.ShutdownWait(0)
+	close(release)
+	assert.Eventually(t, func() bool { return inFlightCount(base) == 1 }, 5*time.Second, 10*time.Millisecond, `"block" is acknowledged, "x" stays`)
+	time.Sleep(100 * time.Millisecond)
+	assert.EqualValues(t, 1, inFlight(t, base))
+}
+
+// On a plain redis server the unique set keeps its old name, so a process of the previous version that pops (and
+// removes the item from that set) doesn't leave it in a set the new version reads.
+func TestRedisUniqueSetKeepsOldName(t *testing.T) {
+	name, qs := redisInFlightSettings(t, time.Minute)
+	ctx := t.Context()
+	q := redisProcess(t, name, qs, true)
+	require.NoError(t, q.PushItem(ctx, []byte("item")))
+
+	// the previous version's pop
+	require.NoError(t, q.client.LPop(ctx, name).Err())
+	require.NoError(t, q.client.SRem(ctx, name+"_unique", []byte("item")).Err())
+
+	require.NoError(t, q.PushItem(ctx, []byte("item")), "not stuck in a set of another name")
+}

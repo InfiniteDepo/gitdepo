@@ -34,6 +34,7 @@ func (suite *baseRedisUnitTestSuite) TestBasic() {
 		ConnectionString string
 		QueueName        string
 		Unique           bool
+		Cluster          bool
 	}{
 		{
 			Name:             "unique",
@@ -59,6 +60,13 @@ func (suite *baseRedisUnitTestSuite) TestBasic() {
 			QueueName:        "forgejo:queue:" + queueName,
 			Unique:           false,
 		},
+		{
+			Name:             "unique on cluster",
+			ConnectionString: "redis+cluster://127.0.0.1/0",
+			QueueName:        queueName,
+			Unique:           true,
+			Cluster:          true,
+		},
 	}
 
 	for _, testCase := range testCases {
@@ -80,7 +88,10 @@ func (suite *baseRedisUnitTestSuite) TestBasic() {
 				LLen(mock.Anything, testCase.QueueName).
 				RunAndReturn(mockRedisStore.LLen).
 				Times(1)
-			setName := "{" + testCase.QueueName + "}_unique" // in the list's hash slot
+			setName := testCase.QueueName + "_unique" // the old name: a process of the previous version still uses it
+			if testCase.Cluster {
+				setName = "{" + testCase.QueueName + "}_unique" // in the list's hash slot
+			}
 			// the first pop reclaims (nothing is due), then pops through popScript
 			redisClient.EXPECT().
 				Eval(mock.Anything, reclaimScript, []string{testCase.QueueName, setName, "{" + testCase.QueueName + "}_in_flight_deadlines", "{" + testCase.QueueName + "}_in_flight_items"}, mock.Anything).

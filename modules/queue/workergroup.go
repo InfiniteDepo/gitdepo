@@ -128,12 +128,14 @@ func (q *WorkerPoolQueue[T]) doWorkerHandle(batch workerBatch[T]) {
 	// batch out again after its in-flight timeout
 	if requeued {
 		q.ack(batch.acks...)
+	} else {
+		q.release(batch.acks...)
 	}
 }
 
 // basePushForShutdown tries to requeue items into the base queue when the WorkerPoolQueue is shutting down.
-// If the queue is shutting down, it returns true and try to push the items
-// Otherwise it does nothing and returns false
+// If the queue is shutting down, it pushes the items and returns whether every one is waiting again (an item that is
+// waiting already counts). Otherwise it does nothing and returns false.
 func (q *WorkerPoolQueue[T]) basePushForShutdown(items ...T) bool {
 	shutdownTimeout := time.Duration(q.shutdownTimeout.Load())
 	if shutdownTimeout == 0 {
@@ -141,13 +143,15 @@ func (q *WorkerPoolQueue[T]) basePushForShutdown(items ...T) bool {
 	}
 	ctxShutdown, ctxShutdownCancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer ctxShutdownCancel()
+	ok := true
 	for _, item := range items {
 		// if there is still any error, the queue can do nothing instead of losing the items
-		if err := q.baseQueue.PushItem(ctxShutdown, q.marshal(item)); err != nil {
+		if err := q.baseQueue.PushItem(ctxShutdown, q.marshal(item)); err != nil && !errors.Is(err, ErrAlreadyInQueue) {
 			log.Error("Failed to requeue item for queue %q when shutting down: %v", q.GetName(), err)
+			ok = false
 		}
 	}
-	return true
+	return ok
 }
 
 // doStartNewWorker starts a new worker for the queue, the worker reads from worker's channel and handles the items.
@@ -281,6 +285,12 @@ func (q *WorkerPoolQueue[T]) doRun() {
 	wg := &workerGroup[T]{q: q}
 	wg.doPrepareWorkerContext()
 	wg.popItemChan, wg.popItemErr = popItemByChan(q.ctxRun, q.popItem)
+	stopRenew, renewDone := make(chan struct{}), make(chan struct{})
+	if a, ok := q.baseQueue.(ackQueue); ok {
+		go func() { defer close(renewDone); q.renewHeld(a, stopRenew) }()
+	} else {
+		close(renewDone)
+	}
 
 	defer func() {
 		q.ctxRunCancel()
@@ -304,10 +314,11 @@ func (q *WorkerPoolQueue[T]) doRun() {
 			acks = append(acks, it.ack)
 		}
 
+		var requeued bool
 		shutdownTimeout := time.Duration(q.shutdownTimeout.Load())
 		if shutdownTimeout != 0 {
 			// if there is a shutdown context, try to push the items back to the base queue
-			q.basePushForShutdown(unhandled...)
+			requeued = q.basePushForShutdown(unhandled...)
 			workerDone := make(chan struct{})
 			// the only way to wait for the workers, because the handlers do not have context to wait for
 			go func() { wg.wg.Wait(); close(workerDone) }()
@@ -319,10 +330,17 @@ func (q *WorkerPoolQueue[T]) doRun() {
 			}
 		} else {
 			// if there is no shutdown context, just call the handler to try to handle the items. if the handler fails again, the items are lost
-			q.safeHandler(unhandled...)
+			requeued = len(q.safeHandler(unhandled...)) == 0
 		}
-		// pushed back or handled: the popped copies are forgotten, before the shutdown counts as done
-		q.ack(acks...)
+		// pushed back or handled: the popped copies are forgotten, before the shutdown counts as done; otherwise the
+		// base queue hands them out again after its in-flight timeout
+		if requeued {
+			q.ack(acks...)
+		} else {
+			q.release(acks...)
+		}
+		close(stopRenew)
+		<-renewDone
 
 		close(q.shutdownDone)
 	}()

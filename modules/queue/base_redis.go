@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,11 +22,13 @@ import (
 // A redis queue is a list of waiting items, for a unique queue a set of the waiting items, and the items being handled:
 // a hash from a random ack to the item and a sorted set of the acks by deadline (unix milliseconds). Popping moves an
 // item from the list to the hash at once (popScript), so an item is never only in a process's memory: when its process
-// dies before it acks the item, reclaimScript puts it back after the deadline. Every key of a queue has the list's
-// name as its hash tag (redisKey), so the scripts work on Redis Cluster too.
+// dies before it acks the item, reclaimScript puts it back after the deadline; while it is handled, renewScript moves
+// the deadline on. Deadlines come from the redis server's clock (TIME), never a process's. The in-flight keys have the
+// list's name as their hash tag (redisKey), and on Redis Cluster the unique set too, so the scripts work there.
 type baseRedis struct {
 	client   nosql.RedisClient
 	isUnique bool
+	cluster  bool // a Redis Cluster connection: the unique set is in the list's hash slot
 	cfg      *BaseConfig
 	prefix   string
 
@@ -52,15 +53,21 @@ var reclaimInterval = 30 * time.Second
 // reclaimBatch is the most items one reclaim puts back; the next one takes the rest.
 const reclaimBatch = 100
 
-// popScript pops the first waiting item and, with an ack (ARGV[1]), keeps it until ARGV[2] (a deadline in unix
-// milliseconds). KEYS: list, set, deadlines, items. ARGV[3] is "1" for a unique queue.
-const popScript = `
+// redisNowMs is the redis server's time in unix milliseconds, for the scripts.
+const redisNowMs = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+`
+
+// popScript pops the first waiting item and, with an ack (ARGV[1]), keeps it for ARGV[2] milliseconds.
+// KEYS: list, set, deadlines, items. ARGV[3] is "1" for a unique queue.
+const popScript = redisNowMs + `
 local data = redis.call('LPOP', KEYS[1])
 if not data then return false end
 if ARGV[3] == '1' then redis.call('SREM', KEYS[2], data) end
 if ARGV[1] ~= '' then
 	redis.call('HSET', KEYS[4], ARGV[1], data)
-	redis.call('ZADD', KEYS[3], ARGV[2], ARGV[1])
+	redis.call('ZADD', KEYS[3], now + tonumber(ARGV[2]), ARGV[1])
 end
 return data
 `
@@ -74,17 +81,27 @@ end
 return 0
 `
 
-// reclaimScript puts back at the front of the list up to ARGV[3] items whose deadline is before ARGV[1]; in a
-// unique queue (ARGV[2] "1") an item that is waiting already is only forgotten. It returns the number put back.
+// renewScript moves the deadline of the items whose acks are ARGV[2:] to ARGV[1] milliseconds from now; an item that
+// was reclaimed already stays reclaimed (XX). KEYS: deadlines.
+const renewScript = redisNowMs + `
+local deadline = now + tonumber(ARGV[1])
+for i = 2, #ARGV do
+	redis.call('ZADD', KEYS[1], 'XX', deadline, ARGV[i])
+end
+return 0
+`
+
+// reclaimScript puts back at the front of the list up to ARGV[2] items whose deadline passed; in a unique queue
+// (ARGV[1] "1") an item that is waiting already is only forgotten. It returns the number put back.
 // KEYS: list, set, deadlines, items.
-const reclaimScript = `
-local acks = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[3]))
+const reclaimScript = redisNowMs + `
+local acks = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now, 'LIMIT', 0, tonumber(ARGV[2]))
 local n = 0
 for _, ack in ipairs(acks) do
 	local data = redis.call('HGET', KEYS[4], ack)
 	redis.call('ZREM', KEYS[3], ack)
 	redis.call('HDEL', KEYS[4], ack)
-	if data and (ARGV[2] ~= '1' or redis.call('SADD', KEYS[2], data) == 1) then
+	if data and (ARGV[1] ~= '1' or redis.call('SADD', KEYS[2], data) == 1) then
 		redis.call('LPUSH', KEYS[1], data)
 		n = n + 1
 	end
@@ -131,7 +148,8 @@ func newBaseRedisGeneric(cfg *BaseConfig, unique bool, client nosql.RedisClient)
 	if timeout <= 0 {
 		timeout = defaultInFlightTimeout
 	}
-	return &baseRedis{cfg: cfg, client: client, isUnique: unique, prefix: prefix, inFlightTimeout: timeout}, nil
+	cluster := strings.Contains(uri.Scheme, "cluster")
+	return &baseRedis{cfg: cfg, client: client, isUnique: unique, cluster: cluster, prefix: prefix, inFlightTimeout: timeout}, nil
 }
 
 func newBaseRedisSimple(cfg *BaseConfig) (baseQueue, error) {
@@ -159,8 +177,12 @@ func (q *baseRedis) redisKey(suffix string) string {
 	return "{" + list + "}" + suffix
 }
 
-// setKey is the set of the waiting items of a unique queue.
+// setKey is the set of the waiting items of a unique queue. It keeps its old name unless on Redis Cluster, where the
+// scripts need it in the list's hash slot: a process of the previous version still pops with SREM on the old name.
 func (q *baseRedis) setKey() string {
+	if !q.cluster {
+		return q.prefixedName(q.cfg.SetFullName)
+	}
 	return q.redisKey(strings.TrimPrefix(q.cfg.SetFullName, q.cfg.QueueFullName))
 }
 
@@ -220,14 +242,12 @@ func (q *baseRedis) pop(ctx context.Context, keep bool) ([]byte, string, error) 
 		defer q.mu.Unlock()
 
 		ack = ""
-		deadline := ""
 		if keep {
 			b := make([]byte, 16)
 			_, _ = rand.Read(b)
 			ack = hex.EncodeToString(b)
-			deadline = strconv.FormatInt(time.Now().Add(q.inFlightTimeout).UnixMilli(), 10)
 		}
-		text, err := q.client.Eval(ctx, popScript, q.scriptKeys(), ack, deadline, q.uniqueArg()).Text()
+		text, err := q.client.Eval(ctx, popScript, q.scriptKeys(), ack, q.inFlightTimeout.Milliseconds(), q.uniqueArg()).Text()
 		if err == redis.Nil {
 			return true, nil, nil
 		}
@@ -254,10 +274,27 @@ func (q *baseRedis) ackItems(ctx context.Context, acks ...string) error {
 	return q.client.Eval(ctx, ackScript, keys[2:], args...).Err()
 }
 
+// renewItems moves the deadline of items that are still being handled to IN_FLIGHT_TIMEOUT from now.
+func (q *baseRedis) renewItems(ctx context.Context, acks ...string) error {
+	if len(acks) == 0 {
+		return nil
+	}
+	args := make([]any, 0, len(acks)+1)
+	args = append(args, q.inFlightTimeout.Milliseconds())
+	for _, a := range acks {
+		args = append(args, a)
+	}
+	return q.client.Eval(ctx, renewScript, q.scriptKeys()[2:3], args...).Err()
+}
+
+func (q *baseRedis) itemTimeout() time.Duration {
+	return q.inFlightTimeout
+}
+
 // reclaim puts back the items whose deadline passed: their process died, or is handling them for longer than
 // IN_FLIGHT_TIMEOUT. Any process may run it at any time.
 func (q *baseRedis) reclaim(ctx context.Context) (int, error) {
-	n, err := q.client.Eval(ctx, reclaimScript, q.scriptKeys(), time.Now().UnixMilli(), q.uniqueArg(), reclaimBatch).Int()
+	n, err := q.client.Eval(ctx, reclaimScript, q.scriptKeys(), q.uniqueArg(), reclaimBatch).Int()
 	if n > 0 {
 		log.Warn("Queue %q: %d items whose handling didn't finish in %v are queued again", q.cfg.ManagedName, n, q.inFlightTimeout)
 	}
