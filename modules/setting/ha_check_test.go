@@ -4,6 +4,7 @@
 package setting
 
 import (
+	"strings"
 	"testing"
 
 	"forgejo.org/modules/test"
@@ -24,6 +25,8 @@ ADAPTER = redis
 HOST = redis://redis:6379/1
 [storage]
 STORAGE_TYPE = azureblob
+[indexer]
+ISSUE_INDEXER_TYPE = db
 `
 
 func localBackendsOf(t *testing.T, ini string) []string {
@@ -37,6 +40,7 @@ func localBackendsOf(t *testing.T, ini string) []string {
 	defer test.MockProtect(&Actions)()
 	defer test.MockProtect(&SessionConfig)()
 	defer test.MockProtect(&CacheService)()
+	defer test.MockProtect(&Indexer)()
 	cfg, err := NewConfigProviderFromData(ini)
 	require.NoError(t, err)
 	require.NoError(t, loadLFSFrom(cfg))
@@ -48,6 +52,7 @@ func localBackendsOf(t *testing.T, ini string) []string {
 	require.NoError(t, loadActionsFrom(cfg))
 	loadSessionFrom(cfg)
 	loadCacheFrom(cfg)
+	loadIndexerFrom(cfg)
 	loadTaskFrom(cfg) // writes a [queue.task] TYPE when none is inherited from [queue]
 	return localBackends(cfg)
 }
@@ -64,14 +69,15 @@ func TestLocalBackends(t *testing.T) {
 			"[queue.task] TYPE = persistable-channel: set TYPE = redis with a CONN_STR every instance reaches",
 			"[session] PROVIDER = memory: set PROVIDER = db (or redis)",
 			"[cache] ADAPTER = memory: set ADAPTER = redis (or memcache) with a HOST every instance reaches",
-			"[lfs] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[attachment] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[avatar] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[repo-avatar] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[packages] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[repo-archive] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[actions.logs] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
-			"[actions.artifacts] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
+			"[lfs] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[attachment] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[avatar] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[repo-avatar] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[packages] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[repo-archive] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[actions.logs] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[actions.artifacts] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+			"[indexer] ISSUE_INDEXER_TYPE = bleve: set ISSUE_INDEXER_TYPE = db (or elasticsearch, meilisearch)",
 		}},
 		"one queue of its own": {shared + "[queue.issue_indexer]\nTYPE = level\n", []string{
 			"[queue.issue_indexer] TYPE = level: set TYPE = redis with a CONN_STR every instance reaches",
@@ -100,9 +106,27 @@ func TestLocalBackends(t *testing.T) {
 			"[cache] HOST = redis://[::1]:6379/1: set a redis HOST every instance reaches, not a loopback address",
 		}},
 		"one local storage": {shared + "[packages]\nSTORAGE_TYPE = local\n", []string{
-			"[packages] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type",
+			"[packages] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
 		}},
-		"minio storage": {"[queue]\nTYPE = redis\n[session]\nPROVIDER = db\n[cache]\nADAPTER = redis\nHOST = redis://redis:6379/1\n[storage]\nSTORAGE_TYPE = minio\n", nil},
+		"minio storage":                                 {strings.Replace(shared, "STORAGE_TYPE = azureblob", "STORAGE_TYPE = minio", 1), nil},
+		"local storage on a shared volume":              {strings.Replace(shared, "STORAGE_TYPE = azureblob", "STORAGE_TYPE = local\nPATH = /mnt/shared\nSHARED = true", 1), nil},
+		"a shared volume inherited by [storage.<name>]": {strings.Replace(shared, "STORAGE_TYPE = azureblob", "STORAGE_TYPE = local\nSHARED = true", 1) + "[storage.packages]\nPATH = /mnt/packages\n", nil},
+		"one section's own local storage": {strings.Replace(shared, "STORAGE_TYPE = azureblob", "STORAGE_TYPE = local\nSHARED = true", 1) + "[lfs]\nSHARED = false\n", []string{
+			"[lfs] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts",
+		}},
+		"SHARED on a section of its own": {shared + "[packages]\nSTORAGE_TYPE = local\nPATH = /mnt/packages\nSHARED = true\n", nil},
+		"bleve issue indexer": {shared + "[indexer]\nISSUE_INDEXER_TYPE = bleve\n", []string{
+			"[indexer] ISSUE_INDEXER_TYPE = bleve: set ISSUE_INDEXER_TYPE = db (or elasticsearch, meilisearch)",
+		}},
+		"elasticsearch issue indexer": {shared + "[indexer]\nISSUE_INDEXER_TYPE = elasticsearch\nISSUE_INDEXER_CONN_STR = http://search:9200\n", nil},
+		"code indexer off":            {shared + "[indexer]\nREPO_INDEXER_TYPE = bleve\n", nil},
+		"bleve code indexer": {shared + "[indexer]\nREPO_INDEXER_ENABLED = true\n", []string{
+			"[indexer] REPO_INDEXER_TYPE = bleve: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false",
+		}},
+		"zoekt code indexer": {shared + "[indexer]\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\n", []string{
+			"[indexer] REPO_INDEXER_TYPE = zoekt: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false",
+		}},
+		"elasticsearch code indexer": {shared + "[indexer]\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://search:9200\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, localBackendsOf(t, tc.ini))

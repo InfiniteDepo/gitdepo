@@ -65,9 +65,17 @@ func localBackends(rootCfg ConfigProvider) []string {
 		{"actions.logs", Actions.LogStorage},
 		{"actions.artifacts", Actions.ArtifactStorage},
 	} {
-		if s.storage != nil && s.storage.Type == LocalStorageType {
-			add("[%s] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type", s.section)
+		if s.storage != nil && s.storage.Type == LocalStorageType && !s.storage.Shared {
+			add("[%s] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts", s.section)
 		}
+	}
+
+	// the indexes of these indexers are files of one instance: the others would search an index they never update
+	if Indexer.IssueType == "bleve" {
+		add("[indexer] ISSUE_INDEXER_TYPE = bleve: set ISSUE_INDEXER_TYPE = db (or elasticsearch, meilisearch)")
+	}
+	if Indexer.RepoIndexerEnabled && (Indexer.RepoType == "bleve" || Indexer.RepoType == "zoekt") {
+		add("[indexer] REPO_INDEXER_TYPE = %s: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false", Indexer.RepoType)
 	}
 	return found
 }

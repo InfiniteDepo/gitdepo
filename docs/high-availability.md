@@ -12,7 +12,9 @@ gitdepo is being made to run as several active, interchangeable instances (pods)
 | `[session] PROVIDER` | `memory`, `file` | `db` (or `redis`; `mysql`, `postgres`, `couchbase` and `memcache` are accepted too) |
 | `[cache] ADAPTER` | `memory`, `twoqueue` | `redis` or `memcache` |
 | `[cache] HOST` (redis, memcache) | a loopback address (`localhost`, `127.0.0.1`, `::1`), which is another server on each instance | a host every instance reaches |
-| `STORAGE_TYPE` of `[lfs]`, `[attachment]`, `[avatar]`, `[repo-avatar]`, `[packages]`, `[repo-archive]`, `[actions.logs]`, `[actions.artifacts]` | `local` (the default) | `azureblob` (or `minio`), set once in `[storage]` or per section |
+| `STORAGE_TYPE` of `[lfs]`, `[attachment]`, `[avatar]`, `[repo-avatar]`, `[packages]`, `[repo-archive]`, `[actions.logs]`, `[actions.artifacts]` | `local` (the default), unless `SHARED = true` | `azureblob` (or `minio`), set once in `[storage]` or per section; or keep `local` with `SHARED = true` (see below) |
+| `[indexer] ISSUE_INDEXER_TYPE` | `bleve` (the default) | `db`, `elasticsearch` or `meilisearch` |
+| `[indexer] REPO_INDEXER_TYPE`, when `REPO_INDEXER_ENABLED = true` | `bleve`, `zoekt` | `elasticsearch`, or `REPO_INDEXER_ENABLED = false` |
 
 ```ini
 [global_lock]
@@ -36,6 +38,17 @@ STORAGE_TYPE = azureblob
 ```
 
 The repositories (`[repository] ROOT`) are not checked: every instance must mount the same volume there, as the check can't tell a shared file system from a local disk.
+
+`SHARED = true` tells the check that a `local` storage's `PATH` is on a volume every instance mounts (Azure Files, NFS), like the repositories. Set it in `[storage]` for every storage, where `[storage.<name>]` inherits it, or in one section (`[lfs]`, `[storage.packages]`, …), which wins. It changes nothing else: if the path is really on each instance's own disk, every instance sees only the files it wrote itself, and nothing warns you.
+
+```ini
+[storage]
+STORAGE_TYPE = local
+PATH = /mnt/shared/data
+SHARED = true
+```
+
+The search indexes are not files you can share this way: bleve and zoekt keep their index on the instance that built it and lock it, so the other instances would search an index they never update.
 
 To run several instances on one host for tests, set `[global_lock] ALLOW_LOCAL_BACKENDS = true`: the instance then starts and logs the same list as a warning. Don't set it in production.
 

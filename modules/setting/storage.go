@@ -63,6 +63,7 @@ type AzureBlobStorageConfig struct {
 type Storage struct {
 	Type            StorageType            // local, minio or azureblob
 	Path            string                 `json:",omitempty"` // for local type
+	Shared          bool                   `json:",omitempty"` // for local type: Path is on a volume every instance mounts
 	TemporaryPath   string                 `json:",omitempty"`
 	MinioConfig     MinioStorageConfig     // for minio type
 	AzureBlobConfig AzureBlobStorageConfig // for azureblob type
@@ -249,6 +250,13 @@ func getStorageForLocal(targetSec, overrideSec ConfigSection, tp targetSecType, 
 		}
 		if !filepath.IsAbs(fallbackPath) {
 			fallbackPath = filepath.Join(AppDataPath, fallbackPath)
+		}
+	}
+
+	storage.Shared = targetSec.Key("SHARED").MustBool(false) // [storage.<name>] inherits it from [storage]
+	if overrideSec != nil {
+		if key := ConfigSectionKey(overrideSec, "SHARED"); key != nil {
+			storage.Shared = key.MustBool(false)
 		}
 	}
 
