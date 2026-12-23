@@ -11,6 +11,7 @@ import (
 
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/util"
 )
 
@@ -91,7 +92,7 @@ func GroupWikiPath(userName, groupName, repoName string) string {
 
 // WikiPath returns wiki data path for given repository.
 func (repo *Repository) WikiPath() string {
-	return GroupWikiPath(repo.OwnerName, repo.groupSegment(), repo.Name)
+	return repostorage.WikiPath(repo.RepoPath())
 }
 
 // HasWiki returns true if repository has wiki.

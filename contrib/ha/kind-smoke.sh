@@ -13,9 +13,12 @@
 #   IMAGE=repo:tag   use this image (already built) instead of building Dockerfile.rootless from the checkout
 #   KEEP=1           keep the cluster afterwards (delete it with: kind delete cluster --name "$CLUSTER")
 #   CLUSTER=name     kind cluster name (default gitdepo-ha)
+#   STORAGE_LAYOUT=by-id  store new repositories by ID in shares on the shared volume ([repository] STORAGE_LAYOUT,
+#                    default legacy) and check that the pushed repository is there
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-gitdepo-ha}
+STORAGE_LAYOUT=${STORAGE_LAYOUT:-legacy}
 NS=gitdepo
 RETRIES=${RETRIES:-2}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -209,6 +212,7 @@ persistence: {existingClaim: gitdepo-shared}
 config:
   cron.archive_cleanup: {ENABLED: "true", RUN_AT_START: "true", SCHEDULE: "@every 1h"}
   cron.delete_old_system_notices: {ENABLED: "true", RUN_AT_START: "false", SCHEDULE: "@every 20s"}
+  repository: {STORAGE_LAYOUT: "$STORAGE_LAYOUT"}
 EOF
 helm install gitdepo "$ROOT/helm/gitdepo" -n "$NS" -f "$values" --wait --timeout 15m || fail "helm install"
 rm -f "$values"
@@ -286,6 +290,28 @@ done
 echo "pull request 1 never became mergeable" >&2
 exit 1
 EOF
+
+log "The repository is stored in the $STORAGE_LAYOUT layout on the shared volume"
+# the first two ids of the repository's JSON are its own and its owner's
+ids=$(client <<'EOF' || fail "reading the repository"
+curl -fsS -u "$ADMIN:$PASS" "http://gitdepo-http:3000/api/v1/repos/$ADMIN/demo" | grep -o '"id":[0-9]*' | head -2 | cut -d: -f2 | tr '\n' ' '
+EOF
+)
+read -r repo_id owner_id <<<"$ids"
+[ -n "${owner_id:-}" ] || fail "no repository and owner ID in the API answer"
+# look from inside a node: with rootless Docker the host user can't read what the instances wrote
+on_volume() { docker exec "$CLUSTER-worker" find /shared -type d "$@" -print -quit 2>/dev/null || true; }
+by_id=$(on_volume -path "*/.shares/u-$owner_id/$repo_id.git")
+legacy=$(on_volume -path "*/$ADMIN/demo.git")
+if [ "$STORAGE_LAYOUT" = by-id ]; then
+	[ -n "$by_id" ] || fail "repository $repo_id is not in its by-id folder u-$owner_id/$repo_id.git"
+	[ -z "$legacy" ] || fail "a by-id repository also has a legacy copy at $legacy"
+	echo "found $by_id, no legacy copy"
+else
+	[ -n "$legacy" ] || fail "the repository is not at its legacy path $ADMIN/demo.git"
+	[ -z "$by_id" ] || fail "a legacy repository also has a by-id copy at $by_id"
+	echo "found $legacy, no by-id copy"
+fi
 
 log "A container registry token from one instance works on each"
 # the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens

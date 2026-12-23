@@ -168,7 +168,7 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 	require.NoError(t, err)
 
 	// ...then ensure that trying to get its remote address fails
-	_, err = repo_model.GetPushMirrorRemoteAddress(srcRepo.OwnerName, srcRepo.Name, mirrors[0].RemoteName)
+	_, err = repo_model.GetPushMirrorRemoteAddress(srcRepo.RepoPath(), mirrors[0].RemoteName)
 	require.Error(t, err)
 
 	// ...and that we can fix it.
@@ -181,7 +181,7 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 	assert.Len(t, mirrors, 1)
 
 	// ...one we can get the address of, and it's not the one we removed
-	remoteAddress, err := repo_model.GetPushMirrorRemoteAddress(srcRepo.OwnerName, srcRepo.Name, mirrors[0].RemoteName)
+	remoteAddress, err := repo_model.GetPushMirrorRemoteAddress(srcRepo.RepoPath(), mirrors[0].RemoteName)
 	require.NoError(t, err)
 	assert.Contains(t, remoteAddress, "does-not-matter")
 

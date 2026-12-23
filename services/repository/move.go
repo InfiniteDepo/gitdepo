@@ -68,17 +68,21 @@ func lockRepo(ctx context.Context, repo *repo_model.Repository, groupIDs ...int6
 		unlocks = append(unlocks, release)
 	}
 	var row struct {
-		GroupID   int64
-		GroupName string
+		GroupID       int64
+		GroupName     string
+		StorageShare  string
+		StorageFolder string
 	}
-	if _, err := db.GetEngine(ctx).Table("repository").Where("id = ?", repo.ID).Cols("group_id", "group_name").Get(&row); err != nil {
+	if _, err := db.GetEngine(ctx).Table("repository").Where("id = ?", repo.ID).
+		Cols("group_id", "group_name", "storage_share", "storage_folder").Get(&row); err != nil {
 		unlock()
 		return nil, nil, err
 	} else if row.GroupID != repo.GroupID {
 		unlock()
 		return nil, nil, ErrRepoMoved
 	}
-	repo.GroupName = row.GroupName // the project may have been renamed meanwhile
+	// the project may have been renamed meanwhile, which moves a legacy repository's folder
+	repo.GroupName, repo.StorageShare, repo.StorageFolder = row.GroupName, row.StorageShare, row.StorageFolder
 	return ctx, unlock, nil
 }
 
@@ -131,14 +135,14 @@ func MoveRepository(ctx context.Context, doer *user_model.User, repo *repo_model
 // moveRepository changes the project of the repository and moves its directories, in one transaction: the database
 // changes are rolled back and the directories moved back if any step fails.
 func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID int64) (err error) {
-	oldGroupID, oldGroupName := repo.GroupID, repo.GroupName
+	oldGroupID, oldGroupName, oldFolder := repo.GroupID, repo.GroupName, repo.StorageFolder
 	oldRepoPath, oldWikiPath := repo.RepoPath(), repo.WikiPath()
 	var moved [][2]string
 	defer func() {
 		if err == nil {
 			return
 		}
-		repo.GroupID, repo.GroupName = oldGroupID, oldGroupName
+		repo.GroupID, repo.GroupName, repo.StorageFolder = oldGroupID, oldGroupName, oldFolder
 		for _, p := range slices.Backward(moved) {
 			moveDirsBack(p[1], p[0])
 		}
@@ -180,13 +184,14 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 			}
 		}
 		repo.GroupID, repo.GroupName = groupID, groupName
+		repo.FollowNames()
 		if err := repo_model.ClaimRepoName(ctx, repo); err != nil {
 			return err
 		}
 		if err := repo_model.TakeRedirectPath(ctx, repo.Owner, groupID, repo.Name, repo.ID); err != nil {
 			return err
 		}
-		if err := repo_model.UpdateRepositoryCols(ctx, repo, "group_id", "group_name"); err != nil {
+		if err := repo_model.UpdateRepositoryCols(ctx, repo, "group_id", "group_name", "storage_folder"); err != nil {
 			return err
 		}
 		if err := repo_model.RecordRepo(ctx, "repo.repository.moved", repo, map[string]any{
@@ -207,6 +212,9 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 			return err
 		}
 
+		if !repo.IsLegacyStorage() { // its folder stays where it is
+			return nil
+		}
 		if groupID != 0 {
 			if err := os.MkdirAll(repo_model.GroupPath(repo.OwnerName, groupName), os.ModePerm); err != nil {
 				return err

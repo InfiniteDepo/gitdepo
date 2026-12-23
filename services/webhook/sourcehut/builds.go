@@ -11,9 +11,9 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"path/filepath"
 	"strings"
 
+	repo_model "forgejo.org/models/repo"
 	webhook_model "forgejo.org/models/webhook"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
@@ -252,22 +252,19 @@ func (pc sourcehutConvertor) newPayload(repo *api.Repository, commitID, ref, not
 	}, nil
 }
 
-// payloadRepo locates the repository of a payload by its full name (owner[/project]/name), which the server
-// derived from the repository row, so that a repository in a project isn't looked for at the owner's root.
-type payloadRepo struct{ *api.Repository }
-
-func (r payloadRepo) RepoPath() string {
-	return filepath.Join(setting.RepoRootPath, strings.ToLower(r.FullName)+".git")
-}
-
-func (r payloadRepo) WikiPath() string {
-	return filepath.Join(setting.RepoRootPath, strings.ToLower(r.FullName)+".wiki.git")
+// openPayloadRepo opens the repository of a payload by its ID, at the location recorded for it.
+var openPayloadRepo = func(ctx context.Context, repo *api.Repository) (*git.Repository, error) {
+	r, err := repo_model.GetRepositoryByID(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	return gitrepo.OpenRepository(ctx, r)
 }
 
 // constructManifest opens and adjusts the manifest to submit to the builds service
 // in case of an error the []byte might contain an error that can be displayed to the user
 func (pc sourcehutConvertor) constructManifest(repo *api.Repository, commitID, gitRef string) ([]byte, error) {
-	gitRepo, err := gitrepo.OpenRepository(pc.ctx, payloadRepo{repo})
+	gitRepo, err := openPayloadRepo(pc.ctx, repo)
 	if err != nil {
 		msg := "could not open repository"
 		return []byte(msg), fmt.Errorf(msg+": %w", err)

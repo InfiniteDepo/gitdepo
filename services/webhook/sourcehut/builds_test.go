@@ -4,6 +4,7 @@
 package sourcehut
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -30,7 +31,9 @@ func gitInit(t testing.TB) {
 
 func TestSourcehutBuildsPayload(t *testing.T) {
 	gitInit(t)
-	defer test.MockVariableValue(&setting.RepoRootPath, ".")()
+	defer test.MockVariableValue(&openPayloadRepo, func(ctx context.Context, _ *api.Repository) (*git.Repository, error) {
+		return git.OpenRepository(ctx, "testdata/repo.git")
+	})()
 	defer test.MockVariableValue(&setting.AppURL, "https://example.forgejo.org/")()
 
 	repo := &api.Repository{
@@ -333,7 +336,9 @@ triggers:
 
 func TestSourcehutJSONPayload(t *testing.T) {
 	gitInit(t)
-	defer test.MockVariableValue(&setting.RepoRootPath, ".")()
+	defer test.MockVariableValue(&openPayloadRepo, func(ctx context.Context, _ *api.Repository) (*git.Repository, error) {
+		return git.OpenRepository(ctx, "testdata/repo.git")
+	})()
 	defer test.MockVariableValue(&setting.AppURL, "https://example.forgejo.org/")()
 
 	repo := &api.Repository{

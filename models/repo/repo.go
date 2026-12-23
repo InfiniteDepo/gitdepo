@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/optional"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
@@ -212,6 +213,11 @@ type Repository struct {
 	// the project's name kept like OwnerName: written only from the repo_group row, used to build paths and links.
 	GroupID   int64  `xorm:"UNIQUE(s) INDEX NOT NULL DEFAULT 0"`
 	GroupName string `xorm:"NOT NULL DEFAULT ''"`
+
+	// StorageShare and StorageFolder are where the git data is (see storage_location.go): the share "" is the
+	// repository root, where the folder follows the names; on any other share the folder never changes.
+	StorageShare  string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
+	StorageFolder string `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
 }
 
 // IsTrashed returns true if the repository is in the trash (or being purged from it).
@@ -684,9 +690,19 @@ func GroupRepoPath(userName, groupName, repoName string) string {
 	return filepath.Join(GroupPath(userName, groupName), strings.ToLower(repoName)+".git")
 }
 
-// RepoPath returns the repository path
+// RepoPath returns the repository path, from its recorded storage location.
 func (repo *Repository) RepoPath() string {
-	return GroupRepoPath(repo.OwnerName, repo.groupSegment(), repo.Name)
+	if repo.StorageFolder == "" { // not recorded yet: the legacy place of its names
+		return GroupRepoPath(repo.OwnerName, repo.groupSegment(), repo.Name)
+	}
+	p, err := repostorage.CheckedPath(repo.StorageShare, repo.StorageFolder)
+	if err != nil {
+		// a corrupt row must never name a directory that isn't its own: nothing exists at this path, so a delete
+		// removes nothing and git finds no repository
+		log.Error("Repository %d: %v", repo.ID, err)
+		return repostorage.InvalidPath()
+	}
+	return p
 }
 
 // Link returns the repository relative url
@@ -1123,7 +1139,7 @@ func UpdateRepositoryOwnerName(ctx context.Context, oldUserName, newUserName str
 	if _, err := db.GetEngine(ctx).Exec("UPDATE `repository` SET owner_name=? WHERE owner_name=?", newUserName, oldUserName); err != nil {
 		return fmt.Errorf("change repo owner name: %w", err)
 	}
-	return nil
+	return SyncLegacyStorageFolders(ctx, builder.Eq{"owner_name": newUserName})
 }
 
 type repoCacheKeyBase string

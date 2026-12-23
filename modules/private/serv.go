@@ -47,6 +47,8 @@ type ServCommandResults struct {
 	GroupName       string // the project of a repository in one, from the database
 	RepoName        string
 	RepoID          int64
+	StorageShare    string             // where the repository's git data is, from the database (repo_model.Repository)
+	StorageFolder   string             // "" = at its names under the repository root
 	ExpiresUnix     timeutil.TimeStamp // expiry of the key (deploy key or public key) used, 0 = never
 	AuditCredential string             // "type:id" of the credential, for the LFS token's cred claim
 	RequestID       string             // of the audit entries of this command, passed on to the hooks

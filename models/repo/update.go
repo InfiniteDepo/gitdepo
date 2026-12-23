@@ -11,6 +11,8 @@ import (
 	"forgejo.org/models/db"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/util"
+
+	"xorm.io/builder"
 )
 
 // UpdateRepositoryOwnerNames updates repository owner_names (this should only be used when the ownerName has changed case)
@@ -27,6 +29,9 @@ func UpdateRepositoryOwnerNames(ctx context.Context, ownerID int64, ownerName st
 	if _, err := db.GetEngine(ctx).Where("owner_id = ?", ownerID).Cols("owner_name").Update(&Repository{
 		OwnerName: ownerName,
 	}); err != nil {
+		return err
+	}
+	if err := SyncLegacyStorageFolders(ctx, builder.Eq{"owner_id": ownerID}); err != nil {
 		return err
 	}
 

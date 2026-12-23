@@ -6,7 +6,6 @@ package repo
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	giturl "forgejo.org/modules/git/url"
 	"forgejo.org/modules/keying"
 	"forgejo.org/modules/log"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 
@@ -217,12 +215,10 @@ func PushMirrorsIterate(ctx context.Context, limit int, f func(idx int, bean any
 }
 
 // GetPushMirrorRemoteAddress returns the address of associated with a repository's given remote.
-func GetPushMirrorRemoteAddress(ownerName, repoName, remoteName string) (string, error) {
-	repoPath := filepath.Join(setting.RepoRootPath, strings.ToLower(ownerName), strings.ToLower(repoName)+".git")
-
+func GetPushMirrorRemoteAddress(repoPath, remoteName string) (string, error) {
 	remoteURL, err := git.GetRemoteAddress(context.Background(), repoPath, remoteName)
 	if err != nil {
-		return "", fmt.Errorf("get remote %s's address of %s/%s failed: %v", remoteName, ownerName, repoName, err)
+		return "", fmt.Errorf("get remote %s's address of %s failed: %v", remoteName, repoPath, err)
 	}
 
 	u, err := giturl.Parse(remoteURL)

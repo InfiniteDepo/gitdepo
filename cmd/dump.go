@@ -453,6 +453,7 @@ func dumpData(ctx *cli.Command, archiveJobs chan archives.ArchiveAsyncJob, wg *s
 	}
 
 	excludes = append(excludes, setting.RepoRootPath)
+	excludes = append(excludes, setting.RepoSharesRoot())
 	excludes = append(excludes, setting.LFS.Storage.Path)
 	excludes = append(excludes, setting.Attachment.Storage.Path)
 	excludes = append(excludes, setting.Packages.Storage.Path)
@@ -534,6 +535,12 @@ func dumpRepos(ctx *cli.Command, archiveJobs chan archives.ArchiveAsyncJob, wg *
 
 	if err := addRecursiveExclude(archiveJobs, "repos", setting.RepoRootPath, []string{absFileName}, verbose); err != nil {
 		fatal("Failed to include repositories: %v", err)
+	}
+	// shares configured outside the repository root (STORAGE_SHARES_ROOT)
+	if shares := setting.RepoSharesRoot(); !strings.HasPrefix(shares, setting.RepoRootPath+string(filepath.Separator)) {
+		if err := addRecursiveExclude(archiveJobs, "repo-shares", shares, []string{absFileName}, verbose); err != nil && !os.IsNotExist(err) {
+			fatal("Failed to include repository shares: %v", err)
+		}
 	}
 
 	if ctx.IsSet("skip-lfs-data") && ctx.Bool("skip-lfs-data") {

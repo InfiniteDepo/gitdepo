@@ -39,7 +39,7 @@ STORAGE_TYPE = azureblob
 ; AZURE_BLOB_ENDPOINT, AZURE_BLOB_ACCOUNT_NAME, AZURE_BLOB_ACCOUNT_KEY, AZURE_BLOB_CONTAINER
 ```
 
-The repositories (`[repository] ROOT`) are not checked: every instance must mount the same volume there, as the check can't tell a shared file system from a local disk.
+The repositories (`[repository] ROOT`, and `STORAGE_SHARES_ROOT` with the by-id layout, see [storage-layout.md](storage-layout.md)) are not checked: every instance must mount the same volume there, as the check can't tell a shared file system from a local disk.
 
 `SHARED = true` tells the check that a `local` storage's `PATH` is on a volume every instance mounts (Azure Files, NFS), like the repositories. Set it in `[storage]` for every storage (`[storage.<name>]` and sections such as `[lfs]` that set their own `STORAGE_TYPE = local` use it), or in one section (`[lfs]`, `[storage.packages]`, …), which wins. It changes nothing else: if the path is really on each instance's own disk, every instance sees only the files it wrote itself, and nothing warns you.
 

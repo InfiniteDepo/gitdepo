@@ -337,6 +337,7 @@ func ServCommand(ctx *context.PrivateContext) {
 		repo.Owner = owner
 		repo.OwnerName = ownerName
 		results.RepoID = repo.ID
+		results.StorageShare, results.StorageFolder = repo.StorageShare, repo.StorageFolder
 		if groupName != "" {
 			// cmd/serv runs git on the path of the repository found here, never on the one the client sent
 			repo.OwnerName = owner.Name
@@ -624,6 +625,7 @@ func ServCommand(ctx *context.PrivateContext) {
 			return
 		}
 		results.RepoID = repo.ID
+		results.StorageShare, results.StorageFolder = repo.StorageShare, repo.StorageFolder
 	}
 
 	if results.IsWiki {

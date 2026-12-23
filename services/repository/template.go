@@ -138,6 +138,9 @@ func GenerateRepository(ctx context.Context, doer, owner *user_model.User, templ
 
 		return nil
 	}); err != nil {
+		if generateRepo != nil { // generateRepository returns it once its directory is made
+			removeFailedCreation(generateRepo.RepoPath())
+		}
 		return nil, err
 	}
 

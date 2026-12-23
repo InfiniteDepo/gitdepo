@@ -136,6 +136,7 @@ func TestSplitServRepoPath(t *testing.T) {
 // git runs on the repository the server found, never on the path the client sent
 func TestServRepoPath(t *testing.T) {
 	defer test.MockVariableValue(&setting.RepoRootPath, "/data/repos")()
+	defer test.MockVariableValue(&setting.RepoStorage.SharesRoot, "")()
 	defer test.MockVariableValue(&setting.AppURL, "https://example.com/")()
 
 	p, err := servRepoPath(&private.ServCommandResults{OwnerName: "User2", RepoName: "Repo1"})
@@ -147,6 +148,13 @@ func TestServRepoPath(t *testing.T) {
 	p, err = servRepoPath(&private.ServCommandResults{OwnerName: "org3", GroupName: "proj", RepoName: "api", IsWiki: true})
 	require.NoError(t, err)
 	assert.Equal(t, filepath.FromSlash("/data/repos/org3/proj/api.wiki.git"), p)
+	// the recorded location wins over the names
+	p, err = servRepoPath(&private.ServCommandResults{OwnerName: "org3", GroupName: "proj", RepoName: "api", StorageShare: "p-4", StorageFolder: "7.git"})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.FromSlash("/data/repos/.shares/p-4/7.git"), p)
+	p, err = servRepoPath(&private.ServCommandResults{OwnerName: "org3", RepoName: "api", StorageFolder: "org3/old.git", IsWiki: true})
+	require.NoError(t, err)
+	assert.Equal(t, filepath.FromSlash("/data/repos/org3/old.wiki.git"), p)
 
 	for _, r := range []private.ServCommandResults{
 		{OwnerName: "org3", GroupName: "..", RepoName: "x/../../etc"},
@@ -154,6 +162,8 @@ func TestServRepoPath(t *testing.T) {
 		{OwnerName: "../org3", RepoName: "api"},
 		{OwnerName: "org3", RepoName: ""},
 		{OwnerName: "", RepoName: "api"},
+		{OwnerName: "org3", RepoName: "api", StorageShare: "p-1", StorageFolder: "../../etc.git"},
+		{OwnerName: "org3", RepoName: "api", StorageShare: "../p-1", StorageFolder: "5.git"},
 	} {
 		_, err := servRepoPath(&r)
 		require.Error(t, err, "%+v", r)

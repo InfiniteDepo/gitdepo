@@ -103,7 +103,7 @@ func ForkRepositoryIfNotExists(ctx context.Context, doer, owner *user_model.User
 			return
 		}
 
-		repoPath := repo_model.RepoPath(owner.Name, repo.Name)
+		repoPath := repo.RepoPath()
 
 		if exists, _ := util.IsExist(repoPath); !exists {
 			return
@@ -149,7 +149,7 @@ func ForkRepositoryIfNotExists(ctx context.Context, doer, owner *user_model.User
 		if opts.SingleBranch != "" {
 			cloneCmd.AddArguments("--single-branch", "--branch").AddDynamicArguments(opts.SingleBranch)
 		}
-		repoPath := repo_model.RepoPath(owner.Name, repo.Name)
+		repoPath := repo.RepoPath()
 		if stdout, _, err := cloneCmd.AddDynamicArguments(oldRepoPath, repoPath).
 			SetDescription(fmt.Sprintf("ForkRepositoryIfNotExists(git clone): %s to %s", opts.BaseRepo.FullName(), repo.FullName())).
 			RunStdBytes(&git.RunOpts{Timeout: 10 * time.Minute}); err != nil {
