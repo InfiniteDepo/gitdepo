@@ -205,6 +205,9 @@ pods() {
 }
 mapfile -t instances < <(pods)
 [ "${#instances[@]}" = 2 ] || fail "expected 2 instances, got ${#instances[@]}"
+# both started at once against a fresh database and shared volume: neither may have crashed doing so
+restarts=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=gitdepo -o json | jq '[.items[].status.containerStatuses[].restartCount] | add')
+[ "$restarts" = 0 ] || fail "the instances restarted $restarts times while starting together"
 
 log "Creating the administrator"
 kubectl -n "$NS" exec "${instances[0]}" -- gitea admin user create --admin --username "$ADMIN" --password "$PASS" \
