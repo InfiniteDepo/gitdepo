@@ -23,6 +23,19 @@ export TAGS='sqlite sqlite_unlock_notify' TEST_TAGS='sqlite sqlite_unlock_notify
 task=$1
 shift
 
+# Redis for the tests that need a real server (TEST_REDIS_SERVER): cache, queue and the global lock.
+# The image pull is retried: registry reads time out now and then on the runners.
+start_redis() {
+  for attempt in 1 2 3; do
+    docker run -d --name ci-redis -p 127.0.0.1:6379:6379 redis:7-alpine > /dev/null && break
+    docker rm -f ci-redis > /dev/null 2>&1 || true
+    [ "$attempt" = 3 ] && exit 1
+    sleep 5
+  done
+  timeout 60 bash -c 'until docker exec ci-redis redis-cli ping 2> /dev/null | grep -q PONG; do sleep 1; done' || { docker logs ci-redis; exit 1; }
+  export TEST_REDIS_SERVER=127.0.0.1:6379
+}
+
 case $task in
 plan)
   backend=true
@@ -86,6 +99,7 @@ unit)
     npm install --no-save --prefix "$RUNNER_TEMP/azurite" azurite@3.37.0 && break
     [ "$attempt" = 3 ] && exit 1
   done
+  start_redis
   "$RUNNER_TEMP/azurite/node_modules/.bin/azurite-blob" --inMemoryPersistence --skipApiVersionCheck --blobHost 127.0.0.1 > "$RUNNER_TEMP/azurite.log" 2>&1 &
   timeout 120 bash -c 'until grep -q "successfully listens" "$RUNNER_TEMP/azurite.log"; do sleep 1; done' || { cat "$RUNNER_TEMP/azurite.log"; exit 1; }
   # the packages `make test-backend` tests, as computed by the Makefile
@@ -102,6 +116,7 @@ migrations)
   ;;
 
 integration)
+  start_redis
   # test repositories outside the checkout, like USE_REPO_TEST_DIR
   make integrations.sqlite.test generate-ini-sqlite REPO_TEST_DIR="$(mktemp -d)/"
   # this shard's tests, e.g. ^(TestA|TestB)$; -test.list also prints log lines
