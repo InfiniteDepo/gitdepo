@@ -201,6 +201,59 @@ func TestPullRestack(t *testing.T) {
 			assert.Equal(t, oldB, restackBranchCommit(t, repo, "b").ID.String())
 			assertMerged(t, false, b)
 		})
+
+		// p was fast-forwarded to c's own commit and then force-pushed elsewhere: the old head of p that the force
+		// push replaced is c's commit, which restacking onto it would drop, so c is rebased with every commit p lacks
+		t.Run("ParentFastForwardedToChild", func(t *testing.T) {
+			repo := forgery.CreateRepository(t, user2, &forgery.CreateRepositoryOptions{
+				Files: forgery.MapFS{"README.md": forgery.MapFile("stack")},
+			})
+			stackCommit(t, user2, repo, "main", "p", "create", "p.txt", "p")
+			p := stackPull(t, user2, repo, "main", "p")
+			stackCommit(t, user2, repo, "p", "c", "create", "c.txt", "c")
+			c := stackPull(t, user2, repo, "p", "c")
+			waitChecked(t, p, c)
+			c1 := restackBranchCommit(t, repo, "c").ID.String()
+
+			dir := t.TempDir()
+			cloneURL, _ := url.Parse(u.String())
+			cloneURL.Path = repo.FullName() + ".git"
+			cloneURL.User = url.UserPassword(user2.Name, userPassword)
+			require.NoError(t, git.Clone(t.Context(), cloneURL.String(), dir, git.CloneRepoOptions{}))
+			doGitSetRemoteURL(dir, "origin", cloneURL)(t)
+			doGitPushTestRepository(dir, "origin", c1+":refs/heads/p")(t)
+			waitPullSynced(t, repo, p)
+
+			// p is force-pushed to a new commit on main
+			for _, args := range [][]string{
+				{"checkout", "origin/main"},
+				{"-c", "user.name=user2", "-c", "user.email=user2@example.com", "commit", "--allow-empty", "-m", "p2"},
+			} {
+				_, _, err := git.NewCommand(t.Context()).AddArguments(git.ToTrustedCmdArgs(args)...).RunStdString(&git.RunOpts{Dir: dir})
+				require.NoError(t, err)
+			}
+			doGitPushTestRepository(dir, "--force", "origin", "HEAD:refs/heads/p")(t)
+			require.Eventually(t, func() bool {
+				return unittest.GetCount(t, &issues_model.Comment{IssueID: p.IssueID, Type: issues_model.CommentTypePullRequestPush}) > 1
+			}, 10*time.Second, 50*time.Millisecond)
+			waitPullSynced(t, repo, p, c)
+			waitChecked(t, p, c)
+
+			p = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: p.ID})
+			c = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: c.ID})
+			restacked, err := pull_service.RestackStack(db.DefaultContext, user2, c, stackHeads(t, repo, p, c))
+			require.NoError(t, err)
+			assert.Equal(t, indexes(c), restacked)
+			head := restackBranchCommit(t, repo, "c")
+			for _, file := range []string{"c.txt", "p.txt"} {
+				content, err := head.GetFileContent(file, 0)
+				require.NoError(t, err, file)
+				assert.Equal(t, strings.TrimSuffix(file, ".txt"), content)
+			}
+			isAncestor, err := head.HasPreviousCommit(restackBranchCommit(t, repo, "p").ID)
+			require.NoError(t, err)
+			assert.True(t, isAncestor, "c is on the new head of p")
+		})
 	})
 }
 

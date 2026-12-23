@@ -145,6 +145,23 @@ func Restack(ctx context.Context, doer *user_model.User, pr *issues_model.PullRe
 // base branch, if pr still carries commits of it that the base branch lacks (it was squash-merged or rebased), else
 // "". The former parent is read from the latest target branch change to the current base branch.
 func FormerParentHead(ctx context.Context, gitRepo *git.Repository, pr *issues_model.PullRequest) (string, error) {
+	head, err := mergedFormerParentHead(ctx, gitRepo, pr)
+	if err != nil || head == "" {
+		return "", err
+	}
+	prHead, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
+	if err != nil {
+		return "", err
+	}
+	if !isAncestor(ctx, gitRepo.Path, head, prHead) || isAncestor(ctx, gitRepo.Path, head, git.BranchPrefix+pr.BaseBranch) {
+		return "", nil
+	}
+	return head, nil
+}
+
+// mergedFormerParentHead returns the head of the merged pull request that pr was stacked on until it was retargeted
+// to its base branch, "" if there is none.
+func mergedFormerParentHead(ctx context.Context, gitRepo *git.Repository, pr *issues_model.PullRequest) (string, error) {
 	comments, err := issues_model.FindComments(ctx, &issues_model.FindCommentsOptions{IssueID: pr.IssueID, Type: issues_model.CommentTypeChangeTargetBranch})
 	if err != nil {
 		return "", err
@@ -165,13 +182,6 @@ func FormerParentHead(ctx context.Context, gitRepo *git.Repository, pr *issues_m
 	head, err := gitRepo.GetRefCommitID(parent.GetGitRefName())
 	if err != nil {
 		return "", nil // the ref is gone: nothing to tell its commits by
-	}
-	prHead, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
-	if err != nil {
-		return "", err
-	}
-	if !isAncestor(ctx, gitRepo.Path, head, prHead) || isAncestor(ctx, gitRepo.Path, head, git.BranchPrefix+pr.BaseBranch) {
-		return "", nil
 	}
 	return head, nil
 }
@@ -247,10 +257,17 @@ func RestackStack(ctx context.Context, doer *user_model.User, pr *issues_model.P
 // maxParentForcePushes is the most force pushes of a parent previousParentHead looks at.
 const maxParentForcePushes = 20
 
-// previousParentHead returns the latest head that a force push of the pull request parent replaced and that head
-// still contains, "" if there is none.
+// previousParentHead returns the latest head that a force push of the pull request parent replaced, that head still
+// contains and whose commits all have an equivalent in the parent's current head (so restacking onto it drops none of
+// the child's own work, e.g. after the parent was fast-forwarded to a child commit and then force-pushed), "" if there
+// is none.
 func previousParentHead(ctx context.Context, gitRepo *git.Repository, parent *issues_model.PullRequest, head string) (string, error) {
 	comments, err := issues_model.FindComments(ctx, &issues_model.FindCommentsOptions{IssueID: parent.IssueID, Type: issues_model.CommentTypePullRequestPush})
+	if err != nil {
+		return "", err
+	}
+	// commits of the parent's own merged former parent may be dropped: they are in its base branch, squashed or not
+	former, err := mergedFormerParentHead(ctx, gitRepo, parent)
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +277,7 @@ func previousParentHead(ctx context.Context, gitRepo *git.Repository, parent *is
 		if json.Unmarshal([]byte(c.Content), &data) != nil || !data.IsForcePush || len(data.CommitIDs) != 2 {
 			continue
 		}
-		if isAncestor(ctx, gitRepo.Path, data.CommitIDs[0], head) {
+		if isAncestor(ctx, gitRepo.Path, data.CommitIDs[0], head) && inParentHead(ctx, gitRepo.Path, parent, data.CommitIDs[0], former) {
 			return data.CommitIDs[0], nil
 		}
 		if checked++; checked == maxParentForcePushes {
@@ -268,4 +285,24 @@ func previousParentHead(ctx context.Context, gitRepo *git.Repository, parent *is
 		}
 	}
 	return "", nil
+}
+
+// inParentHead reports whether every commit of old that former (the head of the parent's merged former parent, may be
+// "") lacks has an equivalent (same patch ID) in the current head branch of parent, so that dropping old's commits
+// loses nothing.
+func inParentHead(ctx context.Context, repoPath string, parent *issues_model.PullRequest, old, former string) bool {
+	cmd := git.NewCommand(ctx, "cherry").AddDynamicArguments(git.BranchPrefix+parent.HeadBranch, old)
+	if former != "" {
+		cmd.AddDynamicArguments(former)
+	}
+	out, _, err := cmd.RunStdString(&git.RunOpts{Dir: repoPath})
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(line, "+") {
+			return false
+		}
+	}
+	return true
 }
