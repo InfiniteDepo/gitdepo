@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -223,4 +224,29 @@ func TestCacheConcurrencySafety(t *testing.T) {
 			assert.EqualValues(t, numIncrements, value)
 		})
 	}
+}
+
+// Another instance updates the data and removes the key while this one computes from the old data: the old value
+// doesn't stay cached, though the Remove ran before its Put (#23).
+func TestRemoveOnAnotherInstanceDuringCompute(t *testing.T) {
+	createTestCache(t)
+	key := t.Name() + strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	value, err := GetString(key, func() (string, error) {
+		// the other instance doesn't share this process's key lock: its Remove, without that lock
+		require.NoError(t, conn.Put(removedKey(key), strconv.FormatInt(rand.Int63(), 16), removedMarkerSeconds))
+		require.NoError(t, conn.Delete(key))
+		return "old", nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "old", value, "this call still answers what it computed")
+	assert.Nil(t, conn.Get(key), "but doesn't keep it")
+
+	// a value computed after the Remove stays cached
+	value, err = GetString(key, func() (string, error) { return "new", nil })
+	require.NoError(t, err)
+	assert.Equal(t, "new", value)
+	value, err = GetString(key, func() (string, error) { return "", errors.New("must come from the cache") })
+	require.NoError(t, err)
+	assert.Equal(t, "new", value)
 }

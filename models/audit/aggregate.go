@@ -42,7 +42,8 @@ var agg struct {
 }
 
 // RecordAggregated writes the first event of (action, key) in a window of one minute at once, and counts the rest
-// into one "<action>.aggregated" entry {count, first, last} written when the window ends.
+// into one "<action>.aggregated" entry {count, first, last} written when the window ends. Of several instances only
+// one writes the first event of a clock minute (ClaimShared); each writes its own aggregate of the rest.
 func RecordAggregated(ctx context.Context, ev Event, key string) {
 	now := timeutil.TimeStampNow()
 	k := ev.Action + "|" + key
@@ -82,9 +83,20 @@ func RecordAggregated(ctx context.Context, ev Event, key string) {
 		b.count, b.first, b.last = 1, now, now // only counted: too many first events in this window
 	}
 	agg.Unlock()
-	if write {
-		RecordActivity(ctx, ev)
+	if !write {
+		return
 	}
+	// the first event of a minute is written by one instance of all; on the others it is counted like the rest
+	if !ClaimShared(ctx, "agg|"+strconv.FormatInt(int64(now)/aggregateWindow, 10)+"|"+k, 2*aggregateWindow) {
+		agg.Lock()
+		if m[k] == b {
+			b.count++
+			b.first, b.last = now, now
+		}
+		agg.Unlock()
+		return
+	}
+	RecordActivity(ctx, ev)
 }
 
 // FlushAggregated writes the aggregates whose window has ended, or every pending one when all is set (shutdown).

@@ -82,15 +82,10 @@ func RecordConnectionRefused(ctx context.Context, class, remoteAddr string) {
 // requirement refused the user.
 func RecordTwoFactorBlocked(ctx context.Context, uid, orgID int64) {
 	key := "2fa|" + strconv.FormatInt(uid, 10) + "|" + strconv.FormatInt(orgID, 10)
-	if audit_model.SeenToday(key) {
-		return
-	}
-	if audit_model.RecordActivity(ctx, audit_model.Event{
+	audit_model.RecordOncePerDay(ctx, key, audit_model.Event{
 		Action: "auth.refused", Result: audit_model.ResultRefused, OwnerID: orgID, SubjectUserID: uid,
 		TargetType: "refusal", TargetID: uid, Data: map[string]any{"reason": "org_two_factor"},
-	}) {
-		audit_model.MarkSeenToday(key)
-	}
+	})
 }
 
 // RecordTwoFactorBlockedMember is RecordTwoFactorBlocked for the denial points of the API and of git: it records only

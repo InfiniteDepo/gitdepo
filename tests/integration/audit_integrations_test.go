@@ -103,7 +103,9 @@ func TestAuditPushMirrors(t *testing.T) {
 	since = auditMaxID(t)
 	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/repo1/settings", update), http.StatusSeeOther)
 	m = unittest.AssertExistsAndLoadBean(t, &repo_model.PushMirror{ID: m.ID})
-	require.NoError(t, repo_model.UpdatePushMirror(asActor(t, 2, "user2"), m))
+	stored, err := repo_model.UpdatePushMirrorSyncResult(asActor(t, 2, "user2"), m, m.LastUpdateUnix)
+	require.NoError(t, err)
+	assert.True(t, stored)
 	assert.Empty(t, auditActions(t, since, "repo.push_mirror.updated"))
 
 	// sync now, on the web and the API

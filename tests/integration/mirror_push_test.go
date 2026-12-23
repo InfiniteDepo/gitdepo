@@ -774,7 +774,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 
 			// Update branch filter to include different branches
 			mirror.BranchFilter = "master,feature-ui,hotfix-123"
-			err = repo_model.UpdatePushMirror(db.DefaultContext, mirror)
+			_, err = db.GetEngine(db.DefaultContext).ID(mirror.ID).Cols("branch_filter").Update(mirror)
 			require.NoError(t, err)
 
 			// Update git remote configuration

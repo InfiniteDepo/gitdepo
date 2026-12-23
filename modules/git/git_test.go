@@ -104,6 +104,29 @@ func TestGitConfigWaitsForLock(t *testing.T) {
 	assert.False(t, gitConfigContains("key-lock = held"))
 }
 
+// A lock left by an instance killed while it wrote the config doesn't stop the start once a previous start completed
+// the config; it is never removed by the start, as it may be a live instance's.
+func TestSyncConfigStaleLock(t *testing.T) {
+	defer test.MockProtect(&setting.GitConfig)()
+	defer test.MockVariableValue(&ConfigLockWait, 100*time.Millisecond)()
+	lock := filepath.Join(HomeDir(), ".gitconfig.lock")
+	require.NoError(t, os.WriteFile(lock, nil, 0o644))
+	defer os.Remove(lock)
+
+	setting.GitConfig.Options["stale-lock.key"] = "not-written"
+	require.NoError(t, syncGitConfig())
+	assert.False(t, gitConfigContains("not-written"))
+	assert.FileExists(t, lock)
+
+	// a config that was never completed (no hooks path) is not used
+	require.NoError(t, os.Remove(lock))
+	require.NoError(t, configSet("core.hooksPath", "elsewhere"))
+	defer func() { require.NoError(t, configSet("core.hooksPath", filepath.Join(HomeDir(), "hooks"))) }()
+	require.NoError(t, os.WriteFile(lock, nil, 0o644))
+	require.ErrorContains(t, syncGitConfig(), "was never completed")
+	require.NoError(t, os.Remove(lock))
+}
+
 func TestSyncConfig(t *testing.T) {
 	defer test.MockProtect(&setting.GitConfig)()
 

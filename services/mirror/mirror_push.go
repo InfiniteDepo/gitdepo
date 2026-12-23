@@ -184,12 +184,18 @@ func TrySyncPushMirror(ctx context.Context, mirrorID int64) (ok bool, _ error) {
 		m.LastError = stripExitStatus.ReplaceAllLiteralString(err.Error(), "")
 	}
 
+	started := m.LastUpdateUnix
 	m.LastUpdateUnix = timeutil.TimeStampNow()
+	if m.LastUpdateUnix == started {
+		m.LastUpdateUnix++ // the stored time must change, or a later sync of this second could overwrite this result
+	}
 
-	if err := repo_model.UpdatePushMirror(ctx, m); err != nil {
-		log.Error("UpdatePushMirror [%d]: %v", m.ID, err)
+	if stored, err := repo_model.UpdatePushMirrorSyncResult(ctx, m, started); err != nil {
+		log.Error("UpdatePushMirrorSyncResult [%d]: %v", m.ID, err)
 
 		return false, nil
+	} else if !stored {
+		log.Warn("SyncPushMirror [mirror: %d]: another sync stored its result meanwhile, this one is dropped", m.ID)
 	}
 
 	log.Trace("SyncPushMirror [mirror: %d][repo: %-v]: Finished", m.ID, m.Repo)

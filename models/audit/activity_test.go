@@ -13,6 +13,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
 
@@ -215,4 +216,43 @@ func TestAggregationFirstWritesCap(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Contains(t, entries[0].Data, `"count":2`)
 	assert.Contains(t, entries[0].Data, `"overflow":true`)
+}
+
+// Several instances share one cache: the first event of a minute, and a once-a-day entry, are written once in all.
+func TestAggregationAcrossInstances(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	require.NoError(t, cache.Init())
+	audit_model.ResetActivity()
+	defer audit_model.ResetActivity()
+	timeutil.MockSet(time.Unix(1_800_000_000, 0))
+	defer timeutil.MockUnset()
+	ctx := audit_model.WithActor(t.Context(), &audit_model.Actor{Type: audit_model.ActorAnonymous, IP: "203.0.113.1"})
+
+	since := maxID(t)
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	audit_model.AnotherInstance()
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	entries := entriesSince(t, since)
+	require.Len(t, entries, 1, "the other instance doesn't write the first event again")
+
+	since = maxID(t)
+	timeutil.MockSet(time.Unix(1_800_000_061, 0))
+	audit_model.FlushAggregated(t.Context(), true)
+	entries = entriesSince(t, since)
+	require.Len(t, entries, 1, "it counts it into its own aggregate")
+	assert.Equal(t, "auth.signin.failed.aggregated", entries[0].Action)
+	assert.JSONEq(t, `{"reason":"bad_password","count":1,"first":1800000000,"last":1800000000}`, entries[0].Data)
+
+	since = maxID(t)
+	audit_model.AnotherInstance()
+	audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+	assert.Len(t, entriesSince(t, since), 1, "a new minute writes its first event again")
+
+	since = maxID(t)
+	daily := audit_model.Event{Action: "auth.refused", Result: audit_model.ResultRefused, SubjectUserID: 2, TargetType: "refusal", TargetID: 2, Data: map[string]any{"reason": "org_two_factor"}}
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	audit_model.AnotherInstance()
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
+	assert.Len(t, entriesSince(t, since), 1, "once a day in all")
 }
