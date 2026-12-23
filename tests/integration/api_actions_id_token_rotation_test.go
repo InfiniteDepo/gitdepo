@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +20,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/jwtx"
 	"forgejo.org/modules/private"
+	"forgejo.org/modules/setting"
 	actions_service "forgejo.org/services/actions"
 	"forgejo.org/tests"
 
@@ -24,6 +28,36 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// restoreIDTokenKeys puts the ID token key files back as they are now when the test ends, and has the server read
+// them again, so a test that rotates the key leaves one key in the JWKS for the tests after it.
+func restoreIDTokenKeys(t *testing.T) {
+	t.Helper()
+	keyPath := filepath.Join(setting.AppDataPath, "actions_id_token", "private.pem") // the default of the test configs
+	keyPEM, err := os.ReadFile(keyPath)
+	require.NoError(t, err)
+	before, err := filepath.Glob(keyPath + ".previous.*")
+	require.NoError(t, err)
+	keys, err := actions_service.IDTokenKeys()
+	require.NoError(t, err)
+	kid := keys.Current.ID()
+	t.Cleanup(func() {
+		require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
+		after, err := filepath.Glob(keyPath + ".previous.*")
+		require.NoError(t, err)
+		for _, path := range after {
+			if !slices.Contains(before, path) {
+				require.NoError(t, os.Remove(path))
+			}
+		}
+		// a key ID the server doesn't know makes it read the files again (at most every few seconds)
+		assert.Eventually(t, func() bool {
+			_, _ = actions_service.IDTokenKey("restore")
+			keys, err := actions_service.IDTokenKeys()
+			return err == nil && keys.Current.ID() == kid && len(keys.Keys(time.Now())) == 1
+		}, 15*time.Second, 500*time.Millisecond)
+	})
+}
 
 // verifyIDToken checks the signature of an ID token with the JWKS key its kid names.
 func verifyIDToken(t *testing.T, token string) (jwt.MapClaims, error) {
@@ -58,7 +92,7 @@ func TestActionsIDTokenKeyRotation(t *testing.T) {
 
 func testActionsIDTokenKeyRotation(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
-		actions_service.SnapshotIDTokenKeysForTesting(t)
+		restoreIDTokenKeys(t)
 
 		task, err := actions_model.GetTaskByID(db.DefaultContext, 48)
 		require.NoError(t, err)

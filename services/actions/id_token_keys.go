@@ -7,12 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 	"time"
 
 	audit_model "forgejo.org/models/audit"
@@ -224,34 +221,4 @@ func RotateIDTokenKey(ctx context.Context) (oldKID, newKID string, retireAt time
 		log.Error("audit: %v", err)
 	}
 	return old.ID(), current.ID(), retireAt, nil
-}
-
-// SnapshotIDTokenKeysForTesting puts the ID token key files and the loaded keys back as they are now when the test
-// ends, so a test that rotates the key leaves one key in the JWKS for the tests after it.
-func SnapshotIDTokenKeysForTesting(t testing.TB) {
-	keyPEM, err := os.ReadFile(idTokenKeys.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before, err := filepath.Glob(idTokenKeys.path + ".previous.*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		idTokenKeys.mu.Lock()
-		defer idTokenKeys.mu.Unlock()
-		if err := os.WriteFile(idTokenKeys.path, keyPEM, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		after, _ := filepath.Glob(idTokenKeys.path + ".previous.*")
-		for _, path := range after {
-			if !slices.Contains(before, path) {
-				_ = os.Remove(path)
-			}
-		}
-		idTokenKeys.failed, idTokenKeys.forced = time.Time{}, time.Time{}
-		if err := reloadIDTokenKeys(time.Now()); err != nil {
-			t.Fatal(err)
-		}
-	})
 }
