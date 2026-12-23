@@ -31,20 +31,28 @@ type TemporaryUploadRepository struct {
 	repo     *repo_model.Repository
 	gitRepo  *git.Repository
 	basePath string
+	unlock   func()
 }
 
 // NewTemporaryUploadRepository creates a new temporary upload repository
+// It holds the repository's write lock until Close: a storage switch waits for the change.
 func NewTemporaryUploadRepository(ctx context.Context, repo *repo_model.Repository) (*TemporaryUploadRepository, error) {
-	basePath, err := repo_module.CreateTemporaryPath("upload")
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	t := &TemporaryUploadRepository{ctx: ctx, repo: repo, basePath: basePath}
+	basePath, err := repo_module.CreateTemporaryPath("upload")
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	t := &TemporaryUploadRepository{ctx: ctx, repo: repo, basePath: basePath, unlock: unlock}
 	return t, nil
 }
 
 // Close the repository cleaning up all files
 func (t *TemporaryUploadRepository) Close() {
+	defer t.unlock()
 	defer t.gitRepo.Close()
 	if err := repo_module.RemoveTemporaryPath(t.basePath); err != nil {
 		log.Error("Failed to remove temporary path %s: %v", t.basePath, err)

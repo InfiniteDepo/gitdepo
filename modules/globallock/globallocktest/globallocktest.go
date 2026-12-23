@@ -72,6 +72,22 @@ func (l losingLocker) Lock(ctx context.Context, key string) (context.Context, gl
 	return lose(held), release, nil
 }
 
+func (l losingLocker) RLock(ctx context.Context, key string) (context.Context, globallock.ReleaseFunc, error) {
+	held, release, err := l.Locker.RLock(ctx, key)
+	if err != nil {
+		return held, release, err
+	}
+	return lose(held), release, nil
+}
+
+func (l losingLocker) WLock(ctx context.Context, key string) (context.Context, globallock.ReleaseFunc, error) {
+	held, release, err := l.Locker.WLock(ctx, key)
+	if err != nil {
+		return held, release, err
+	}
+	return lose(held), release, nil
+}
+
 func (l losingLocker) TryLock(ctx context.Context, key string) (bool, context.Context, globallock.ReleaseFunc, error) {
 	ok, held, release, err := l.Locker.TryLock(ctx, key)
 	if !ok || err != nil {
@@ -98,6 +114,14 @@ func (failingLocker) Lock(ctx context.Context, _ string) (context.Context, globa
 
 func (failingLocker) TryLock(ctx context.Context, _ string) (bool, context.Context, globallock.ReleaseFunc, error) {
 	return false, ctx, func() {}, ErrUnreachable
+}
+
+func (failingLocker) RLock(ctx context.Context, _ string) (context.Context, globallock.ReleaseFunc, error) {
+	return ctx, func() {}, ErrUnreachable
+}
+
+func (failingLocker) WLock(ctx context.Context, _ string) (context.Context, globallock.ReleaseFunc, error) {
+	return ctx, func() {}, ErrUnreachable
 }
 
 func client(t testing.TB) *redis.Client {

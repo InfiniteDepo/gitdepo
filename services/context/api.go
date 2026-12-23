@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	auth_model "forgejo.org/models/auth"
@@ -360,6 +361,10 @@ func (ctx *APIContext) SetRequiredScopeCategories(requiredScopeCategories []auth
 // Error responds with an error message to client with given obj as the message.
 // If status is 500, also it prints error to log.
 func (ctx *APIContext) Error(status int, title string, obj any) {
+	if err, ok := obj.(error); ok && repo_model.IsErrSwitchingStorage(err) {
+		ctx.SwitchingStorage()
+		return
+	}
 	var message string
 	if err, ok := obj.(error); ok {
 		message = err.Error()
@@ -381,9 +386,23 @@ func (ctx *APIContext) Error(status int, title string, obj any) {
 	})
 }
 
+// SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
+// Retry-After.
+func (ctx *APIContext) SwitchingStorage() {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+	ctx.JSON(http.StatusServiceUnavailable, api.APIError{
+		Message: repo_model.SwitchingStorageMessage,
+		URL:     setting.API.SwaggerURL,
+	})
+}
+
 // InternalServerError responds with an error message to the client with the error as a message
 // and the file and line of the caller.
 func (ctx *APIContext) InternalServerError(err error) {
+	if repo_model.IsErrSwitchingStorage(err) {
+		ctx.SwitchingStorage()
+		return
+	}
 	log.ErrorWithSkip(1, "InternalServerError: %v", err)
 
 	var message string

@@ -62,6 +62,7 @@ import (
 	mirror_service "forgejo.org/services/mirror"
 	pull_service "forgejo.org/services/pull"
 	release_service "forgejo.org/services/release"
+	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/services/repository/archiver"
 	secretscan_service "forgejo.org/services/secretscan"
@@ -177,6 +178,7 @@ func InitWebInstalled(ctx context.Context) {
 	mustInit(automerge.Init)
 	mustInit(mergequeue.Init)
 	mustInit(mergeforward.Init)
+	mustInitCtx(ctx, repomove.Init)
 	mustInit(dependency_service.Init)
 	mustInit(secretscan_service.Init)
 	app_context.SecretScanningEnabled = secretscan_service.Enabled

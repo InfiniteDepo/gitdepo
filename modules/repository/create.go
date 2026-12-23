@@ -267,6 +267,11 @@ func UpdateRepoSize(ctx context.Context, repo *repo_model.Repository) error {
 
 // CheckDaemonExportOK creates/removes git-daemon-export-ok for git-daemon...
 func CheckDaemonExportOK(ctx context.Context, repo *repo_model.Repository) error {
+	// a file in the git directory: a storage switch waits, and the location is read once held
+	return WithWrite(ctx, repo, func(ctx context.Context) error { return checkDaemonExportOK(ctx, repo) })
+}
+
+func checkDaemonExportOK(ctx context.Context, repo *repo_model.Repository) error {
 	if err := repo.LoadOwner(ctx); err != nil {
 		return err
 	}
@@ -307,14 +312,22 @@ func UpdateRepository(ctx context.Context, repo *repo_model.Repository, visibili
 		return err
 	}
 
-	var storedDefaultBranch string
-	if _, err = e.Table("repository").Where("id = ?", repo.ID).Cols("default_branch").Get(&storedDefaultBranch); err != nil {
+	var stored struct {
+		DefaultBranch string
+		StorageShare  string
+		StorageFolder string
+	}
+	if _, err = e.Table("repository").Where("id = ?", repo.ID).Cols("default_branch", "storage_share", "storage_folder").Get(&stored); err != nil {
 		return err
 	}
+	storedDefaultBranch := stored.DefaultBranch
+	// the location is written only by its own paths (creation, renames, moves): a repo loaded before a storage switch
+	// must not point it back at the old copy
+	repo.StorageShare, repo.StorageFolder = stored.StorageShare, stored.StorageFolder
 	if err = repo_model.RecordRepoChange(ctx, repo); err != nil {
 		return err
 	}
-	if _, err = e.ID(repo.ID).AllCols().Omit("is_archived", "archived_unix", "archived_by_org").Update(repo); err != nil {
+	if _, err = e.ID(repo.ID).AllCols().Omit("is_archived", "archived_unix", "archived_by_org", "storage_share", "storage_folder").Update(repo); err != nil {
 		return fmt.Errorf("update: %w", err)
 	}
 	if storedDefaultBranch != repo.DefaultBranch {

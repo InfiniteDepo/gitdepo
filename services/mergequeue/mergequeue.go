@@ -37,6 +37,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/queue"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -924,6 +925,12 @@ func (p *pass) deleteStaleBranches() {
 // deleteStaleBuildBranches deletes the build branches of branch in repo that belong to no entry of its queue. It lists
 // the branches before it reads the entries, so a build another server makes meanwhile is never taken for a stale one.
 func deleteStaleBuildBranches(ctx context.Context, repo *repo_model.Repository, branch string) {
+	ctx, unlock, err := repo_module.LockWriteWait(ctx, repo)
+	if err != nil {
+		log.Error("Lock %-v: %v", repo, err)
+		return
+	}
+	defer unlock()
 	prefix := git.BranchPrefix + pull_model.MergeQueueBranchPrefix + branch + "/"
 	stdout, _, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname)").AddDynamicArguments(prefix).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 	if err != nil {

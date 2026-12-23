@@ -32,6 +32,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/process"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	app_context "forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
@@ -60,6 +61,16 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 	if err := issue_service.CheckPRTitleRule(ctx, repo, pr.BaseBranch, issue.Title, false); err != nil {
 		return err
 	}
+
+	// the pull request's refs are written into the base repository
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return err
+	}
+	ctx, unlock, err := repo_module.LockWrite(ctx, pr.BaseRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	testPatchCtx, err := testPatch(ctx, pr)
 	defer testPatchCtx.close()
@@ -421,7 +432,10 @@ func TestPullRequest(ctx context.Context, doer *user_model.User, repoID, olderTh
 			CancelAutoMergeOnPush(ctx, pr, doer)
 		}
 		if pr.Flow == issues_model.PullRequestFlowGithub {
-			if err := PushToBaseRepo(ctx, pr); err != nil {
+			// waits for a storage switch of the base repository: the head must reach it
+			if err := repo_module.WithWriteWait(ctx, &repo_model.Repository{ID: pr.BaseRepoID}, func(ctx context.Context) error {
+				return PushToBaseRepo(ctx, pr)
+			}); err != nil {
 				log.Error("PushToBaseRepo: %v", err)
 				continue
 			}
@@ -701,6 +715,11 @@ func PushToBaseRepo(ctx context.Context, pr *issues_model.PullRequest) (err erro
 		log.Error("Unable to load base repository for PR[%d] Error: %v", pr.ID, err)
 		return err
 	}
+	ctx, unlock, err := repo_module.LockWrite(ctx, pr.BaseRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	baseRepoPath := pr.BaseRepo.RepoPath()
 
 	// the head of a pull request from another repository is copied into the base repository, which the size limit
@@ -738,6 +757,11 @@ func UpdateRef(ctx context.Context, pr *issues_model.PullRequest) (err error) {
 		log.Error("Unable to load base repository for PR[%d] Error: %v", pr.ID, err)
 		return err
 	}
+	ctx, unlock, err := repo_module.LockWrite(ctx, pr.BaseRepo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	_, _, err = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pr.GetGitRefName(), pr.HeadCommitID).RunStdString(&git.RunOpts{Dir: pr.BaseRepo.RepoPath()})
 	if err != nil {
