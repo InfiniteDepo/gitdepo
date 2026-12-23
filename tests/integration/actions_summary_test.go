@@ -14,7 +14,6 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
-	"forgejo.org/modules/setting"
 
 	runnerv1 "code.forgejo.org/forgejo/actions-proto/runner/v1"
 	"connectrpc.com/connect"
@@ -23,9 +22,6 @@ import (
 )
 
 func TestActionsStepSummaries(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		session := loginUser(t, user2.Name)

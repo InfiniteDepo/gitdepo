@@ -4,7 +4,7 @@
   repo_id: 64
   owner_id: 3
   commit_sha: c2d72f548424103f01ee1dc02889c1e2bff816b0
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   name: job_3
   attempt: 1
   job_id: job_3
@@ -19,7 +19,7 @@
   repo_id: 64
   owner_id: 3
   commit_sha: c2d72f548424103f01ee1dc02889c1e2bff816b0
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   name: job_3
   runs_on: '["fedora"]'
   attempt: 1
@@ -34,7 +34,7 @@
   repo_id: 64
   owner_id: 10
   commit_sha: c2d72f548424103f01ee1dc02889c1e2bff816b0
-  is_fork_pull_request: 0
+  is_fork_pull_request: false
   name: job_for_ephemeral_runner_test
   attempt: 0
   job_id: job_ephemeral_test

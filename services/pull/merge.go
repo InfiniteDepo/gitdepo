@@ -591,18 +591,36 @@ func pullBranchProtectionChecks(ctx context.Context, pr *issues_model.PullReques
 		return fmt.Errorf("LoadBaseRepo: %w", err)
 	}
 
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return fmt.Errorf("LoadProtectedBranch: %v", err)
 	}
+	// a pull request that changes the rules file to an invalid one would block every merge into the branch after it
+	if problems, err := HeadRulesFileProblems(ctx, pr); err != nil {
+		return err
+	} else if len(problems) > 0 {
+		pb := &git_model.ProtectedBranch{RepoID: pr.BaseRepoID, Repo: pr.BaseRepo, RuleName: git_model.RulesFilePath, FromRulesFile: true, ApplyToAdmins: true}
+		if !veto(pb, models.ErrDisallowedToMerge{
+			Check:   VetoRulesFileChange,
+			Reason:  fmt.Sprintf("This pull request changes the rules file %s to an invalid one", git_model.RulesFilePath),
+			Details: strings.Join(problems, "; "),
+		}) {
+			return nil
+		}
+	}
 	queued := git_model.MergeQueueRule(rules) != nil
 	for _, pb := range rules {
-		if exempt != nil && exempt(pb) {
+		// a rules file has no exemption: it only adds checks, an admin changes it on the target branch
+		if exempt != nil && !pb.FromRulesFile && exempt(pb) {
 			continue
 		}
 		goOn := true
 		if err := checkPullBranchProtection(ctx, pr, pb, skipProtectedFilesCheck, queued, func(check, reason string) bool {
-			goOn = veto(pb, models.ErrDisallowedToMerge{Check: check, Reason: reason})
+			disallowed := models.ErrDisallowedToMerge{Check: check, Reason: reason}
+			if check == VetoRulesFile {
+				disallowed.Details = strings.Join(pb.RulesFileErrors, "; ")
+			}
+			goOn = veto(pb, disallowed)
 			return goOn
 		}); err != nil {
 			return err
@@ -642,6 +660,12 @@ func withPusherNote(ctx context.Context, pb *git_model.ProtectedBranch, pr *issu
 }
 
 func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest, pb *git_model.ProtectedBranch, skipProtectedFilesCheck, queued bool, veto func(check, reason string) bool) error {
+	if len(pb.RulesFileErrors) > 0 {
+		// the problems quote the file: pullBranchProtectionChecks passes them as Details, for code readers only
+		veto(VetoRulesFile, fmt.Sprintf("The rules file %s of the branch %s is invalid", git_model.RulesFilePath, pb.RulesFileBranch))
+		return nil // an invalid file sets no other check
+	}
+
 	isPass, err := isPullCommitStatusPass(ctx, pr, pb)
 	if errors.Is(err, ErrHeadBranchMissing) {
 		if !veto(VetoHeadBranchMissing, "The head branch does not exist") {
@@ -693,4 +717,19 @@ func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest
 	}
 
 	return nil
+}
+
+// HeadRulesFileProblems returns the problems of the rules file of pr's head when pr changes it (see
+// git_model.RulesFileChangeProblems), nil when it doesn't or the new file is valid.
+func HeadRulesFileProblems(ctx context.Context, pr *issues_model.PullRequest) ([]string, error) {
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return nil, err
+	}
+	head, err := issues_model.PullHeadCommitID(ctx, pr)
+	if git.IsErrNotExist(err) || err == nil && head == "" {
+		return nil, nil // no head: the head branch check vetoes
+	} else if err != nil {
+		return nil, err
+	}
+	return git_model.RulesFileChangeProblems(ctx, pr.BaseRepo, pr.BaseBranch, head)
 }

@@ -2007,12 +2007,18 @@ func ViewIssue(ctx *context.Context) {
 		ctx.Data["DefaultSquashMergeBody"] = defaultSquashMergeBody
 
 		// the merge box shows what every matching rule (repository and organization) still needs
-		pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, pull.BaseRepoID, pull.BaseBranch)
+		pbs, err := git_model.GetPullRequestRules(ctx, pull.BaseRepoID, pull.BaseBranch)
 		if err != nil {
 			ctx.ServerError("LoadProtectedBranch", err)
 			return
 		}
 		ctx.Data["ShowMergeInstructions"] = true
+		ctx.Data["RulesFilePath"] = git_model.RulesFilePath
+		ctx.Data["RulesFileDetails"] = ctx.Repo.CanRead(unit.TypeCode) // rules file problems quote the file
+		if ctx.Data["RulesFileChangeErrors"], err = pull_service.HeadRulesFileProblems(ctx, pull); err != nil {
+			ctx.ServerError("HeadRulesFileProblems", err)
+			return
+		}
 		if len(pbs) > 0 {
 			showMergeInstructions := ctx.Doer != nil
 			var approvalRules []*pull_service.ApprovalRuleStatus
@@ -2021,6 +2027,10 @@ func ViewIssue(ctx *context.Context) {
 			ctx.Data["ProtectedBranch"] = pbs[0]
 			for _, pb := range pbs {
 				pb.Repo = pull.BaseRepo
+				if len(pb.RulesFileErrors) > 0 {
+					ctx.Data["RulesFileErrors"] = pb.RulesFileErrors
+					ctx.Data["RulesFileBranch"] = pb.RulesFileBranch
+				}
 				if ctx.Doer != nil {
 					showMergeInstructions = showMergeInstructions && pb.CanUserPush(ctx, ctx.Doer)
 				}

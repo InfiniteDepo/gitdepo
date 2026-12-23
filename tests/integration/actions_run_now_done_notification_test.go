@@ -15,7 +15,6 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
-	"forgejo.org/modules/setting"
 	actions_service "forgejo.org/services/actions"
 	notify_service "forgejo.org/services/notify"
 	"forgejo.org/tests/forgery"
@@ -71,10 +70,6 @@ func (m *mockNotifier) complete() {
 }
 
 func TestActionNowDoneNotification(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		notifier := mockNotifier{t: t, testIdx: 0, lastRunID: -1, runID: -1}
 		notify_service.RegisterNotifier(&notifier)

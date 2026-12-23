@@ -326,6 +326,9 @@ func (err ErrFilePathProtected) Unwrap() error {
 type ErrDisallowedToMerge struct {
 	Check  string // the branch rule check that failed (pull_service.Veto* keys), "" for a missing permission
 	Reason string
+	// Details quote the repository's files (rules file problems): only users who can read the code may see them. A
+	// string, not a list: the type must stay comparable, ErrUserNotAllowedToMerge is a value of it compared by errors.Is
+	Details string
 }
 
 // IsErrDisallowedToMerge checks if an error is an ErrDisallowedToMerge.

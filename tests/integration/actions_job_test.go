@@ -41,9 +41,6 @@ import (
 )
 
 func TestActionsJobWithNeeds(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	testCases := []struct {
 		treePath         string
 		fileContent      string
@@ -188,9 +185,6 @@ jobs:
 }
 
 func TestActionsJobNeedsMatrix(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	testCases := []struct {
 		treePath          string
 		fileContent       string
@@ -373,10 +367,6 @@ jobs:
 }
 
 func TestActionsGiteaContext(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	testCases := []struct {
 		name                string
 		treePath            string
@@ -506,10 +496,6 @@ jobs:
 }
 
 func TestActionsRunsOnInputsWorkflowDispatch(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		session := loginUser(t, user2.Name)
@@ -563,10 +549,6 @@ jobs:
 }
 
 func TestActionsRunsOnVars(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		session := loginUser(t, user2.Name)
@@ -622,10 +604,6 @@ jobs:
 }
 
 func TestActionsEphemeral(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		user2Session := loginUser(t, user2.Name)
@@ -806,10 +784,6 @@ func getTaskJobNameByTaskID(t *testing.T, authToken, ownerName, repoName string,
 }
 
 func TestActionsRunsEvaluateIf(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		t.Run("skip all jobs instantly", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
@@ -1763,9 +1737,6 @@ func (tester *ActionsRunIfTester) mockRunTaskAndFail() *runnerv1.Task {
 }
 
 func TestActionsJobReusableWorkflowWithMatrix(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		// The entrypoint to this workflow will have a starting job (entry-pre-req), a reusable workflow with a matrix
 		// strategy, and an ending job (entry-follow-up). Within the reusable workflow, two jobs (inner-job-1,

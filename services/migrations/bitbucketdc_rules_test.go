@@ -135,7 +135,7 @@ func TestSameBitbucketRule(t *testing.T) {
 func TestBitbucketGlobMatchesGobwas(t *testing.T) {
 	names := []string{"a", "x", "a/x", "a/b/x", "x/a", "feature/x", "feature/a/x", "release/1.0", "hotfix/a/b", "a.b", "ab", "docs/a/b.md", "/x", "heads/a"}
 	for _, id := range []string{"x", "a/x", "*", "a/*", "**", "**/x", "a/**", "a/**/x", "feature/**", "release/*", "hotfix/", "a?", "a.b", "docs/**/*.md", "a{b", "a!b", "a,b", "[a]"} {
-		for _, p := range []string{BitbucketGlob(id), "{" + BitbucketGlob(id) + ",**/" + BitbucketGlob(id) + "}"} {
+		for _, p := range []string{git_model.BitbucketGlob(id), "{" + git_model.BitbucketGlob(id) + ",**/" + git_model.BitbucketGlob(id) + "}"} {
 			want, err := glob.Compile(p, '/')
 			require.NoError(t, err, p)
 			got, err := linearglob.CompileExact(p, '/')

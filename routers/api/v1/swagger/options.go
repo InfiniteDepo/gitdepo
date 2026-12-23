@@ -90,6 +90,9 @@ type swaggerParameterBodies struct {
 	MarkdownOption api.MarkdownOption
 
 	// in:body
+	RulesFileValidateOption api.RulesFileValidateOption
+
+	// in:body
 	CreateMilestoneOption api.CreateMilestoneOption
 	// in:body
 	EditMilestoneOption api.EditMilestoneOption

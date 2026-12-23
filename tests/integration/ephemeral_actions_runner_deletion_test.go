@@ -12,7 +12,6 @@ import (
 	org_model "forgejo.org/models/organization"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 	actions_service "forgejo.org/services/actions"
 	org_service "forgejo.org/services/org"
@@ -27,10 +26,6 @@ import (
 
 // Test that the ephemeral runner is deleted when the task is finished
 func TestEphemeralRunnerDeletionByTaskCompletion(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
@@ -72,10 +67,6 @@ func TestEphemeralRunnerDeletionByTaskCompletion(t *testing.T) {
 }
 
 func TestEphemeralRunnerDeletedByTaskZombieCleanup(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
@@ -101,10 +92,6 @@ func TestEphemeralRunnerDeletedByTaskZombieCleanup(t *testing.T) {
 }
 
 func TestEphemeralRunnerDeletionOnRepositoryDeletion(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
@@ -126,10 +113,6 @@ func TestEphemeralRunnerDeletionOnRepositoryDeletion(t *testing.T) {
 
 // Test that the ephemeral runner is deleted when a user is deleted
 func TestEphemeralRunnerDeletionOnUserDeletion(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
@@ -148,10 +131,6 @@ func TestEphemeralRunnerDeletionOnUserDeletion(t *testing.T) {
 
 // Test that the ephemeral runner is deleted when an organization is deleted
 func TestEphemeralRunnerDeletionOnOrgDeletion(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
-
 	defer unittest.OverrideFixtures("tests/integration/fixtures/TestEphemeralRunner")()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {

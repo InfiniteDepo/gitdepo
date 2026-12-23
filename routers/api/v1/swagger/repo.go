@@ -263,6 +263,13 @@ type swaggerResponsePullApprovalRuleList struct {
 	Body []api.PullApprovalRule `json:"body"`
 }
 
+// RulesFileValidation
+// swagger:response RulesFileValidation
+type swaggerResponseRulesFileValidation struct {
+	// in:body
+	Body api.RulesFileValidation `json:"body"`
+}
+
 // PullMergeCheck
 // swagger:response PullMergeCheck
 type swaggerResponsePullMergeCheck struct {

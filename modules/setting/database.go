@@ -248,7 +248,9 @@ func dbConnStrWithHost(host string) (string, error) {
 		if tls == "disable" {
 			tls = "false"
 		}
-		connStr = fmt.Sprintf("%s:%s@%s(%s)/%s%sparseTime=true&tls=%s",
+		// clientFoundRows: an UPDATE reports the rows it matched, as on PostgreSQL and SQLite, not only the rows it
+		// changed, so a conditional UPDATE that writes the same value (a claim or a row lock) still counts its row
+		connStr = fmt.Sprintf("%s:%s@%s(%s)/%s%sparseTime=true&clientFoundRows=true&tls=%s",
 			Database.User, Database.Passwd, connType, host, Database.Name, paramSep, tls)
 	case "postgres":
 		connStr = getPostgreSQLConnectionString(host, Database.User, Database.Passwd, Database.Name, Database.SSLMode)

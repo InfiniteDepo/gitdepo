@@ -35,6 +35,7 @@ import (
 	"forgejo.org/modules/web"
 	actions_router "forgejo.org/routers/api/actions"
 	forgejo "forgejo.org/routers/api/forgejo/v1"
+	"forgejo.org/routers/api/mcp"
 	packages_router "forgejo.org/routers/api/packages"
 	apiv1 "forgejo.org/routers/api/v1"
 	"forgejo.org/routers/common"
@@ -232,7 +233,9 @@ func NormalRoutes() *web.Route {
 	r.Use(common.ProtocolMiddlewares()...)
 
 	r.Mount("/", web_routers.Routes())
-	r.Mount("/api/v1", apiv1.Routes())
+	api := apiv1.Routes()
+	r.Mount("/api/v1", api)
+	r.Any("/api/mcp", mcp.Handlers(api)...)
 	r.Mount("/api/forgejo/v1", forgejo.Routes())
 	r.Mount("/rest", apiv1.BitbucketRoutes())
 

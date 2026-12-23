@@ -18,7 +18,6 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
-	"forgejo.org/modules/setting"
 
 	runnerv1 "code.forgejo.org/forgejo/actions-proto/runner/v1"
 	"github.com/stretchr/testify/assert"
@@ -27,9 +26,6 @@ import (
 )
 
 func TestAPIGetActionRunLogs(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	now := time.Now()
 	outcomeJob1 := &mockTaskOutcome{
 		result: runnerv1.Result_RESULT_SUCCESS,
