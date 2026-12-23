@@ -4,7 +4,6 @@ gitdepo serves the [Model Context Protocol](https://modelcontextprotocol.io) at 
 agents can read and change code and pull requests with the permissions of the user whose token they use
 ([#656](https://github.com/InfiniteDepo/gitdepo/issues/656)).
 
-OAuth client registration through Client ID Metadata Documents and rules file validation follow.
 
 ## Connecting
 
@@ -14,7 +13,7 @@ OAuth client registration through Client ID Metadata Documents and rules file va
   from `2026-07-28` down to the older ones. Request bodies are capped at 16 MiB (a commit of 10 MiB sent as base64 fits).
 - **Authentication:** a bearer token in the `Authorization` header (`Bearer <token>` or `token <token>`):
   - a personal, organization, project or repository access token;
-  - an OAuth2 access token of an OAuth2 application registered in gitdepo (user settings → Applications);
+  - an OAuth2 access token issued for the MCP endpoint (see [OAuth](#oauth) below);
   - an authorized integration's token or an Actions job token (`GITEA_TOKEN`).
 
   A password, a session cookie or a reverse proxy's user header is refused with `401` and
@@ -24,7 +23,74 @@ OAuth client registration through Client ID Metadata Documents and rules file va
   on to the API, never a cookie. Sudo is refused: a request with a `Sudo`, `X-Gitea-Sudo` or `X-Forgejo-Sudo` header or a `sudo` query
   parameter gets `400`.
 
-Examples:
+## OAuth
+
+Interactive MCP clients (editors, desktop assistants) can sign the user in themselves, with gitdepo as the OAuth
+authorization server, following the [MCP authorization specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization):
+
+1. A request without a valid token gets `401` with
+   `WWW-Authenticate: Bearer realm="…", resource_metadata="<ROOT_URL>.well-known/oauth-protected-resource/api/mcp", scope="read:repository read:issue read:organization"`.
+2. The protected resource metadata ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)) names the resource
+   (`<ROOT_URL>api/mcp`) and gitdepo as its authorization server; the authorization server metadata
+   ([RFC 8414](https://www.rfc-editor.org/rfc/rfc8414)) is at `/.well-known/oauth-authorization-server` and in
+   `/.well-known/openid-configuration` (with a sub-path `ROOT_URL`, clients find it at the latter, below the sub-path).
+3. The user signs in to gitdepo as usual (password, 2FA, OAuth2/OIDC, LDAP or SAML single sign-on) and approves the
+   client on the consent page, which shows the scopes and where the client redirects to.
+4. The client exchanges the code for tokens at `/login/oauth/access_token`.
+
+The rules:
+
+- **The client:** either an OAuth2 application registered in gitdepo (user, organization or site settings →
+  Applications), named by its client ID, or a client named by the `https` URL of its
+  [Client ID Metadata Document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/). There
+  is no Dynamic Client Registration.
+- **Audience-bound tokens:** an authorization with `resource=<ROOT_URL>api/mcp` ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707))
+  gives tokens for MCP only: `/api/mcp` takes them, the API (`/api/v1`), git and every other endpoint refuse them.
+  MCP takes no other OAuth2 token: one issued without the resource is for the API only and is refused at `/api/mcp`
+  with `401`. A refreshed token keeps the resource; a token request naming another resource gets `invalid_target`.
+  MCP tokens are taken from the `Authorization` header only, never from the query string.
+- **PKCE:** an authorization for the MCP resource needs PKCE with `S256`; `plain` or none is refused with
+  `invalid_request`.
+- **Scopes:** an authorization for the MCP resource that names no scope gets `read:repository read:issue
+  read:organization` (the read tools). A client that needs the write tools asks for `write:repository` (and
+  `write:issue` for `pr_comment`) itself.
+- **Issuer:** the authorization response carries `iss` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)).
+
+### Client ID Metadata Documents
+
+A client whose `client_id` is an `https` URL is described by the JSON document at that URL. The URL must have a path
+other than `/`, and no user information, query, fragment or dot segments. gitdepo fetches it when a signed-in user
+starts an authorization:
+
+- with `GET` and `Accept: application/json`, over https only, without a proxy and without following redirects (only
+  `200` counts), within 5 seconds, reading at most 5 KiB;
+- only from public addresses: the address is checked when connecting, so a name that resolves to a loopback, private
+  or link-local address is refused;
+- a document that can be used is kept for 10 minutes and then fetched again; an error is never kept.
+
+The document must have `client_id` equal to the URL (compared as written), 1 to 20 `redirect_uris` (`https`, or `http`
+on a loopback address for a local listener; custom schemes are refused), no `client_secret` or
+`client_secret_expires_at`, and allow the `none` token endpoint authentication method (`token_endpoint_auth_method`
+absent or `none`, or `none` in `token_endpoint_auth_methods_supported`); `grant_types` and `response_types`, when
+present, must include `authorization_code` and `code`. `client_name` is shown on the consent page as plain text,
+with a notice that no one registered the client and where it describes itself; without a name the URL's host is
+shown. A refused document shows the reason on gitdepo's error page, never as a redirect to the client.
+
+Such a client is public (it has no secret: a token request with one gets `invalid_client`), its tokens are always
+for the MCP resource, and it doesn't appear in any list of applications; users see and revoke its access under user
+settings → Applications → Authorized OAuth2 applications. `[oauth2] ENABLE_CLIENT_ID_METADATA_DOCUMENTS = false` turns
+these clients off (default `true`): authorizations and token requests of such clients are then refused, and the
+metadata says `client_id_metadata_document_supported: false`.
+
+## Examples
+
+With OAuth, a client needs only the URL:
+
+```sh
+claude mcp add --transport http gitdepo https://git.example.com/api/mcp
+```
+
+With a token:
 
 ```sh
 claude mcp add --transport http gitdepo https://git.example.com/api/mcp --header "Authorization: Bearer $TOKEN"
@@ -62,7 +128,7 @@ the API requests it makes.
 | `read:organization` | `git_projects_list` |
 | `read:repository` | `git_repos_list` (its `org` and `project_id` filters also need `read:organization`), `git_repo_get`, the content tools, `code_search`, `pr_list`, `pr_get`, `pr_diff`, `pr_changes`, `pr_commits`, `pr_merge_check`, `build_status_list` |
 | `read:repository` and `read:issue` | `pr_activities`, `pr_comments_list` |
-| `write:repository` | the write tools below and `rules_file_validate` |
+| `write:repository` | the write tools below, `rules_file_validate`, and `pr_tasks_list` with `read:repository` |
 | `read:repository` and `write:issue` | `pr_comment` |
 
 OAuth2 tokens without scopes and Actions job tokens see every tool.
@@ -101,7 +167,6 @@ copy for older clients. Lists take `page` (from 1) and `limit` (default 30, at m
 | `pr_comments_list` | `repo`, `number` | general comments, and the first 100 reviews with their inline comments |
 | `pr_merge_check` | `repo`, `number` | `GET /repos/{repo}/pulls/{number}/merge-check`: whether it can be merged and every check that blocks it |
 | `build_status_list` | `repo`, `ref` | `GET /repos/{repo}/commits/{ref}/status`: the combined state and each status |
-
 | `pr_tasks_list` | `repo`, `number` | `GET /repos/{repo}/pulls/{number}/tasks` |
 | `rules_file_validate` | `repo`, `content` or `ref` | `POST /repos/{repo}/rules-file/validate`: checks a draft of [`.gitdepo/rules.yaml`](rules-file.md), or the file a pull request into `ref` would follow; it only reads (it works in read-only maintenance mode), but as a POST of the API it needs `write:repository` |
 
@@ -133,7 +198,8 @@ it points into the API. A write tool never follows a redirect; it answers that t
 
 ## Audit log
 
-Every tool call is recorded in the [audit log](audit-log.md) (category `activity`) with the credential used:
+Every tool call is recorded in the [audit log](audit-log.md) (category `activity`) with the credential used: the
+access token's ID, or for an OAuth2 token the grant's ID (`oauth2_grant`), which names the user and the client:
 
 - `activity.mcp.tool`: the tool, the status and the repository or organization it read (`target`). The target is
   recorded only for a successful call; a refused one names the actor, never the repository asked for.

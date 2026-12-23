@@ -2663,6 +2663,7 @@
 	"meta.last_line": "Thank you for translating Forgejo! This line isn't seen by the users but it serves other purposes in the translation management. You can place a fun fact in the translation instead of translating it.",
 	"settings.oauth2_application_admin_only": "A site admin manages OAuth2 applications on this instance. You can view and delete existing ones, but not create or change them.",
 	"auth.authorize_application_by_admin": "This application was registered by a site admin.",
+	"auth.authorize_metadata_document": "No one registered this application here: it describes itself at %s, and its name comes from there.",
 	"admin.oauth2_app_policy": "Who can register OAuth2 applications",
 	"admin.oauth2_app_policy.desc": "Creating and changing OAuth2 applications (name, redirect URIs, secret) is restricted to site admins by default. Existing applications keep working whatever you choose.",
 	"admin.oauth2_app_policy.mode.admins": "Site admins only",

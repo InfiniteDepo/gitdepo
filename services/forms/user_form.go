@@ -145,6 +145,8 @@ type AuthorizationForm struct {
 	State        string
 	Scope        string
 	Nonce        string
+	// Resource is the resource indicator (RFC 8707): the MCP endpoint, or empty for the API
+	Resource string
 
 	// PKCE support
 	CodeChallengeMethod string // S256, plain
@@ -181,6 +183,7 @@ type AccessTokenForm struct {
 	RedirectURI  string `json:"redirect_uri"`
 	Code         string `json:"code"`
 	RefreshToken string `json:"refresh_token"`
+	Resource     string `json:"resource"`
 
 	// PKCE support
 	CodeVerifier string `json:"code_verifier"`

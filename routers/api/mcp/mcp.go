@@ -30,6 +30,7 @@ import (
 	"forgejo.org/modules/web/middleware"
 	"forgejo.org/routers/api/shared"
 	"forgejo.org/routers/common"
+	auth_service "forgejo.org/services/auth"
 	"forgejo.org/services/context"
 
 	"github.com/go-chi/chi/v5"
@@ -73,20 +74,41 @@ func Handlers(api http.Handler) []any {
 		DisableLocalhostProtection: true,
 		MaxRequestBodyBytes:        maxRequestBody,
 	})
-	return append(shared.Middlewares(), common.IPAllowlistAPI, common.CredentialUsedAPI, common.MaintenanceAPI, func(ctx *context.APIContext) {
+	return append(append([]any{markMCP}, shared.Middlewares()...), common.IPAllowlistAPI, common.CredentialUsedAPI, common.MaintenanceAPI, func(ctx *context.APIContext) {
 		// sudo is never passed on to the tools: refuse it rather than answer with the admin's own view
 		if ctx.Req.URL.Query().Has("sudo") || slices.ContainsFunc(sudoHeaders, func(h string) bool { return ctx.Req.Header.Get(h) != "" }) {
 			ctx.Error(http.StatusBadRequest, "MCP", "sudo is not supported")
 			return
 		}
 		if a := audit_model.ActorFromContext(ctx); ctx.Doer() == nil || a == nil || !tokenCredentials[a.Credential.Type] {
-			ctx.Resp.Header().Set("WWW-Authenticate", `Bearer realm="`+setting.AppName+`"`)
 			ctx.Error(http.StatusUnauthorized, "MCP", "an access token or OAuth2 token is required")
 			return
 		}
 		h.ServeHTTP(ctx.Resp, ctx.Req)
 	})
 }
+
+// markMCP marks the request as an MCP request (auth_service.WithMCPRequest), before authentication, and adds the
+// MCP challenge to every 401, whichever check refused: it names the protected resource metadata (RFC 9728), where an
+// OAuth client finds the authorization server.
+func markMCP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		next.ServeHTTP(challenge{w}, req.WithContext(auth_service.WithMCPRequest(req.Context())))
+	})
+}
+
+// challenge sets the MCP WWW-Authenticate header on a 401.
+type challenge struct{ http.ResponseWriter }
+
+func (w challenge) WriteHeader(status int) {
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm=%q, resource_metadata=%q, scope=%q`,
+			setting.AppName, setting.AppURL+".well-known/oauth-protected-resource/api/mcp", strings.Join(auth_service.MCPDefaultScopes, " ")))
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w challenge) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // caller is one MCP request: the API context of the caller and the API router.
 type caller struct {

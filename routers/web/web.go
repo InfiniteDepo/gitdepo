@@ -691,6 +691,9 @@ func registerRoutes(m *web.Route) {
 	m.Get("/sitemap.xml", sitemapEnabled, ignExploreSignIn, HomeSitemap)
 	m.Group("/.well-known", func() {
 		m.Get("/openid-configuration", auth.OIDCWellKnown)
+		m.Get("/oauth-authorization-server", auth.OAuthServerMetadata)
+		m.Get("/oauth-protected-resource", auth.MCPResourceMetadata)
+		m.Get("/oauth-protected-resource/api/mcp", auth.MCPResourceMetadata)
 		m.Group("", func() {
 			m.Get("/nodeinfo", NodeInfoLinks)
 			m.Get("/webfinger", WebfingerQuery)

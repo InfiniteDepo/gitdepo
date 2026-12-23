@@ -4,13 +4,16 @@
 package auth_test
 
 import (
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 
 	"github.com/stretchr/testify/assert"
@@ -214,7 +217,7 @@ func TestOAuth2Grant_ScopeContains(t *testing.T) {
 func TestOAuth2Grant_GenerateNewAuthorizationCode(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	grant := unittest.AssertExistsAndLoadBean(t, &auth_model.OAuth2Grant{ID: 1})
-	code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "https://example2.com/callback", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256")
+	code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "https://example2.com/callback", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256", "")
 	require.NoError(t, err)
 	assert.NotNil(t, code)
 	assert.Greater(t, len(code.Code), 32) // secret length > 32
@@ -317,13 +320,14 @@ func TestOAuth2AuthorizationCode_GenerateRedirectURI(t *testing.T) {
 		Code:        "thecode",
 	}
 
+	iss := url.QueryEscape(strings.TrimSuffix(setting.AppURL, "/"))
 	redirect, err := code.GenerateRedirectURI("thestate")
 	require.NoError(t, err)
-	assert.Equal(t, "https://example.com/callback?code=thecode&state=thestate", redirect.String())
+	assert.Equal(t, "https://example.com/callback?code=thecode&iss="+iss+"&state=thestate", redirect.String())
 
 	redirect, err = code.GenerateRedirectURI("")
 	require.NoError(t, err)
-	assert.Equal(t, "https://example.com/callback?code=thecode", redirect.String())
+	assert.Equal(t, "https://example.com/callback?code=thecode&iss="+iss, redirect.String())
 }
 
 func TestOAuth2AuthorizationCode_Invalidate(t *testing.T) {

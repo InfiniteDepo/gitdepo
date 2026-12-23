@@ -156,6 +156,12 @@ func (app *OAuth2Application) TableName() string {
 	return "oauth2_application"
 }
 
+// IsMetadataDocumentClient reports whether the client is named by the https URL of its metadata document (see
+// services/auth/clientmetadata) rather than registered: it has no owner and its redirect URIs come from the document.
+func (app *OAuth2Application) IsMetadataDocumentClient() bool {
+	return strings.HasPrefix(app.ClientID, "https://")
+}
+
 // ContainsRedirectURI checks if redirectURI is allowed for app
 func (app *OAuth2Application) ContainsRedirectURI(redirectURI string) bool {
 	// OAuth2 requires the redirect URI to be an exact match, no dynamic parts are allowed.
@@ -327,7 +333,7 @@ func UpdateOAuth2Application(ctx context.Context, opts UpdateOAuth2ApplicationOp
 	if err != nil {
 		return nil, err
 	}
-	if app.UID != opts.UserID {
+	if app.UID != opts.UserID || app.IsMetadataDocumentClient() {
 		return nil, errors.New("UID mismatch")
 	}
 	builtinApps := BuiltinApplications()
@@ -428,7 +434,9 @@ type OAuth2AuthorizationCode struct {
 	CodeChallenge       string
 	CodeChallengeMethod string
 	RedirectURI         string
-	ValidUntil          timeutil.TimeStamp `xorm:"index"`
+	// Resource is the resource indicator (RFC 8707) of the request, the audience of the tokens; "" for the API
+	Resource   string             `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
+	ValidUntil timeutil.TimeStamp `xorm:"index"`
 }
 
 // TableName sets the table name to `oauth2_authorization_code`
@@ -447,6 +455,8 @@ func (code *OAuth2AuthorizationCode) GenerateRedirectURI(state string) (*url.URL
 		q.Set("state", state)
 	}
 	q.Set("code", code.Code)
+	// the issuer, so a client that talks to several authorization servers knows which one answered (RFC 9207)
+	q.Set("iss", strings.TrimSuffix(setting.AppURL, "/"))
 	redirect.RawQuery = q.Encode()
 	return redirect, err
 }
@@ -528,7 +538,7 @@ func (grant *OAuth2Grant) TableName() string {
 }
 
 // GenerateNewAuthorizationCode generates a new authorization code for a grant and saves it to the database
-func (grant *OAuth2Grant) GenerateNewAuthorizationCode(ctx context.Context, redirectURI, codeChallenge, codeChallengeMethod string) (code *OAuth2AuthorizationCode, err error) {
+func (grant *OAuth2Grant) GenerateNewAuthorizationCode(ctx context.Context, redirectURI, codeChallenge, codeChallengeMethod, resource string) (code *OAuth2AuthorizationCode, err error) {
 	// Add a prefix to the base32, this is in order to make it easier
 	// for code scanners to grab sensitive tokens.
 	codeSecret := "gta_" + base32Lower.EncodeToString(util.CryptoRandomBytes(32))
@@ -540,6 +550,7 @@ func (grant *OAuth2Grant) GenerateNewAuthorizationCode(ctx context.Context, redi
 		Code:                codeSecret,
 		CodeChallenge:       codeChallenge,
 		CodeChallengeMethod: codeChallengeMethod,
+		Resource:            resource,
 	}
 	if err := db.Insert(ctx, code); err != nil {
 		return nil, err

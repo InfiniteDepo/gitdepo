@@ -301,7 +301,12 @@ func TestMCP(t *testing.T) {
 	})
 	t.Run("OAuth2 token", func(t *testing.T) {
 		since := auditMaxID(t)
-		token := createOAuth2Token(t, loginUser(t, "user2"), readAll)
+		// a token issued for the MCP resource (an API token is refused: TestMCPOAuth)
+		scopes := make([]string, 0, len(readAll))
+		for _, s := range readAll {
+			scopes = append(scopes, string(s))
+		}
+		token, _ := mcpOAuthToken(t, loginUser(t, "user2"), "ce5a1322-42a7-11ed-b878-0242ac120002", "b", strings.Join(scopes, " "))
 		out, errText := mcpCall(t, mcpSession(t, "Bearer "+token), "git_repo_get", map[string]any{"repo": "user2/repo2"})
 		require.Empty(t, errText)
 		assert.Equal(t, "user2/repo2", out["full_name"])

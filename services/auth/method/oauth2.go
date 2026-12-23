@@ -74,7 +74,12 @@ func (o *OAuth2) Verify(req *http.Request, w http.ResponseWriter, _ auth.Session
 		return &auth.AuthenticationNotAttempted{}
 	}
 
+	mcp := auth.IsMCPRequest(req.Context())
 	maybeAuthToken := o.getTokenFromRequest(req)
+	if mcp {
+		// MCP tokens are sent in the Authorization header only, never in the query (MCP authorization)
+		maybeAuthToken = tokenFromAuthorizationBearer(req)
+	}
 	if !maybeAuthToken.Has() {
 		return &auth.AuthenticationNotAttempted{}
 	}
@@ -85,6 +90,17 @@ func (o *OAuth2) Verify(req *http.Request, w http.ResponseWriter, _ auth.Session
 	if err != nil {
 		log.Trace("oauth2.DefaultVerifier.ParseWithClaims: %v", err)
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
+	}
+
+	// a token issued for the MCP resource (RFC 8707) is used only there, and MCP takes no other OAuth2 token
+	if len(token.Audience) > 1 || (len(token.Audience) == 1 && !auth.IsMCPResource(token.Audience[0])) {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("oauth2 token issued for another resource")}
+	}
+	if mcp != (len(token.Audience) == 1) {
+		if mcp {
+			return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("oauth2 token not issued for the MCP resource")}
+		}
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("oauth2 token issued for the MCP resource")}
 	}
 
 	var grant *auth_model.OAuth2Grant
