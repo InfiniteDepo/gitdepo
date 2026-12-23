@@ -89,7 +89,7 @@ func ClaimShared(ctx context.Context, key string, ttl int64) bool {
 	if c.IsExist(k) {
 		return false
 	}
-	if err := c.Put(k, "1", ttl); err != nil {
+	if err := cache.PutExpiring(k, "1", ttl); err != nil {
 		log.Error("audit: unable to store a claim in the cache: %v", err)
 	}
 	return true

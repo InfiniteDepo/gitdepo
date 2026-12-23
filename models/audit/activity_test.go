@@ -256,3 +256,44 @@ func TestAggregationAcrossInstances(t *testing.T) {
 	audit_model.RecordOncePerDay(ctx, "2fa|2|3", daily)
 	assert.Len(t, entriesSince(t, since), 1, "once a day in all")
 }
+
+// The claim of a first event takes a while: events that come meanwhile, and a flush meanwhile, lose nothing.
+func TestAggregationDuringClaim(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	require.NoError(t, cache.Init())
+	audit_model.ResetActivity()
+	defer audit_model.ResetActivity()
+	defer timeutil.MockUnset()
+	ctx := audit_model.WithActor(t.Context(), &audit_model.Actor{Type: audit_model.ActorAnonymous, IP: "203.0.113.1"})
+	claim := *audit_model.ClaimFirstEvent
+	defer func() { *audit_model.ClaimFirstEvent = claim }()
+
+	t.Run("later events keep their time", func(t *testing.T) {
+		timeutil.MockSet(time.Unix(1_800_000_000, 0))
+		*audit_model.ClaimFirstEvent = func(ctx context.Context, key string, ttl int64) bool {
+			timeutil.MockSet(time.Unix(1_800_000_005, 0))
+			audit_model.RecordAggregated(ctx, failedSignIn(2), "k") // another event while this one claims
+			return false                                            // another instance wrote the first event
+		}
+		since := maxID(t)
+		audit_model.RecordAggregated(ctx, failedSignIn(2), "k")
+		audit_model.FlushAggregated(t.Context(), true)
+		entries := entriesSince(t, since)
+		require.Len(t, entries, 1)
+		assert.JSONEq(t, `{"reason":"bad_password","count":2,"first":1800000000,"last":1800000005}`, entries[0].Data)
+	})
+
+	t.Run("a flush while claiming", func(t *testing.T) {
+		timeutil.MockSet(time.Unix(1_800_000_100, 0))
+		*audit_model.ClaimFirstEvent = func(ctx context.Context, key string, ttl int64) bool {
+			audit_model.FlushAggregated(ctx, true)
+			return false
+		}
+		since := maxID(t)
+		audit_model.RecordAggregated(ctx, failedSignIn(2), "flushed")
+		audit_model.FlushAggregated(t.Context(), true)
+		entries := entriesSince(t, since)
+		require.Len(t, entries, 1, "written, not lost")
+		assert.Equal(t, "auth.signin.failed", entries[0].Action)
+	})
+}

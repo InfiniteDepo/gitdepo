@@ -126,7 +126,9 @@ func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
 		return err
 	}
 
-	if err := updateIndexerStatus(ctx, repo, sha); err != nil {
+	if err := updateIndexerStatus(ctx, repo, sha); errors.Is(err, errIndexReset) {
+		return nil // the branch rows are gone with the index: the queued full index writes them again
+	} else if err != nil {
 		return err
 	}
 	return indexExtraBranches(ctx, indexer, repo, stored, wanted)
@@ -162,7 +164,9 @@ func indexAllBranches(ctx context.Context, bi internal.BranchIndexer, repo *repo
 		return err
 	}
 
-	if err := updateIndexerStatus(ctx, repo, sha); err != nil {
+	if err := updateIndexerStatus(ctx, repo, sha); errors.Is(err, errIndexReset) {
+		return nil // the branch rows are gone with the index: the queued full index writes them again
+	} else if err != nil {
 		return err
 	}
 	keep := make(container.Set[string], len(wanted))
@@ -223,16 +227,23 @@ func indexExtraBranches(ctx context.Context, indexer internal.Indexer, repo *rep
 	return nil
 }
 
+// errIndexReset means the run's index was dropped and queued again (updateIndexerStatus): the run stops at once and
+// writes nothing more, not even its branch rows.
+var errIndexReset = errors.New("the repository's index was reset")
+
 // updateIndexerStatus stores sha as indexed. When another run stored its status meanwhile (this one held the lock
 // past its lease), both may have written documents and the index can hold a mix of their commits: it is dropped and
-// queued for a full index again, so the next run rebuilds it from one commit.
+// queued for a full index again, so the next run rebuilds it from one commit, and errIndexReset is returned.
 func updateIndexerStatus(ctx context.Context, repo *repo_model.Repository, sha string) error {
 	err := repo_model.UpdateIndexerStatus(ctx, repo, repo_model.RepoIndexerTypeCode, sha)
 	if !errors.Is(err, repo_model.ErrIndexerStatusChanged) {
 		return err
 	}
 	log.Warn("Code indexer: the status of repo %d changed while it was indexed, indexing it again", repo.ID)
-	return ResetRepoIndexer(ctx, repo)
+	if err := ResetRepoIndexer(ctx, repo); err != nil {
+		return err
+	}
+	return errIndexReset
 }
 
 // ResetRepoIndexer drops everything indexed of a repo and indexes it again, for changes

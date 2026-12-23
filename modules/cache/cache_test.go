@@ -250,3 +250,19 @@ func TestRemoveOnAnotherInstanceDuringCompute(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "new", value)
 }
+
+// The markers of Remove expire by themselves: on Redis they are not listed in the hash of keys Flush deletes, where
+// their names would stay after they expired.
+func TestRemoveMarkerNotListed(t *testing.T) {
+	createTestCache(t)
+	r, ok := conn.(*RedisCacher)
+	if !ok || r.occupyMode {
+		t.Skip("only the redis adapter lists its keys")
+	}
+	key := t.Name() + strconv.FormatInt(time.Now().UnixNano(), 10)
+	Remove(key)
+	assert.NotNil(t, conn.Get(removedKey(key)), "the marker is there")
+	listed, err := r.c.HKeys(t.Context(), r.hsetName).Result()
+	require.NoError(t, err)
+	assert.NotContains(t, listed, r.prefix+removedKey(key))
+}

@@ -206,8 +206,8 @@ func syncGitConfig() (err error) {
 	// a lock left by an instance killed while it wrote the config is never removed by itself, and removing it here
 	// could break the write of an instance that is alive: start with the config a previous start completed
 	if lock := filepath.Join(HomeDir(), ".gitconfig.lock"); configLockHeld(lock) {
-		if hooks, _ := configGet("core.hooksPath"); hooks != path.Join(HomeDir(), "hooks") {
-			return fmt.Errorf("the git config is locked by %s and was never completed: if no instance is writing it, remove the lock", lock)
+		if done, _ := configGet("gitdepo.configversion"); done != configVersion {
+			return fmt.Errorf("the git config is locked by %s and was not completed by this version: if no instance is writing it, remove the lock", lock)
 		}
 		log.Error("The git config is locked by %s, kept for %v: starting with the git config as it is, without the changes of [git.config]. If no instance is writing it, remove the lock and restart.", lock, ConfigLockWait)
 		return nil
@@ -334,9 +334,17 @@ func syncGitConfig() (err error) {
 		}
 		err = configUnsetAll("uploadpack.allowAnySHA1InWant", "true")
 	}
+	if err != nil {
+		return err
+	}
 
-	return err
+	// the last step: a start that finds the config locked uses it only when this marker shows it was completed
+	return configSet("gitdepo.configversion", configVersion)
 }
+
+// configVersion marks a git config that syncGitConfig completed. Bump it whenever a key the instances need is added
+// or changed above, so a start never runs with a config written by an older version.
+const configVersion = "1"
 
 // CheckGitVersionAtLeast check git version is at least the constraint version
 func CheckGitVersionAtLeast(atLeast string) error {

@@ -89,21 +89,27 @@ func RecordAggregated(ctx context.Context, ev Event, key string) {
 	}
 	// the first event of a minute is written by one instance of all; on the others it is counted like the rest
 	claim := "agg|" + strconv.FormatInt(int64(now)/aggregateWindow, 10) + "|" + k
-	won := ClaimShared(ctx, claim, 2*aggregateWindow)
+	won := claimFirstEvent(ctx, claim, 2*aggregateWindow)
 	agg.Lock()
-	if m[k] == b {
-		if won {
-			b.claim = claim
-		} else {
-			b.count++
-			b.first, b.last = now, now
+	kept := m[k] == b
+	if kept && won {
+		b.claim = claim
+	} else if kept {
+		// counted like the rest; events that came while this one claimed may have set last already
+		b.count++
+		b.first = now
+		if b.last == 0 {
+			b.last = now
 		}
 	}
 	agg.Unlock()
-	if won {
+	if won || !kept { // a bucket flushed while this event claimed can't count it any more: it is written
 		RecordActivity(ctx, ev)
 	}
 }
+
+// claimFirstEvent is ClaimShared, replaced in tests.
+var claimFirstEvent = ClaimShared
 
 // FlushAggregated writes the aggregates whose window has ended, or every pending one when all is set (shutdown).
 func FlushAggregated(ctx context.Context, all bool) {

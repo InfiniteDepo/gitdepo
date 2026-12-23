@@ -5,10 +5,13 @@ package code
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock/globallocktest"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/queue"
@@ -57,7 +60,7 @@ func TestIndexerStatusChangedMeanwhileResets(t *testing.T) {
 	require.NoError(t, updateIndexerStatus(ctx, newer, "bbb"))
 	unittest.AssertExistsIf(t, true, &repo_model.RepoIndexerStatus{RepoID: 1, IndexerType: repo_model.RepoIndexerTypeCode, CommitSha: "bbb"})
 
-	require.NoError(t, updateIndexerStatus(ctx, paused, "aaa"))
+	require.ErrorIs(t, updateIndexerStatus(ctx, paused, "aaa"), errIndexReset)
 	unittest.AssertExistsIf(t, false, &repo_model.RepoIndexerStatus{RepoID: 1, IndexerType: repo_model.RepoIndexerTypeCode})
 	assert.Equal(t, []int64{1}, deleted, "the documents are dropped")
 }
@@ -71,4 +74,58 @@ type deleteRecorder struct {
 func (d deleteRecorder) Delete(_ context.Context, repoID int64) error {
 	*d.deleted = append(*d.deleted, repoID)
 	return nil
+}
+
+// statusThief is an indexer during whose indexing another run stores its status: the run's CAS then fails.
+type statusThief struct {
+	deleteRecorder
+}
+
+func (s statusThief) steal(ctx context.Context, repoID int64) error {
+	_, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repoID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus))
+	if err == nil {
+		err = db.Insert(ctx, &repo_model.RepoIndexerStatus{RepoID: repoID, IndexerType: repo_model.RepoIndexerTypeCode, CommitSha: "another run"})
+	}
+	return err
+}
+
+func (s statusThief) Index(ctx context.Context, repo *repo_model.Repository, _, _ string, _ bool, _ *internal.RepoChanges) error {
+	return s.steal(ctx, repo.ID)
+}
+
+func (s statusThief) DeleteBranch(context.Context, int64, string) error { return nil }
+
+type branchStatusThief struct{ statusThief }
+
+func (s branchStatusThief) IndexBranches(ctx context.Context, repo *repo_model.Repository, _ string, _ []internal.BranchFiles) error {
+	return s.steal(ctx, repo.ID)
+}
+
+// A run whose index was reset stops there: it writes no branch rows, which would make the queued full index skip
+// those branches.
+func TestIndexResetWritesNoBranchRows(t *testing.T) {
+	for _, branchIndexer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("branch indexer=%v", branchIndexer), func(t *testing.T) {
+			unittest.PrepareTestEnv(t)
+			ctx := t.Context()
+			defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+			defer test.MockVariableValue(&indexerQueue, queue.CreateUniqueQueue[*internal.IndexerData](ctx, "code_indexer_reset_branches_test", nil))()
+			var deleted []int64
+			thief := statusThief{deleteRecorder: deleteRecorder{deleted: &deleted}}
+			var idx internal.Indexer = thief
+			if branchIndexer {
+				idx = branchStatusThief{thief}
+			}
+			old := globalIndexer.Load()
+			globalIndexer.Store(&idx)
+			defer globalIndexer.Store(old)
+			setPatterns(t, 1, "branch2")
+
+			require.NoError(t, index(git.DefaultContext, idx, 1))
+			assert.Equal(t, []int64{1}, deleted, "reset")
+			stored, err := repo_model.GetIndexerBranches(ctx, 1)
+			require.NoError(t, err)
+			assert.Empty(t, stored)
+		})
+	}
 }

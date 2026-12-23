@@ -63,6 +63,12 @@ func (c *RedisCacher) Put(key string, val any, expire int64) error {
 	return c.c.HSet(graceful.GetManager().HammerContext(), c.hsetName, key, "0").Err()
 }
 
+// putExpiring sets key for expire seconds (> 0) without listing it in the hash of keys that Flush deletes: a
+// short-lived marker would stay in that hash after it expired.
+func (c *RedisCacher) putExpiring(key string, val any, expire int64) error {
+	return c.c.Set(graceful.GetManager().HammerContext(), c.prefix+key, toStr(val), time.Duration(expire)*time.Second).Err()
+}
+
 // Get gets cached value by given key.
 func (c *RedisCacher) Get(key string) any {
 	val, err := c.c.Get(graceful.GetManager().HammerContext(), c.prefix+key).Result()

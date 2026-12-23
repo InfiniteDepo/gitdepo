@@ -37,3 +37,10 @@ func TestSyncPushMirrorBusyWhileOtherHolderSyncs(t *testing.T) {
 		})
 	}
 }
+
+// The stored time of a sync never goes backwards, though another instance's clock may be ahead, and always changes.
+func TestSyncResultTime(t *testing.T) {
+	assert.EqualValues(t, 200, syncResultTime(100, 200))
+	assert.EqualValues(t, 101, syncResultTime(100, 100), "same second")
+	assert.EqualValues(t, 301, syncResultTime(300, 200), "the other clock is ahead")
+}

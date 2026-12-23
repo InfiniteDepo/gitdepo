@@ -185,10 +185,7 @@ func TrySyncPushMirror(ctx context.Context, mirrorID int64) (ok bool, _ error) {
 	}
 
 	started := m.LastUpdateUnix
-	m.LastUpdateUnix = timeutil.TimeStampNow()
-	if m.LastUpdateUnix == started {
-		m.LastUpdateUnix++ // the stored time must change, or a later sync of this second could overwrite this result
-	}
+	m.LastUpdateUnix = syncResultTime(started, timeutil.TimeStampNow())
 
 	if stored, err := repo_model.UpdatePushMirrorSyncResult(ctx, m, started); err != nil {
 		log.Error("UpdatePushMirrorSyncResult [%d]: %v", m.ID, err)
@@ -201,6 +198,12 @@ func TrySyncPushMirror(ctx context.Context, mirrorID int64) (ok bool, _ error) {
 	log.Trace("SyncPushMirror [mirror: %d][repo: %-v]: Finished", m.ID, m.Repo)
 
 	return err == nil, nil
+}
+
+// syncResultTime is the last_update a sync stores: now, but always after the stored one, which another instance's
+// clock may have set ahead, so it never goes backwards and a later sync's compare always sees it change.
+func syncResultTime(started, now timeutil.TimeStamp) timeutil.TimeStamp {
+	return max(now, started+1)
 }
 
 func recheckPushPermitted(ctx context.Context, m *repo_model.PushMirror, remoteURL *giturl.GitURL) error {

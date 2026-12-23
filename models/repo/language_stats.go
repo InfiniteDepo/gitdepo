@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"forgejo.org/models/db"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 
 	"github.com/go-enry/go-enry/v2"
@@ -156,6 +157,16 @@ func UpdateLanguageStats(ctx context.Context, repo *Repository, commitID string,
 	}
 	defer committer.Close()
 	sess := db.GetEngine(ctx)
+
+	// two first runs both insert a status row (UpdateIndexerStatus), and on PostgreSQL and MySQL neither sees the
+	// other's uncommitted insert: lock the repository row first, so the second waits for the first's commit and then
+	// finds its row. SQLite has no FOR UPDATE; its write lock already orders the transactions.
+	if !setting.Database.Type.IsSQLite3() {
+		var id int64
+		if _, err := sess.Table("repository").Where("id = ?", repo.ID).Cols("id").ForUpdate().Get(&id); err != nil {
+			return err
+		}
+	}
 
 	oldstats, err := GetLanguageStats(ctx, repo)
 	if err != nil {

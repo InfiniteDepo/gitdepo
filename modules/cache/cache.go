@@ -204,6 +204,15 @@ func GetInt64(key string, getFunc func() (int64, error)) (int64, error) {
 	return v, err
 }
 
+// PutExpiring puts a short-lived value (expire seconds, > 0), a marker or a claim: on Redis its key is left out of
+// the hash of keys that Flush deletes, which would keep the key's name after it expired.
+func PutExpiring(key string, val any, expire int64) error {
+	if r, ok := conn.(*RedisCacher); ok {
+		return r.putExpiring(key, val, expire)
+	}
+	return conn.Put(key, val, expire)
+}
+
 // Remove key from cache
 func Remove(key string) {
 	if conn == nil {
@@ -218,7 +227,7 @@ func Remove(key string) {
 
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
-	if err := conn.Put(removedKey(key), hex.EncodeToString(b), removedMarkerSeconds); err != nil {
+	if err := PutExpiring(removedKey(key), hex.EncodeToString(b), removedMarkerSeconds); err != nil {
 		log.Error("unexpected error marking key %s removed in cache: %v", key, err)
 	}
 	err := conn.Delete(key)

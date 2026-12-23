@@ -15,3 +15,6 @@ func AnotherInstance() {
 	agg.windowStart, agg.firstWrites = 0, 0
 	agg.Unlock()
 }
+
+// ClaimFirstEvent is the claim of the first event of an aggregation window.
+var ClaimFirstEvent = &claimFirstEvent
