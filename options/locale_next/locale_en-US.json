@@ -1113,6 +1113,7 @@
 	"notification.read": "Read",
 	"notification.no_unread": "No unread notifications.",
 	"notification.no_read": "No read notifications.",
+	"notification.vulnerability_alerts": "New vulnerability alerts",
 	"notification.pin": "Pin notification",
 	"notification.mark_as_read": "Mark as read",
 	"notification.mark_as_unread": "Mark as unread",
@@ -3259,6 +3260,24 @@
 	"mail.secret_digest.foot_admin": "You receive this because you can manage secret alerts in %s. The email never contains the secrets.",
 	"mail.secret_digest.foot_pusher": "You receive this because you pushed these commits to %s. The email never contains the secrets.",
 	"mail.secret_digest.settings": "Notification settings",
+	"mail.vulnerability_alert.subject": {
+		"one": "New critical or high vulnerability alert in %s",
+		"other": "New critical or high vulnerability alerts in %s"
+	},
+	"mail.vulnerability_alert.intro": {
+		"one": "The dependencies of %[1]s now match %[2]d critical or high advisory.",
+		"other": "The dependencies of %[1]s now match %[2]d critical or high advisories."
+	},
+	"mail.vulnerability_alert.in": "in %s",
+	"mail.vulnerability_alert.maybe": "may be affected (the manifest names no exact version)",
+	"mail.vulnerability_alert.no_id": "Advisory",
+	"mail.vulnerability_alert.more": {
+		"one": "…and %d more alert in the list.",
+		"other": "…and %d more alerts in the list."
+	},
+	"mail.vulnerability_alert.open": "View vulnerability alerts",
+	"mail.vulnerability_alert.foot": "You receive this because you can manage the vulnerability alerts of %s.",
+	"mail.vulnerability_alert.settings": "Notification settings",
 	"mail.secret_poster.item.comment": "comment",
 	"mail.secret_poster.item.issue_title": "issue title",
 	"mail.secret_poster.item.issue_body": "issue description",
@@ -3274,6 +3293,8 @@
 	"mail.secret_poster.foot": "You receive this because you wrote text in %[1]s. To avoid flooding your inbox, you get at most %[2]d of these a day.",
 	"settings.notifications.group.security": "Code security",
 	"settings.notifications.event.secret_alert": "A scan finds new secrets in a repository I administer or push to, or in text I wrote",
+	"settings.notifications.event.vulnerability_alert": "A repository I write to gets new critical or high vulnerability alerts",
+	"settings.notifications.event.vulnerability_alert_maybe": "Include alerts for packages that may be affected (the manifest names no exact version)",
 	"mail.credential_expiry.days": {
 		"one": "%d day",
 		"other": "%d days"

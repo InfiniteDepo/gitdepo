@@ -173,6 +173,10 @@ var refreshAlerts = vulnerability_model.RefreshAlerts
 // RematchAlerts queues a repository for a rematch of its vulnerability alerts; services/vulnerability sets it.
 var RematchAlerts = func(repoID int64) {}
 
+// AlertsOpened tells the people who see the alerts about the ones a refresh after a scan opened (after its commit);
+// services/vulnerability sets it.
+var AlertsOpened = func(ctx context.Context, repoID int64, identities []string) {}
+
 // Scan reads the manifests of the repository's default branch, at the head as it is when the scan starts, and
 // replaces the stored dependencies. A scan that fails keeps the old dependencies and records an error code.
 func Scan(ctx context.Context, repoID int64) error {
@@ -265,6 +269,8 @@ func scan(ctx context.Context, repoID int64, rematch *bool) (requeue bool, err e
 		st, err := refreshAlerts(ctx, repo.ID, stillOn(repo.ID))
 		if err != nil {
 			log.Error("vulnerability alerts: refresh repository %d: %v", repo.ID, err)
+		} else {
+			AlertsOpened(ctx, repo.ID, st.OpenedIdentities)
 		}
 		*rematch = err != nil || st.Requeue
 	}

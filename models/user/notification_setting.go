@@ -35,7 +35,11 @@ const (
 	NotifyEventActionsFailed       NotifyEvent = "actions_failed"
 	NotifyEventCredentialExpiry    NotifyEvent = "credential_expiry"
 	NotifyEventSecretAlert         NotifyEvent = "secret_alert"
-	NotifyEventDeployments         NotifyEvent = "deployments" // a deployment waits for my review, mine was rejected or expired
+	NotifyEventVulnerabilityAlert  NotifyEvent = "vulnerability_alert" // new critical or high alerts of a repository I write to
+	NotifyEventDeployments         NotifyEvent = "deployments"         // a deployment waits for my review, mine was rejected or expired
+	// NotifyEventVulnerabilityMaybe is not a mail kind: ticked (Custom, see Ticked), the vulnerability alert
+	// notifications also list the "may be affected" alerts.
+	NotifyEventVulnerabilityMaybe NotifyEvent = "vulnerability_alert_maybe"
 	// NotifyEventOwnActions is not a mail kind: it decides whether mail about the user's own actions is sent.
 	NotifyEventOwnActions NotifyEvent = "own_actions"
 )
@@ -46,7 +50,8 @@ var AllNotifyEvents = []NotifyEvent{
 	NotifyEventPRClosed, NotifyEventPRNewCommits, NotifyEventReviewRequestedMe, NotifyEventIssueAssigned,
 	NotifyEventIssueComment, NotifyEventIssueClosedReopened, NotifyEventMention, NotifyEventWatchNewIssue,
 	NotifyEventWatchNewPR, NotifyEventWatchRelease, NotifyEventWatchEveryComment, NotifyEventActionsFailed,
-	NotifyEventCredentialExpiry, NotifyEventSecretAlert, NotifyEventDeployments, NotifyEventOwnActions,
+	NotifyEventCredentialExpiry, NotifyEventSecretAlert, NotifyEventVulnerabilityAlert, NotifyEventVulnerabilityMaybe,
+	NotifyEventDeployments, NotifyEventOwnActions,
 }
 
 func (e NotifyEvent) IsValid() bool { return slices.Contains(AllNotifyEvents, e) }
@@ -81,6 +86,12 @@ type NotificationSettings struct {
 	User, Repo map[NotifyEvent]bool
 }
 
+// Ticked reports whether the user turned on an event that is off by default and not a mail kind of its own
+// (NotifyEventVulnerabilityMaybe): only a Custom preference or an override of the repo can.
+func (s *NotificationSettings) Ticked(user *User, e NotifyEvent) bool {
+	return (user.EmailNotificationsPreference == EmailNotificationsCustom || s.HasRepoOverride()) && s.Enabled(e)
+}
+
 // HasRepoOverride reports whether the user customised this repo.
 func (s *NotificationSettings) HasRepoOverride() bool { return s != nil && len(s.Repo) > 0 }
 
@@ -97,7 +108,7 @@ func (s *NotificationSettings) Enabled(e NotifyEvent) bool {
 	if list := setting.Admin.DefaultEmailNotificationEvents; len(list) > 0 {
 		return slices.Contains(list, string(e))
 	}
-	return e != NotifyEventWatchEveryComment && e != NotifyEventOwnActions
+	return e != NotifyEventWatchEveryComment && e != NotifyEventOwnActions && e != NotifyEventVulnerabilityMaybe
 }
 
 // LoadNotificationSettings loads the user and repo rows of all given users in one query.
