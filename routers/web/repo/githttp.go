@@ -570,7 +570,7 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 
 	if service == "receive-pack" {
 		// a storage switch waits for the push, and the push goes to where the repository is once it may
-		_, unlock, err := repo_module.LockWrite(ctx, h.repo)
+		held, unlock, err := repo_module.LockWrite(ctx, h.repo)
 		if err != nil {
 			if repo_model.IsErrSwitchingStorage(err) {
 				refuseSwitching(ctx)
@@ -581,6 +581,8 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 			return
 		}
 		defer unlock()
+		// git runs with the hold: a lost lock stops the push
+		cmd = git.NewCommand(held, "receive-pack")
 	}
 
 	ctx.Resp.Header().Set("Content-Type", fmt.Sprintf("application/x-git-%s-result", service))

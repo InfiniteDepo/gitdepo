@@ -400,7 +400,7 @@ func runServ(ctx context.Context, c *cli.Command) error {
 
 	if verb == "git-receive-pack" {
 		// a storage switch waits for the push, and the push goes to where the repository is once it may
-		loc, unlock, extra := private.ServWriteLock(ctx, results.RepoID)
+		loc, lost, unlock, extra := private.ServWriteLock(ctx, results.RepoID)
 		if extra.HasError() {
 			if extra.StatusCode == http.StatusServiceUnavailable {
 				return fail(ctx, extra.UserMsg, "")
@@ -408,6 +408,17 @@ func runServ(ctx context.Context, c *cli.Command) error {
 			return fail(ctx, extra.UserMsg, "ServWriteLock: %v", extra.Error)
 		}
 		defer unlock()
+		// git stops when the server ends the hold (the lock was lost): a push must not write without it
+		var stopGit context.CancelFunc
+		ctx, stopGit = context.WithCancel(ctx)
+		defer stopGit()
+		go func() {
+			select {
+			case <-lost:
+				stopGit()
+			case <-ctx.Done():
+			}
+		}()
 		results.StorageShare, results.StorageFolder = loc.StorageShare, loc.StorageFolder
 		if repoPath, err = servRepoPath(results); err != nil {
 			return fail(ctx, "Invalid repository path", "%v", err)

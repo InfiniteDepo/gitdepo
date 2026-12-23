@@ -22,17 +22,21 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/perm"
 	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock/globallocktest"
 	"forgejo.org/modules/private"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	"forgejo.org/services/automerge"
 	"forgejo.org/services/forms"
+	mirror_service "forgejo.org/services/mirror"
 	"forgejo.org/services/repomove"
 	"forgejo.org/tests/forgery"
 
@@ -136,6 +140,15 @@ func TestRepoMove(t *testing.T) {
 		tip := func(t *testing.T, repo *repo_model.Repository, branch string) string {
 			t.Helper()
 			return mustGit(t, repo.RepoPath(), "rev-parse", "refs/heads/"+branch)
+		}
+		readOnly := func(t *testing.T, dir string) {
+			t.Helper()
+			require.NoError(t, filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+				if err != nil || !d.IsDir() {
+					return err
+				}
+				return os.Chmod(p, 0o555)
+			}))
 		}
 		stopAt := func(step string, f func(m *repo_model.RepoMove) error) func() {
 			return test.MockVariableValue(&repomove.AfterStep, func(m *repo_model.RepoMove, s string) error {
@@ -254,9 +267,10 @@ func TestRepoMove(t *testing.T) {
 		})
 
 		t.Run("crash and resume", func(t *testing.T) {
-			for i, step := range []string{repomove.StepTarget, repomove.StepFetched, repomove.StepReadOnly, repomove.StepFinalFetch, repomove.StepVerified, repomove.StepSwitched} {
+			for i, step := range []string{repomove.StepTarget, repomove.StepFetched, repomove.StepReadOnly, repomove.StepFinalFetch, repomove.StepVerified, repomove.StepKept, repomove.StepSwitched} {
 				t.Run(step, func(t *testing.T) {
 					repo := newRepo(t, fmt.Sprintf("move-crash-%d", i))
+					source := repo.RepoPath()
 					dir := clone(t, repo)
 					m := start(t, repo, "u-2")
 					func() {
@@ -264,22 +278,41 @@ func TestRepoMove(t *testing.T) {
 						require.Error(t, repomove.Run(t.Context(), m.ID))
 					}()
 					m = moveOf(m.ID)
+					var sha string
 					switch step {
-					case repomove.StepTarget, repomove.StepFetched:
-						assert.Equal(t, repo_model.RepoMoveCopying, m.State)
-					case repomove.StepSwitched:
-						assert.Equal(t, repo_model.RepoMoveDone, m.State)
+					case repomove.StepTarget, repomove.StepFetched, repomove.StepSwitched:
+						if step == repomove.StepSwitched {
+							assert.Equal(t, repo_model.RepoMoveDone, m.State)
+						} else {
+							assert.Equal(t, repo_model.RepoMoveCopying, m.State)
+						}
+						// a push between the crash and the resume is not lost
+						var err error
+						sha, err = commit(t, dir, "main", "between")
+						require.NoError(t, err)
+					case repomove.StepKept:
+						assert.Equal(t, repo_model.RepoMoveCutover, m.State)
+						assert.NoDirExists(t, source, "the legacy source is set aside before the switch")
 					default:
 						assert.Equal(t, repo_model.RepoMoveCutover, m.State)
+						// a process that dies in its cutover leaves the source read-only
+						readOnly(t, source)
 					}
-					// a push between the crash and the resume is not lost
-					sha, err := commit(t, dir, "main", "between")
-					require.NoError(t, err)
 
-					require.NoError(t, repomove.Run(t.Context(), m.ID))
+					// the resumed move puts the source back and lets it take writes before it tries the cutover again
+					func() {
+						defer stopAt(repomove.StepResumed, func(*repo_model.RepoMove) error {
+							var err error
+							sha, err = commit(t, dir, "main", "resumed")
+							require.NoError(t, err)
+							return nil
+						})()
+						require.NoError(t, repomove.Run(t.Context(), m.ID))
+					}()
 					assert.Equal(t, repo_model.RepoMoveDone, moveOf(m.ID).State)
 					repo = checkMoved(t, repo, "u-2")
 					assert.Equal(t, sha, tip(t, repo, "main"))
+					assert.NoDirExists(t, source)
 				})
 			}
 		})
@@ -451,7 +484,7 @@ func TestRepoMove(t *testing.T) {
 				assert.Contains(t, resp.Body.String(), repo_model.SwitchingStorageMessage)
 
 				// serv (pushes over SSH) gets the same text for git
-				_, _, extra := private.ServWriteLock(t.Context(), repo.ID)
+				_, _, _, extra := private.ServWriteLock(t.Context(), repo.ID)
 				assert.Equal(t, http.StatusServiceUnavailable, extra.StatusCode)
 				assert.Equal(t, repo_model.SwitchingStorageMessage, extra.UserMsg)
 				return nil
@@ -469,7 +502,7 @@ func TestRepoMove(t *testing.T) {
 			require.Error(t, err)
 
 			// serv gets the location once it may push
-			loc, release, extra := private.ServWriteLock(t.Context(), repo.ID)
+			loc, _, release, extra := private.ServWriteLock(t.Context(), repo.ID)
 			require.NoError(t, extra.Error)
 			assert.Equal(t, "u-2", loc.StorageShare)
 			release()
@@ -503,6 +536,93 @@ func TestRepoMove(t *testing.T) {
 			require.NoError(t, err)
 		})
 
+		t.Run("stale save", func(t *testing.T) {
+			repo := newRepo(t, "move-stale")
+			stale := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+			m := start(t, repo, "u-2")
+			require.NoError(t, repomove.Run(t.Context(), m.ID))
+			repo = checkMoved(t, repo, "u-2")
+			sha, err := commit(t, clone(t, repo), "main", "after the move")
+			require.NoError(t, err)
+
+			// a settings save with the repository as it was loaded before the switch
+			stale.Description = "saved late"
+			require.NoError(t, repo_module.UpdateRepository(db.DefaultContext, stale, false))
+			repo = checkMoved(t, repo, "u-2")
+			assert.Equal(t, "saved late", repo.Description)
+			assert.Equal(t, sha, tip(t, repo, "main"))
+		})
+
+		t.Run("push mirror remote after the switch", func(t *testing.T) {
+			repo := newRepo(t, "move-mirror")
+			stale := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+			m := start(t, repo, "u-2")
+			require.NoError(t, repomove.Run(t.Context(), m.ID))
+			repo = checkMoved(t, repo, "u-2")
+
+			pm := &repo_model.PushMirror{RepoID: repo.ID, Repo: stale, RemoteName: "remote_mirror_moved"}
+			require.NoError(t, mirror_service.AddPushMirrorRemote(db.DefaultContext, pm, "https://example.com/mirror.git"))
+			assert.Equal(t, "https://example.com/mirror.git", mustGit(t, repo.RepoPath(), "config", "remote.remote_mirror_moved.url"))
+			pm.Repo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+			pm.Repo.StorageShare, pm.Repo.StorageFolder = stale.StorageShare, stale.StorageFolder
+			require.NoError(t, mirror_service.RemovePushMirrorRemote(db.DefaultContext, pm))
+			_, err := gitIn(t, repo.RepoPath(), "config", "remote.remote_mirror_moved.url")
+			require.Error(t, err)
+		})
+
+		t.Run("lost lock", func(t *testing.T) {
+			repo := newRepo(t, "move-lost")
+			dir := clone(t, repo)
+			head := tip(t, repo, "main")
+			globallocktest.LoseLocks(t)
+
+			// git over HTTP runs with the hold: a lost lock stops the push
+			_, err := commit(t, dir, "main", "lost")
+			require.Error(t, err)
+			assert.Equal(t, head, tip(t, repo, "main"))
+
+			// serv learns that the hold ended, and stops git
+			loc, lost, release, extra := private.ServWriteLock(t.Context(), repo.ID)
+			require.NoError(t, extra.Error)
+			defer release()
+			assert.Equal(t, repo.StorageShare, loc.StorageShare)
+			select {
+			case <-lost:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the end of the hold was not reported")
+			}
+		})
+
+		t.Run("cleanup and rollback", func(t *testing.T) {
+			repo := newRepo(t, "move-race")
+			m := start(t, repo, "u-2")
+			require.NoError(t, repomove.Run(t.Context(), m.ID))
+			repo = checkMoved(t, repo, "u-2")
+			done := moveOf(m.ID)
+			expire := func(id, until int64) {
+				_, err := db.GetEngine(t.Context()).Exec("UPDATE repo_move SET retain_until = ? WHERE id = ?", until, id)
+				require.NoError(t, err)
+			}
+
+			// the retention ends while a rollback runs: the cleanup leaves the copy to it
+			resp := MakeRequest(t, NewRequest(t, "POST", apiURL(repo, fmt.Sprintf("/%d/rollback", done.ID))).AddTokenAuth(token), http.StatusAccepted)
+			var rb api.RepoStorageMove
+			DecodeJSON(t, resp, &rb)
+			expire(done.ID, 1)
+			require.NoError(t, repomove.Cleanup(t.Context()))
+			assert.DirExists(t, filepath.Join(setting.RepoRootPath, ".repo-moves", fmt.Sprintf("%d.git", done.ID)))
+			assert.EqualValues(t, 1, moveOf(done.ID).RetainUntil)
+
+			// the cleanup released the copy after it looked for rollbacks: the rollback is refused at its switch
+			expire(done.ID, 0)
+			require.NoError(t, repomove.Run(t.Context(), rb.ID))
+			assert.Equal(t, repo_model.RepoMoveFailed, moveOf(rb.ID).State)
+			assert.Equal(t, repo_model.RepoMoveDone, moveOf(done.ID).State)
+			checkMoved(t, repo, "u-2")
+			assert.NoDirExists(t, filepath.Join(setting.RepoRootPath, ".repo-moves", fmt.Sprintf("%d.git", done.ID)), "nothing keeps it")
+			assert.NoDirExists(t, done.SourcePath())
+		})
+
 		t.Run("permissions", func(t *testing.T) {
 			repo := newRepo(t, "move-perm")
 			// shares where user2 may not create repositories, ones gitdepo never makes, the legacy share
@@ -519,6 +639,25 @@ func TestRepoMove(t *testing.T) {
 			MakeRequest(t, NewRequestWithJSON(t, "POST", apiURL(repo, ""), &api.CreateRepoStorageMoveOption{TargetShare: "u-2"}).
 				AddTokenAuth(other), http.StatusForbidden)
 			MakeRequest(t, NewRequest(t, "GET", apiURL(repo, "")).AddTokenAuth(other), http.StatusForbidden)
+
+			// an organization's repository stays in its organization's shares, also for its admins
+			org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+			user4 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4})
+			orgRepo := forgery.CreateRepository(t, org3, &forgery.CreateRepositoryOptions{
+				Name: "move-org", Files: forgery.MapFS{"README.md": forgery.MapFile("# org")}, DefaultBranch: "main",
+				Collaborators: map[*user_model.User]perm.AccessMode{user4: perm.AccessModeAdmin},
+			})
+			orgURL := fmt.Sprintf("/api/v1/repos/org3/%s/storage/moves", orgRepo.Name)
+			for _, share := range []string{"u-4", "u-2"} {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", orgURL, &api.CreateRepoStorageMoveOption{TargetShare: share}).AddTokenAuth(other), http.StatusConflict)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", orgURL, &api.CreateRepoStorageMoveOption{TargetShare: share}).AddTokenAuth(token), http.StatusConflict)
+			}
+			unittest.AssertNotExistsBean(t, &repo_model.RepoMove{RepoID: orgRepo.ID})
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", orgURL, &api.CreateRepoStorageMoveOption{TargetShare: "o-3-direct"}).AddTokenAuth(token), http.StatusAccepted)
+			var m api.RepoStorageMove
+			DecodeJSON(t, resp, &m)
+			require.NoError(t, repomove.Run(t.Context(), m.ID))
+			assert.Equal(t, repo_model.RepoMoveDone, moveOf(m.ID).State)
 		})
 	})
 }

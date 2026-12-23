@@ -90,7 +90,7 @@ func Start(ctx context.Context, doer *user_model.User, repo *repo_model.Reposito
 	if targetShare == repo.StorageShare {
 		return nil, ErrMoveRefused{"the repository is on that share already"}
 	}
-	if err := checkTarget(ctx, doer, targetShare); err != nil {
+	if err := checkTarget(ctx, doer, repo, targetShare); err != nil {
 		return nil, err
 	}
 	m := &repo_model.RepoMove{
@@ -124,7 +124,7 @@ func Rollback(ctx context.Context, doer *user_model.User, repo *repo_model.Repos
 		return nil, ErrMoveRefused{"the repository was renamed since the move: its old copy is no longer at the path of its names"}
 	}
 	if done.SourceShare != repostorage.LegacyShare {
-		if err := checkTarget(ctx, doer, done.SourceShare); err != nil {
+		if err := checkTarget(ctx, doer, repo, done.SourceShare); err != nil {
 			return nil, err
 		}
 	}
@@ -174,7 +174,10 @@ func doerID(doer *user_model.User) int64 {
 
 // checkTarget checks that share is one gitdepo creates for an existing owner or project, and that doer may create
 // repositories there.
-func checkTarget(ctx context.Context, doer *user_model.User, share string) error {
+// checkTarget refuses a share the doer may not move repo to: site admins move anywhere, anyone else only to a share
+// of the repository's own owner where they can create repositories (an organization's repository never lands in a
+// personal share).
+func checkTarget(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, share string) error {
 	var orgID, userID int64
 	switch {
 	case strings.HasPrefix(share, "p-"):
@@ -216,6 +219,9 @@ func checkTarget(ctx context.Context, doer *user_model.User, share string) error
 	}
 	if doer == nil || doer.IsAdmin {
 		return nil
+	}
+	if owner.ID != repo.OwnerID {
+		return ErrMoveRefused{"the share must belong to the repository's owner"}
 	}
 	if userID != 0 {
 		if doer.ID != userID {
@@ -288,13 +294,9 @@ func cleanupOne(ctx context.Context, m *repo_model.RepoMove) error {
 	if err == nil && share == m.SourceShare && folder == m.SourceFolder {
 		return fmt.Errorf("the old copy is the repository's location")
 	}
-	if has, err := db.GetEngine(ctx).Where("repo_id = ? AND rollback_of = ?", m.RepoID, m.ID).In("state", repo_model.RepoMoveActiveStates).Exist(new(repo_model.RepoMove)); err != nil {
-		return err
-	} else if has {
-		return nil // a rollback fills it now
-	}
-	m.RetainUntil = 0
-	if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveDone}, "retain_until"); err != nil {
+	// ends the retention unless a rollback is filling the old copy now, in one statement: a rollback started later
+	// finds no retention and is refused at its switch
+	if released, err := repo_model.ReleaseRepoMoveCopy(ctx, m.ID); err != nil || !released {
 		return err
 	}
 	for _, p := range []string{keptPath(m), repostorage.WikiPath(keptPath(m))} {

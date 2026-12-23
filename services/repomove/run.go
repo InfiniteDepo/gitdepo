@@ -34,7 +34,9 @@ const (
 	StepReadOnly   = "read_only"   // cutover: the source no longer takes writes
 	StepFinalFetch = "final_fetch" // cutover: the last fetch, the symbolic refs and the files git doesn't fetch
 	StepVerified   = "verified"    // cutover: refs compared, connectivity checked
+	StepKept       = "kept"        // cutover: a legacy source was moved to where its old copy is kept
 	StepSwitched   = "switched"    // the repository's location was switched (the move is done)
+	StepResumed    = "resumed"     // a move resumed in its copy or cutover: the source takes writes again
 )
 
 // AfterStep, when set, is called after each step of a move; an error it returns stops the move right there, as if its
@@ -66,6 +68,9 @@ const (
 	maxCutoverTries = 30
 )
 
+// errCopyReleased is a rollback whose old copy the cleanup released before the switch.
+var errCopyReleased = errors.New("the old copy is no longer retained")
+
 // errDrain is a cutover that gave up waiting for the changes that ran.
 var errDrain = errors.New("changes of the repository's git data kept running")
 
@@ -79,11 +84,15 @@ func Run(ctx context.Context, id int64) error {
 	defer release()
 	ctx = systemCtx(held)
 
+	if err := resume(ctx, id); err != nil {
+		return err
+	}
 	for tries := 0; ; {
 		m, err := repo_model.GetRepoMoveByID(ctx, id)
 		if err != nil {
 			return err
 		}
+		from := m.State
 		switch m.State {
 		case repo_model.RepoMoveQueued:
 			m.State = repo_model.RepoMoveCopying
@@ -113,18 +122,54 @@ func Run(ctx context.Context, id int64) error {
 			return nil // ended
 		}
 		switch {
-		case err == nil, errors.Is(err, repo_model.ErrRepoMoveStateChanged):
-			continue // the next state, or the one someone else set (a cancel)
+		case err == nil:
+			continue // the next state
+		case errors.Is(err, repo_model.ErrRepoMoveStateChanged):
+			// the state someone else set (a cancel); a change of another row must not make the step run again forever
+			if cur, getErr := repo_model.GetRepoMoveByID(ctx, id); getErr != nil || cur.State == from {
+				return errors.Join(err, getErr)
+			}
+			continue
 		case errors.Is(err, errStopped), ctx.Err() != nil:
 			return err // as if the process died: the move resumes from its state
 		default:
 			log.Error("Repository move %d failed: %v", m.ID, err)
+			m.State = from // a step may have set the next state in memory before it failed
 			if m.State == repo_model.RepoMoveCutover || m.State == repo_model.RepoMoveCopying {
 				return stop(ctx, m, repo_model.RepoMoveFailed, err.Error())
 			}
 			return err
 		}
 	}
+}
+
+// resume undoes what a process that died in a copy or a cutover left: a legacy source set aside is put back, and the
+// source takes writes again until the next cutover (it waits for them, they don't wait for its retries).
+func resume(ctx context.Context, id int64) error {
+	m, err := repo_model.GetRepoMoveByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if m.State != repo_model.RepoMoveCopying && m.State != repo_model.RepoMoveCutover {
+		return nil
+	}
+	repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, m.RepoID)
+	if err != nil {
+		return err
+	}
+	src := repo.RepoPath()
+	if repo.IsLegacyStorage() {
+		if err := restoreKept(m, src); err != nil {
+			return err
+		}
+	}
+	if err := makeWritable(src); err != nil {
+		return err
+	}
+	if err := makeWritable(repo.WikiPath()); err != nil {
+		return err
+	}
+	return after(m, StepResumed)
 }
 
 // stop ends a move before its switch: the source is left as it is (writable), the target removed. A rollback's target
@@ -148,9 +193,17 @@ func stop(ctx context.Context, m *repo_model.RepoMove, state, reason string) err
 		if err != nil {
 			return err
 		}
-		if kept := keptPath(reversed); kept != m.TargetPath() {
+		switch kept := keptPath(reversed); {
+		case reversed.State != repo_model.RepoMoveDone || reversed.RetainUntil == 0:
+			// the cleanup released the old copy meanwhile: nothing keeps it any more
+			for _, p := range []string{m.TargetPath(), repostorage.WikiPath(m.TargetPath()), kept, repostorage.WikiPath(kept)} {
+				if err = removeCopy(p); err != nil {
+					break
+				}
+			}
+		case kept != m.TargetPath():
 			err = keep(m.TargetPath(), kept)
-		} else {
+		default:
 			err = keep(kept, kept) // only made read-only again
 		}
 		if err != nil {
@@ -334,6 +387,10 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 	// the source is where the repository is now (a legacy one may have been renamed since the move started)
 	m.SourceShare, m.SourceFolder = repo.StorageShare, repo.StorageFolder
 	src, dst := m.SourcePath(), m.TargetPath()
+	// a run that stopped after setting a legacy source aside, before its switch: put it back
+	if err := restoreKept(m, src); err != nil {
+		return err
+	}
 
 	if err := makeReadOnly(src); err != nil {
 		return err
@@ -377,6 +434,16 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 		return err
 	}
 
+	// a legacy source goes out of its owner's directory (which a rename of the owner moves) before the switch, so a
+	// stop after it leaves either the old location or the switch, never a copy in the way
+	if m.SourceShare == repostorage.LegacyShare {
+		if err := keep(src, keptPath(m)); err != nil {
+			return errors.Join(err, restoreKept(m, src))
+		}
+		if err := after(m, StepKept); err != nil {
+			return err
+		}
+	}
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		n, err := db.GetEngine(ctx).Exec("UPDATE repository SET storage_share = ?, storage_folder = ? WHERE id = ? AND storage_share = ? AND storage_folder = ?",
 			m.TargetShare, m.TargetFolder, repo.ID, m.SourceShare, m.SourceFolder)
@@ -391,8 +458,10 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 			return err
 		}
 		if m.RollbackOf != 0 {
-			reversed := &repo_model.RepoMove{ID: m.RollbackOf, State: repo_model.RepoMoveRolledBack}
-			if err := repo_model.UpdateRepoMove(ctx, reversed, []string{repo_model.RepoMoveDone}, "retain_until"); err != nil {
+			// only while the cleanup hasn't released the copy switched to
+			if err := repo_model.RollBackRepoMove(ctx, m.RollbackOf); errors.Is(err, repo_model.ErrRepoMoveStateChanged) {
+				return errCopyReleased // not this move's state: Run must not retry it
+			} else if err != nil {
 				return err
 			}
 		}
@@ -402,15 +471,9 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 		return record(ctx, "repo.storage.move_finished", repo, m, map[string]any{"rounds": m.Rounds})
 	})
 	if err != nil {
-		return err
+		return errors.Join(err, restoreKept(m, src))
 	}
 	switched = true
-	if m.SourceShare == repostorage.LegacyShare {
-		// out of the owner's directory, which a rename of the owner moves
-		if err := keep(src, keptPath(m)); err != nil {
-			log.Error("Repository move %d: the old copy stays at its legacy path: %v", m.ID, err)
-		}
-	}
 	return after(m, StepSwitched)
 }
 
@@ -421,6 +484,25 @@ func keptPath(m *repo_model.RepoMove) string {
 		return m.SourcePath()
 	}
 	return filepath.Join(setting.RepoRootPath, ".repo-moves", strconv.FormatInt(m.ID, 10)+".git")
+}
+
+// restoreKept puts back a legacy source at src that a cutover of m set aside (keep) without switching the repository
+// to the target; it is a no-op otherwise.
+func restoreKept(m *repo_model.RepoMove, src string) error {
+	kept := filepath.Join(setting.RepoRootPath, ".repo-moves", strconv.FormatInt(m.ID, 10)+".git")
+	if _, err := os.Lstat(src); !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := os.Lstat(kept); os.IsNotExist(err) {
+		return nil
+	}
+	if err := keep(kept, src); err != nil {
+		return err
+	}
+	if err := makeWritable(src); err != nil {
+		return err
+	}
+	return makeWritable(repostorage.WikiPath(src))
 }
 
 // keep moves a copy and its wiki from one path to another on the same volume.

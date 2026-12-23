@@ -506,8 +506,12 @@ func GetMergedBaseCommitID(ctx *context.Context, issue *issues_model.Issue) stri
 			commitSHA, err = ctx.Repo.GitRepo.ReadPatchCommit(pull.Index)
 			if err == nil {
 				// Recreate pull head in files for next time
-				if err := ctx.Repo.GitRepo.SetReference(pull.GetGitRefName(), commitSHA); err != nil {
-					log.Error("Could not write head file", err)
+				// a ref write: a storage switch waits, and the ref goes to the location read once held
+				if err := repo_module.WithWrite(ctx, ctx.Repo.Repository, func(held stdCtx.Context) error {
+					return git.NewCommand(held, "update-ref").AddDynamicArguments(pull.GetGitRefName(), commitSHA).
+						Run(&git.RunOpts{Dir: ctx.Repo.Repository.RepoPath()})
+				}); err != nil {
+					log.Error("Could not write head file: %v", err)
 				}
 			} else {
 				// There is no history available

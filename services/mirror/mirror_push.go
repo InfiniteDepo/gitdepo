@@ -35,6 +35,12 @@ var stripExitStatus = regexp.MustCompile(`exit status \d+ - `)
 var AddPushMirrorRemote = addPushMirrorRemote
 
 func addPushMirrorRemote(ctx context.Context, m *repo_model.PushMirror, addr string) error {
+	// the remote goes into the git config: a storage switch waits, and the location is read once held
+	ctx, unlock, err := repository.LockWrite(ctx, m.Repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	addRemoteAndConfig := func(addr, path string) error {
 		var cmd *git.Command
 		if m.BranchFilter == "" {
@@ -118,8 +124,13 @@ func UpdatePushMirrorBranchFilter(ctx context.Context, m *repo_model.PushMirror)
 
 // RemovePushMirrorRemote removes the push mirror remote.
 func RemovePushMirrorRemote(ctx context.Context, m *repo_model.PushMirror) error {
-	cmd := git.NewCommand(ctx, "remote", "rm").AddDynamicArguments(m.RemoteName)
 	_ = m.GetRepository(ctx)
+	ctx, unlock, err := repository.LockWrite(ctx, m.Repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cmd := git.NewCommand(ctx, "remote", "rm").AddDynamicArguments(m.RemoteName)
 
 	if _, _, err := cmd.RunStdString(&git.RunOpts{Dir: m.Repo.RepoPath()}); err != nil && !git.IsErrorExitCode(err, 2) {
 		return err

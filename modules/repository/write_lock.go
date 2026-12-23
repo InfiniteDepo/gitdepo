@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
@@ -99,12 +100,16 @@ func lockWrite(ctx, waitCtx context.Context, repo *repo_model.Repository) (conte
 		release()
 		cancel()
 	}
-	if err := refreshLocation(held, repo); err != nil {
+	if err := refreshLocation(ctx, repo); err != nil {
 		unlock()
 		return nil, nil, err
 	}
 	return context.WithValue(held, writeHeldKey(repo.ID), true), unlock, nil
 }
+
+// locationMu orders the location updates of refreshLocation: callers share a *Repository across goroutines (the
+// parallel lock calls of one request), so the struct is written only when the location really changed, under it.
+var locationMu sync.Mutex
 
 // refreshLocation reads the repository's location again: it doesn't change while the write lock is held.
 func refreshLocation(ctx context.Context, repo *repo_model.Repository) error {
@@ -112,7 +117,11 @@ func refreshLocation(ctx context.Context, repo *repo_model.Repository) error {
 	if err != nil {
 		return err
 	}
-	repo.StorageShare, repo.StorageFolder = share, folder
+	locationMu.Lock()
+	defer locationMu.Unlock()
+	if repo.StorageShare != share || repo.StorageFolder != folder {
+		repo.StorageShare, repo.StorageFolder = share, folder
+	}
 	return nil
 }
 

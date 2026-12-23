@@ -228,13 +228,6 @@ func Merge(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.U
 		return err
 	}
 	defer unlock()
-	// merges into one branch run one after another: the later one builds on the earlier one's result instead of losing
-	// the push race (merges held back by a storage switch all resume at once)
-	ctx, releaseBase, err := globallock.Lock(ctx, fmt.Sprintf("pull_merge_%d_%s", pr.BaseRepoID, pr.BaseBranch))
-	if err != nil {
-		return err
-	}
-	defer releaseBase()
 	ctx, release, err := lockPull(ctx, pr.ID)
 	if err != nil {
 		return err
@@ -246,6 +239,14 @@ func Merge(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.U
 		log.Error("Unable to load pull request itself: %v", err)
 		return fmt.Errorf("unable to load pull request itself: %w", err)
 	}
+	// merges into one branch run one after another: the later one builds on the earlier one's result instead of losing
+	// the push race (merges held back by a storage switch all resume at once). The branch is the reloaded one: a
+	// retarget takes the pull request's lock, held here.
+	ctx, releaseBase, err := globallock.Lock(ctx, fmt.Sprintf("pull_merge_%d_%s", pr.BaseRepoID, pr.BaseBranch))
+	if err != nil {
+		return err
+	}
+	defer releaseBase()
 
 	if pr.HasMerged {
 		return models.ErrPullRequestHasMerged{

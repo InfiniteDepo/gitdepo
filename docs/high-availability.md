@@ -74,7 +74,7 @@ Some changes must never run twice at once for the same object, because they work
 | `pull_working_<pull request ID>` | a pull request is updated, retargeted, merged (also by the merge queue or by hand) or checked for conflicts (creating one takes no lock: its number comes from the database) |
 | `repo_working_<repository ID>`, `repo_working_group-<project ID>` | a repository is transferred, moved between projects or restored from the trash, and a project is renamed |
 | `wiki_working_<repository ID>` | a wiki page is edited or deleted |
-| `pull_merge_<repository ID>_<branch>` | a pull request is merged into that branch (taken before `pull_working_`) |
+| `pull_merge_<repository ID>_<branch>` | a pull request is merged into that branch (taken after `pull_working_`) |
 | `repo_write_<repository ID>` (shared/exclusive) | shared by every change of a repository's git data, exclusive while a [storage move](storage-layout.md#moving-a-repository-to-another-share) switches it |
 | `repo_move_<move ID>` | a storage move runs (another instance skips it) |
 | `mirror_pull_sync_<repository ID>` | a pull mirror is synced (its repack and prune must not overlap a fetch) |

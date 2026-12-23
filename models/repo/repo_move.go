@@ -50,7 +50,7 @@ type RepoMove struct { //revive:disable-line:exported
 	// RetainUntil is when the kept source of a done move is removed; 0 once it is (or for a move that never switched).
 	RetainUntil timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 	Created     timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
-	Updated     timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"` // also the heartbeat of the instance running it
+	Updated     timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 	Finished    timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 }
 
@@ -175,8 +175,27 @@ func UpdateRepoMove(ctx context.Context, m *RepoMove, from []string, cols ...str
 	return nil
 }
 
-// TouchRepoMove moves the heartbeat of a move that runs.
-func TouchRepoMove(ctx context.Context, id int64) error {
-	_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET updated = ? WHERE id = ?", timeutil.TimeStampNow(), id)
-	return err
+// ReleaseRepoMoveCopy ends the retention of a done move's old copy, so it can be removed, unless a rollback of the move
+// is active: one statement, so a rollback and the removal never both proceed. It reports whether it did.
+func ReleaseRepoMoveCopy(ctx context.Context, id int64) (bool, error) {
+	// the derived table lets MySQL read repo_move in an UPDATE of it
+	active := builder.Select("1").From(builder.Select("id").From("repo_move").
+		Where(builder.Eq{"rollback_of": id, "state": RepoMoveActiveStates}), "r")
+	n, err := db.GetEngine(ctx).Where(builder.Eq{"id": id, "state": RepoMoveDone}.And(builder.Gt{"retain_until": 0}, builder.NotExists(active))).
+		Cols("retain_until").Update(&RepoMove{})
+	return n == 1, err
+}
+
+// RollBackRepoMove marks a done move as rolled back by the switch of its rollback, only while its old copy is still
+// retained: a copy the cleanup released may be gone.
+func RollBackRepoMove(ctx context.Context, id int64) error {
+	n, err := db.GetEngine(ctx).Where(builder.Eq{"id": id, "state": RepoMoveDone}.And(builder.Gt{"retain_until": 0})).
+		Cols("state", "retain_until").Update(&RepoMove{State: RepoMoveRolledBack})
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrRepoMoveStateChanged
+	}
+	return nil
 }

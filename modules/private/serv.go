@@ -6,6 +6,7 @@ package private
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -136,7 +137,9 @@ type WriteLockLocation struct {
 // ServWriteLock holds the repository's write lock (repo_module.LockWrite) for a push over SSH until release is called,
 // and returns the repository's location then: a storage switch waits for the push, and the push goes to where the
 // repository is once it may. A push that waited too long is refused with status 503 and a message for the user.
-func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, release func(), extra ResponseExtra) {
+// lost is closed when the server ends the hold early (the lock was lost, or the server is going down): the push must
+// stop then.
+func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, lost <-chan struct{}, release func(), extra ResponseExtra) {
 	ctx, cancel := context.WithCancel(ctx)
 	req := newInternalRequest(ctx, fmt.Sprintf("/api/internal/serv/write/%d", repoID), "GET").SetTimeout(10*time.Second, 0)
 	resp, err := req.Response()
@@ -144,7 +147,7 @@ func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, r
 		cancel()
 		extra.UserMsg = "Internal Server Connection Error"
 		extra.Error = fmt.Errorf("unable to contact gitea %q: %w", req.GoString(), err)
-		return nil, nil, extra
+		return nil, nil, nil, extra
 	}
 	release = func() {
 		resp.Body.Close()
@@ -160,15 +163,21 @@ func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, r
 			extra.UserMsg = "Internal Server Error (no message for end users)"
 		}
 		extra.Error = responseError{statusCode: resp.StatusCode, errorString: respErr.Err}
-		return nil, nil, extra
+		return nil, nil, nil, extra
 	}
 	// the server keeps the lock until this connection closes
 	loc = &WriteLockLocation{}
-	if err := json.NewDecoder(resp.Body).Decode(loc); err != nil {
+	dec := json.NewDecoder(resp.Body)
+	if err := dec.Decode(loc); err != nil {
 		release()
 		extra.UserMsg = "Internal Server Error (no message for end users)"
 		extra.Error = fmt.Errorf("decode the repository location: %w", err)
-		return nil, nil, extra
+		return nil, nil, nil, extra
 	}
-	return loc, release, extra
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = io.Copy(io.Discard, resp.Body) // returns when the server ends the hold, or on release
+	}()
+	return loc, done, release, extra
 }

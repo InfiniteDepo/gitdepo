@@ -780,8 +780,10 @@ func ServWriteLock(ctx *context.PrivateContext) {
 	defer release()
 	ctx.JSON(http.StatusOK, private.WriteLockLocation{StorageShare: repo.StorageShare, StorageFolder: repo.StorageFolder})
 	ctx.Resp.Flush()
+	// held until git is done (serv closes the connection): a graceful shutdown waits for the push like for any request.
+	// The response ends when the lock is lost or at the hammer, and serv stops git then.
 	select {
 	case <-held.Done(): // the connection closed, or the lock was lost
-	case <-graceful.GetManager().IsShutdown():
+	case <-graceful.GetManager().IsHammer():
 	}
 }
