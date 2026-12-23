@@ -147,7 +147,13 @@ func generateIDToken(ctx *IDTokenContext) {
 	claims["iss"] = strings.TrimSuffix(setting.AppURL, "/") + "/api/actions"
 	claims["jti"] = uuid.NewString() // unique per token, so a relying party can refuse a token it has seen before
 
-	signedToken, err := actions_service.IDTokenKeys().Current.JWT(claims)
+	keys, err := actions_service.IDTokenKeys()
+	if err != nil {
+		log.Error("IDTokenKeys: %v", err)
+		ctx.Error(http.StatusInternalServerError, "Error signing token")
+		return
+	}
+	signedToken, err := keys.Signing(now).JWT(claims)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "Error signing token")
 		return

@@ -447,7 +447,7 @@ func TestGenerateTaskContextRefProtected(t *testing.T) {
 		{1, "push", "refs/heads/feature", false},
 		{1, "push", "refs/tags/v-1.0", true},
 		{1, "push", "refs/tags/1.0", false},
-		{1, "pull_request", "refs/pull/1/merge", false},
+		{1, "pull_request", "refs/pull/1/head", false},
 		{3, "push", "refs/heads/release/1.0", true},
 		{3, "push", "refs/heads/main", false},
 	} {

@@ -25,29 +25,36 @@ func TestRotateAsymmetricKey(t *testing.T) {
 			require.NoError(t, err)
 
 			now := time.Now()
-			retireAt := now.Add(time.Hour)
-			old, current, err := RotateAsymmetricKey(keyPath, alg, retireAt)
+			signFrom, retireAt := now.Add(time.Minute), now.Add(time.Hour)
+			old, current, err := RotateAsymmetricKey(keyPath, alg, signFrom, retireAt)
 			require.NoError(t, err)
 			assert.Equal(t, before.ID(), old.ID())
 			assert.NotEqual(t, before.ID(), current.ID())
 
-			// the key file holds the new key, never created again
-			loaded, err := LoadAsymmetricSigningKey(keyPath, alg)
+			// the key file holds the new key, which signs from signFrom; loading it never creates another
+			loaded, err := LoadRotatingSigningKey(keyPath, alg)
 			require.NoError(t, err)
 			assert.Equal(t, current.ID(), loaded.ID())
+			assert.Equal(t, signFrom.Unix(), loaded.SignFrom.Unix())
+			assert.True(t, loaded.SignUntil.IsZero())
+			// the startup loader reads a key file with headers too
+			started, err := InitAsymmetricSigningKey(keyPath, alg)
+			require.NoError(t, err)
+			assert.Equal(t, current.ID(), started.ID())
 
 			previous, err := LoadPreviousSigningKeys(keyPath, now)
 			require.NoError(t, err)
 			require.Len(t, previous, 1)
 			assert.Equal(t, before.ID(), previous[0].ID())
 			assert.Equal(t, retireAt.Unix(), previous[0].RetireAt.Unix())
+			assert.Equal(t, signFrom.Unix(), previous[0].SignUntil.Unix(), "the old key signs until the new one takes over")
 			_, err = jwt.Parse(signed, func(*jwt.Token) (any, error) { return previous[0].VerifyKey(), nil })
 			require.NoError(t, err, "a token signed before the rotation verifies with the previous key")
 			_, err = jwt.Parse(signed, func(*jwt.Token) (any, error) { return current.VerifyKey(), nil })
 			require.Error(t, err)
 
 			// a second rotation keeps both earlier keys
-			_, _, err = RotateAsymmetricKey(keyPath, alg, retireAt.Add(time.Minute))
+			_, _, err = RotateAsymmetricKey(keyPath, alg, signFrom.Add(time.Minute), retireAt.Add(time.Minute))
 			require.NoError(t, err)
 			previous, err = LoadPreviousSigningKeys(keyPath, now)
 			require.NoError(t, err)
@@ -67,8 +74,8 @@ func TestRotateAsymmetricKey(t *testing.T) {
 
 func TestRotateAsymmetricKeyMissing(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "private.pem")
-	_, _, err := RotateAsymmetricKey(keyPath, "RS256", time.Now().Add(time.Hour))
+	_, _, err := RotateAsymmetricKey(keyPath, "RS256", time.Now(), time.Now().Add(time.Hour))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	_, _, err = RotateAsymmetricKey(keyPath, "HS256", time.Now().Add(time.Hour))
+	_, _, err = RotateAsymmetricKey(keyPath, "HS256", time.Now(), time.Now().Add(time.Hour))
 	require.ErrorAs(t, err, &ErrInvalidAlgorithmType{})
 }

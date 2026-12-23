@@ -90,11 +90,15 @@ func testActionsIDTokenKeyRotation(t *testing.T) {
 		assert.NotEmpty(t, beforeClaims["jti"])
 		assert.NotEqual(t, beforeClaims["jti"], again["jti"], "two tokens never share a jti")
 
-		oldKID := actions_service.IDTokenKeys().Current.ID()
+		keys, err := actions_service.IDTokenKeys()
+		require.NoError(t, err)
+		oldKID := keys.Signing(time.Now()).ID()
 		since := auditSinceID(t)
 		resp, extra := private.RotateActionsIDTokenKey(t.Context())
 		require.NoError(t, extra.Error)
-		newKID := actions_service.IDTokenKeys().Current.ID()
+		keys, err = actions_service.IDTokenKeys()
+		require.NoError(t, err)
+		newKID := keys.Current.ID()
 		require.NotEqual(t, oldKID, newKID)
 		assert.Contains(t, resp.Text, newKID)
 
@@ -118,18 +122,26 @@ func testActionsIDTokenKeyRotation(t *testing.T) {
 			MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(before), http.StatusOK)
 		})
 
-		t.Run("new tokens are signed with the new key", func(t *testing.T) {
+		t.Run("the old key signs until every instance knows the new one", func(t *testing.T) {
 			after := idToken(t)
 			parsed, _, err := jwt.NewParser().ParseUnverified(after, jwt.MapClaims{})
 			require.NoError(t, err)
-			assert.Equal(t, newKID, parsed.Header["kid"])
+			assert.Equal(t, oldKID, parsed.Header["kid"])
 			_, err = verifyIDToken(t, after)
 			require.NoError(t, err)
-			MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(after), http.StatusOK)
+			assert.Equal(t, newKID, keys.Signing(time.Now().Add(actions_service.IDTokenKeyReload)).ID())
+		})
+
+		t.Run("a token signed with the new key verifies at once", func(t *testing.T) {
+			// as one from an instance whose clock is a little ahead
+			newSigned, err := keys.Current.JWT(beforeClaims)
+			require.NoError(t, err)
+			_, err = verifyIDToken(t, newSigned)
+			require.NoError(t, err)
+			MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(newSigned), http.StatusOK)
 		})
 
 		t.Run("the old key retires after the tokens it signed have expired", func(t *testing.T) {
-			keys := actions_service.IDTokenKeys()
 			require.Len(t, keys.Previous, 1)
 			retireAt := keys.Previous[0].RetireAt
 			exp, err := beforeClaims.GetExpirationTime()

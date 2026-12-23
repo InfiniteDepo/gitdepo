@@ -297,7 +297,8 @@ func generateTaskContext(ctx context.Context, t *actions_model.ActionTask, ac *r
 }
 
 // refProtected reports whether a branch or tag protection rule (of the repository, its project or its organization) covers
-// ref when the task starts, as GitHub's ref_protected does. Any other ref, such as a pull request's, is not protected.
+// ref when the task starts, as GitHub's ref_protected does. Any other ref, such as a pull request's
+// (refs/pull/<n>/head), is not protected.
 func refProtected(ctx context.Context, repoID int64, ref git.RefName) (bool, error) {
 	switch {
 	case ref.IsBranch():

@@ -12,8 +12,10 @@ document (see also [`actions-projects.md`](actions-projects.md) for repositories
 
 - `ref_protected` is `"true"` when a branch protection rule (of the repository, its project or its organization) or a
   tag protection rule of the repository covers the run's ref when the job starts, and `"false"` otherwise, including
-  for pull request refs (`refs/pull/<n>/merge`). Use it with `ref` to accept only tokens from protected branches or
-  tags, for example for publishing.
+  for pull request refs (`refs/pull/<n>/head`). Use it with `ref` to accept only tokens from protected branches or
+  tags, for example for publishing. A `pull_request_target` run has the base branch as its ref, so it gets `"true"`
+  for a protected base branch while it runs for a pull request: check `event_name` as well (for example accept only
+  `push`, `release` or `workflow_dispatch`).
 - `jti` is a random identifier, unique for each token. A relying party that remembers the `jti` values it has seen
   until their `exp` can refuse a token used twice.
 
@@ -37,17 +39,23 @@ gitdepo actions rotate-id-token-key
 ```
 
 asks the running server to replace the key in `[actions] ID_TOKEN_SIGNING_PRIVATE_KEY_FILE` with a new one of
-`ID_TOKEN_SIGNING_ALGORITHM`. New tokens are signed with the new key at once. The old key is kept next to the key file
-as `<key file>.previous.<retire time>.<algorithm>.<random>` and stays in the JWKS, after the new key, until every token
-it signed has expired: the retire time is the rotation time plus `ID_TOKEN_EXPIRATION_TIME`, one minute for other
-instances to read the new key, and five minutes for clock skew. After that it leaves the JWKS and its file is removed
-by the next instance that reads the keys, without any action. Several rotations in a row keep every key that may still
-have valid tokens.
+`ID_TOKEN_SIGNING_ALGORITHM`. The new key is published in the JWKS at once, first, but signs only one minute later:
+each instance reads the key files again every minute, so by then every instance sharing the data directory (see
+[`high-availability.md`](high-availability.md)) publishes it and accepts tokens signed with it. Until then the old key
+keeps signing. An instance that is shown a token with a key ID it doesn't know reads the key files again (at most every
+5 seconds) before refusing it, and an instance that can't read the key files for 5 minutes stops signing and accepting
+tokens rather than keep using keys that may have been rotated meanwhile.
 
-Each instance reads the key files again every minute, so with several instances on one data directory (see
-[`high-availability.md`](high-availability.md)) a rotation made on any of them reaches all within a minute; tokens
-signed meanwhile with the old key verify as usual. Relying parties that cache the JWKS must fetch it again when they
-see an unknown `kid`, as OpenID Connect expects.
+The old key is kept next to the key file as `<key file>.previous.<retire time>.<algorithm>.<random>` and stays in the
+JWKS until every token it signed has expired: the retire time is the rotation time plus one minute (while it still
+signs), `ID_TOKEN_EXPIRATION_TIME`, and five minutes for clock skew. After that it leaves the JWKS and its file is
+removed by the next instance that reads the keys, without any action. Several rotations in a row keep every key that
+may still have valid tokens, and each signs in turn.
+
+Rotation is not revocation: a leaked key stays trusted after the rotation for the token lifetime plus 6 minutes, by
+gitdepo and by every relying party that fetches the JWKS, which is one more reason to keep `ID_TOKEN_EXPIRATION_TIME`
+short. Relying parties that cache the JWKS must fetch it again when they see an unknown `kid`, as OpenID Connect
+expects.
 
 A rotation is recorded in the audit log as `admin.actions.id_token_key_rotated` with the old and new key IDs and the
 retire time.

@@ -4,7 +4,9 @@
 package jwtx
 
 import (
+	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -18,38 +20,77 @@ import (
 	"forgejo.org/modules/util"
 )
 
-// A rotated key is kept next to the key file as <key file>.previous.<retire unix time>.<algorithm>.<random>, so
-// verifiers can still find it until every token it signed has expired. Instances that share the directory all see it.
+// A rotation writes the new key to the key file at once with a Sign-From PEM header, so every instance publishes it
+// before any instance signs with it, and keeps the old key next to the key file as
+// <key file>.previous.<retire unix time>.<algorithm>.<random> with a Sign-Until header: it signs until the new key
+// takes over and verifies the tokens it signed until it retires. Instances that share the directory all see both.
 
-// PreviousSigningKey is a key that signed tokens before a rotation; it verifies them until RetireAt.
-type PreviousSigningKey struct {
+const (
+	headerSignFrom  = "Sign-From"
+	headerSignUntil = "Sign-Until"
+)
+
+// RotatingSigningKey is a key with the times it signs: from SignFrom (zero: always) until SignUntil (zero: until a
+// later key takes over). A previous key verifies the tokens it signed until RetireAt.
+type RotatingSigningKey struct {
 	SigningKey
-	RetireAt time.Time
+	SignFrom, SignUntil, RetireAt time.Time
 }
 
 func previousKeyPrefix(keyPath string) string {
 	return filepath.Base(keyPath) + ".previous."
 }
 
-// LoadAsymmetricSigningKey loads the private key at keyPath, never creating one.
-func LoadAsymmetricSigningKey(keyPath, algorithm string) (SigningKey, error) {
-	key, err := loadPrivateKey(keyPath)
-	if err != nil {
-		return nil, err
+func unixHeader(headers map[string]string, name string) (time.Time, error) {
+	v, ok := headers[name]
+	if !ok {
+		return time.Time{}, nil
 	}
-	return CreateSigningKey(algorithm, key)
+	sec, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("invalid %s header %q", name, v)
+	}
+	return time.Unix(sec, 0), nil
+}
+
+// LoadRotatingSigningKey loads the private key at path with its Sign-From and Sign-Until headers, never creating one.
+func LoadRotatingSigningKey(path, algorithm string) (RotatingSigningKey, error) {
+	bytes, err := os.ReadFile(path)
+	if err != nil {
+		return RotatingSigningKey{}, err
+	}
+	block, _ := pem.Decode(bytes)
+	if block == nil || block.Type != "PRIVATE KEY" {
+		return RotatingSigningKey{}, fmt.Errorf("no PRIVATE KEY found in %s", path)
+	}
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return RotatingSigningKey{}, err
+	}
+	signingKey, err := CreateSigningKey(algorithm, key)
+	if err != nil {
+		return RotatingSigningKey{}, err
+	}
+	k := RotatingSigningKey{SigningKey: signingKey}
+	if k.SignFrom, err = unixHeader(block.Headers, headerSignFrom); err != nil {
+		return RotatingSigningKey{}, err
+	}
+	if k.SignUntil, err = unixHeader(block.Headers, headerSignUntil); err != nil {
+		return RotatingSigningKey{}, err
+	}
+	return k, nil
 }
 
 // LoadPreviousSigningKeys returns the rotated keys of keyPath that are not retired at now, and removes the files of
 // the retired ones. A file that can't be read is logged and skipped.
-func LoadPreviousSigningKeys(keyPath string, now time.Time) ([]PreviousSigningKey, error) {
+func LoadPreviousSigningKeys(keyPath string, now time.Time) ([]RotatingSigningKey, error) {
 	dir := filepath.Dir(keyPath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	prefix := previousKeyPrefix(keyPath)
-	var keys []PreviousSigningKey
+	var keys []RotatingSigningKey
 	for _, entry := range entries {
 		rest, ok := strings.CutPrefix(entry.Name(), prefix)
 		if !ok || entry.IsDir() {
@@ -73,34 +114,39 @@ func LoadPreviousSigningKeys(keyPath string, now time.Time) ([]PreviousSigningKe
 			}
 			continue
 		}
-		key, err := LoadAsymmetricSigningKey(path, parts[1])
+		key, err := LoadRotatingSigningKey(path, parts[1])
 		if err != nil {
 			log.Error("Ignoring the rotated key %s: %v", path, err)
 			continue
 		}
-		keys = append(keys, PreviousSigningKey{SigningKey: key, RetireAt: retireAt})
+		key.RetireAt = retireAt
+		keys = append(keys, key)
 	}
 	return keys, nil
 }
 
-// RotateAsymmetricKey replaces the key at keyPath with a new one of algorithm and keeps the old one as a previous key
-// until retireAt. A reader of keyPath sees the old key or the new one, never a partial file, and the old key is kept
-// before it is replaced.
-func RotateAsymmetricKey(keyPath, algorithm string, retireAt time.Time) (old, current SigningKey, err error) {
+// RotateAsymmetricKey replaces the key at keyPath with a new one of algorithm that signs from signFrom, and keeps the
+// old one as a previous key that signs until signFrom and retires at retireAt. A reader of keyPath sees the old key
+// or the new one, never a partial file, and the old key is kept before it is replaced.
+func RotateAsymmetricKey(keyPath, algorithm string, signFrom, retireAt time.Time) (old, current SigningKey, err error) {
 	if !IsValidAsymmetricAlgorithm(algorithm) {
 		return nil, nil, ErrInvalidAlgorithmType{Algorithm: algorithm}
 	}
-	oldPEM, err := os.ReadFile(keyPath)
+	oldKey, err := LoadRotatingSigningKey(keyPath, algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
-	if old, err = LoadAsymmetricSigningKey(keyPath, algorithm); err != nil {
+	oldPEM, err := pemWithHeader(oldKey.SignKey(), headerSignUntil, signFrom)
+	if err != nil {
 		return nil, nil, err
 	}
 	newPEM, err := generateAsymmetricKeyPEM(algorithm)
 	if err != nil {
 		return nil, nil, err
 	}
+	block, _ := pem.Decode(newPEM)
+	block.Headers = map[string]string{headerSignFrom: strconv.FormatInt(signFrom.Unix(), 10)}
+	newPEM = pem.EncodeToMemory(block)
 
 	dir := filepath.Dir(keyPath)
 	previous := filepath.Join(dir, fmt.Sprintf("%s%d.%s.%s", previousKeyPrefix(keyPath), retireAt.Unix(), algorithm, hex.EncodeToString(util.CryptoRandomBytes(8))))
@@ -134,6 +180,14 @@ func RotateAsymmetricKey(keyPath, algorithm string, retireAt time.Time) (old, cu
 		return nil, nil, err
 	}
 
-	current, err = LoadAsymmetricSigningKey(keyPath, algorithm)
-	return old, current, err
+	newKey, err := LoadRotatingSigningKey(keyPath, algorithm)
+	return oldKey.SigningKey, newKey.SigningKey, err
+}
+
+func pemWithHeader(key any, header string, t time.Time) ([]byte, error) {
+	bytes, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Headers: map[string]string{header: strconv.FormatInt(t.Unix(), 10)}, Bytes: bytes}), nil
 }

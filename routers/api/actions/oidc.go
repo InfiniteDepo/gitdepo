@@ -116,8 +116,14 @@ func OIDCRoutes(prefix string) *web.Route {
 }
 
 func (o *oidcRoutes) configuration(ctx *OIDCContext) {
+	set, err := actions_service.IDTokenKeys()
+	if err != nil {
+		log.Error("IDTokenKeys: %v", err)
+		ctx.Error(http.StatusInternalServerError, "Error reading the signing keys")
+		return
+	}
 	config := o.openIDConfiguration
-	for _, key := range actions_service.IDTokenKeys().Keys(time.Now()) {
+	for _, key := range set.Keys(time.Now()) {
 		if alg := key.SigningMethod().Alg(); !slices.Contains(config.IDTokenSigningAlgValuesSupported, alg) {
 			config.IDTokenSigningAlgValuesSupported = append(config.IDTokenSigningAlgValuesSupported, alg)
 		}
@@ -127,7 +133,13 @@ func (o *oidcRoutes) configuration(ctx *OIDCContext) {
 
 // keys publishes the current signing key and the rotated keys whose tokens may not have expired yet.
 func (o *oidcRoutes) keys(ctx *OIDCContext) {
-	keys := actions_service.IDTokenKeys().Keys(time.Now())
+	set, err := actions_service.IDTokenKeys()
+	if err != nil {
+		log.Error("IDTokenKeys: %v", err)
+		ctx.Error(http.StatusInternalServerError, "Error reading the signing keys")
+		return
+	}
+	keys := set.Keys(time.Now())
 	jwks := make([]map[string]string, 0, len(keys))
 	for _, key := range keys {
 		jwk, err := key.ToJWK()
@@ -152,11 +164,21 @@ func (internalIssuer) IssuerPlaceholder() string {
 }
 
 func (internalIssuer) SigningKey() jwtx.SigningKey {
-	return actions_service.IDTokenKeys().Current
+	set, err := actions_service.IDTokenKeys()
+	if err != nil {
+		log.Error("IDTokenKeys: %v", err)
+		return nil
+	}
+	return set.Signing(time.Now())
 }
 
-// SigningKeyByID returns the published key kid (the current one or a rotated one that is not retired), or nil, so a
-// token signed before a rotation is accepted until it expires.
+// SigningKeyByID returns the published key kid (the new one, the signing one or a rotated one that is not retired),
+// or nil, so a token signed before a rotation is accepted until it expires.
 func (internalIssuer) SigningKeyByID(kid string) jwtx.SigningKey {
-	return actions_service.IDTokenKeys().Key(kid, time.Now())
+	key, err := actions_service.IDTokenKey(kid)
+	if err != nil {
+		log.Error("IDTokenKey: %v", err)
+		return nil
+	}
+	return key
 }
