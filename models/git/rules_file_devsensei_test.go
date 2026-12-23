@@ -4,6 +4,7 @@
 package git
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -86,11 +87,11 @@ branches:
   - match: main
     checks:
       tasksResolved: true
-  - match: release/*
+  - match: '{release/*,**/release/*}'
     checks:
       minApprovals: 1
       tasksResolved: true
-  - match: regex:odd\{name\}
+  - match: odd\{name\}
     checks:
       tasksResolved: true
   - match: '*'
@@ -100,17 +101,20 @@ branches:
 			notes: []string{"approximated: workflows[3] (not develop).conditions: destination ~!= 'develop': the rules file can't express this condition, so the merge checks apply"},
 		},
 		{
-			name:  "minimum approvals",
-			in:    "workflows:\n  - merge-checks:\n      - minimum-approvals: 2\n      - minimum-approvals: 3\n      - minimum-approvals: 0\n",
-			out:   "version: 1\nbranches:\n  - match: '*'\n    checks:\n      minApprovals: 3\n",
-			notes: []string{"not mapped: workflows[0].merge-checks[2].minimum-approvals: 0: must be a number from 1 to 100"},
+			name: "minimum approvals",
+			in:   "workflows:\n  - merge-checks:\n      - minimum-approvals: 2\n      - minimum-approvals: 3\n      - minimum-approvals: 0\n  - conditions: [\"destination = 'main'\"]\n    merge-checks: [{minimum-approvals: 150}]\n",
+			out:  "version: 1\nbranches:\n  - match: '*'\n    checks:\n      minApprovals: 3\n  - match: main\n    checks:\n      minApprovals: 100\n",
+			notes: []string{
+				"not mapped: workflows[0].merge-checks[2].minimum-approvals: 0: must be a positive number",
+				"approximated: workflows[1].merge-checks[0].minimum-approvals: 150 approvals became 100, the most a rules file asks",
+			},
 		},
 		{
 			name: "minimum successful builds",
 			in:   "workflows:\n  - merge-checks: [{minimum-successful-builds: 1}]\n  - conditions: [\"destination = 'main'\"]\n    merge-checks: [{minimum-successful-builds: 3}]\n",
 			out:  "version: 1\nbranches:\n  - match: '*'\n    checks:\n      buildsGreen: true\n  - match: main\n    checks:\n      buildsGreen: true\n",
 			notes: []string{
-				"approximated: workflows[1].merge-checks[0]: minimum-successful-builds: 3 became buildsGreen: true",
+				"approximated: workflows[1].merge-checks[0].minimum-successful-builds: 3 became buildsGreen: true",
 			},
 		},
 		{
@@ -122,6 +126,7 @@ branches:
 			name: "code owners check",
 			in: `workflows:
   - merge-checks:
+      - team-approval: {teams: all}
       - codeowners-check: |
           Check(@@web >= 2)
           Check(@@core >= 1) | Check(@@web >= 1)
@@ -131,11 +136,12 @@ branches:
 `,
 			out: "version: 1\nbranches:\n  - match: '*'\n    checks:\n      codeOwnerApprovals: 2\n",
 			notes: []string{
-				"approximated: workflows[0].merge-checks[0].codeowners-check: Check(@@web >= 2) became codeOwnerApprovals: 2",
-				"not mapped: workflows[0].merge-checks[0].codeowners-check: Check(@@core >= 1) | Check(@@web >= 1): only Check(@@group >= n) lines map",
-				"not mapped: workflows[0].merge-checks[0].codeowners-check: OverallCheck(2)",
-				"not mapped: workflows[0].merge-checks[0].codeowners-check: AllGroupsCheck(1)",
-				"not mapped: workflows[0].merge-checks[0].fallback-owners: the rules file has no fallback owners",
+				"weaker until CODEOWNERS is written: workflows[0].merge-checks[1].codeowners-check: Check(@@web >= 2) became codeOwnerApprovals: 2",
+				"not mapped: workflows[0].merge-checks[0].team-approval",
+				"not mapped: workflows[0].merge-checks[1].codeowners-check: Check(@@core >= 1) | Check(@@web >= 1): only Check(@@group >= n) lines map",
+				"not mapped: workflows[0].merge-checks[1].codeowners-check: OverallCheck(2)",
+				"not mapped: workflows[0].merge-checks[1].codeowners-check: AllGroupsCheck(1)",
+				"not mapped: workflows[0].merge-checks[1].fallback-owners: the rules file has no fallback owners",
 			},
 		},
 		{
@@ -181,11 +187,11 @@ groups:
     - '@bob'
 defaultReviewers:
   - target: main
-    source: feature/*
+    source: '{feature/*,**/feature/*}'
     reviewers: ['@@web', '@dave']
     pick: {random: 1}
   - target: main
-    source: feature/*
+    source: '{feature/*,**/feature/*}'
     reviewers: ['@erin']
 `,
 			notes: []string{
@@ -257,7 +263,7 @@ workflows:
 			notes: []string{
 				"not mapped: labels: unknown key",
 				"not mapped: workflows[0] (evil name?[2J).colour: unknown key",
-				"not mapped: workflows[0] (evil name?[2J).merge-checks[1]: unknown merge check",
+				"not mapped: workflows[0] (evil name?[2J).merge-checks[1].labels-check: unknown merge check",
 				"not mapped: workflows[0] (evil name?[2J).actions[0]: unknown action frobnicate",
 			},
 		},
@@ -285,6 +291,110 @@ workflows:
 			}
 		})
 	}
+
+	// convert converts in, which must succeed, and returns the rules file and the notes as text
+	convert := func(t *testing.T, in string) (*RulesFile, []string) {
+		t.Helper()
+		out, notes, err := ConvertDevSensei([]byte(in), resolve)
+		require.NoError(t, err)
+		f, problems := ParseRulesFile(out)
+		require.Empty(t, problems)
+		texts := make([]string, 0, len(notes))
+		for _, n := range notes {
+			texts = append(texts, n.String())
+		}
+		return f, texts
+	}
+
+	t.Run("Bitbucket patterns match a suffix of the ref", func(t *testing.T) {
+		f, _ := convert(t, `workflows:
+  - conditions: ["destination ~= 'hotfix-*'"]
+    merge-checks: [{minimum-approvals: 1}]
+  - conditions: ["destination ~= 'feature/*'"]
+    merge-checks: [{minimum-approvals: 2}]
+  - conditions: ["destination ~= 'release/'"]
+    merge-checks: [{minimum-approvals: 3}]
+  - conditions: ["destination ~= 'x[1]\\y'"]
+    merge-checks: [{minimum-approvals: 4}]
+  - conditions: ["destination ~= 'main'", "source ~= 'feature/*'"]
+    actions: [{add-reviewers: {members: ["@alice"]}}]
+`)
+		require.Len(t, f.Branches, 4)
+		for i, c := range []struct{ match, miss []string }{
+			{match: []string{"hotfix-1", "team/hotfix-1"}, miss: []string{"hotfix", "hotfix-1/x"}},
+			{match: []string{"feature/x", "team/feature/x"}, miss: []string{"feature/x/y", "features/x"}},
+			{match: []string{"release/1.0", "release/a/b", "team/release/1"}, miss: []string{"releases/1", "release-1"}},
+			{match: []string{`x[1]\y`, `team/x[1]\y`}, miss: []string{"x1y", `x1\y`}},
+		} {
+			for _, b := range c.match {
+				assert.True(t, matchesBranch(f.Branches[i].Match, b), "%s should match %s", f.Branches[i].Match, b)
+			}
+			for _, b := range c.miss {
+				assert.False(t, matchesBranch(f.Branches[i].Match, b), "%s should not match %s", f.Branches[i].Match, b)
+			}
+		}
+		require.Len(t, f.DefaultReviewers, 1)
+		source := &ApprovalRule{SourceBranchPattern: f.DefaultReviewers[0].Source}
+		assert.True(t, source.MatchesSourceBranch("team/feature/x"))
+		assert.False(t, source.MatchesSourceBranch("team/bugfix/x"))
+	})
+
+	t.Run("a destination that can't be mapped keeps the checks on every branch", func(t *testing.T) {
+		f, notes := convert(t, `workflows:
+  - conditions:
+      - or: ["destination = 'main'", "destination ~= 'refs/tags/*'"]
+    merge-checks: [{minimum-approvals: 2}]
+`)
+		require.Len(t, f.Branches, 2)
+		assert.Equal(t, "main", f.Branches[0].Match)
+		assert.Equal(t, "*", f.Branches[1].Match)
+		assert.EqualValues(t, 2, f.Branches[1].Checks.MinApprovals)
+		assert.Equal(t, []string{"approximated: workflows[0].conditions: destination ~= 'refs/tags/*': no branch pattern stands for this destination, so the workflow applies to every branch"}, notes)
+	})
+
+	t.Run("every key of a merge check", func(t *testing.T) {
+		f, notes := convert(t, `workflows:
+  - merge-checks:
+      - {minimum-approvals: 2, minimum-successful-builds: 1, frobnicate: 1}
+      - {title: only a title}
+      - {title: odd, check: {a: 1}}
+      - {title: exact, check: ["count(approved-by) = 3"]}
+`)
+		require.Len(t, f.Branches, 1)
+		assert.EqualValues(t, 3, f.Branches[0].Checks.MinApprovals)
+		assert.True(t, f.Branches[0].Checks.BuildsGreen.Enabled)
+		assert.Equal(t, []string{
+			"not mapped: workflows[0].merge-checks[0].frobnicate: unknown merge check",
+			"not mapped: workflows[0].merge-checks[1].title: only a title: a custom check without a check list",
+			"not mapped: workflows[0].merge-checks[2].check: a: 1: a custom check must be a list of conditions",
+			"approximated: workflows[0].merge-checks[3] (exact): count(approved-by) = 3 became minApprovals: 3: more approvals don't block the merge",
+		}, notes)
+	})
+
+	t.Run("destinations joined with and in a mapping", func(t *testing.T) {
+		_, notes := convert(t, "workflows:\n  - conditions: {and: [\"destination = 'a'\", \"destination = 'b'\"]}\n    merge-checks: [no-open-tasks]\n")
+		assert.Equal(t, []string{"approximated: workflows[0].conditions: several destination conditions joined with and; each pattern gets the workflow's rules"}, notes)
+	})
+
+	t.Run("notes are deduplicated and capped, and the result stays small", func(t *testing.T) {
+		var in strings.Builder
+		in.WriteString("shared:\n  actions: &actions [")
+		for i := range 200 {
+			fmt.Fprintf(&in, "frob%d, ", i)
+		}
+		in.WriteString("]\nworkflows:\n")
+		for i := range 200 {
+			fmt.Fprintf(&in, "  - {name: w%d, actions: *actions, conditions: [\"author = 'x'\"], merge-checks: [no-open-tasks]}\n", i)
+		}
+		in.WriteString("  - {custom-attributes: {custom-groups: {web: [\"@@bb\", \"@@bb\", \"@x\"]}}}\n") // the same note twice
+		out, notes, err := ConvertDevSensei([]byte(in.String()), nil)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, len(out), MaxRulesFileSize)
+		_, problems := ParseRulesFile(out)
+		require.Empty(t, problems)
+		require.Len(t, notes, MaxDevSenseiNotes+1)
+		assert.Equal(t, fmt.Sprintf("not mapped: devsensei.yaml: … and %d more parts not mapped exactly; fix the ones above and convert again to see them", 200*201+1-MaxDevSenseiNotes), notes[MaxDevSenseiNotes].String())
+	})
 
 	t.Run("invalid input", func(t *testing.T) {
 		for in, want := range map[string]string{

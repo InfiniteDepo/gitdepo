@@ -11,7 +11,6 @@ import (
 	"io"
 	"regexp"
 
-	"forgejo.org/models"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
@@ -25,29 +24,45 @@ import (
 // bitbucketEmail finds the e-mail addresses a note quotes from devsensei.yaml: the report never shows one.
 var bitbucketEmail = regexp.MustCompile(`[^\s@'"<>()\[\],:;]+@[^\s@'"<>()\[\],:;]+`)
 
-// bitbucketDevSenseiBranch holds the converted rules file when the default branch refuses a direct commit.
+// bitbucketDevSenseiBranch is the branch the converted rules file is proposed from; "-2", "-3", ... are added when a
+// branch of that name exists without an open pull request.
 const bitbucketDevSenseiBranch = "gitdepo/devsensei-rules"
 
-// importBitbucketDevSensei converts the devsensei.yaml at the root of an imported repository's default branch into
-// .gitdepo/rules.yaml: a commit on the default branch, or a pull request when its protection refuses one. A repository
-// that has a rules file already keeps it. The report gets the outcome, and an item for every part of devsensei.yaml
-// the rules file can't express exactly.
+const maxBitbucketDevSenseiBranches = 10
+
+// importBitbucketDevSensei adds the outcome of ImportBitbucketDevSensei to the report.
 func importBitbucketDevSensei(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, ritem *BitbucketImportItem, report *BitbucketImportReport) {
+	report.Items = append(report.Items, ImportBitbucketDevSensei(ctx, doer, repo, ritem.Bitbucket)...)
+}
+
+// ImportBitbucketDevSensei converts the devsensei.yaml at the root of the default branch of an imported repository
+// (bitbucket is its KEY/slug) into .gitdepo/rules.yaml and proposes it in a pull request into the default branch, as
+// the doer. It never commits on the default branch: the import adds Bitbucket's branch restrictions only later. A
+// repository that has a rules file already keeps it, and an open pull request of an earlier run is left as it is.
+// It returns an item for the outcome and one for every part of devsensei.yaml the rules file can't express exactly,
+// none when there is no devsensei.yaml; it never fails the import.
+func ImportBitbucketDevSensei(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, bitbucket string) []*BitbucketImportItem {
 	if repo.IsEmpty {
-		return
+		return nil
 	}
-	item := &BitbucketImportItem{Kind: "rules_file", Bitbucket: ritem.Bitbucket + "/" + git_model.DevSenseiPath, Name: repo.FullName() + "/" + git_model.RulesFilePath}
+	item := &BitbucketImportItem{Kind: "rules_file", Bitbucket: bitbucket + "/" + git_model.DevSenseiPath, Name: repo.FullName() + "/" + git_model.RulesFilePath}
+	items := []*BitbucketImportItem{item}
 	content, head, found, err := readBitbucketDevSensei(ctx, repo, item)
 	if !found {
-		return
+		return nil
+	} else if err != nil {
+		item.set(BitbucketFailed, err.Error())
+		return items
+	} else if item.Status != "" { // the repository has a rules file
+		return items
 	}
-	report.Items = append(report.Items, item)
+	branch, open, err := bitbucketDevSenseiBranchFor(ctx, repo)
 	if err != nil {
 		item.set(BitbucketFailed, err.Error())
-		return
-	}
-	if item.Status != "" { // the repository has a rules file
-		return
+		return items
+	} else if open != 0 {
+		item.set(BitbucketSkipped, fmt.Sprintf("pull request #%d is open: %s was not converted again", open, git_model.DevSenseiPath))
+		return items
 	}
 	out, notes, err := git_model.ConvertDevSensei(content, func(email string) (string, bool) {
 		u, err := user_model.GetUserByEmail(ctx, email)
@@ -63,25 +78,48 @@ func importBitbucketDevSensei(ctx context.Context, doer *user_model.User, repo *
 		}
 		note := &BitbucketImportItem{Kind: "devsensei", Bitbucket: item.Bitbucket, Name: bitbucketEmail.ReplaceAllString(n.At, "<e-mail>")}
 		note.set(status, bitbucketEmail.ReplaceAllString(n.Kind+": "+n.Text, "<e-mail>"))
-		report.Items = append(report.Items, note)
+		items = append(items, note)
 	}
 	if err != nil {
 		item.set(BitbucketFailed, bitbucketEmail.ReplaceAllString(err.Error(), "<e-mail>"))
-		return
+		return items
 	}
-	status := BitbucketCreated
-	if len(notes) > 0 {
-		status = BitbucketPartial
-	}
-	reason, err := commitBitbucketRulesFile(ctx, doer, repo, head, out)
+	index, err := proposeBitbucketRulesFile(ctx, doer, repo, head, branch, out)
 	if err != nil {
-		item.set(BitbucketFailed, "converting "+git_model.DevSenseiPath+": "+err.Error())
-		return
+		item.set(BitbucketFailed, "proposing the converted "+git_model.DevSenseiPath+" from "+branch+": "+err.Error())
+		return items
 	}
+	status, reason := BitbucketCreated, fmt.Sprintf("pull request #%d from %s", index, branch)
 	if len(notes) > 0 {
-		reason += fmt.Sprintf("; %d part(s) of %s not mapped exactly, listed below and at the top of the file", len(notes), git_model.DevSenseiPath)
+		status, reason = BitbucketPartial, reason+"; the parts of "+git_model.DevSenseiPath+" not mapped exactly are listed below and at the top of the file"
 	}
 	item.set(status, reason)
+	return items
+}
+
+// bitbucketDevSenseiBranchFor finds the branch to propose the rules file from: the first name of
+// bitbucketDevSenseiBranch, -2, -3, ... that has no branch yet. open is the open pull request into the default branch
+// from one of the names before it, by its number, if there is one.
+func bitbucketDevSenseiBranchFor(ctx context.Context, repo *repo_model.Repository) (branch string, open int64, err error) {
+	for i := 1; i <= maxBitbucketDevSenseiBranches; i++ {
+		branch = bitbucketDevSenseiBranch
+		if i > 1 {
+			branch += fmt.Sprintf("-%d", i)
+		}
+		pr, err := issues_model.GetUnmergedPullRequest(ctx, repo.ID, repo.ID, branch, repo.DefaultBranch, issues_model.PullRequestFlowGithub)
+		if err == nil {
+			if err := pr.LoadIssue(ctx); err != nil {
+				return "", 0, err
+			}
+			return "", pr.Issue.Index, nil
+		} else if !issues_model.IsErrPullRequestNotExist(err) {
+			return "", 0, err
+		}
+		if !git.IsBranchExist(ctx, repo.RepoPath(), branch) {
+			return branch, 0, nil
+		}
+	}
+	return "", 0, fmt.Errorf("the branches %s to %s-%d exist: delete the ones you don't need and import again", bitbucketDevSenseiBranch, bitbucketDevSenseiBranch, maxBitbucketDevSenseiBranches)
 }
 
 // readBitbucketDevSensei reads devsensei.yaml from the head of the default branch. found is false when there is none;
@@ -119,31 +157,23 @@ func readBitbucketDevSensei(ctx context.Context, repo *repo_model.Repository, it
 	return content, commit.ID.String(), true, err
 }
 
-// commitBitbucketRulesFile commits the rules file on the default branch as the doer, or, when the branch's protection
-// refuses that, on a branch of its own with a pull request into the default branch.
-func commitBitbucketRulesFile(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, head string, content []byte) (string, error) {
-	opts := func(branch string) *files_service.ChangeRepoFilesOptions {
-		return &files_service.ChangeRepoFilesOptions{
-			LastCommitID: head,
-			OldBranch:    repo.DefaultBranch,
-			NewBranch:    branch,
-			Message:      "Convert " + git_model.DevSenseiPath + " into " + git_model.RulesFilePath,
-			Files:        []*files_service.ChangeRepoFile{{Operation: "create", TreePath: git_model.RulesFilePath, ContentReader: bytes.NewReader(content)}},
-		}
-	}
-	_, err := files_service.ChangeRepoFiles(ctx, repo, doer, opts(repo.DefaultBranch))
-	if err == nil {
-		return "committed on " + repo.DefaultBranch, nil
-	} else if !models.IsErrUserCannotCommit(err) {
-		return "", err
-	}
-	if _, err := files_service.ChangeRepoFiles(ctx, repo, doer, opts(bitbucketDevSenseiBranch)); err != nil {
-		return "", err
+// proposeBitbucketRulesFile commits the rules file on a new branch from the head of the default branch, as the doer,
+// and opens a pull request from it into the default branch. It returns the pull request's number.
+func proposeBitbucketRulesFile(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, head, branch string, content []byte) (int64, error) {
+	title := "Convert " + git_model.DevSenseiPath + " into " + git_model.RulesFilePath
+	if _, err := files_service.ChangeRepoFiles(ctx, repo, doer, &files_service.ChangeRepoFilesOptions{
+		LastCommitID: head,
+		OldBranch:    repo.DefaultBranch,
+		NewBranch:    branch,
+		Message:      title,
+		Files:        []*files_service.ChangeRepoFile{{Operation: "create", TreePath: git_model.RulesFilePath, ContentReader: bytes.NewReader(content)}},
+	}); err != nil {
+		return 0, err
 	}
 	issue := &issues_model.Issue{
 		RepoID:   repo.ID,
 		Repo:     repo,
-		Title:    "Convert " + git_model.DevSenseiPath + " into " + git_model.RulesFilePath,
+		Title:    title,
 		PosterID: doer.ID,
 		Poster:   doer,
 		IsPull:   true,
@@ -153,14 +183,14 @@ func commitBitbucketRulesFile(ctx context.Context, doer *user_model.User, repo *
 	pr := &issues_model.PullRequest{
 		HeadRepoID: repo.ID,
 		BaseRepoID: repo.ID,
-		HeadBranch: bitbucketDevSenseiBranch,
+		HeadBranch: branch,
 		BaseBranch: repo.DefaultBranch,
 		HeadRepo:   repo,
 		BaseRepo:   repo,
 		Type:       issues_model.PullRequestGitea,
 	}
 	if err := pull_service.NewPullRequest(ctx, repo, issue, nil, nil, pr, nil); err != nil {
-		return "", err
+		return 0, err
 	}
-	return fmt.Sprintf("%s is protected: pull request #%d from %s", repo.DefaultBranch, issue.Index, bitbucketDevSenseiBranch), nil
+	return issue.Index, nil
 }

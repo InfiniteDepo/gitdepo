@@ -53,7 +53,7 @@ const anyRefID = "ANY_REF_MATCHER_ID"
 
 var anyRef = RefMatcher{ID: anyRefID, DisplayID: anyRefID, Type: MatcherType{ID: "ANY_REF", Name: "Any branch"}}
 
-// antPattern turns a branch rule name made from a Bitbucket pattern (migrations.BitbucketGlob) back into it; ok is
+// antPattern turns a branch rule name made from a Bitbucket pattern (git_model.BitbucketGlob) back into it; ok is
 // false for a glob the translation doesn't make.
 func antPattern(rule string) (string, bool) {
 	s := rule
@@ -72,7 +72,7 @@ func antPattern(rule string) (string, bool) {
 		b.WriteByte(s[i])
 	}
 	ant := b.String()
-	return ant, migrations.BitbucketGlob(ant) == rule
+	return ant, git_model.BitbucketGlob(ant) == rule
 }
 
 // ruleMatcher is the Bitbucket matcher of a branch rule: a branch for a plain name, else a pattern under refs/heads/
@@ -126,7 +126,7 @@ func ruleName(ctx *context.APIContext, field string, m *RefMatcher) (string, boo
 		if strings.HasSuffix(pattern, "/") {
 			pattern += "**"
 		}
-		name = migrations.BitbucketGlob(pattern)
+		name = git_model.BitbucketGlob(pattern)
 	default:
 		ctx.Error(http.StatusBadRequest, "", field+": matcher type "+m.Type.ID+" is not supported by gitdepo; use BRANCH or PATTERN.")
 		return "", false

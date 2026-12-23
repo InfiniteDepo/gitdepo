@@ -4,6 +4,7 @@
 package cmd
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,6 +43,22 @@ func TestConvertDevSenseiCmd(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(written), "minApprovals: 2")
 	assert.Contains(t, string(written), "# - not mapped: workflows[0].merge-checks[1].team-approval")
+
+	_, err = runTestApp(NewMainApp("version", "version-extra"), "./gitea", "admin", "rules", "convert-devsensei", "-o", out, in)
+	require.ErrorContains(t, err, "exists: use --force to replace it")
+	require.NoError(t, os.WriteFile(out, []byte("old"), 0o600))
+	_, err = runTestApp(NewMainApp("version", "version-extra"), "./gitea", "admin", "rules", "convert-devsensei", "--force", "-o", out, in)
+	require.NoError(t, err)
+	written, err = os.ReadFile(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(written), "minApprovals: 2", "--force replaces it")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 2, "no temporary file is left")
+
+	require.NoError(t, os.WriteFile(in, bytes.Repeat([]byte("#"), 10<<20), 0o644))
+	_, err = runTestApp(NewMainApp("version", "version-extra"), "./gitea", "admin", "rules", "convert-devsensei", in)
+	require.ErrorContains(t, err, "larger than 256 KiB")
 
 	require.NoError(t, os.WriteFile(in, []byte("workflows: {}"), 0o644))
 	_, err = runTestApp(NewMainApp("version", "version-extra"), "./gitea", "admin", "rules", "convert-devsensei", in)

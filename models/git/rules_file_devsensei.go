@@ -25,6 +25,8 @@ const (
 	DevSenseiNotMapped    = "not mapped"   // left out of the rules file
 	DevSenseiApproximated = "approximated" // mapped to something close, stricter or broader where it can't be exact
 	DevSenseiBuiltIn      = "built in"     // gitdepo does it without a rule
+	// mapped to a check that is weaker than DevSensei's until the repository has a CODEOWNERS file; listed first
+	DevSenseiWeaker = "weaker until CODEOWNERS is written"
 )
 
 // DevSenseiNote is a part of a devsensei.yaml the rules file doesn't express exactly. At names where it is (a path
@@ -130,16 +132,48 @@ func ConvertDevSensei(content []byte, resolveEmail func(email string) (string, b
 	if err := enc.Encode(out); err != nil {
 		return nil, nil, err
 	}
-	if _, problems := ParseRulesFile(body.Bytes()); len(problems) > 0 {
-		return nil, c.notes, fmt.Errorf("the converted rules file is invalid: %s", strings.Join(problems, "; "))
-	}
+	notes := devSenseiNotes(c.notes)
 	var buf bytes.Buffer
 	buf.WriteString("# Converted from " + DevSenseiPath + ". Check it, and the notes below, before you rely on it.\n")
-	for _, n := range c.notes {
+	for _, n := range notes {
 		buf.WriteString("# - " + n.String() + "\n")
 	}
 	buf.Write(body.Bytes())
-	return buf.Bytes(), c.notes, nil
+	if buf.Len() > MaxRulesFileSize {
+		return nil, notes, fmt.Errorf("the converted rules file is larger than %d KiB", MaxRulesFileSize>>10)
+	}
+	if _, problems := ParseRulesFile(buf.Bytes()); len(problems) > 0 {
+		return nil, notes, fmt.Errorf("the converted rules file is invalid: %s", strings.Join(problems, "; "))
+	}
+	return buf.Bytes(), notes, nil
+}
+
+// MaxDevSenseiNotes is the number of notes a conversion lists; the rest are counted in a last note.
+const MaxDevSenseiNotes = 200
+
+// devSenseiNotes drops repeated notes, puts the ones that leave a check weaker first, and keeps at most
+// MaxDevSenseiNotes of them.
+func devSenseiNotes(all []DevSenseiNote) []DevSenseiNote {
+	seen := map[DevSenseiNote]bool{}
+	notes := make([]DevSenseiNote, 0, min(len(all), MaxDevSenseiNotes+1))
+	more := 0
+	for _, weaker := range []bool{true, false} {
+		for _, n := range all {
+			if (n.Kind == DevSenseiWeaker) != weaker || seen[n] {
+				continue
+			}
+			seen[n] = true
+			if len(notes) < MaxDevSenseiNotes {
+				notes = append(notes, n)
+			} else {
+				more++
+			}
+		}
+	}
+	if more > 0 {
+		notes = append(notes, DevSenseiNote{At: DevSenseiPath, Kind: DevSenseiNotMapped, Text: fmt.Sprintf("… and %d more parts not mapped exactly; fix the ones above and convert again to see them", more)})
+	}
+	return notes
 }
 
 // devSenseiRulesFile is RulesFile for output: only what the conversion sets, with flow lists.
@@ -376,7 +410,7 @@ func (c *devSenseiConverter) workflow(at string, w map[string]any) {
 // scope reads the destination and source of a workflow's conditions, a list joined with "and".
 func (c *devSenseiConverter) scope(at string, conditions any) workflowScope {
 	s := workflowScope{}
-	var targets []string
+	var targets, unmapped []string // unmapped: destination conditions no branch pattern stands for
 	var walk func(v any)
 	walk = func(v any) {
 		switch v := v.(type) {
@@ -392,19 +426,23 @@ func (c *devSenseiConverter) scope(at string, conditions any) workflowScope {
 					walk(v[key])
 				case "or": // an or of destinations is a list of patterns; any other or is left out
 					list, _ := v[key].([]any)
-					var patterns []string
+					var patterns, bad []string
 					for _, e := range list {
-						pattern, ok := devSenseiDestination(e)
-						if !ok {
-							patterns = nil
+						pattern, dest, ok := devSenseiDestination(e)
+						if !dest {
+							patterns, bad = nil, nil
 							break
+						} else if ok {
+							patterns = append(patterns, pattern)
+						} else {
+							bad = append(bad, devSenseiText(e))
 						}
-						patterns = append(patterns, pattern)
 					}
-					if len(patterns) == 0 {
+					if len(patterns)+len(bad) == 0 {
 						s.dropped = append(s.dropped, "or: "+devSenseiText(v[key]))
 					} else {
 						targets = append(targets, patterns...)
+						unmapped = append(unmapped, bad...)
 					}
 				default:
 					s.dropped = append(s.dropped, key+": "+devSenseiText(v[key]))
@@ -412,19 +450,19 @@ func (c *devSenseiConverter) scope(at string, conditions any) workflowScope {
 			}
 		default:
 			cond := devSenseiText(v)
-			if pattern, ok := devSenseiDestination(cond); ok {
+			if pattern, dest, ok := devSenseiDestination(cond); ok {
 				targets = append(targets, pattern)
+				return
+			} else if dest {
+				unmapped = append(unmapped, cond)
 				return
 			}
 			if m := devSenseiCompare.FindStringSubmatch(cond); m != nil {
 				value := m[3] + m[4] + m[5]
 				switch {
 				case m[1] == "source" && (m[2] == "=" || m[2] == "~=") && s.source == "":
-					if m[2] == "=" {
-						value = devSenseiExact(value)
-					}
-					if value != "" && ValidateGlobPattern(value, '/') == nil {
-						s.source = value
+					if pattern, ok := devSenseiPattern(m[2], value); ok && ValidateGlobPattern(pattern, '/') == nil {
+						s.source = pattern
 						return
 					}
 				case m[1] == "author":
@@ -436,64 +474,74 @@ func (c *devSenseiConverter) scope(at string, conditions any) workflowScope {
 		}
 	}
 	walk(conditions)
-	if len(targets) > 1 && !devSenseiOnlyOr(conditions) {
+	if len(targets) > 1 && devSenseiDestinations(conditions) > 1 {
 		c.note(at, DevSenseiApproximated, "several destination conditions joined with and; each pattern gets the workflow's rules")
 	}
 	for _, t := range targets {
 		if err := validateBranchPattern(t); err != nil {
-			c.note(at, DevSenseiNotMapped, "destination %s: %v", t, err)
-			continue
-		}
-		if !slices.Contains(s.targets, t) {
+			unmapped = append(unmapped, "destination "+t+": "+err.Error())
+		} else if !slices.Contains(s.targets, t) {
 			s.targets = append(s.targets, t)
 		}
 	}
-	if len(targets) == 0 {
-		s.targets = []string{"*"}
-	} else if len(s.targets) == 0 {
-		c.note(at, DevSenseiApproximated, "no destination could be mapped; the workflow applies to every branch")
-		s.targets = []string{"*"}
+	// a destination that can't be mapped must not lose the workflow's rules: they apply to every branch
+	for _, cond := range unmapped {
+		c.note(at, DevSenseiApproximated, "%s: no branch pattern stands for this destination, so the workflow applies to every branch", cond)
+	}
+	if len(s.targets) == 0 || len(unmapped) > 0 {
+		s.targets = append(s.targets, "*")
 	}
 	return s
 }
 
-// devSenseiOnlyOr reports whether the destinations of conditions all sit in one or block.
-func devSenseiOnlyOr(conditions any) bool {
-	n := 0
-	list, _ := conditions.([]any)
-	for _, e := range list {
-		if _, ok := devSenseiDestination(e); ok {
-			n++
-		} else if m, ok := e.(map[string]any); ok && m["or"] != nil {
+// devSenseiDestinations counts the destination conditions of conditions joined with and (an or counts once).
+func devSenseiDestinations(v any) int {
+	switch v := v.(type) {
+	case []any:
+		n := 0
+		for _, e := range v {
+			n += devSenseiDestinations(e)
+		}
+		return n
+	case map[string]any:
+		n := devSenseiDestinations(v["and"])
+		if v["or"] != nil {
 			n++
 		}
+		return n
 	}
-	return n <= 1
+	if _, dest, _ := devSenseiDestination(v); dest {
+		return 1
+	}
+	return 0
 }
 
-// devSenseiDestination reads `destination = 'main'` (an exact name) or `destination ~= 'release/*'` (a glob).
-func devSenseiDestination(v any) (string, bool) {
-	cond, ok := v.(string)
-	if !ok {
-		return "", false
+// devSenseiDestination reads `destination = 'main'` (an exact name) or `destination ~= 'release/*'` (a Bitbucket
+// pattern). dest reports a destination condition of either kind, ok that a branch pattern stands for it.
+func devSenseiDestination(v any) (pattern string, dest, ok bool) {
+	cond, isString := v.(string)
+	if !isString {
+		return "", false, false
 	}
 	m := devSenseiCompare.FindStringSubmatch(cond)
 	if m == nil || m[1] != "destination" || (m[2] != "=" && m[2] != "~=") {
-		return "", false
+		return "", false, false
 	}
-	value := m[3] + m[4] + m[5]
-	if m[2] == "=" {
-		value = devSenseiExact(value)
-	}
-	return value, value != ""
+	pattern, ok = devSenseiPattern(m[2], m[3]+m[4]+m[5])
+	return pattern, true, ok
 }
 
-// devSenseiExact makes an exact branch name a pattern that matches only it.
-func devSenseiExact(name string) string {
-	if strings.ContainsAny(name, `*?[]{}\!`) {
-		return "regex:" + regexp.QuoteMeta(name)
+// devSenseiPattern translates the value of a branch condition: with "=" an exact name, with "~=" a Bitbucket
+// pattern, which matches a suffix of the ref and ends in "**" after a trailing "/".
+func devSenseiPattern(op, value string) (string, bool) {
+	if value == "" {
+		return "", false
 	}
-	return name
+	if op == "=" {
+		return BitbucketBranchName(value), true
+	}
+	rule, _, ok := BitbucketPatternRule(value)
+	return rule, ok
 }
 
 func (c *devSenseiConverter) addChecks(target string, checks RulesChecks) {
@@ -511,17 +559,29 @@ func (c *devSenseiConverter) addChecks(target string, checks RulesChecks) {
 	}
 }
 
-func devSenseiNumber(at string, v any, c *devSenseiConverter) (int64, bool) {
+// number reads a count of at least 1. A count above what a rules file asks becomes that maximum: stricter checks
+// would be lost otherwise.
+func (c *devSenseiConverter) number(at string, v any) (int64, bool) {
 	n, ok := v.(int)
-	if !ok || n < 1 || n > maxRulesApprovals {
-		c.note(at, DevSenseiNotMapped, "%s: must be a number from 1 to %d", devSenseiText(v), maxRulesApprovals)
+	if !ok || n < 1 {
+		c.note(at, DevSenseiNotMapped, "%s: must be a positive number", devSenseiText(v))
 		return 0, false
 	}
-	return int64(n), true
+	return c.approvals(at, int64(n)), true
+}
+
+// approvals caps a number of approvals at the most a rules file asks.
+func (c *devSenseiConverter) approvals(at string, n int64) int64 {
+	if n > maxRulesApprovals {
+		c.note(at, DevSenseiApproximated, "%d approvals became %d, the most a rules file asks", n, maxRulesApprovals)
+		return maxRulesApprovals
+	}
+	return n
 }
 
 var devSenseiBuilds = &RulesBuilds{Enabled: true}
 
+// mergeCheck maps one entry of merge-checks: a string alias, or a mapping whose keys are each mapped or noted.
 func (c *devSenseiConverter) mergeCheck(at string, check any, into *RulesChecks) {
 	if s, ok := check.(string); ok {
 		if s == "no-open-tasks" {
@@ -536,51 +596,65 @@ func (c *devSenseiConverter) mergeCheck(at string, check any, into *RulesChecks)
 		c.note(at, DevSenseiNotMapped, "unknown merge check %s", devSenseiText(check))
 		return
 	}
-	switch {
-	case m["minimum-approvals"] != nil:
-		if n, ok := devSenseiNumber(at+".minimum-approvals", m["minimum-approvals"], c); ok {
-			into.MinApprovals = max(into.MinApprovals, n)
-		}
-	case m["minimum-successful-builds"] != nil:
-		if n, ok := devSenseiNumber(at+".minimum-successful-builds", m["minimum-successful-builds"], c); ok {
-			into.BuildsGreen = devSenseiBuilds
-			if n > 1 {
-				c.note(at, DevSenseiApproximated, "minimum-successful-builds: %d became buildsGreen: true (every build of the head commit succeeded, and there is one); it doesn't count builds", n)
+	for _, key := range sortedKeys(m) {
+		kat := at + "." + key
+		switch key {
+		case "minimum-approvals":
+			if n, ok := c.number(kat, m[key]); ok {
+				into.MinApprovals = max(into.MinApprovals, n)
 			}
-		}
-	case m["codeowners-check"] != nil:
-		for line := range strings.SplitSeq(devSenseiText(m["codeowners-check"]), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if g := devSenseiOwnerCheck.FindStringSubmatch(line); g != nil {
-				n, _ := strconv.ParseInt(g[2], 10, 64)
-				if n >= 1 && n <= maxRulesApprovals {
-					into.CodeOwnerApprovals = max(into.CodeOwnerApprovals, n)
-					c.note(at+".codeowners-check", DevSenseiApproximated,
-						"%s became codeOwnerApprovals: %d: that many approvals, and a code owner of CODEOWNERS for every changed file, not %d of @@%s on the group's paths", line, n, n, g[1])
-					continue
+		case "minimum-successful-builds":
+			if n, ok := c.number(kat, m[key]); ok {
+				into.BuildsGreen = devSenseiBuilds
+				if n > 1 {
+					c.note(kat, DevSenseiApproximated, "%d became buildsGreen: true (every build of the head commit succeeded, and there is one); it doesn't count builds", n)
 				}
 			}
-			c.note(at+".codeowners-check", DevSenseiNotMapped, "%s: only Check(@@group >= n) lines map", line)
+		case "codeowners-check":
+			c.codeOwnersCheck(kat, m[key], into)
+		case "fallback-owners":
+			c.note(kat, DevSenseiNotMapped, "the rules file has no fallback owners")
+		case "team-approval":
+			c.note(kat, DevSenseiNotMapped, "the rules file has no team approval")
+		case "check":
+			list, ok := m[key].([]any)
+			if s, isString := m[key].(string); isString {
+				list, ok = []any{s}, true
+			}
+			if !ok {
+				c.note(kat, DevSenseiNotMapped, "%s: a custom check must be a list of conditions", devSenseiText(m[key]))
+				continue
+			}
+			title := devSenseiText(m["title"])
+			for _, cond := range list {
+				c.customCheck(at+" ("+title+")", devSenseiText(cond), into)
+			}
+		case "title":
+			if m["check"] == nil {
+				c.note(kat, DevSenseiNotMapped, "%s: a custom check without a check list", devSenseiText(m[key]))
+			}
+		default:
+			c.note(kat, DevSenseiNotMapped, "unknown merge check")
 		}
-		if m["fallback-owners"] != nil {
-			c.note(at+".fallback-owners", DevSenseiNotMapped, "the rules file has no fallback owners")
+	}
+}
+
+func (c *devSenseiConverter) codeOwnersCheck(at string, v any, into *RulesChecks) {
+	for line := range strings.SplitSeq(devSenseiText(v), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
-	case m["team-approval"] != nil:
-		c.note(at+".team-approval", DevSenseiNotMapped, "the rules file has no team approval")
-	case m["check"] != nil || m["title"] != nil:
-		list, ok := m["check"].([]any)
-		if !ok && m["check"] != nil {
-			list = []any{m["check"]}
+		if g := devSenseiOwnerCheck.FindStringSubmatch(line); g != nil {
+			if n, _ := strconv.ParseInt(g[2], 10, 64); n >= 1 {
+				n = c.approvals(at, n)
+				into.CodeOwnerApprovals = max(into.CodeOwnerApprovals, n)
+				c.note(at, DevSenseiWeaker,
+					"%s became codeOwnerApprovals: %d: that many approvals, and a code owner of CODEOWNERS for every changed file, not %d of @@%s on the group's paths", line, n, n, g[1])
+				continue
+			}
 		}
-		title := devSenseiText(m["title"])
-		for _, cond := range list {
-			c.customCheck(at+" ("+title+")", devSenseiText(cond), into)
-		}
-	default:
-		c.note(at, DevSenseiNotMapped, "unknown merge check %s", devSenseiText(check))
+		c.note(at, DevSenseiNotMapped, "%s: only Check(@@group >= n) lines map", line)
 	}
 }
 
@@ -593,12 +667,16 @@ func (c *devSenseiConverter) customCheck(at, cond string, into *RulesChecks) {
 	if m := devSenseiCount.FindStringSubmatch(cond); m != nil {
 		n, _ := strconv.ParseInt(m[3], 10, 64)
 		switch {
+		case m[1] == "approved-by" && m[2] == "=" && n >= 1:
+			into.MinApprovals = max(into.MinApprovals, c.approvals(at, n))
+			c.note(at, DevSenseiApproximated, "%s became minApprovals: %d: more approvals don't block the merge", cond, min(n, maxRulesApprovals))
+			return
 		case m[1] == "approved-by" && m[2] != "=":
 			if m[2] == ">" {
 				n++
 			}
-			if n >= 1 && n <= maxRulesApprovals {
-				into.MinApprovals = max(into.MinApprovals, n)
+			if n >= 1 {
+				into.MinApprovals = max(into.MinApprovals, c.approvals(at, n))
 				return
 			}
 		case m[1] == "open-tasks" && m[2] == "=" && n == 0:

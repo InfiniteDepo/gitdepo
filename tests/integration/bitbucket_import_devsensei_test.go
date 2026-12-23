@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
@@ -140,20 +141,24 @@ func TestBitbucketImportDevSensei(t *testing.T) {
 			return out
 		}
 
-		t.Run("committed on the default branch", func(t *testing.T) {
+		t.Run("proposed in a pull request, never committed on the default branch", func(t *testing.T) {
 			report := run(t, "DSA")
 			api := repoIn(t, "devsensei-a", "api")
 			it := findBitbucketItem(t, report, "rules_file", "DSA/api/devsensei.yaml", "")
 			assert.Equal(t, migrations.BitbucketPartial, it.Status)
 			assert.Equal(t, "org3/devsensei-a/api/.gitdepo/rules.yaml", it.Name)
-			assert.Equal(t, "committed on master; 3 part(s) of devsensei.yaml not mapped exactly, listed below and at the top of the file", it.Reason)
+			assert.Equal(t, "pull request #1 from gitdepo/devsensei-rules; the parts of devsensei.yaml not mapped exactly are listed below and at the top of the file", it.Reason)
 			assert.Equal(t, []string{
 				"skipped custom-groups.web: not mapped: <e-mail>: no user has this e-mail address; put the user's name instead",
 				"skipped workflows[0] (main).merge-checks[2].team-approval: not mapped: the rules file has no team approval",
 				"skipped workflows[0] (main).actions[1].add-comment: not mapped: the rules file has no add-comment",
 			}, notes(report, "DSA/api/devsensei.yaml"))
 
-			content, ok := readFile(t, api, "master", git_model.RulesFilePath)
+			_, ok := readFile(t, api, "master", git_model.RulesFilePath)
+			assert.False(t, ok, "the import adds Bitbucket's branch restrictions only later: the default branch is never committed on")
+			pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: api.ID, HeadBranch: "gitdepo/devsensei-rules"})
+			assert.Equal(t, "master", pr.BaseBranch)
+			content, ok := readFile(t, api, "gitdepo/devsensei-rules", git_model.RulesFilePath)
 			require.True(t, ok)
 			f, problems := git_model.ParseRulesFile([]byte(content))
 			require.Empty(t, problems)
@@ -174,6 +179,24 @@ func TestBitbucketImportDevSensei(t *testing.T) {
 			content, ok = readFile(t, web, "master", git_model.RulesFilePath)
 			require.True(t, ok)
 			assert.Equal(t, ownRules, content, "the repository's own rules file stays")
+			unittest.AssertNotExistsBean(t, &issues_model.PullRequest{BaseRepoID: web.ID})
+
+			// a second conversion leaves the open pull request alone
+			doer := unittest.AssertExistsAndLoadBean(t, &user_model.User{Name: "user2"})
+			items := migrations.ImportBitbucketDevSensei(ctx, doer, api, "DSA/api")
+			require.Len(t, items, 1)
+			assert.Equal(t, migrations.BitbucketSkipped, items[0].Status)
+			assert.Equal(t, "pull request #1 is open: devsensei.yaml was not converted again", items[0].Reason)
+			assert.Equal(t, 1, unittest.GetCount(t, &issues_model.PullRequest{BaseRepoID: api.ID}))
+
+			// once it is closed, the branch it leaves behind isn't reused
+			_, err := db.GetEngine(ctx).ID(pr.IssueID).Cols("is_closed").Update(&issues_model.Issue{IsClosed: true})
+			require.NoError(t, err)
+			items = migrations.ImportBitbucketDevSensei(ctx, doer, api, "DSA/api")
+			require.NotEmpty(t, items)
+			assert.Equal(t, migrations.BitbucketPartial, items[0].Status, items[0].Reason)
+			assert.True(t, strings.HasPrefix(items[0].Reason, "pull request #2 from gitdepo/devsensei-rules-2;"), items[0].Reason)
+			unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: api.ID, HeadBranch: "gitdepo/devsensei-rules-2", Index: 2})
 		})
 
 		t.Run("a pull request into a protected default branch", func(t *testing.T) {
@@ -185,7 +208,7 @@ func TestBitbucketImportDevSensei(t *testing.T) {
 			assert.Equal(t, "master", pr.BaseBranch)
 			it := findBitbucketItem(t, report, "rules_file", "DSB/svc/devsensei.yaml", "")
 			assert.Equal(t, migrations.BitbucketPartial, it.Status)
-			assert.True(t, strings.HasPrefix(it.Reason, "master is protected: pull request #1 from gitdepo/devsensei-rules; 3 part(s)"), it.Reason)
+			assert.True(t, strings.HasPrefix(it.Reason, "pull request #1 from gitdepo/devsensei-rules; the parts"), it.Reason)
 			assert.Len(t, notes(report, "DSB/svc/devsensei.yaml"), 3)
 
 			_, ok := readFile(t, svc, "master", git_model.RulesFilePath)
