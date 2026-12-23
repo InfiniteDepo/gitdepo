@@ -466,3 +466,45 @@ func TestLastApproverRegistryFakeCheck(t *testing.T) {
 		assert.Equal(t, []string{"/fake/one"}, hrefs, "links that are not plain paths are not links")
 	})
 }
+
+// The admin API and the CLI warn like the admin page: the API with an X-Gitea-Warning header per warning when a change
+// deactivates a user, prohibits their login or deletes them, the CLI by printing the list after a delete.
+func TestStaleOwnersAdminAPIAndCLI(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		e := newApprovalRulesEnv(t)
+		e.protect("so-api", true, &api.ApprovalRule{Name: "Only user4", RequiredCount: 1, Usernames: []string{"user4"}})
+		const want = "This account can no longer approve. Approvers this change affects: Approval rule Only user4 of branch rule so-api in user2/repo1 (Repository approval rule)"
+		token := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
+		patch := func(name string, opt api.EditUserOption) []string {
+			resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/admin/users/"+name, &opt).AddTokenAuth(token), http.StatusOK)
+			return resp.Header().Values("X-Gitea-Warning")
+		}
+		setUserCols(t, 4, func(u *user_model.User) {}, "is_active", "prohibit_login")
+
+		assert.Empty(t, patch("user4", api.EditUserOption{Active: new(true), ProhibitLogin: new(false)}), "nothing changes: no warning")
+		assert.Empty(t, patch("user8", api.EditUserOption{Active: new(false)}), "an unrelated user has none")
+		assert.Equal(t, []string{want}, patch("user4", api.EditUserOption{ProhibitLogin: new(true)}))
+		assert.True(t, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4}).ProhibitLogin, "the warning never blocks")
+		assert.Empty(t, patch("user4", api.EditUserOption{Active: new(false)}), "a user who can't sign in already approves nothing")
+		require.NoError(t, user_model.UpdateUserCols(t.Context(), &user_model.User{ID: 4, IsActive: true}, "is_active", "prohibit_login"))
+		assert.Equal(t, []string{want}, patch("user4", api.EditUserOption{Active: new(false)}))
+
+		// a user who leaves by being deleted, through the API and the CLI
+		for _, name := range []string{"so-leaver-api", "so-leaver-cli"} {
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/admin/users", &api.CreateUserOption{
+				Username: name, Email: name + "@example.com", Password: "password1234", MustChangePassword: new(false),
+			}).AddTokenAuth(token), http.StatusCreated)
+			e.owner.Session.MakeRequest(t, NewRequestWithJSON(t, "PUT", "/api/v1/repos/user2/repo1/collaborators/"+name,
+				&api.AddCollaboratorOption{Permission: new("write")}).AddTokenAuth(e.owner.Token), http.StatusNoContent)
+			e.protect("so-"+name, true, &api.ApprovalRule{Name: "Only " + name, RequiredCount: 1, Usernames: []string{name}})
+		}
+		resp := MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/admin/users/so-leaver-api").AddTokenAuth(token), http.StatusNoContent)
+		assert.Equal(t, []string{"This account can no longer approve. Approvers this change affects: Approval rule Only so-leaver-api of branch rule so-so-leaver-api in user2/repo1 (Repository approval rule)"},
+			resp.Header().Values("X-Gitea-Warning"))
+
+		out, err := runMainApp("admin", "user", "delete", "--username", "so-leaver-cli")
+		require.NoError(t, err)
+		assert.Contains(t, out, "This account can no longer approve. Approvers this change affects:\n  - Approval rule Only so-leaver-cli of branch rule so-so-leaver-cli in user2/repo1 (Repository approval rule)\n")
+		unittest.AssertNotExistsBean(t, &user_model.User{LowerName: "so-leaver-cli"})
+	})
+}

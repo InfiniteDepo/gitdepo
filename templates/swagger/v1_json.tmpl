@@ -3097,6 +3097,7 @@
     },
     "/admin/users/{username}": {
       "delete": {
+        "description": "When the user is among the last who can approve an approval rule or a deployment environment, the response has one X-Gitea-Warning header per approval rule or environment left without enough approvers.",
         "produces": [
           "application/json"
         ],
@@ -3136,6 +3137,7 @@
         }
       },
       "patch": {
+        "description": "When the change deactivates the user or prohibits their login, and they are among the last who can approve an approval rule or a deployment environment, the response has one X-Gitea-Warning header per approval rule or environment left without enough approvers. The warning never blocks the change.",
         "consumes": [
           "application/json"
         ],

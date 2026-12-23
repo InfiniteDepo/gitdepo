@@ -1533,6 +1533,33 @@ func UpdateCommentsMigrationsByType(ctx context.Context, tp structs.GitServiceTy
 	return err
 }
 
+// ReviewRequestOrigin is what asked for a review that nobody requested by hand, stored as JSON in Content of the
+// CommentTypeReviewRequest comment: an approval rule (Rule, its name when it asked) or CODEOWNERS. The comment's poster
+// stays the pull request author; the timeline shows the origin instead.
+type ReviewRequestOrigin struct {
+	Rule       string `json:"rule,omitempty"`
+	CodeOwners bool   `json:"code_owners,omitempty"`
+}
+
+// ReviewRequestOrigin decodes Content of a review request comment; requests made by hand give the zero value.
+func (c *Comment) ReviewRequestOrigin() (origin ReviewRequestOrigin) {
+	if c.Type == CommentTypeReviewRequest && c.Content != "" {
+		_ = json.Unmarshal([]byte(c.Content), &origin)
+	}
+	return origin
+}
+
+// SetReviewRequestOrigin stores origin in the review request comment c.
+func SetReviewRequestOrigin(ctx context.Context, c *Comment, origin ReviewRequestOrigin) error {
+	content, err := json.Marshal(origin)
+	if err != nil {
+		return err
+	}
+	c.Content = string(content)
+	_, err = db.GetEngine(ctx).Exec("UPDATE `comment` SET content = ? WHERE id = ?", c.Content, c.ID)
+	return err
+}
+
 // AutoMergeInfo is the data of the auto merge timeline comments, stored as JSON in Content.
 // Times are unix seconds; Reason is a key such as "permission", "push" or "checks_failed".
 type AutoMergeInfo struct {

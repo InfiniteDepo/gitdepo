@@ -9,6 +9,7 @@ import (
 
 	"forgejo.org/models/organization"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/json"
 )
 
 type ActionAggregator struct {
@@ -26,6 +27,10 @@ type ActionAggregator struct {
 
 	AddedRequestReview   []RequestReviewTarget
 	RemovedRequestReview []RequestReviewTarget
+
+	// Origin is what asked for the review requests (see Comment.ReviewRequestOrigin): requests of different origins
+	// are never combined, so the timeline credits each one to what made it
+	Origin ReviewRequestOrigin
 }
 
 // Get the time threshold for aggregation of multiple actions together
@@ -218,6 +223,7 @@ func (agg *ActionAggregator) Reset(cur *Comment, now int64) {
 	agg.StartUnix = int64(cur.CreatedUnix)
 	agg.AggAge = now - agg.StartUnix
 	agg.PosterID = cur.PosterID
+	agg.Origin = cur.ReviewRequestOrigin()
 
 	agg.PrevClosed = agg.IsClosed
 
@@ -251,6 +257,11 @@ func (agg *ActionAggregator) createAggregatedComment(issue *Issue, final bool) i
 	// Keep the same author, time, etc... But reset the parts we may want to use
 	comment := issue.Comments[agg.StartInd]
 	comment.Content = ""
+	if agg.Origin != (ReviewRequestOrigin{}) { // then the comments are review requests only
+		if content, err := json.Marshal(agg.Origin); err == nil {
+			comment.Content = string(content)
+		}
+	}
 	comment.Label = nil
 	comment.Aggregator = nil
 	comment.Assignee = nil
@@ -333,7 +344,7 @@ func CombineCommentsHistory(issue *Issue, now int64) {
 		// If the comment we encounter cannot be aggregated with the current aggregator,
 		// we create a new empty aggregator
 		threshold := agg.timeThreshold()
-		if ((int64(cur.CreatedUnix) - agg.StartUnix) > threshold) || (cur.PosterID != agg.PosterID) {
+		if ((int64(cur.CreatedUnix) - agg.StartUnix) > threshold) || (cur.PosterID != agg.PosterID) || cur.ReviewRequestOrigin() != agg.Origin {
 			// First, create the aggregated comment if there's data in it
 			if agg.StartInd != -1 {
 				i -= agg.createAggregatedComment(issue, false)

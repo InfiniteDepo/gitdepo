@@ -29,6 +29,7 @@ import (
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -308,6 +309,45 @@ func TestDefaultReviewersNeverRequested(t *testing.T) {
 			index := p.pr("master", "head-private", "x", create("x.txt", "x"))
 			assert.Empty(t, p.requested(index))
 		})
+	})
+}
+
+// timelineEvents returns the texts of the event items on the pull request page, whitespace collapsed.
+func timelineEvents(t *testing.T, link string) []string {
+	t.Helper()
+	resp := loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+	var texts []string
+	NewHTMLParser(t, resp.Body).Find(".timeline-item.event .text").Each(func(_ int, s *goquery.Selection) {
+		texts = append(texts, strings.Join(strings.Fields(s.Text()), " "))
+	})
+	return texts
+}
+
+// The timeline credits a default-reviewer request to the approval rule that made it, never to the pull request
+// author, and keeps it apart from requests of another rule or made by hand at the same time.
+func TestDefaultReviewersTimelineCredit(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		e := newDREnv(t, 1)
+		for _, name := range []string{"user4", "user5", "user8", "user10"} {
+			e.collaborator(name, "write")
+		}
+		e.branch("dr-credit")
+		e.protect("dr-credit", requestRule("Docs", 0, "", "user4", "user5"), requestRule("Gate", 1, "", "user5", "user10"))
+		index := e.pr("dr-credit", "head-credit", "credit", create("credit.txt", "c"))
+		require.Equal(t, []string{"user10", "user4", "user5"}, e.requested(index))
+		e.do("POST", fmt.Sprintf("/pulls/%d/requested_reviewers", index), &api.PullReviewRequestOptions{Reviewers: []string{"user8"}}, http.StatusCreated)
+
+		var events []string
+		for _, text := range timelineEvents(t, fmt.Sprintf("/user2/repo1/pulls/%d", index)) {
+			if strings.Contains(text, "review") {
+				events = append(events, text)
+			}
+		}
+		require.Len(t, events, 3, "%q", events)
+		// user5 is asked by both rules and credited to the first one
+		assert.Regexp(t, `^The approval rule Docs requested reviews from (user4, user5|user5, user4) `, events[0])
+		assert.Regexp(t, `^The approval rule Gate requested review from user10 `, events[1])
+		assert.Regexp(t, `^user2 requested review from user8 `, events[2])
 	})
 }
 

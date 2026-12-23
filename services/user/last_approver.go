@@ -17,6 +17,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/translation"
+	"forgejo.org/modules/util"
 	actions_service "forgejo.org/services/actions"
 	"forgejo.org/services/approvers"
 )
@@ -68,6 +69,51 @@ const (
 
 // LastApproverEnvironment is the kind of the warnings of the Actions environment check.
 const LastApproverEnvironment = "admin.users.last_approver.kind.environment"
+
+// LastApproverKindLabel is the label of a warning's Kind in locale: Kind is a locale key where one exists, else plain
+// text.
+func LastApproverKindLabel(locale translation.Locale, kind string) string {
+	switch kind { // literal keys, so that the locale lint sees them used
+	case LastApproverRepoRule:
+		return locale.TrString("admin.users.last_approver.kind.repo_rule")
+	case LastApproverProjectRule:
+		return locale.TrString("admin.users.last_approver.kind.project_rule")
+	case LastApproverOrgRule:
+		return locale.TrString("admin.users.last_approver.kind.org_rule")
+	case LastApproverEnvironment:
+		return locale.TrString("admin.users.last_approver.kind.environment")
+	}
+	if locale.HasKey(kind) { // another check's key
+		return locale.TrString(kind)
+	}
+	return kind
+}
+
+// MaxLastApproverLines is how many warnings LastApproverLines lists before it says how many more there are.
+const MaxLastApproverLines = 20
+
+// LastApproverLines returns the warnings in words for the admin API and the CLI, which show what the admin page
+// shows: the page's notice, then one "name (kind)" line per warning (at most MaxLastApproverLines, then "and N more"),
+// names cut to 80 characters and control characters replaced, so that a line is safe in a header or a terminal.
+func LastApproverLines(locale translation.Locale, warnings []LastApproverWarning) []string {
+	if len(warnings) == 0 {
+		return nil
+	}
+	clean := func(s string) string {
+		if t := util.TruncateRunes(s, 80); t != s {
+			s = t + "…"
+		}
+		return util.StripFormatting(util.StripControl(s))
+	}
+	lines := []string{locale.TrString("admin.users.last_approver_flash")}
+	for _, w := range warnings[:min(len(warnings), MaxLastApproverLines)] {
+		lines = append(lines, clean(w.Name)+" ("+clean(LastApproverKindLabel(locale, w.Kind))+")")
+	}
+	if len(warnings) > MaxLastApproverLines {
+		lines = append(lines, locale.TrString("admin.users.last_approver_more", len(warnings)-MaxLastApproverLines))
+	}
+	return lines
+}
 
 func init() {
 	RegisterLastApproverCheck(approvalRuleWarnings)

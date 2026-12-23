@@ -6,6 +6,7 @@ package user
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -151,4 +152,31 @@ func keysOf(m map[string]string) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// The API and CLI lines are the page's: the notice, then "name (kind)", cut, without control characters, at most
+// MaxLastApproverLines of them and a line for the rest.
+func TestLastApproverLines(t *testing.T) {
+	locale := translation.NewLocale("en-US")
+	assert.Nil(t, LastApproverLines(locale, nil))
+
+	warnings := []LastApproverWarning{
+		{Kind: LastApproverRepoRule, Name: "Rule\x1b[31m red\r\nX-Injected: 1"},
+		{Kind: "Custom kind", Name: strings.Repeat("n", 100)},
+		{Kind: LastApproverEnvironment, Name: "Env \u202eevil"},
+	}
+	assert.Equal(t, []string{
+		locale.TrString("admin.users.last_approver_flash"),
+		"Rule?[31m red??X-Injected: 1 (" + locale.TrString("admin.users.last_approver.kind.repo_rule") + ")",
+		strings.Repeat("n", 80) + "… (Custom kind)",
+		"Env evil (" + locale.TrString("admin.users.last_approver.kind.environment") + ")",
+	}, LastApproverLines(locale, warnings))
+
+	many := make([]LastApproverWarning, MaxLastApproverLines+3)
+	for i := range many {
+		many[i] = LastApproverWarning{Kind: "k", Name: "n"}
+	}
+	lines := LastApproverLines(locale, many)
+	require.Len(t, lines, 1+MaxLastApproverLines+1)
+	assert.Equal(t, locale.TrString("admin.users.last_approver_more", 3), lines[len(lines)-1])
 }
