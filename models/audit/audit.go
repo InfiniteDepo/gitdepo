@@ -119,6 +119,7 @@ var Fields = map[string][]string{
 	"credential_use": {"method"},
 	// activity: what a request or a push did, never its body, query or content
 	"api_request":       {"method", "route", "status", "target", "bytes"},
+	"mcp_tool":          {"tool", "status", "target"},
 	"upload":            {"kind", "op", "bytes", "object"},
 	"dependency_search": {"kind", "ecosystem", "name", "advisory", "owner", "state", "total"},
 	"secret_pattern":    {"name", "pattern_sha256", "keyword_count", "previous_name", "previous_pattern_sha256"},
@@ -185,6 +186,7 @@ var Fields = map[string][]string{
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},
 	"cron_task":          {"name"},
+	"id_token_key":       {"kid", "previous_kid", "retire_at"},
 	"logger":             {"op", "logger", "writer", "mode", "on"},
 	"oauth2_app":         {"name", "redirect_uris", "confidential", "secret_expires", "counts"},
 	"oauth2_grant":       {"app_id", "app_name", "scopes"},

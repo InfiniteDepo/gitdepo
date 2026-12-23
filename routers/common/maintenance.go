@@ -71,6 +71,8 @@ var MaintenanceReadRoutes = container.SetOf(
 	"POST /api/v1/repositories/{repo_id}/rules-file/validate",
 	"POST /rest/build-status/1.0/commits/stats",
 	"POST /rest/build-status/latest/commits/stats",
+	// MCP tools only read (each answers through API GETs)
+	"POST /api/mcp",
 )
 
 // MaintenanceRevokeRoutes are the routes that revoke credentials, open to everyone who may revoke in read-only mode.

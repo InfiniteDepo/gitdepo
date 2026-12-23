@@ -21,6 +21,7 @@ import (
 	"forgejo.org/services/context"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
 )
 
 const idTokenRouteBase = "/_apis/pipelines/workflows/{run_id}/idtoken"
@@ -144,8 +145,15 @@ func generateIDToken(ctx *IDTokenContext) {
 	claims["iat"] = jwt.NewNumericDate(now)
 	claims["nbf"] = jwt.NewNumericDate(now)
 	claims["iss"] = strings.TrimSuffix(setting.AppURL, "/") + "/api/actions"
+	claims["jti"] = uuid.NewString() // unique per token, so a relying party can refuse a token it has seen before
 
-	signedToken, err := jwtSigningKey.JWT(claims)
+	keys, err := actions_service.IDTokenKeys()
+	if err != nil {
+		log.Error("IDTokenKeys: %v", err)
+		ctx.Error(http.StatusInternalServerError, "Error signing token")
+		return
+	}
+	signedToken, err := keys.Signing(now).JWT(claims)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "Error signing token")
 		return
