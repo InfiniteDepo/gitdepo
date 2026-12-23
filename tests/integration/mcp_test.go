@@ -76,7 +76,6 @@ func mcpTools(t *testing.T, s *mcp.ClientSession) []string {
 	require.NoError(t, err)
 	names := []string{}
 	for _, tool := range res.Tools {
-		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
 		names = append(names, tool.Name)
 	}
 	return names
@@ -270,6 +269,12 @@ func TestMCP(t *testing.T) {
 	t.Run("scopes filter the tools", func(t *testing.T) {
 		all := mcpTools(t, mcpSession(t, "Bearer "+user2))
 		assert.Subset(t, all, []string{"git_projects_list", "git_repo_get", "pr_activities", "pr_comments_list", "code_search", "build_status_list"})
+		// read scopes list only read-only tools
+		listed, err := mcpSession(t, "Bearer "+user2).ListTools(t.Context(), nil)
+		require.NoError(t, err)
+		for _, tool := range listed.Tools {
+			assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
+		}
 
 		s := mcpSession(t, "Bearer "+getUserToken(t, "user2", auth_model.AccessTokenScopeReadRepository))
 		repoOnly := mcpTools(t, s)

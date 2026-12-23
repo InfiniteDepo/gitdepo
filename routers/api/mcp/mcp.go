@@ -3,10 +3,11 @@
 
 // Package mcp serves the Model Context Protocol at /api/mcp: stateless streamable HTTP, token credentials only.
 //
-// Every tool answers by sending GET requests, with the caller's own Authorization header, client address and
-// context, to the native API router (/api/v1). So a tool returns exactly what the caller could read over the API:
-// authentication, token scopes and repository limits, permissions, units, trash, 2FA, IP allowlist and rate limits are
-// the API's own checks, never a copy of them.
+// Every tool answers by sending requests, with the caller's own Authorization header, client address and context, to
+// the native API router (/api/v1): read tools only GETs, write tools a request to the fixed routes they name. So a tool
+// reads and changes exactly what the caller could over the API: authentication, token scopes and repository limits,
+// permissions, units, trash, 2FA, IP allowlist, rate limits, branch protection, approvals and merge vetoes are the
+// API's own checks, never a copy of them. Only the Authorization header is passed on, never a cookie.
 package mcp
 
 import (
@@ -36,8 +37,8 @@ import (
 )
 
 const (
-	// maxRequestBody caps an MCP request body.
-	maxRequestBody = 4 << 20
+	// maxRequestBody caps an MCP request body: a commit of maxCommitBytes sent as base64 fits.
+	maxRequestBody = 16 << 20
 	// maxResponse caps a JSON answer of the API; a larger one is refused (narrow the request).
 	maxResponse = 8 << 20
 	// maxText caps a file read and a diff.
@@ -93,14 +94,14 @@ type caller struct {
 	ctx *context.APIContext
 }
 
-// allows reports whether the token's scopes allow reading every category; a credential without scopes allows all, as
+// allows reports whether the token's scopes include every one of scopes; a credential without scopes allows all, as
 // in the API.
-func (c *caller) allows(cats []auth_model.AccessTokenScopeCategory) bool {
+func (c *caller) allows(scopes []auth_model.AccessTokenScope) bool {
 	has, scope := c.ctx.Authentication().Scope().Get()
-	if !has || len(cats) == 0 {
+	if !has || len(scopes) == 0 {
 		return true
 	}
-	ok, err := scope.HasScope(auth_model.GetRequiredScopes(auth_model.Read, cats...)...)
+	ok, err := scope.HasScope(scopes...)
 	return err == nil && ok
 }
 
@@ -156,27 +157,83 @@ func (c *caller) get(path string, query url.Values, limit int) (*capture, error)
 		return nil, err
 	}
 	u.RawQuery = query.Encode()
-	w, err := c.dispatch(u, limit)
+	w, err := c.dispatch(http.MethodGet, u, nil, limit)
 	if err != nil {
 		return nil, err
 	}
 	if w.status >= http.StatusMultipleChoices && w.status < http.StatusBadRequest {
 		if next := apiRedirect(w.header.Get("Location")); next != nil {
-			if w, err = c.dispatch(next, limit); err != nil {
+			if w, err = c.dispatch(http.MethodGet, next, nil, limit); err != nil {
 				return nil, err
 			}
 		}
 	}
-	if w.status < http.StatusOK || w.status >= http.StatusMultipleChoices {
-		var body struct {
-			Message string `json:"message"`
-		}
-		if w.status >= http.StatusBadRequest {
-			_ = json.Unmarshal(w.body.Bytes(), &body)
-		}
-		return nil, &apiError{status: w.status, message: body.Message}
+	if err := answerError(w); err != nil {
+		return nil, err
 	}
 	return w, nil
+}
+
+// answerError is the error of an API answer other than 2xx.
+func answerError(w *capture) error {
+	if w.status >= http.StatusOK && w.status < http.StatusMultipleChoices {
+		return nil
+	}
+	var body struct {
+		Message string `json:"message"`
+	}
+	if w.status >= http.StatusBadRequest {
+		_ = json.Unmarshal(w.body.Bytes(), &body)
+	}
+	if w.status < http.StatusBadRequest && w.header.Get("Location") != "" {
+		body.Message = "the repository was renamed or moved: git_repo_get names it"
+	}
+	return &apiError{status: w.status, message: body.Message}
+}
+
+// errReadOnly refuses a write tool in read-only maintenance mode.
+func errReadOnly(s setting.MaintenanceState) error {
+	msg := "the instance is in read-only maintenance mode: writes are refused"
+	if s.Message != "" {
+		msg += " (" + s.Message + ")"
+	}
+	return &apiError{status: http.StatusServiceUnavailable, message: msg}
+}
+
+// send sends a write (POST, PATCH or DELETE) of body as JSON to path (escaped, below /api/v1) as the caller, and
+// returns the API's answer, at most limit bytes. It never follows a redirect: a write goes to the repository the
+// caller named.
+func (c *caller) send(method, path string, body any, limit int) (rawJSON, error) {
+	if s := setting.GetMaintenance(c.ctx); s.ReadOnly() {
+		return nil, errReadOnly(s) // the API would refuse it too; say why
+	}
+	u, err := url.Parse("/api/v1" + path)
+	if err != nil {
+		return nil, err
+	}
+	var b []byte
+	if body != nil {
+		if b, err = json.Marshal(body); err != nil {
+			return nil, err
+		}
+	}
+	w, err := c.dispatch(method, u, b, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := answerError(w); err != nil {
+		return nil, err
+	}
+	if w.over {
+		return nil, errors.New("done, but the answer is too large to show")
+	}
+	if w.body.Len() == 0 {
+		return rawJSON(`{"ok":true}`), nil
+	}
+	if !json.Valid(w.body.Bytes()) {
+		return nil, errors.New("unexpected answer")
+	}
+	return rawJSON(w.body.Bytes()), nil
 }
 
 // apiRedirect is the API URL a redirect points to, or nil when it points anywhere else.
@@ -197,18 +254,21 @@ func apiRedirect(location string) *url.URL {
 	return next
 }
 
-// dispatch serves the API request u (path below /api/v1, escaped) as the caller.
-func (c *caller) dispatch(u *url.URL, limit int) (*capture, error) {
+// dispatch serves the API request u (path below /api/v1, escaped) with a JSON body as the caller.
+func (c *caller) dispatch(method string, u *url.URL, body []byte, limit int) (*capture, error) {
 	outer := c.ctx.Req
 	rctx := chi.NewRouteContext()
 	rctx.RoutePath = strings.TrimPrefix(u.EscapedPath(), "/api/v1") // as the mount at /api/v1 leaves it
 	rctx.RoutePatterns = []string{"/api/v1/*"}
 	ctx := stdctx.WithValue(middleware.WithFormState(middleware.WithContextData(outer.Context())), chi.RouteCtxKey, rctx)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.URL, req.RequestURI = u, u.RequestURI()
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Host, req.RemoteAddr = outer.Host, outer.RemoteAddr
 	for _, h := range []string{"Authorization", "User-Agent"} {
 		if v := outer.Header.Get(h); v != "" {

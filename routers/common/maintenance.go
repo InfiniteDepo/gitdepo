@@ -68,7 +68,8 @@ var MaintenanceReadRoutes = container.SetOf(
 	"POST /api/v1/repositories/{repo_id}/markdown/raw",
 	"POST /rest/build-status/1.0/commits/stats",
 	"POST /rest/build-status/latest/commits/stats",
-	// MCP tools only read (each answers through API GETs)
+	// MCP: read tools answer through API GETs; write tools refuse themselves in read-only mode (and the API would refuse
+	// their writes too)
 	"POST /api/mcp",
 )
 
