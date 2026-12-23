@@ -110,18 +110,20 @@ copy for older clients. Lists take `page` (from 1) and `limit` (default 30, at m
 | --- | --- | --- |
 | `git_branch_create` | `repo`, `name`, `from` | `POST /repos/{repo}/branches` |
 | `git_branch_delete` | `repo`, `name` | `DELETE /repos/{repo}/branches/{name}` |
-| `git_commit_create` | `repo`, `branch`, `new_branch`, `message`, `files` | `POST /repos/{repo}/contents`: one commit of 1 to 100 files (`create`, `update` with the current `sha`, `delete`; `content` as text or `content_base64`) and at most 10 MiB of content; answers the commit and each file's path and blob SHA |
+| `git_commit_create` | `repo`, `branch`, `new_branch`, `message`, `files` | `POST /repos/{repo}/contents`: one commit of 1 to 100 files (`create`, `update` with the current `sha`, `delete`; `content` as text or `content_base64`; paths relative to the repository root, without `..` segments) and at most 10 MiB of content; at most 4 commits at once per server process, beyond that `503` busy, retry; answers the commit and each file's path and blob SHA |
 | `git_tag_create` | `repo`, `name`, `target`, `message` | `POST /repos/{repo}/tags` |
 | `pr_create` | `repo`, `head`, `base`, `title`, `body` | `POST /repos/{repo}/pulls` |
 | `pr_update` | `repo`, `number`, `title`, `body`, `base`, `state` | `PATCH /repos/{repo}/pulls/{number}` |
 | `pr_comment` | `repo`, `number`, `body` | `POST /repos/{repo}/issues/{number}/comments`, for a pull request only |
-| `pr_review` | `repo`, `number`, `event` (`approve`, `request_changes`, `comment`), `body`, `commit_id`, `comments` | `POST /repos/{repo}/pulls/{number}/reviews` |
-| `pr_merge` | `repo`, `number`, `method`, `title`, `message`, `head_commit_id`, `delete_branch` | `POST /repos/{repo}/pulls/{number}/merge`, never with `force_merge` |
+| `pr_review` | `repo`, `number`, `event` (`approve`, `request_changes`, `comment`), `body`, `commit_id`, `comments` | `POST /repos/{repo}/pulls/{number}/reviews`; an approval needs `commit_id`, the head you reviewed |
+| `pr_merge` | `repo`, `number`, `head_commit_id`, `method`, `title`, `message`, `delete_branch` | `POST /repos/{repo}/pulls/{number}/merge`, never with `force_merge`; `head_commit_id` (the head you checked) is required, so a push after the review is never merged unreviewed |
 | `pr_task_create` | `repo`, `number`, `content`, `comment_id` | `POST /repos/{repo}/pulls/{number}/tasks` |
 | `pr_task_resolve` | `repo`, `number`, `task_id` | `PATCH /repos/{repo}/pulls/{number}/tasks/{id}` with status `done` |
 | `build_status_set` | `repo`, `sha`, `state`, `context`, `description`, `target_url` | `POST /repos/{repo}/statuses/{sha}` |
 
-As in the API and on the web, commenting and adding tasks need only read access to the repository.
+As in the API and on the web, commenting and adding tasks need only read access to the repository. A write that
+succeeded but whose answer is longer than the limit answers `{"ok": true, "truncated": true}`, never an error, so it is
+not sent again.
 
 A renamed or moved repository is found under its old name by the read tools: they follow the API's redirect once, if
 it points into the API. A write tool never follows a redirect; it answers that the repository was renamed or moved, and

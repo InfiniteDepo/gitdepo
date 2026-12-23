@@ -200,6 +200,9 @@ func errReadOnly(s setting.MaintenanceState) error {
 	return &apiError{status: http.StatusServiceUnavailable, message: msg}
 }
 
+// truncatedAnswer answers a write that succeeded with an answer longer than the capture's limit.
+var truncatedAnswer = rawJSON(`{"ok":true,"truncated":true}`)
+
 // send sends a write (POST, PATCH or DELETE) of body as JSON to path (escaped, below /api/v1) as the caller, and
 // returns the API's answer, at most limit bytes. It never follows a redirect: a write goes to the repository the
 // caller named.
@@ -225,7 +228,8 @@ func (c *caller) send(method, path string, body any, limit int) (rawJSON, error)
 		return nil, err
 	}
 	if w.over {
-		return nil, errors.New("done, but the answer is too large to show")
+		// the write succeeded; an error would make the agent send it again
+		return truncatedAnswer, nil
 	}
 	if w.body.Len() == 0 {
 		return rawJSON(`{"ok":true}`), nil

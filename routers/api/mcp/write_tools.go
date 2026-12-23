@@ -4,11 +4,13 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,6 +27,14 @@ const (
 	// maxCommitAnswer caps the change-files answer, which holds every file's content as base64.
 	maxCommitAnswer = 24 << 20
 )
+
+// commitSlots bounds the commits this process builds at once: each holds up to maxCommitBytes several times over.
+var commitSlots = make(chan struct{}, 4)
+
+// validCommitPath refuses a path git or the API would refuse with an internal error.
+func validCommitPath(p string) bool {
+	return p == "" || !strings.HasPrefix(p, "/") && !slices.Contains(strings.Split(p, "/"), "..")
+}
 
 type (
 	branchCreateIn struct {
@@ -85,7 +95,7 @@ type (
 		prIn
 		Event    string          `json:"event" jsonschema:"approve, request_changes or comment"`
 		Body     string          `json:"body,omitempty" jsonschema:"the review's summary, in Markdown"`
-		CommitID string          `json:"commit_id,omitempty" jsonschema:"the head commit reviewed (default: the current head)"`
+		CommitID string          `json:"commit_id,omitempty" jsonschema:"the head commit reviewed; required to approve"`
 		Comments []reviewComment `json:"comments,omitempty" jsonschema:"inline comments"`
 	}
 	prMergeIn struct {
@@ -93,7 +103,7 @@ type (
 		Method       string `json:"method,omitempty" jsonschema:"merge (default), rebase, rebase-merge, squash or fast-forward-only"`
 		Title        string `json:"title,omitempty" jsonschema:"the merge commit's title"`
 		Message      string `json:"message,omitempty" jsonschema:"the merge commit's message"`
-		HeadCommitID string `json:"head_commit_id,omitempty" jsonschema:"merge only if this is still the head commit"`
+		HeadCommitID string `json:"head_commit_id,omitempty" jsonschema:"the head commit you checked: the merge is refused if the head moved since"`
 		DeleteBranch bool   `json:"delete_branch,omitempty" jsonschema:"delete the head branch after the merge"`
 	}
 	taskCreateIn struct {
@@ -128,6 +138,14 @@ func (in commitIn) changeFiles() (map[string]any, error) {
 	files := make([]map[string]string, 0, len(in.Files))
 	total := 0
 	for _, f := range in.Files {
+		switch f.Operation {
+		case "create", "update", "delete":
+		default:
+			return nil, fmt.Errorf("%s: operation is create, update or delete", f.Path)
+		}
+		if f.Path == "" || !validCommitPath(f.Path) || !validCommitPath(f.FromPath) {
+			return nil, fmt.Errorf("%q: a path is relative to the repository root, without .. segments", f.Path)
+		}
 		var content []byte
 		switch {
 		case f.Content != nil && f.ContentBase64 != "":
@@ -184,6 +202,12 @@ func addWriteTools(s *mcp.Server, c *caller) {
 		return k.repoSend(http.MethodDelete, in.repoRef, "/branches/"+escapePath(in.Name), nil)
 	})
 	addWrite(s, c, "git_commit_create", "Commit changes of up to 100 files and 10 MiB to a branch, or to a new branch.", false, repoWriteScope, func(k *call, in commitIn) (any, error) {
+		select {
+		case commitSlots <- struct{}{}:
+			defer func() { <-commitSlots }()
+		default:
+			return nil, &apiError{status: http.StatusServiceUnavailable, message: "busy: too many commits at once, retry shortly"}
+		}
 		body, err := in.changeFiles()
 		if err != nil {
 			return nil, err
@@ -195,6 +219,9 @@ func addWriteTools(s *mcp.Server, c *caller) {
 		answer, err := k.send(http.MethodPost, p, body, maxCommitAnswer)
 		if err != nil {
 			return nil, err
+		}
+		if bytes.Equal(answer, truncatedAnswer) {
+			return answer, nil
 		}
 		// the commit and the files' paths and blobs, without their content
 		var res struct {
@@ -255,6 +282,9 @@ func addWriteTools(s *mcp.Server, c *caller) {
 		if !ok {
 			return nil, errors.New("event is approve, request_changes or comment")
 		}
+		if event == "APPROVED" && in.CommitID == "" {
+			return nil, errors.New("commit_id is required to approve: the head you reviewed")
+		}
 		comments := make([]map[string]any, 0, len(in.Comments))
 		for _, cm := range in.Comments {
 			comments = append(comments, map[string]any{"path": cm.Path, "body": cm.Body, "new_position": cm.NewPosition, "old_position": cm.OldPosition})
@@ -269,6 +299,10 @@ func addWriteTools(s *mcp.Server, c *caller) {
 		case "merge", "rebase", "rebase-merge", "squash", "fast-forward-only":
 		default:
 			return nil, errors.New("method is merge, rebase, rebase-merge, squash or fast-forward-only")
+		}
+		if in.HeadCommitID == "" {
+			// a push between the review and the merge must never be merged unreviewed
+			return nil, errors.New("head_commit_id is required: the head you checked")
 		}
 		// never force_merge (an admin's override of the rules) nor manually-merged
 		return k.repoSend(http.MethodPost, in.repoRef, in.pull("/merge"), map[string]any{

@@ -96,7 +96,7 @@ func TestMCPWrite(t *testing.T) {
 			{"git_tag_create", map[string]any{"name": "r"}, "POST", "/tags", map[string]string{"tag_name": "r"}},
 			{"pr_create", map[string]any{"head": "mcp-b", "title": "r"}, "POST", "/pulls", map[string]string{"head": "mcp-b", "base": "master", "title": "r"}},
 			{"pr_update", map[string]any{"number": number, "title": "r"}, "PATCH", pull, map[string]string{"title": "r"}},
-			{"pr_merge", map[string]any{"number": number}, "POST", pull + "/merge", map[string]string{"Do": "merge"}},
+			{"pr_merge", map[string]any{"number": number, "head_commit_id": sha}, "POST", pull + "/merge", map[string]string{"Do": "merge", "head_commit_id": sha}},
 			{"pr_task_resolve", map[string]any{"number": number, "task_id": taskID}, "PATCH", fmt.Sprintf("%s/tasks/%d", pull, int(taskID)), map[string]string{"status": "done"}},
 			{"build_status_set", map[string]any{"sha": sha, "state": "failure"}, "POST", "/statuses/" + sha, map[string]string{"state": "failure"}},
 		} {
@@ -140,9 +140,9 @@ func TestMCPWrite(t *testing.T) {
 			t.Helper()
 			// the API refuses the same merge with the same status
 			if want != http.StatusOK {
-				MakeRequest(t, NewRequestWithJSON(t, "POST", pull+"/merge", map[string]string{"Do": "merge"}).AddTokenAuth(owner), want)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", pull+"/merge", map[string]string{"Do": "merge", "head_commit_id": sha}).AddTokenAuth(owner), want)
 			}
-			out, errText := mcpCall(t, ws, "pr_merge", map[string]any{"repo": repo, "number": number})
+			out, errText := mcpCall(t, ws, "pr_merge", map[string]any{"repo": repo, "number": number, "head_commit_id": sha})
 			if want == http.StatusOK {
 				require.Empty(t, errText)
 				assert.NotNil(t, out)
@@ -152,15 +152,40 @@ func TestMCPWrite(t *testing.T) {
 		}
 		merge(t, http.StatusMethodNotAllowed) // no approval
 
-		_, errText := mcpCall(t, mcpSession(t, "Bearer "+approver), "pr_review", map[string]any{"repo": repo, "number": number, "event": "approve"})
+		_, errText := mcpCall(t, mcpSession(t, "Bearer "+approver), "pr_review", map[string]any{"repo": repo, "number": number, "event": "approve", "commit_id": sha})
 		require.Empty(t, errText)
 		merge(t, http.StatusMethodNotAllowed) // approved, but not by the code owner of mcp/
 
-		_, errText = mcpCall(t, mcpSession(t, "Bearer "+admin), "pr_review", map[string]any{"repo": repo, "number": number, "event": "approve"})
+		_, errText = mcpCall(t, mcpSession(t, "Bearer "+admin), "pr_review", map[string]any{"repo": repo, "number": number, "event": "approve", "commit_id": sha})
 		require.Empty(t, errText)
-		merge(t, http.StatusOK)
+
+		// a merge names the head it checked: without one, or with another, nothing is merged
+		_, errText = mcpCall(t, ws, "pr_merge", map[string]any{"repo": repo, "number": number})
+		assert.Equal(t, "head_commit_id is required: the head you checked", errText)
+		master := MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/"+repo+"/branches/master").AddTokenAuth(owner), http.StatusOK)
+		var branch api.Branch
+		DecodeJSON(t, master, &branch)
+		_, errText = mcpCall(t, ws, "pr_merge", map[string]any{"repo": repo, "number": number, "head_commit_id": branch.Commit.ID})
+		assert.NotEmpty(t, errText)
 		resp := MakeRequest(t, NewRequest(t, "GET", pull).AddTokenAuth(owner), http.StatusOK)
+		assert.Contains(t, resp.Body.String(), `"merged":false`)
+
+		merge(t, http.StatusOK)
+		resp = MakeRequest(t, NewRequest(t, "GET", pull).AddTokenAuth(owner), http.StatusOK)
 		assert.Contains(t, resp.Body.String(), `"merged":true`)
+	})
+
+	t.Run("commit paths and operations", func(t *testing.T) {
+		for _, f := range []map[string]any{
+			{"operation": "create", "path": "/abs.txt", "content": "x"},
+			{"operation": "create", "path": "a/../../escape.txt", "content": "x"},
+			{"operation": "rename", "path": "a.txt", "content": "x"},
+		} {
+			_, errText := mcpCall(t, ws, "git_commit_create", map[string]any{"repo": repo, "branch": "master", "new_branch": "bad-path", "message": "m", "files": []map[string]any{f}})
+			assert.NotEmpty(t, errText, f)
+			assert.NotContains(t, errText, "500", f)
+		}
+		MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/"+repo+"/branches/bad-path").AddTokenAuth(owner), http.StatusNotFound)
 	})
 
 	t.Run("commit caps", func(t *testing.T) {
