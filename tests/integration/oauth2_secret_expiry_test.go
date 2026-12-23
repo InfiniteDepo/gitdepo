@@ -173,7 +173,7 @@ func TestOAuth2AppSecretExpiredRefused(t *testing.T) {
 
 	t.Run("authorization_code", func(t *testing.T) {
 		grant := unittest.AssertExistsAndLoadBean(t, &auth_model.OAuth2Grant{ID: 1})
-		code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "a", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256", "")
+		code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "a", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256")
 		require.NoError(t, err)
 		exchange := map[string]string{
 			"grant_type": "authorization_code", "client_id": clientID, "client_secret": secret,

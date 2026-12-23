@@ -17,6 +17,7 @@ import (
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/util"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -63,8 +64,15 @@ func register[In any](s *mcp.Server, c *caller, tool *mcp.Tool, scopes []auth_mo
 		return
 	}
 	name := tool.Name
-	mcp.AddTool(s, tool, func(_ stdctx.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, out any, err error) {
+	if c.registered == nil {
+		c.registered = map[string]bool{}
+	}
+	c.registered[name] = true
+	mcp.AddTool(s, tool, func(ctx stdctx.Context, _ *mcp.CallToolRequest, in In) (_ *mcp.CallToolResult, out any, err error) {
 		k := &call{caller: c}
+		if r, ok := ctx.Value(recordedKey{}).(*bool); ok {
+			*r = true
+		}
 		defer func() {
 			// the SDK calls tools on goroutines of its own, where a panic would end the process
 			if r := recover(); r != nil {
@@ -76,6 +84,34 @@ func register[In any](s *mcp.Server, c *caller, tool *mcp.Tool, scopes []auth_mo
 		out, err = run(k, in)
 		return nil, out, err
 	})
+}
+
+type recordedKey struct{}
+
+// recordRefused records the tools/call requests the SDK answers without running a tool (an unknown tool or one the
+// token's scopes hide, arguments that don't match its schema) as failed calls, like the ones a tool refuses.
+func (c *caller) recordRefused(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx stdctx.Context, method string, req mcp.Request) (mcp.Result, error) {
+		call, ok := req.(*mcp.CallToolRequest)
+		if method != "tools/call" || !ok {
+			return next(ctx, method, req)
+		}
+		recorded := false
+		res, err := next(stdctx.WithValue(ctx, recordedKey{}, &recorded), method, req)
+		if !recorded {
+			name := ""
+			if call.Params != nil {
+				name = util.StripControl(call.Params.Name)
+			}
+			name, _ = util.SplitStringAtByteN(name, 64)
+			status := http.StatusUnprocessableEntity
+			if !c.registered[name] {
+				status = http.StatusNotFound
+			}
+			c.record(name, "", "", &apiError{status: status})
+		}
+		return res, err
+	}
 }
 
 // repoPath names the repository of the call and returns its API path followed by rest.
@@ -185,6 +221,7 @@ func (p prIn) pull(rest string) string {
 // newServer builds the tools the caller's token may use.
 func newServer(c *caller) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "gitdepo", Version: setting.AppVer}, &mcp.ServerOptions{SchemaCache: schemas})
+	s.AddReceivingMiddleware(c.recordRefused)
 
 	add(s, c, "git_projects_list", "List the projects of an organization.", orgScope, func(k *call, in orgPage) (any, error) {
 		k.org = in.Org

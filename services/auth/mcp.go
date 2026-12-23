@@ -32,8 +32,17 @@ func IsMCPResource(resource string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(u.Scheme, m.Scheme) && strings.EqualFold(u.Host, m.Host) &&
+	return strings.EqualFold(u.Scheme, m.Scheme) && strings.EqualFold(origin(u), origin(m)) &&
 		strings.TrimSuffix(u.EscapedPath(), "/") == m.EscapedPath()
+}
+
+// origin is the host of u without its scheme's default port.
+func origin(u *url.URL) string {
+	switch port := u.Port(); {
+	case port == "443" && strings.EqualFold(u.Scheme, "https"), port == "80" && strings.EqualFold(u.Scheme, "http"):
+		return strings.TrimSuffix(u.Host, ":"+port)
+	}
+	return u.Host
 }
 
 type mcpRequestKey struct{}

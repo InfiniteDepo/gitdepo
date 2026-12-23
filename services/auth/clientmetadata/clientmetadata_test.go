@@ -166,3 +166,46 @@ func TestFetch(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalid)
 	})
 }
+
+func TestFetchLimits(t *testing.T) {
+	l := &fetchLimits{users: map[int64]*userFetchState{}}
+	now := time.Now()
+	for range fetchBurst {
+		release, err := l.take(1, now)
+		require.NoError(t, err)
+		release()
+	}
+	_, err := l.take(1, now)
+	require.ErrorIs(t, err, ErrTooManyFetches, "the burst is spent")
+	release, err := l.take(2, now)
+	require.NoError(t, err, "per user")
+	release()
+	release, err = l.take(1, now.Add(fetchRefill))
+	require.NoError(t, err, "refilled")
+	release()
+
+	// at most maxRunningFetches at once
+	held := []func(){}
+	for range maxRunningFetches {
+		r, err := l.take(3, now)
+		require.NoError(t, err)
+		held = append(held, r)
+	}
+	_, err = l.take(3, now)
+	require.ErrorIs(t, err, ErrTooManyFetches)
+	held[0]()
+	r, err := l.take(3, now)
+	require.NoError(t, err)
+	r()
+	held[1]()
+
+	l.sweep(now.Add(2 * fetchBurst * fetchRefill))
+	assert.Empty(t, l.users)
+}
+
+func TestParseStripsFormatting(t *testing.T) {
+	const id = "https://app.example.com/client.json"
+	name, _, err := parse(id, "app.example.com", []byte(`{"client_id":"`+id+`","client_name":"Ed`+"\u202e"+`itor`+"\u200b\ufeff\u2066"+`X","redirect_uris":["https://a.example/cb"]}`))
+	require.NoError(t, err)
+	assert.Equal(t, "EditorX", name)
+}

@@ -12,15 +12,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
+	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	auth_service "forgejo.org/services/auth"
 	"forgejo.org/services/auth/clientmetadata"
@@ -114,12 +117,15 @@ func newClientDocServer(t *testing.T) *clientDocServer {
 	pool.AddCert(s.Certificate())
 	t.Cleanup(test.MockVariableValue(&clientmetadata.TLSClientConfig, &tls.Config{RootCAs: pool}))
 	t.Cleanup(test.MockVariableValue(&clientmetadata.AllowedHosts, "loopback"))
+	t.Cleanup(clientmetadata.ResetFetchLimits)
 	return s
 }
 
 // add serves a document built by doc from its own client ID, at a path no earlier test used (the stored
 // application is the cache), and returns the client ID.
 func (s *clientDocServer) add(t *testing.T, doc func(id string) string) string {
+	// tests fetch more documents for one user than the per-user limit allows
+	clientmetadata.ResetFetchLimits()
 	s.n++
 	path := fmt.Sprintf("/%s/client-%d.json", strings.ReplaceAll(t.Name(), "/", "_"), s.n)
 	id := s.URL + path
@@ -137,6 +143,7 @@ func TestMCPOAuth(t *testing.T) {
 	const nativeApp = "ce5a1322-42a7-11ed-b878-0242ac120002" // user2's public fixture app, redirect URI "b"
 	issuer := strings.TrimSuffix(setting.AppURL, "/")
 	resource := auth_service.MCPResource()
+	defer test.MockVariableValue(&setting.OAuth2.EnableClientIDMetadataDocuments, true)()
 
 	t.Run("metadata", func(t *testing.T) {
 		resp := mcpStatus(t, "", http.StatusUnauthorized)
@@ -149,14 +156,14 @@ func TestMCPOAuth(t *testing.T) {
 		resp = mcpStatus(t, "Bearer not-a-token", http.StatusUnauthorized)
 		assert.Contains(t, resp.Header().Get("WWW-Authenticate"), "resource_metadata=")
 
-		for _, path := range []string{"/.well-known/oauth-protected-resource/api/mcp", "/.well-known/oauth-protected-resource"} {
-			var prm map[string]any
-			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", path), http.StatusOK), &prm)
-			assert.Equal(t, resource, prm["resource"])
-			assert.Equal(t, []any{issuer}, prm["authorization_servers"])
-			assert.Equal(t, []any{"header"}, prm["bearer_methods_supported"])
-			assert.Equal(t, []any{"read:repository", "read:issue", "read:organization"}, prm["scopes_supported"])
-		}
+		var prm map[string]any
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", "/.well-known/oauth-protected-resource/api/mcp"), http.StatusOK), &prm)
+		assert.Equal(t, resource, prm["resource"])
+		assert.Equal(t, []any{issuer}, prm["authorization_servers"])
+		assert.Equal(t, []any{"header"}, prm["bearer_methods_supported"])
+		assert.Equal(t, []any{"read:repository", "read:issue", "read:organization"}, prm["scopes_supported"])
+		// the root document would have to name the origin as its resource (RFC 9728): there is none
+		MakeRequest(t, NewRequest(t, "GET", "/.well-known/oauth-protected-resource"), http.StatusNotFound)
 
 		var as map[string]any
 		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", "/.well-known/oauth-authorization-server"), http.StatusOK), &as)
@@ -226,6 +233,74 @@ func TestMCPOAuth(t *testing.T) {
 			"resource": setting.AppURL + "api/v1",
 		}), http.StatusBadRequest)
 		assert.Contains(t, resp.Body.String(), "invalid_target")
+	})
+
+	t.Run("a scope without API scopes gets the MCP scopes", func(t *testing.T) {
+		session := loginUser(t, "user4")
+		access, _ := mcpOAuthToken(t, session, nativeApp, "b", "openid")
+		tools := mcpTools(t, mcpSession(t, "Bearer "+access))
+		assert.Contains(t, tools, "git_repo_get")
+		assert.NotContains(t, tools, "pr_review", "no write tools")
+
+		// and a stored MCP grant without API scopes never falls back to every scope
+		_, err := db.GetEngine(t.Context()).Exec("UPDATE oauth2_grant SET scope = 'openid offline_access' WHERE user_id = 4 AND resource = ?", resource)
+		require.NoError(t, err)
+		tools = mcpTools(t, mcpSession(t, "Bearer "+access))
+		assert.Contains(t, tools, "git_repo_get")
+		assert.NotContains(t, tools, "pr_review", "no write tools")
+	})
+
+	t.Run("API and MCP grants of one application", func(t *testing.T) {
+		session := loginUser(t, "user8")
+		verifier, challenge := pkceS256("api8")
+		session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(nativeApp, "b", "", "", "S256", challenge)), http.StatusOK)
+		resp := session.MakeRequest(t, NewRequestWithValues(t, "POST", "/login/oauth/grant", map[string]string{
+			"client_id": nativeApp, "redirect_uri": "b", "state": "st", "granted": "true",
+		}), http.StatusSeeOther)
+		u, err := url.Parse(test.RedirectURL(resp))
+		require.NoError(t, err)
+		resp = MakeRequest(t, NewRequestWithValues(t, "POST", "/login/oauth/access_token", map[string]string{
+			"grant_type": "authorization_code", "client_id": nativeApp, "code": u.Query().Get("code"),
+			"code_verifier": verifier, "redirect_uri": "b",
+		}), http.StatusOK)
+		var apiTok struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		DecodeJSON(t, resp, &apiTok)
+
+		// the MCP flow of the same application gets a grant of its own
+		mcpAccess, mcpRefresh := mcpOAuthToken(t, session, nativeApp, "b", "read:repository")
+		MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(apiTok.AccessToken), http.StatusOK)
+		mcpStatus(t, "Bearer "+mcpAccess, http.StatusOK)
+		mcpStatus(t, "Bearer "+apiTok.AccessToken, http.StatusUnauthorized)
+		MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(mcpAccess), http.StatusUnauthorized)
+
+		// and refreshing one leaves the other working
+		refresh := func(token string) string {
+			resp := MakeRequest(t, NewRequestWithValues(t, "POST", "/login/oauth/access_token", map[string]string{
+				"grant_type": "refresh_token", "client_id": nativeApp, "refresh_token": token,
+			}), http.StatusOK)
+			var tok map[string]any
+			DecodeJSON(t, resp, &tok)
+			return tok["access_token"].(string)
+		}
+		mcpStatus(t, "Bearer "+refresh(mcpRefresh), http.StatusOK)
+		MakeRequest(t, NewRequest(t, "GET", "/api/v1/user").AddTokenAuth(refresh(apiTok.RefreshToken)), http.StatusOK)
+
+		// introspection names the resource the token is for
+		introspect := func(token string) map[string]any {
+			req := NewRequestWithValues(t, "POST", "/login/oauth/introspect", map[string]string{"token": token})
+			req.SetBasicAuth("da7da3ba-9a13-4167-856f-3899de0b0138", "4MK8Na6R55smdCY0WuCCumZ6hjRPnGY5saWVRHHjJiA=")
+			var out map[string]any
+			DecodeJSON(t, MakeRequest(t, req, http.StatusOK), &out)
+			return out
+		}
+		got := introspect(mcpAccess)
+		assert.Equal(t, true, got["active"])
+		assert.Equal(t, []any{resource}, got["aud"])
+		assert.Equal(t, nativeApp, got["client_id"])
+		assert.Equal(t, []any{nativeApp}, introspect(apiTok.AccessToken)["aud"])
 	})
 
 	t.Run("a token for the API is refused by MCP", func(t *testing.T) {
@@ -336,6 +411,65 @@ func TestMCPOAuth(t *testing.T) {
 		})
 	})
 
+	t.Run("metadata document fetch limits", func(t *testing.T) {
+		srv := newClientDocServer(t)
+		session := loginUser(t, "user5")
+		redirect := "https://client.example/cb"
+		_, challenge := pkceS256("limit")
+		ids := make([]string, 11)
+		for i := range ids {
+			ids[i] = srv.add(t, func(id string) string { return `{"client_id":"` + id + `","redirect_uris":["` + redirect + `"]}` })
+		}
+		clientmetadata.ResetFetchLimits()
+		for _, id := range ids[:10] {
+			session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(id, redirect, "", "", "S256", challenge)), http.StatusOK)
+		}
+		fetches := srv.fetches.Load()
+		resp := session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(ids[10], redirect, "", "", "S256", challenge)), http.StatusBadRequest)
+		assert.Contains(t, resp.Body.String(), "too many client metadata documents")
+		assert.Equal(t, fetches, srv.fetches.Load(), "not fetched")
+		// a stored document is no fetch, and another user has a limit of their own
+		session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(ids[0], redirect, "", "", "S256", challenge)), http.StatusOK)
+		loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", authorizeQuery(ids[10], redirect, "", "", "S256", challenge)), http.StatusOK)
+
+		t.Run("host allow-list", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.OAuth2.ClientIDMetadataDocumentHosts, "client.example")()
+			id := srv.add(t, func(id string) string { return `{"client_id":"` + id + `","redirect_uris":["` + redirect + `"]}` })
+			fetches := srv.fetches.Load()
+			resp := session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(id, redirect, "", "", "S256", challenge)), http.StatusBadRequest)
+			assert.Contains(t, resp.Body.String(), "not allowed here")
+			assert.Equal(t, fetches, srv.fetches.Load(), "not fetched")
+		})
+
+		t.Run("unused clients are removed", func(t *testing.T) {
+			_, err := db.GetEngine(t.Context()).Exec("UPDATE oauth2_application SET updated_unix = 1 WHERE client_id LIKE ?", srv.URL+"/%")
+			require.NoError(t, err)
+			used := srv.add(t, func(id string) string {
+				return `{"client_id":"` + id + `","redirect_uris":["http://127.0.0.1:43210/callback"]}`
+			})
+			mcpOAuthToken(t, session, used, "http://127.0.0.1:43210/callback", "")
+			_, err = db.GetEngine(t.Context()).Exec("UPDATE oauth2_application SET updated_unix = 1 WHERE client_id = ?", used)
+			require.NoError(t, err)
+			fresh := srv.add(t, func(id string) string { return `{"client_id":"` + id + `","redirect_uris":["` + redirect + `"]}` })
+			session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(fresh, redirect, "", "", "S256", challenge)), http.StatusOK)
+
+			removed, err := clientmetadata.DeleteUnused(t.Context(), time.Hour)
+			require.NoError(t, err)
+			assert.EqualValues(t, len(ids), removed, "the old documents without grants")
+			for _, id := range ids {
+				_, err := auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, id)
+				assert.True(t, auth_model.IsErrOauthClientIDInvalid(err), id)
+			}
+			for _, id := range []string{used, fresh} {
+				_, err := auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, id)
+				require.NoError(t, err, id)
+			}
+			// a registered application is never removed
+			_, err = auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, nativeApp)
+			require.NoError(t, err)
+		})
+	})
+
 	t.Run("bad metadata documents", func(t *testing.T) {
 		srv := newClientDocServer(t)
 		session := loginUser(t, "user2")
@@ -413,4 +547,28 @@ func TestMCPOAuth(t *testing.T) {
 		assert.Contains(t, string(raw), "git_branches_list")
 		assert.Equal(t, audit_model.CredentialOAuth2Grant, e.CredentialType)
 	})
+}
+
+// TestOAuthAuthorizeWithoutResource replays the e2e "Authorize OAuth2 application" flow: an authorization without a
+// resource and without PKCE for a confidential application works as before the MCP resource existed, and the
+// redirect carries only code and state.
+func TestOAuthAuthorizeWithoutResource(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	redirect := setting.AppURL + "e2e-callback"
+	req := NewRequestWithJSON(t, "POST", "/api/v1/user/applications/oauth2", &api.CreateOAuth2ApplicationOptions{
+		Name: "plain-authorize", RedirectURIs: []string{redirect}, ConfidentialClient: true,
+	}).AddBasicAuth("user1")
+	var app api.OAuth2Application
+	DecodeJSON(t, MakeRequest(t, req, http.StatusCreated), &app)
+
+	session := loginUser(t, "user1")
+	resp := session.MakeRequest(t, NewRequest(t, "GET", "/login/oauth/authorize?client_id="+app.ClientID+
+		"&redirect_uri="+url.QueryEscape(redirect)+"&scope=read%3Auser&state=st1&response_type=code"), http.StatusOK)
+	page := NewHTMLParser(t, resp.Body)
+	assert.Contains(t, page.Find(".page-content").Text(), "read:user")
+	resp = session.MakeRequest(t, NewRequestWithValues(t, "POST", "/login/oauth/grant", map[string]string{
+		"client_id": app.ClientID, "redirect_uri": redirect, "state": "st1", "granted": "true",
+		"scope": page.GetInputValueByName("scope"),
+	}), http.StatusSeeOther)
+	assert.Regexp(t, "^"+regexp.QuoteMeta(redirect)+`\?code=gta_[0-9a-z]{52}&state=st1$`, test.RedirectURL(resp))
 }

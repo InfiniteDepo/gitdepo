@@ -59,3 +59,20 @@ func TestGetGeneralSigningSecretSave(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(iniContent), "JWT_SECRET = ")
 }
+
+func TestOAuth2ClientIDMetadataDocuments(t *testing.T) {
+	defer test.MockVariableValue(&OAuth2, OAuth2)()
+	cfg, _ := NewConfigProviderFromData(``)
+	loadOAuth2From(cfg)
+	assert.False(t, OAuth2.EnableClientIDMetadataDocuments, "off unless an admin turns them on")
+	assert.Empty(t, OAuth2.ClientIDMetadataDocumentHosts)
+
+	cfg, _ = NewConfigProviderFromData(`
+[oauth2]
+ENABLE_CLIENT_ID_METADATA_DOCUMENTS = true
+CLIENT_ID_METADATA_DOCUMENT_HOSTS = *.example.com,client.example
+`)
+	loadOAuth2From(cfg)
+	assert.True(t, OAuth2.EnableClientIDMetadataDocuments)
+	assert.Equal(t, "*.example.com,client.example", OAuth2.ClientIDMetadataDocumentHosts)
+}

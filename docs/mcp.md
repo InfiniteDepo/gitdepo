@@ -48,25 +48,46 @@ The rules:
   gives tokens for MCP only: `/api/mcp` takes them, the API (`/api/v1`), git and every other endpoint refuse them.
   MCP takes no other OAuth2 token: one issued without the resource is for the API only and is refused at `/api/mcp`
   with `401`. A refreshed token keeps the resource; a token request naming another resource gets `invalid_target`.
-  MCP tokens are taken from the `Authorization` header only, never from the query string.
+  MCP tokens are taken from the `Authorization` header only, never from the query string. The resource is compared
+  with scheme and host case-insensitively and the default port (`:443`, `:80`) left out. Token introspection
+  (`/login/oauth/introspect`) reports it as `aud`.
+- **One grant per resource:** an application's MCP access is a grant of its own, next to its API grant, so a user can
+  authorize one application for both and refreshing one never ends the other. Each shows separately under
+  Authorized OAuth2 applications, the MCP one marked "MCP".
 - **PKCE:** an authorization for the MCP resource needs PKCE with `S256`; `plain` or none is refused with
   `invalid_request`.
-- **Scopes:** an authorization for the MCP resource that names no scope gets `read:repository read:issue
-  read:organization` (the read tools). A client that needs the write tools asks for `write:repository` (and
+- **Scopes:** an authorization for the MCP resource that names no API scope (none, or only `openid`,
+  `offline_access` and the like) gets `read:repository read:issue read:organization` (the read tools), never every
+  scope. A client that needs the write tools asks for `write:repository` (and
   `write:issue` for `pr_comment`) itself.
-- **Issuer:** the authorization response carries `iss` ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)).
+- **Issuer:** the authorization response for the MCP resource, success or error, carries `iss`
+  ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)); other authorizations answer as they always did, so the
+  metadata doesn't advertise it.
+- **Loopback redirects:** for an `http` redirect URI on `localhost`, `127.0.0.1` or `[::1]` the port is ignored
+  ([RFC 8252](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)), so a client may listen on any port.
+
+Since this release, an OAuth2 token issued without `resource=<ROOT_URL>api/mcp` no longer works at `/api/mcp`: clients
+that used an API token from an OAuth2 application there must authorize again for the MCP resource (most MCP clients
+do it themselves after the `401`). Personal access tokens are unaffected.
 
 ### Client ID Metadata Documents
 
 A client whose `client_id` is an `https` URL is described by the JSON document at that URL. The URL must have a path
-other than `/`, and no user information, query, fragment or dot segments. gitdepo fetches it when a signed-in user
+other than `/`, and no user information, query, fragment or dot segments. These clients are off by default: a site administrator
+turns them on with `[oauth2] ENABLE_CLIENT_ID_METADATA_DOCUMENTS = true`, and can limit them to some hosts with
+`[oauth2] CLIENT_ID_METADATA_DOCUMENT_HOSTS` (a comma-separated list of host names and `*` patterns, e.g.
+`claude.ai, *.example.com`; empty allows every public host). gitdepo fetches the document when a signed-in user
 starts an authorization:
 
 - with `GET` and `Accept: application/json`, over https only, without a proxy and without following redirects (only
   `200` counts), within 5 seconds, reading at most 5 KiB;
 - only from public addresses: the address is checked when connecting, so a name that resolves to a loopback, private
   or link-local address is refused;
-- a document that can be used is kept for 10 minutes and then fetched again; an error is never kept.
+- a document that can be used is kept for 10 minutes and then fetched again; an error is never kept;
+- at most 10 documents per user at once, then one more every 6 seconds, and at most 2 fetches of one user at the same
+  time (per server); beyond that the authorization is refused with "too many client metadata documents";
+- a client no user has authorized is removed a day after its document was last fetched, by the cron task
+  `cleanup_oauth2_metadata_clients` (Site administration → Dashboard).
 
 The document must have `client_id` equal to the URL (compared as written), 1 to 20 `redirect_uris` (`https`, or `http`
 on a loopback address for a local listener; custom schemes are refused), no `client_secret` or
@@ -78,9 +99,10 @@ shown. A refused document shows the reason on gitdepo's error page, never as a r
 
 Such a client is public (it has no secret: a token request with one gets `invalid_client`), its tokens are always
 for the MCP resource, and it doesn't appear in any list of applications; users see and revoke its access under user
-settings → Applications → Authorized OAuth2 applications. `[oauth2] ENABLE_CLIENT_ID_METADATA_DOCUMENTS = false` turns
-these clients off (default `true`): authorizations and token requests of such clients are then refused, and the
-metadata says `client_id_metadata_document_supported: false`.
+settings → Applications → Authorized OAuth2 applications. While `ENABLE_CLIENT_ID_METADATA_DOCUMENTS` is off,
+authorizations and token requests of such clients are refused, and the metadata says
+`client_id_metadata_document_supported: false`. `client_name` is shown without control, bidirectional and zero-width
+characters.
 
 ## Examples
 

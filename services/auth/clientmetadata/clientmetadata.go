@@ -24,8 +24,11 @@ import (
 	"forgejo.org/models/db"
 	"forgejo.org/modules/hostmatcher"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+
+	"xorm.io/builder"
 )
 
 const (
@@ -141,7 +144,8 @@ func parse(clientID, host string, body []byte) (name string, redirectURIs []stri
 			return "", nil, err
 		}
 	}
-	name = strings.TrimSpace(util.StripControl(doc.ClientName))
+	// shown next to other text: no control, bidirectional or zero-width characters
+	name = strings.TrimSpace(util.StripFormatting(util.StripControl(doc.ClientName)))
 	if len([]rune(name)) > maxNameLength {
 		name = string([]rune(name)[:maxNameLength])
 	}
@@ -209,13 +213,18 @@ func fetch(ctx context.Context, u *url.URL) ([]byte, error) {
 	return body, nil
 }
 
-// Application returns the OAuth2 application of the metadata document clientID: the stored one if it was fetched
-// less than cacheTTL ago, else the document is fetched and checked again and the application stored with its name
-// and redirect URIs. A document that can't be fetched or used is never stored, so an error is never cached.
-func Application(ctx context.Context, clientID string) (*auth_model.OAuth2Application, error) {
+// Application returns the OAuth2 application of the metadata document clientID for the user doerID: the stored one if
+// it was fetched less than cacheTTL ago, else the document is fetched (within the user's fetch limits) and checked
+// again and the application stored with its name and redirect URIs. A document that can't be fetched or used is never
+// stored, so an error is never cached.
+func Application(ctx context.Context, doerID int64, clientID string) (*auth_model.OAuth2Application, error) {
 	u, err := ValidateClientID(clientID)
 	if err != nil {
 		return nil, err
+	}
+	if hosts := setting.OAuth2.ClientIDMetadataDocumentHosts; hosts != "" &&
+		!hostmatcher.ParseSimpleMatchList("oauth2.CLIENT_ID_METADATA_DOCUMENT_HOSTS", hosts).MatchHostName(u.Hostname()) {
+		return nil, invalid("clients of this host are not allowed here")
 	}
 	app, err := auth_model.GetOAuth2ApplicationByClientID(ctx, clientID)
 	if err != nil && !auth_model.IsErrOauthClientIDInvalid(err) {
@@ -224,7 +233,12 @@ func Application(ctx context.Context, clientID string) (*auth_model.OAuth2Applic
 	if app != nil && app.UpdatedUnix.AddDuration(cacheTTL) > timeutil.TimeStampNow() {
 		return app, nil
 	}
+	release, err := userFetches.take(doerID, time.Now())
+	if err != nil {
+		return nil, err
+	}
 	body, err := fetch(ctx, u)
+	release()
 	if err != nil {
 		return nil, err
 	}
@@ -247,4 +261,14 @@ func Application(ctx context.Context, clientID string) (*auth_model.OAuth2Applic
 		return nil, err
 	}
 	return app, nil
+}
+
+// DeleteUnused removes the metadata document clients that have no grant and weren't fetched for olderThan, so the
+// clients signed-in users merely named don't pile up. A client in use keeps its row (it holds the grants).
+func DeleteUnused(ctx context.Context, olderThan time.Duration) (int64, error) {
+	return db.GetEngine(ctx).
+		Where(builder.Like{"client_id", "https://%"}).
+		And("updated_unix < ?", timeutil.TimeStampNow().AddDuration(-olderThan)).
+		And(builder.NotExists(builder.Select("1").From("oauth2_grant").Where(builder.Expr("oauth2_grant.application_id = oauth2_application.id")))).
+		Delete(new(auth_model.OAuth2Application))
 }

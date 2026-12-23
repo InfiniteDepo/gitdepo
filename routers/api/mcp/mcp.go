@@ -112,8 +112,9 @@ func (w challenge) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // caller is one MCP request: the API context of the caller and the API router.
 type caller struct {
-	api http.Handler
-	ctx *context.APIContext
+	api        http.Handler
+	ctx        *context.APIContext
+	registered map[string]bool // the tools of the caller's server
 }
 
 // allows reports whether the token's scopes include every one of scopes; a credential without scopes allows all, as

@@ -380,6 +380,29 @@ func TestMCP(t *testing.T) {
 		agg := auditActivity(t, since, "activity.mcp.tool.aggregated")
 		assert.EqualValues(t, 2, auditData(t, agg)["count"])
 	})
+	t.Run("audit of calls the SDK refuses", func(t *testing.T) {
+		auditFresh(t)
+		since := auditMaxID(t)
+		s := mcpSession(t, "Bearer "+user2)
+		// an unknown tool, one the read-only token hides and arguments that don't match the schema never reach a tool
+		for _, name := range []string{"no_such_tool", "pr_review"} {
+			res, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+			assert.True(t, err != nil || res.IsError, name)
+		}
+		res, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: "git_repo_get", Arguments: map[string]any{"repo": 5}})
+		assert.True(t, err != nil || res.IsError)
+		entries := auditActions(t, since, "activity.mcp.tool")
+		require.Len(t, entries, 3)
+		for i, want := range []map[string]any{
+			{"tool": "no_such_tool", "status": float64(404), "target": "user"},
+			{"tool": "pr_review", "status": float64(404), "target": "user"},
+			{"tool": "git_repo_get", "status": float64(422), "target": "user"},
+		} {
+			assert.Equal(t, audit_model.ResultFailure, entries[i].Result)
+			assert.EqualValues(t, 2, entries[i].ActorID)
+			assert.Equal(t, want, auditData(t, entries[i]))
+		}
+	})
 	t.Run("read-only maintenance", func(t *testing.T) {
 		defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
 		out, errText := mcpCall(t, mcpSession(t, "Bearer "+user2), "git_repo_get", map[string]any{"repo": "user2/repo1"})

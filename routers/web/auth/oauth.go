@@ -39,6 +39,7 @@ import (
 	"forgejo.org/routers/common"
 	auth_service "forgejo.org/services/auth"
 	"forgejo.org/services/auth/clientmetadata"
+	auth_method "forgejo.org/services/auth/method"
 	source_service "forgejo.org/services/auth/source"
 	"forgejo.org/services/auth/source/oauth2"
 	"forgejo.org/services/auth/source/saml"
@@ -95,6 +96,7 @@ type AuthorizeError struct {
 	ErrorCode        AuthorizeErrorCode `json:"error" form:"error"`
 	ErrorDescription string
 	State            string
+	Issuer           string // named in the redirect when set (RFC 9207)
 }
 
 // Error returns the error message
@@ -408,6 +410,7 @@ func IntrospectOAuth(ctx *context.Context) {
 		Active   bool   `json:"active"`
 		Scope    string `json:"scope,omitempty"`
 		Username string `json:"username,omitempty"`
+		ClientID string `json:"client_id,omitempty"`
 		jwt.RegisteredClaims
 	}
 
@@ -422,7 +425,12 @@ func IntrospectOAuth(ctx *context.Context) {
 				response.Active = true
 				response.Scope = grant.Scope
 				response.Issuer = strings.TrimSuffix(setting.AppURL, "/")
+				response.ClientID = app.ClientID
 				response.Audience = []string{app.ClientID}
+				if grant.Resource != "" {
+					// the token is for that resource only (RFC 8707)
+					response.Audience = []string{grant.Resource}
+				}
 				response.Subject = fmt.Sprint(grant.UserID)
 			}
 			if user, err := user_model.GetUserByID(ctx, grant.UserID); err == nil {
@@ -452,7 +460,7 @@ func AuthorizeOAuth(ctx *context.Context) {
 	var err error
 	if clientmetadata.IsClientID(form.ClientID) && setting.OAuth2.EnableClientIDMetadataDocuments {
 		// the client names itself by its metadata document; one that can't be used is never redirected to
-		if app, err = clientmetadata.Application(ctx, form.ClientID); err != nil {
+		if app, err = clientmetadata.Application(ctx, ctx.Doer.ID, form.ClientID); err != nil {
 			if errors.Is(err, clientmetadata.ErrInvalid) {
 				handleAuthorizeError(ctx, AuthorizeError{
 					ErrorCode:        ErrorCodeUnauthorizedClient,
@@ -512,6 +520,7 @@ func AuthorizeOAuth(ctx *context.Context) {
 				ErrorCode:        ErrorCodeInvalidTarget,
 				ErrorDescription: "the resource is not this instance's MCP endpoint",
 				State:            form.State,
+				Issuer:           resourceIssuer(auth_service.MCPResource()),
 			}, form.RedirectURI)
 			return
 		}
@@ -522,11 +531,14 @@ func AuthorizeOAuth(ctx *context.Context) {
 				ErrorCode:        ErrorCodeInvalidRequest,
 				ErrorDescription: "PKCE with S256 is required for this resource",
 				State:            form.State,
+				Issuer:           resourceIssuer(auth_service.MCPResource()),
 			}, form.RedirectURI)
 			return
 		}
-		if strings.TrimSpace(form.Scope) == "" {
-			form.Scope = strings.Join(auth_service.MCPDefaultScopes, " ")
+		// a scope that names no API scope (empty, openid, offline_access, …) would mean every API scope: name the
+		// MCP ones instead
+		if auth_method.GrantAPIScopes(form.Scope) == "" {
+			form.Scope = strings.TrimSpace(form.Scope + " " + strings.Join(auth_service.MCPDefaultScopes, " "))
 		}
 	}
 
@@ -578,7 +590,7 @@ func AuthorizeOAuth(ctx *context.Context) {
 		return
 	}
 
-	grant, err := app.GetGrantByUserID(ctx, ctx.Doer.ID)
+	grant, err := app.GetGrantByUserID(ctx, ctx.Doer.ID, resource)
 	if err != nil {
 		handleServerError(ctx, form.State, form.RedirectURI, err)
 		return
@@ -587,12 +599,12 @@ func AuthorizeOAuth(ctx *context.Context) {
 	// Redirect if user already granted access and the application is confidential.
 	// I.e. always require authorization for public clients as recommended by RFC 6749 Section 10.2
 	if app.ConfidentialClient && grant != nil {
-		code, err := grant.GenerateNewAuthorizationCode(ctx, form.RedirectURI, form.CodeChallenge, form.CodeChallengeMethod, resource)
+		code, err := grant.GenerateNewAuthorizationCode(ctx, form.RedirectURI, form.CodeChallenge, form.CodeChallengeMethod)
 		if err != nil {
 			handleServerError(ctx, form.State, form.RedirectURI, err)
 			return
 		}
-		redirect, err := code.GenerateRedirectURI(form.State)
+		redirect, err := code.GenerateRedirectURI(form.State, resourceIssuer(grant.Resource))
 		if err != nil {
 			handleServerError(ctx, form.State, form.RedirectURI, err)
 			return
@@ -683,13 +695,15 @@ func GrantApplicationOAuth(ctx *context.Context) {
 		ctx.ServerError("GetOAuth2ApplicationByClientID", err)
 		return
 	}
-	grant, err := app.GetGrantByUserID(ctx, ctx.Doer.ID)
+	// the resource the authorization request named, checked there
+	resource, _ := ctx.Session.Get("resource").(string)
+	grant, err := app.GetGrantByUserID(ctx, ctx.Doer.ID, resource)
 	if err != nil {
 		handleServerError(ctx, form.State, form.RedirectURI, err)
 		return
 	}
 	if grant == nil {
-		grant, err = app.CreateGrant(ctx, ctx.Doer.ID, form.Scope)
+		grant, err = app.CreateGrant(ctx, ctx.Doer.ID, form.Scope, resource)
 		if err != nil {
 			handleAuthorizeError(ctx, AuthorizeError{
 				State:            form.State,
@@ -718,14 +732,12 @@ func GrantApplicationOAuth(ctx *context.Context) {
 	codeChallenge, _ = ctx.Session.Get("CodeChallenge").(string)
 	codeChallengeMethod, _ = ctx.Session.Get("CodeChallengeMethod").(string)
 
-	resource, _ := ctx.Session.Get("resource").(string)
-
-	code, err := grant.GenerateNewAuthorizationCode(ctx, form.RedirectURI, codeChallenge, codeChallengeMethod, resource)
+	code, err := grant.GenerateNewAuthorizationCode(ctx, form.RedirectURI, codeChallenge, codeChallengeMethod)
 	if err != nil {
 		handleServerError(ctx, form.State, form.RedirectURI, err)
 		return
 	}
-	redirect, err := code.GenerateRedirectURI(form.State)
+	redirect, err := code.GenerateRedirectURI(form.State, resourceIssuer(grant.Resource))
 	if err != nil {
 		handleServerError(ctx, form.State, form.RedirectURI, err)
 		return
@@ -754,17 +766,16 @@ func OAuthServerMetadata(ctx *context.Context) {
 		return
 	}
 	ctx.JSON(http.StatusOK, map[string]any{
-		"issuer":                                         strings.TrimSuffix(setting.AppURL, "/"),
-		"authorization_endpoint":                         setting.AppURL + "login/oauth/authorize",
-		"token_endpoint":                                 setting.AppURL + "login/oauth/access_token",
-		"jwks_uri":                                       setting.AppURL + "login/oauth/keys",
-		"introspection_endpoint":                         setting.AppURL + "login/oauth/introspect",
-		"response_types_supported":                       []string{"code"},
-		"grant_types_supported":                          []string{"authorization_code", "refresh_token"},
-		"code_challenge_methods_supported":               []string{"S256"},
-		"token_endpoint_auth_methods_supported":          []string{"client_secret_basic", "client_secret_post", "none"},
-		"authorization_response_iss_parameter_supported": true,
-		"client_id_metadata_document_supported":          setting.OAuth2.EnableClientIDMetadataDocuments,
+		"issuer":                                strings.TrimSuffix(setting.AppURL, "/"),
+		"authorization_endpoint":                setting.AppURL + "login/oauth/authorize",
+		"token_endpoint":                        setting.AppURL + "login/oauth/access_token",
+		"jwks_uri":                              setting.AppURL + "login/oauth/keys",
+		"introspection_endpoint":                setting.AppURL + "login/oauth/introspect",
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"code_challenge_methods_supported":      []string{"S256"},
+		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+		"client_id_metadata_document_supported": setting.OAuth2.EnableClientIDMetadataDocuments,
 	})
 }
 
@@ -980,15 +991,26 @@ func handleRefreshToken(ctx *context.Context, form forms.AccessTokenForm, verifi
 		log.Warn("A client tried to use a refresh token for grant_id = %d was used twice!", grant.ID)
 		return
 	}
-	// a refreshed token keeps the resource of the authorization; a resource named now must be that one (RFC 8707)
-	if form.Resource != "" && (len(token.Audience) != 1 || !auth_service.IsMCPResource(form.Resource)) {
+	// a refreshed token keeps the resource of its grant; a resource named now must be that one (RFC 8707)
+	var audience jwt.ClaimStrings
+	if grant.Resource != "" {
+		audience = jwt.ClaimStrings{grant.Resource}
+	}
+	if len(token.Audience) != len(audience) || (len(audience) == 1 && token.Audience[0] != audience[0]) {
+		handleAccessTokenError(ctx, AccessTokenErrorResponse{
+			ErrorCode:        AccessTokenErrorCodeInvalidGrant,
+			ErrorDescription: "the refresh token was not issued for this grant's resource",
+		})
+		return
+	}
+	if form.Resource != "" && (grant.Resource == "" || !auth_service.IsMCPResource(form.Resource)) {
 		handleAccessTokenError(ctx, AccessTokenErrorResponse{
 			ErrorCode:        AccessTokenErrorCodeInvalidTarget,
 			ErrorDescription: "the refresh token was not issued for this resource",
 		})
 		return
 	}
-	accessToken, tokenErr := newAccessTokenResponse(ctx, grant, token.Audience, serverKey, clientKey)
+	accessToken, tokenErr := newAccessTokenResponse(ctx, grant, audience, serverKey, clientKey)
 	if tokenErr != nil {
 		handleAccessTokenError(ctx, *tokenErr)
 		return
@@ -1065,7 +1087,7 @@ func handleAuthorizationCode(ctx *context.Context, form forms.AccessTokenForm, s
 		return
 	}
 	var audience jwt.ClaimStrings
-	if authorizationCode.Resource != "" {
+	if authorizationCode.Grant.Resource != "" {
 		// the authorization request checked these already
 		if authorizationCode.CodeChallengeMethod != "S256" {
 			handleAccessTokenError(ctx, AccessTokenErrorResponse{
@@ -1074,9 +1096,9 @@ func handleAuthorizationCode(ctx *context.Context, form forms.AccessTokenForm, s
 			})
 			return
 		}
-		audience = jwt.ClaimStrings{authorizationCode.Resource}
+		audience = jwt.ClaimStrings{authorizationCode.Grant.Resource}
 	}
-	if form.Resource != "" && (authorizationCode.Resource == "" || !auth_service.IsMCPResource(form.Resource)) {
+	if form.Resource != "" && (authorizationCode.Grant.Resource == "" || !auth_service.IsMCPResource(form.Resource)) {
 		handleAccessTokenError(ctx, AccessTokenErrorResponse{
 			ErrorCode:        AccessTokenErrorCodeInvalidTarget,
 			ErrorDescription: "the resource is not the one of the authorization request",
@@ -1113,6 +1135,15 @@ func handleServerError(ctx *context.Context, state, redirectURI string, err erro
 	}, redirectURI)
 }
 
+// resourceIssuer is the issuer named in the authorization responses of a resource-bound (MCP) authorization (RFC 9207),
+// or "": the responses of other authorizations are as they always were, so the metadata doesn't promise it.
+func resourceIssuer(resource string) string {
+	if resource == "" {
+		return ""
+	}
+	return strings.TrimSuffix(setting.AppURL, "/")
+}
+
 func handleAuthorizeError(ctx *context.Context, authErr AuthorizeError, redirectURI string) {
 	if redirectURI == "" {
 		log.Warn("Authorization failed: %v", authErr.ErrorDescription)
@@ -1129,7 +1160,9 @@ func handleAuthorizeError(ctx *context.Context, authErr AuthorizeError, redirect
 	q.Set("error", string(authErr.ErrorCode))
 	q.Set("error_description", authErr.ErrorDescription)
 	q.Set("state", authErr.State)
-	q.Set("iss", strings.TrimSuffix(setting.AppURL, "/")) // RFC 9207
+	if authErr.Issuer != "" {
+		q.Set("iss", authErr.Issuer)
+	}
 	redirect.RawQuery = q.Encode()
 	ctx.Redirect(redirect.String(), http.StatusSeeOther)
 }

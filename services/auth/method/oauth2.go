@@ -26,6 +26,12 @@ var (
 	_ auth.Method = &OAuth2{}
 )
 
+// GrantAPIScopes returns the API scopes a grant's scope names, comma-separated; "" when it names none (openid,
+// offline_access, …), which for an API grant means every scope.
+func GrantAPIScopes(grantScopes string) string {
+	return grantAdditionalScopes(grantScopes)
+}
+
 // grantAdditionalScopes returns valid scopes coming from grant
 func grantAdditionalScopes(grantScopes string) string {
 	// scopes_supported from templates/user/auth/oidc_wellknown.tmpl
@@ -115,6 +121,10 @@ func (o *OAuth2) Verify(req *http.Request, w http.ResponseWriter, _ auth.Session
 	if token.ExpiresAt.Before(time.Now()) || token.IssuedAt.After(time.Now()) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("token was expired")}
 	}
+	// the grant decides the resource: a token of an MCP grant must carry its audience, and the other way round
+	if (grant.Resource != "") != (len(token.Audience) == 1) || (grant.Resource != "" && grant.Resource != token.Audience[0]) {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("oauth2 token audience is not its grant's resource")}
+	}
 	if grant.UserID == 0 {
 		return &auth.AuthenticationError{Error: errors.New("oauth2 invalid grant user id")}
 	}
@@ -123,6 +133,9 @@ func (o *OAuth2) Verify(req *http.Request, w http.ResponseWriter, _ auth.Session
 	grantScopes := grantAdditionalScopes(grant.Scope)
 	if grantScopes != "" {
 		accessTokenScope = optional.Some(auth_model.AccessTokenScope(grantScopes))
+	} else if grant.Resource != "" {
+		// an MCP grant never means every scope
+		accessTokenScope = optional.Some(auth_model.AccessTokenScope(strings.Join(auth.MCPDefaultScopes, ",")))
 	} else {
 		accessTokenScope = optional.Some(auth_model.AccessTokenScopeAll) // fallback to all
 	}

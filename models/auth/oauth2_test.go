@@ -4,16 +4,13 @@
 package auth_test
 
 import (
-	"net/url"
 	"slices"
-	"strings"
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 
 	"github.com/stretchr/testify/assert"
@@ -49,7 +46,7 @@ func TestOAuth2Application_ContainsRedirectURI(t *testing.T) {
 
 func TestOAuth2Application_ContainsRedirectURI_WithPort(t *testing.T) {
 	app := &auth_model.OAuth2Application{
-		RedirectURIs:       []string{"http://127.0.0.1/", "http://::1/", "http://192.168.0.1/", "http://intranet/", "https://127.0.0.1/"},
+		RedirectURIs:       []string{"http://127.0.0.1/", "http://::1/", "http://192.168.0.1/", "http://intranet/", "https://127.0.0.1/", "http://localhost/callback"},
 		ConfidentialClient: false,
 	}
 
@@ -58,6 +55,10 @@ func TestOAuth2Application_ContainsRedirectURI_WithPort(t *testing.T) {
 	assert.True(t, app.ContainsRedirectURI("http://127.0.0.1:3456/"))
 	assert.True(t, app.ContainsRedirectURI("http://127.0.0.1/"))
 	assert.True(t, app.ContainsRedirectURI("http://[::1]:3456/"))
+	assert.True(t, app.ContainsRedirectURI("http://localhost:3456/callback"))
+	assert.True(t, app.ContainsRedirectURI("http://LocalHost:80/callback"))
+	assert.False(t, app.ContainsRedirectURI("http://localhost:3456/other"))
+	assert.False(t, app.ContainsRedirectURI("https://localhost:3456/callback"))
 
 	// not http
 	assert.False(t, app.ContainsRedirectURI("https://127.0.0.1:3456/"))
@@ -137,6 +138,11 @@ func TestGetOAuth2ApplicationByClientID(t *testing.T) {
 	app, err = auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, "invalid client id")
 	require.Error(t, err)
 	assert.Nil(t, app)
+
+	// a database that compares case-insensitively must not find another client
+	app, err = auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, "DA7DA3BA-9A13-4167-856F-3899DE0B0138")
+	assert.True(t, auth_model.IsErrOauthClientIDInvalid(err))
+	assert.Nil(t, app)
 }
 
 func TestCreateOAuth2Application(t *testing.T) {
@@ -155,11 +161,11 @@ func TestOAuth2Application_TableName(t *testing.T) {
 func TestOAuth2Application_GetGrantByUserID(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	app := unittest.AssertExistsAndLoadBean(t, &auth_model.OAuth2Application{ID: 1})
-	grant, err := app.GetGrantByUserID(db.DefaultContext, 1)
+	grant, err := app.GetGrantByUserID(db.DefaultContext, 1, "")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), grant.UserID)
 
-	grant, err = app.GetGrantByUserID(db.DefaultContext, 34923458)
+	grant, err = app.GetGrantByUserID(db.DefaultContext, 34923458, "")
 	require.NoError(t, err)
 	assert.Nil(t, grant)
 }
@@ -167,7 +173,7 @@ func TestOAuth2Application_GetGrantByUserID(t *testing.T) {
 func TestOAuth2Application_CreateGrant(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	app := unittest.AssertExistsAndLoadBean(t, &auth_model.OAuth2Application{ID: 1})
-	grant, err := app.CreateGrant(db.DefaultContext, 2, "")
+	grant, err := app.CreateGrant(db.DefaultContext, 2, "", "")
 	require.NoError(t, err)
 	assert.NotNil(t, grant)
 	assert.Equal(t, int64(2), grant.UserID)
@@ -217,7 +223,7 @@ func TestOAuth2Grant_ScopeContains(t *testing.T) {
 func TestOAuth2Grant_GenerateNewAuthorizationCode(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	grant := unittest.AssertExistsAndLoadBean(t, &auth_model.OAuth2Grant{ID: 1})
-	code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "https://example2.com/callback", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256", "")
+	code, err := grant.GenerateNewAuthorizationCode(db.DefaultContext, "https://example2.com/callback", "CjvyTLSdR47G5zYenDA-eDWW4lRrO8yvjcWwbD_deOg", "S256")
 	require.NoError(t, err)
 	assert.NotNil(t, code)
 	assert.Greater(t, len(code.Code), 32) // secret length > 32
@@ -320,14 +326,17 @@ func TestOAuth2AuthorizationCode_GenerateRedirectURI(t *testing.T) {
 		Code:        "thecode",
 	}
 
-	iss := url.QueryEscape(strings.TrimSuffix(setting.AppURL, "/"))
-	redirect, err := code.GenerateRedirectURI("thestate")
+	redirect, err := code.GenerateRedirectURI("thestate", "")
 	require.NoError(t, err)
-	assert.Equal(t, "https://example.com/callback?code=thecode&iss="+iss+"&state=thestate", redirect.String())
+	assert.Equal(t, "https://example.com/callback?code=thecode&state=thestate", redirect.String())
 
-	redirect, err = code.GenerateRedirectURI("")
+	redirect, err = code.GenerateRedirectURI("", "")
 	require.NoError(t, err)
-	assert.Equal(t, "https://example.com/callback?code=thecode&iss="+iss, redirect.String())
+	assert.Equal(t, "https://example.com/callback?code=thecode", redirect.String())
+
+	redirect, err = code.GenerateRedirectURI("thestate", "https://git.example")
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/callback?code=thecode&iss=https%3A%2F%2Fgit.example&state=thestate", redirect.String())
 }
 
 func TestOAuth2AuthorizationCode_Invalidate(t *testing.T) {
