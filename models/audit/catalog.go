@@ -156,6 +156,8 @@ var Actions = map[string]string{
 	"activity.api.write.aggregated":        CategoryActivity,
 	"activity.api.read":                    CategoryActivity,
 	"activity.api.read.aggregated":         CategoryActivity,
+	"activity.mcp.tool":                    CategoryActivity,
+	"activity.mcp.tool.aggregated":         CategoryActivity,
 	"activity.download":                    CategoryActivity,
 	"activity.git.read":                    CategoryActivity,
 	"activity.git.read.aggregated":         CategoryActivity,

@@ -2312,6 +2312,8 @@
 	"admin.audit.action.activity.api.write.aggregated": "Failed API write requests (aggregated)",
 	"admin.audit.action.activity.api.read": "API read request (private repository)",
 	"admin.audit.action.activity.api.read.aggregated": "Failed API read requests (aggregated)",
+	"admin.audit.action.activity.mcp.tool": "MCP tool call",
+	"admin.audit.action.activity.mcp.tool.aggregated": "Failed MCP tool calls (aggregated)",
 	"admin.audit.action.activity.download": "Downloaded a file",
 	"admin.audit.action.activity.git.read": "Read a repository with git",
 	"admin.audit.action.activity.git.read.aggregated": "Failed git reads (aggregated)",
