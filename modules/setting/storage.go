@@ -63,6 +63,7 @@ type AzureBlobStorageConfig struct {
 type Storage struct {
 	Type            StorageType            // local, minio or azureblob
 	Path            string                 `json:",omitempty"` // for local type
+	Shared          bool                   `json:",omitempty"` // for local type: Path is on a volume every instance mounts
 	TemporaryPath   string                 `json:",omitempty"`
 	MinioConfig     MinioStorageConfig     // for minio type
 	AzureBlobConfig AzureBlobStorageConfig // for azureblob type
@@ -127,7 +128,9 @@ func getStorage(rootCfg ConfigProvider, name, typ string, sec ConfigSection) (*S
 	targetType := targetSec.Key("STORAGE_TYPE").String()
 	switch targetType {
 	case string(LocalStorageType):
-		return getStorageForLocal(targetSec, overrideSec, tp, name)
+		storage := getStorageForLocal(targetSec, overrideSec, tp, name)
+		storage.Shared = storageShared(rootCfg, targetSec, overrideSec, tp)
+		return storage, nil
 	case string(MinioStorageType):
 		return getStorageForMinio(targetSec, overrideSec, tp, name)
 	case string(AzureBlobStorageType):
@@ -232,7 +235,24 @@ func getStorageOverrideSection(rootConfig ConfigProvider, sec ConfigSection, tar
 	return nil
 }
 
-func getStorageForLocal(targetSec, overrideSec ConfigSection, tp targetSecType, name string) (*Storage, error) {
+// storageShared reads SHARED of a local storage: from the section of the storage if it sets one, else from [storage]
+// ([storage.<name>] sections see it through the parent lookup, a section such as [lfs] has to ask).
+func storageShared(rootCfg ConfigProvider, targetSec, overrideSec ConfigSection, tp targetSecType) bool {
+	for _, sec := range []ConfigSection{overrideSec, targetSec} {
+		if sec == nil {
+			continue
+		}
+		if key := ConfigSectionKey(sec, "SHARED"); key != nil {
+			return key.MustBool(false)
+		}
+	}
+	if tp == targetSecIsSec {
+		return rootCfg.Section(storageSectionName).Key("SHARED").MustBool(false)
+	}
+	return targetSec.Key("SHARED").MustBool(false)
+}
+
+func getStorageForLocal(targetSec, overrideSec ConfigSection, tp targetSecType, name string) *Storage {
 	storage := Storage{
 		Type: StorageType(targetSec.Key("STORAGE_TYPE").String()),
 	}
@@ -267,7 +287,7 @@ func getStorageForLocal(targetSec, overrideSec ConfigSection, tp targetSecType, 
 		}
 	}
 
-	return &storage, nil
+	return &storage
 }
 
 // getStorageDefaultBasePath returns the base path of an object storage when no override section sets one

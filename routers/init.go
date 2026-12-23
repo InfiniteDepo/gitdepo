@@ -134,6 +134,7 @@ func InitWebInstalled(ctx context.Context) {
 	translation.InitLocales(ctx)
 
 	setting.LoadSettings()
+	setting.CheckSharedBackends()
 	mustInit(storage.Init)
 
 	mailer.NewContext(ctx)
