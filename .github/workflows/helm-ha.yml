@@ -20,6 +20,8 @@ on:
       - modules/ssh/**
       - modules/git/config*.go
       - services/cron/**
+      - modules/queue/**
+      - services/task/**
       - .github/workflows/helm-ha.yml
   schedule:
     - cron: '41 2 * * *'
