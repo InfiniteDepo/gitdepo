@@ -79,4 +79,38 @@ defaultReviewers:                # review requests when a pull request opens, is
   to the code, and a token with the `write:repository` scope, like the other POST endpoints of a repository.
 
 Not in version 1 yet: merge strategies, push protection (`protect`), tag rules, bot merge permissions and custom
-merge checks in an expression language. The `devsensei.yaml` converter is planned next.
+merge checks in an expression language.
+
+## Converting a devsensei.yaml
+
+`gitdepo admin rules convert-devsensei devsensei.yaml [-o .gitdepo/rules.yaml]` converts DevSensei's workflow file
+into a rules file: to `-o`, or to stdout. It runs offline, without a database. The Bitbucket Data Center importer
+(`admin bitbucket-import`, see [Projects](projects.md#coming-from-bitbucket-data-center-or-gitlab)) runs the same
+conversion for every imported repository with a `devsensei.yaml` at the root of its default branch.
+
+Nothing is dropped silently. Every part the rules file can't express exactly is listed as `not mapped`, `approximated`
+or `built in` (gitdepo does it without a rule), with its place in the file. The CLI prints the list on stderr, the
+importer adds it to its report (kind `devsensei`, e-mail addresses left out), and the converted file carries it as
+comments at the top. Read the list before you rely on the file.
+
+| devsensei.yaml | rules.yaml |
+| --- | --- |
+| `custom-groups` | `groups`. `alice` and `@alice` become `@alice`; an e-mail address becomes the user who has it (the importer only; the CLI lists it as not mapped); a custom group in a group is expanded. A Bitbucket or reviewer group (`@@group` that is no custom group) is not mapped: a rules file names users and teams. |
+| `codeowners.rules` | Not mapped: version 1 has no code owners. Move the lines into `CODEOWNERS` by hand (`!pattern` exclusions and `@@group` owners need rewriting). |
+| workflow `conditions` on `destination` (`=`, `~=`, also in an `or:`) | One `branches[].match` per distinct pattern; `=` matches only that name. A workflow without one applies to every branch (`*`). |
+| `minimum-approvals: n` | `checks.minApprovals: n` |
+| `minimum-successful-builds: n` | `checks.buildsGreen: true` (every build of the head commit succeeded, and there is one); approximated when `n` is more than 1, since builds aren't counted |
+| `no-open-tasks` | `checks.tasksResolved: true` |
+| `codeowners-check: Check(@@g >= n)` | `checks.codeOwnerApprovals: n`, approximated: it asks a code owner from `CODEOWNERS` for every changed file, not `n` approvals of `g` on `g`'s paths. Other lines (`\|`, `&`, `OverallCheck`, `AllGroupsCheck`) and `fallback-owners` are not mapped. |
+| custom checks (`title`, `check`) | `count(approved-by) >= n` (or `> n`), `count(open-tasks) = 0` and the `builds.*` counts map to the checks above; `not(draft)` and `not(conflicts)` are built in; any other condition is not mapped (version 1 has no custom checks). |
+| `add-reviewers` with a list of `members`, `assignment-routing: {random: n}` | `defaultReviewers` with `reviewers` and `pick: {random: n}`, per destination pattern, with `source` from a `source =` or `~=` condition. `members: codeowners` is not mapped (gitdepo asks code owners itself), nor are `least-busy` routing (everyone is asked), `assignment-limit` and `strategy`. |
+| conditions on `author` (often to treat bots) | Not mapped: check by hand who they were meant for. |
+| `add-comment`, `add-comment-on-files`, `add-checklist`, `decline`, `suggest-description`, `schedule-auto-merge`, `unapprove`, `add-watchers`, `team-approval`, `retrigger-on`, `overrides`, `ignore-directory-scope`, `includes`, `run-schedule`, Jira and other custom attributes, unknown keys | Not mapped. |
+
+A condition the rules file can't express (for example `not(draft)` or `source ~!= 'hotfix/*'`) is left out, so the
+workflow's checks apply to more pull requests than in DevSensei: approximated, never weaker. Several workflows on the
+same pattern merge into one entry with the strictest values. Anchors in `shared:` are expanded where they are used.
+
+The importer commits the converted file on the default branch as the importing user. When the branch's protection
+refuses the commit, it pushes it to the branch `gitdepo/devsensei-rules` and opens a pull request into the default
+branch instead. A repository that has `.gitdepo/rules.yaml` already keeps it (`skipped`, nothing converted).
