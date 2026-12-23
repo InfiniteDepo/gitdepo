@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"forgejo.org/models/db"
@@ -35,6 +36,7 @@ type Task struct {
 	PayloadContent string             `xorm:"TEXT"`
 	Message        string             `xorm:"TEXT"` // if task failed, saved the error reason, it could be a JSON string of TranslatableMessage or a plain message
 	Created        timeutil.TimeStamp `xorm:"created"`
+	Updated        timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"` // a running migration's heartbeat, see TouchTask
 }
 
 func init() {
@@ -122,6 +124,57 @@ func ClaimTask(ctx context.Context, task *Task) (bool, error) {
 	}
 	task.StartTime = start
 	task.Status = structs.TaskStatusRunning
+	return true, nil
+}
+
+// ErrTaskTakenOver is the answer of a write by a run that no longer owns its task: a retry took the task over (see
+// ClaimStaleTask) or the task was cancelled.
+var ErrTaskTakenOver = errors.New("the task was taken over or cancelled")
+
+// UpdateColsIfClaimed is UpdateCols for the run that claimed the task (ClaimTask set its start time): it writes only
+// while the task is still running under that claim, else it is ErrTaskTakenOver.
+func (task *Task) UpdateColsIfClaimed(ctx context.Context, cols ...string) error {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND start_time = ?", task.ID, structs.TaskStatusRunning, task.StartTime).
+		Cols(cols...).Update(task)
+	if err == nil && n != 1 {
+		err = ErrTaskTakenOver
+	}
+	return err
+}
+
+// TouchTask records that the run that claimed the task is still alive; it is ErrTaskTakenOver when the task no longer
+// runs under that claim.
+func (task *Task) TouchTask(ctx context.Context) error {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND start_time = ?", task.ID, structs.TaskStatusRunning, task.StartTime).
+		Cols("updated").Update(&Task{Updated: timeutil.TimeStampNow()})
+	if err == nil && n != 1 {
+		err = ErrTaskTakenOver
+	}
+	return err
+}
+
+// CheckClaimed is ErrTaskTakenOver when the task no longer runs under the claim of this run.
+func (task *Task) CheckClaimed(ctx context.Context) error {
+	var now Task
+	has, err := db.GetEngine(ctx).ID(task.ID).Cols("status", "start_time").Get(&now)
+	if err == nil && (!has || now.Status != structs.TaskStatusRunning || now.StartTime != task.StartTime) {
+		err = ErrTaskTakenOver
+	}
+	return err
+}
+
+// ClaimStaleTask marks a running task without a heartbeat since cutoff as failed, so it can be retried, and is false
+// when the task isn't such a task any more: its run is alive, or someone else claimed it. A task without any heartbeat
+// (updated = 0: it was running before the upgrade that added it, or an older version runs it) is never stale; Cancel
+// and then Retry recover it.
+func ClaimStaleTask(ctx context.Context, task *Task, cutoff timeutil.TimeStamp) (bool, error) {
+	n, err := db.GetEngine(ctx).NoAutoTime().Where("id = ? AND status = ? AND updated > 0 AND updated < ?", task.ID, structs.TaskStatusRunning, cutoff).
+		Cols("status", "message", "end_time").
+		Update(&Task{Status: structs.TaskStatusFailed, Message: "abandoned", EndTime: timeutil.TimeStampNow()})
+	if err != nil || n != 1 {
+		return false, err
+	}
+	task.Status = structs.TaskStatusFailed
 	return true, nil
 }
 
@@ -267,6 +320,5 @@ func FinishMigrateTask(ctx context.Context, task *Task) error {
 	}
 	task.PayloadContent = string(confBytes)
 
-	_, err = db.GetEngine(ctx).ID(task.ID).Cols("status", "end_time", "payload_content").Update(task)
-	return err
+	return task.UpdateColsIfClaimed(ctx, "status", "end_time", "payload_content")
 }

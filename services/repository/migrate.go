@@ -61,7 +61,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 	}
 
 	var err error
-	if err = util.RemoveAll(repoPath); err != nil {
+	if err = removeAll(ctx, repoPath); err != nil {
 		return repo, fmt.Errorf("Failed to remove %s: %w", repoPath, err)
 	}
 
@@ -104,7 +104,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 		wikiPath := repo.WikiPath()
 		wikiRemotePath := repo_module.WikiRemoteURL(ctx, opts.CloneAddr)
 		if len(wikiRemotePath) > 0 {
-			if err := util.RemoveAll(wikiPath); err != nil {
+			if err := removeAll(ctx, wikiPath); err != nil {
 				return repo, fmt.Errorf("Failed to remove %s: %w", wikiPath, err)
 			}
 
@@ -118,7 +118,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 				ProhibitHTTPRedirect: true,
 			}); err != nil {
 				log.Warn("Clone wiki: %v", err)
-				if err := util.RemoveAll(wikiPath); err != nil {
+				if err := removeAll(ctx, wikiPath); err != nil {
 					return repo, fmt.Errorf("Failed to remove %s: %w", wikiPath, err)
 				}
 			} else {
@@ -128,7 +128,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 				gitRepo, err := git.OpenRepository(ctx, wikiPath)
 				if err != nil {
 					log.Warn("Failed to open wiki repository during migration: %v", err)
-					if err := util.RemoveAll(wikiPath); err != nil {
+					if err := removeAll(ctx, wikiPath); err != nil {
 						return repo, fmt.Errorf("Failed to remove %s: %w", wikiPath, err)
 					}
 					return repo, err
@@ -138,7 +138,7 @@ func MigrateRepositoryGitData(ctx context.Context, u *user_model.User,
 				branch, err := gitRepo.GetHEADBranch()
 				if err != nil {
 					log.Warn("Failed to get the default branch of a migrated wiki repo: %v", err)
-					if err := util.RemoveAll(wikiPath); err != nil {
+					if err := removeAll(ctx, wikiPath); err != nil {
 						return repo, fmt.Errorf("Failed to remove %s: %w", wikiPath, err)
 					}
 
@@ -315,4 +315,13 @@ func CleanUpMigrateInfo(ctx context.Context, repo *repo_model.Repository) (*repo
 	}
 
 	return repo, UpdateRepository(ctx, repo, false)
+}
+
+// removeAll removes a path of the repository being migrated, after checking that this run still owns its migration
+// task: a run that was paused while a retry took the task over must not clear what the new run wrote.
+func removeAll(ctx context.Context, path string) error {
+	if err := migration.CheckClaim(ctx); err != nil {
+		return err
+	}
+	return util.RemoveAll(path)
 }

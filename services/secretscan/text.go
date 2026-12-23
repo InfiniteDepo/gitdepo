@@ -33,6 +33,7 @@ import (
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/mailer"
 
+	"code.forgejo.org/xorm/xorm"
 	"xorm.io/builder"
 )
 
@@ -306,6 +307,7 @@ func scanIssueText(ctx context.Context, id int64, job *textJob) error {
 	}
 	t.addIssue(issue)
 	t.doer = job.doer
+	t.unchanged = issueUnchanged(issue)
 	return t.flushLive()
 }
 
@@ -349,6 +351,7 @@ func scanCommentText(ctx context.Context, id int64, job *textJob) error {
 	}
 	t.addComment(c)
 	t.doer = job.doer
+	t.unchanged = commentUnchanged(c)
 	return t.flushLive()
 }
 
@@ -428,6 +431,40 @@ type textScan struct {
 	read     int64 // bytes of text added
 	meta     map[secretscan_model.TextSource]textMeta
 	doer     int64 // who wrote the text as it is now (0: unknown); only that person is told by mail
+	// unchanged, set by a live scan, reads the scanned text's row with a lock and tells whether it still holds what was scanned:
+	// an edit queues a scan of its own, so a scan of an older version stores nothing (it would mark the newer
+	// version's places removed, or restore places a redaction removed)
+	unchanged func(ctx context.Context) (bool, error)
+}
+
+// errTextChanged is flush's answer when the text was edited after it was read.
+var errTextChanged = errors.New("the text changed while it was scanned")
+
+// lockingRead reads the current row and locks it until the transaction ends: a plain read in a REPEATABLE READ
+// transaction (MySQL) would see the snapshot taken by the transaction's first read. SQLite has no FOR UPDATE; its write
+// lock, taken by enabledStored, covers the transaction.
+func lockingRead(ctx context.Context, id int64) *xorm.Session {
+	sess := db.GetEngine(ctx).ID(id)
+	if !setting.Database.Type.IsSQLite3() {
+		sess = sess.ForUpdate()
+	}
+	return sess
+}
+
+func issueUnchanged(issue *issues_model.Issue) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		var now issues_model.Issue
+		has, err := lockingRead(ctx, issue.ID).Cols("name", "content").Get(&now)
+		return has && now.Title == issue.Title && now.Content == issue.Content, err
+	}
+}
+
+func commentUnchanged(c *issues_model.Comment) func(ctx context.Context) (bool, error) {
+	return func(ctx context.Context) (bool, error) {
+		var now issues_model.Comment
+		has, err := lockingRead(ctx, c.ID).Cols("content").Get(&now)
+		return has && now.Content == c.Content, err
+	}
 }
 
 // textMeta is what the notice to a poster needs of a text.
@@ -532,6 +569,11 @@ func (t *textScan) flush(more func(ctx context.Context, left int64) error) error
 		if owner != t.repo.OwnerID {
 			return errOwnerMoved
 		}
+		if t.unchanged != nil {
+			if ok, err := t.unchanged(ctx); err != nil || !ok {
+				return cmp.Or(err, errTextChanged)
+			}
+		}
 		var posters []int64
 		for _, byKey := range t.cands {
 			for _, c := range byKey {
@@ -593,6 +635,9 @@ func (t *textScan) flushLive() error {
 		}
 	}
 	if err := t.flush(nil); err != nil || !hasFound {
+		if errors.Is(err, errTextChanged) {
+			return nil // the scan of the newer version stores and notifies
+		}
 		return err
 	}
 	stored, err := secretscan_model.StoredTextPlaces(t.ctx, t.repo.ID, t.found)

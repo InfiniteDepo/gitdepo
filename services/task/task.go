@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"time"
 
 	admin_model "forgejo.org/models/admin"
 	"forgejo.org/models/db"
@@ -139,6 +140,20 @@ func CreateMigrateTask(ctx context.Context, doer, u *user_model.User, groupID in
 	return task, nil
 }
 
+// taskHeartbeat is how often a running migration records that it is alive.
+var taskHeartbeat = time.Minute
+
+// staleTaskAfter is how long a running migration may go without a heartbeat before a retry may take it over: the task
+// queue's IN_FLIGHT_TIMEOUT (after which another instance may run the item anyway) plus a few missed heartbeats.
+func staleTaskAfter() time.Duration {
+	cfg, err := setting.GetQueueSettings(setting.CfgProvider, "task")
+	if err != nil {
+		log.Error("GetQueueSettings(task): %v", err)
+		cfg.InFlightTimeout = 10 * time.Minute
+	}
+	return cfg.InFlightTimeout + 3*taskHeartbeat
+}
+
 // RetryMigrateTask will retry the migration.
 // All data, from a previous migration, is deleted before it's retried.
 func RetryMigrateTask(ctx context.Context, repoID int64) error {
@@ -146,8 +161,16 @@ func RetryMigrateTask(ctx context.Context, repoID int64) error {
 	if err != nil {
 		return fmt.Errorf("GetMigratingTask: %w", err)
 	}
-	if migratingTask.Status == structs.TaskStatusQueued || migratingTask.Status == structs.TaskStatusRunning {
+	if migratingTask.Status == structs.TaskStatusQueued {
 		return nil
+	}
+	if migratingTask.Status == structs.TaskStatusRunning {
+		// a run that died with its instance leaves the task running: retry it once its heartbeat is older than a
+		// queue item may be in flight, and only if this retry is the one that claims it
+		claimed, err := admin_model.ClaimStaleTask(ctx, migratingTask, timeutil.TimeStampNow().AddDuration(-staleTaskAfter()))
+		if err != nil || !claimed {
+			return err
+		}
 	}
 
 	// The migration is being retried, it could've failed for a variety of cases.

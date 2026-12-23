@@ -64,6 +64,10 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 				notify_service.MigrateRepository(ctx, t.Doer, t.Owner, t.Repo)
 				return
 			}
+			if errors.Is(err, admin_model.ErrTaskTakenOver) {
+				log.Warn("MigrateTask[%d] to RepoID[%d] finished after it was taken over or cancelled: its result is not stored", t.ID, t.RepoID)
+				return
+			}
 
 			log.Error("FinishMigrateTask[%d] by DoerID[%d] to RepoID[%d] for OwnerID[%d] failed: %v", t.ID, t.DoerID, t.RepoID, t.OwnerID, err)
 		}
@@ -73,7 +77,10 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 		t.EndTime = timeutil.TimeStampNow()
 		t.Status = structs.TaskStatusFailed
 		t.Message = err.Error()
-		if err := t.UpdateCols(ctx, "status", "message", "end_time"); err != nil {
+		if err := t.UpdateColsIfClaimed(ctx, "status", "message", "end_time"); errors.Is(err, admin_model.ErrTaskTakenOver) {
+			// a retry took the task over (its own run owns the status now) or it was cancelled (keep that message)
+			log.Warn("MigrateTask[%d] to RepoID[%d] failed after it was taken over or cancelled: its result is not stored", t.ID, t.RepoID)
+		} else if err != nil {
 			log.Error("Task UpdateCols failed: %v", err)
 		}
 
@@ -110,6 +117,7 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 
 	// check whether the task should be canceled, this goroutine is also managed by process manager
 	go func() {
+		lastBeat := time.Now()
 		for {
 			select {
 			case <-time.After(2 * time.Second):
@@ -117,8 +125,18 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 			case <-ctx.Done():
 				return
 			}
+			if time.Since(lastBeat) >= taskHeartbeat {
+				if err := t.TouchTask(ctx); errors.Is(err, admin_model.ErrTaskTakenOver) {
+					log.Warn("MigrateTask[%d] to RepoID[%d] was taken over or cancelled: stopping", t.ID, t.RepoID)
+					cancel()
+					return
+				} else if err != nil {
+					log.Warn("MigrateTask[%d]: heartbeat: %v", t.ID, err)
+				}
+				lastBeat = time.Now()
+			}
 			task, _ := admin_model.GetMigratingTask(ctx, t.RepoID)
-			if task != nil && task.Status != structs.TaskStatusRunning {
+			if task != nil && (task.Status != structs.TaskStatusRunning || task.StartTime != t.StartTime) { // cancelled, or a retry took it over
 				log.Debug("MigrateTask[%d] by DoerID[%d] to RepoID[%d] for OwnerID[%d] is canceled due to status is not 'running'", t.ID, t.DoerID, t.RepoID, t.OwnerID)
 				cancel()
 				return
@@ -126,6 +144,7 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 		}
 	}()
 
+	ctx = migration.WithClaimCheck(ctx, t.CheckClaimed)
 	t.Repo, err = migrations.MigrateRepository(ctx, t.Doer, t.Owner.Name, *opts, func(format string, args ...any) {
 		message := admin_model.TranslatableMessage{
 			Format: format,
@@ -133,7 +152,7 @@ func runMigrateTask(ctx context.Context, t *admin_model.Task) (err error) {
 		}
 		bs, _ := json.Marshal(message)
 		t.Message = string(bs)
-		_ = t.UpdateCols(ctx, "message")
+		_ = t.UpdateColsIfClaimed(ctx, "message")
 	})
 
 	if err == nil {
