@@ -35,29 +35,27 @@ type Locker interface {
 
 var (
 	defaultOnce   sync.Once
-	defaultLocker atomic.Pointer[Locker]
+	defaultLocker Locker
 )
+
+// Override, when it holds a locker, is used instead of the DefaultLocker: tests in other packages store one to
+// stand in for another backend, and nil to go back. It is a variable, not a setter, because a function that only
+// tests of other packages call counts as dead code.
+var Override atomic.Pointer[Locker]
 
 // DefaultLocker is the locker of [global_lock], created on first use.
 func DefaultLocker() Locker {
+	if l := Override.Load(); l != nil {
+		return *l
+	}
 	defaultOnce.Do(func() {
-		var l Locker
 		if setting.GlobalLock.ServiceType == "redis" {
-			l = NewRedisLocker(nosql.GetManager().GetRedisClient(setting.GlobalLock.ServiceConnStr))
+			defaultLocker = NewRedisLocker(nosql.GetManager().GetRedisClient(setting.GlobalLock.ServiceConnStr))
 		} else {
-			l = NewMemoryLocker()
+			defaultLocker = NewMemoryLocker()
 		}
-		defaultLocker.Store(&l)
 	})
-	return *defaultLocker.Load()
-}
-
-// SetDefaultLocker makes l the DefaultLocker, for tests that stand in for another backend; it returns a function
-// that restores the previous one.
-func SetDefaultLocker(l Locker) (restore func()) {
-	old := DefaultLocker()
-	defaultLocker.Store(&l)
-	return func() { defaultLocker.Store(&old) }
+	return defaultLocker
 }
 
 // Lock locks key with the DefaultLocker.

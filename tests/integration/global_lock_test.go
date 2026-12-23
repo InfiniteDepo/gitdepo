@@ -47,7 +47,8 @@ func TestGlobalLockPullMerge(t *testing.T) {
 		}
 		this, other = globallock.NewRedisLocker(newClient()), globallock.NewRedisLocker(newClient())
 	}
-	defer globallock.SetDefaultLocker(this)()
+	globallock.Override.Store(&this)
+	defer globallock.Override.Store(nil)
 
 	owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})

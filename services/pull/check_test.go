@@ -140,7 +140,9 @@ func (l *failOnceLocker) Lock(ctx context.Context, key string) (context.Context,
 func TestPullRequestCheckRetriedAfterLockFailure(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	locker := &failOnceLocker{Locker: globallock.NewMemoryLocker()}
-	defer globallock.SetDefaultLocker(locker)()
+	var l globallock.Locker = locker
+	globallock.Override.Store(&l)
+	defer globallock.Override.Store(nil)
 
 	cfg, err := setting.GetQueueSettings(setting.CfgProvider, "pr_patch_checker")
 	require.NoError(t, err)
