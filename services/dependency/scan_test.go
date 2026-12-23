@@ -764,7 +764,7 @@ func TestScanFallbackManifests(t *testing.T) {
 	repo := enable(t)
 	rootLock := `{"lockfileVersion":3,"packages":{"":{"dependencies":{"left-pad":"^1.3.0"}},"packages/a":{"name":"a"},` +
 		`"node_modules/left-pad":{"version":"1.3.0"},"node_modules/express":{"version":"4.18.0"}}}`
-	uvLock := "version = 1\n\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"httpx\" }]\n\n" +
+	uvLock := "version = 1\n\n[manifest]\nmembers = [\"app\", \"core\"]\n\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"httpx\" }]\n\n" +
 		"[[package]]\nname = \"core\"\nversion = \"0.1.0\"\nsource = { editable = \"packages/core\" }\ndependencies = [{ name = \"idna\" }]\n\n" +
 		"[[package]]\nname = \"httpx\"\nversion = \"0.27.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n" +
 		"[[package]]\nname = \"idna\"\nversion = \"3.7\"\nsource = { registry = \"https://pypi.org/simple\" }\n"

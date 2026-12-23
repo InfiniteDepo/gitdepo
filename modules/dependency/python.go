@@ -190,55 +190,88 @@ func pyprojectDirect(s *sink, find Finder) map[string]bool {
 	return direct
 }
 
-// tomlPackage is one [[package]] table of a TOML lock file, with only the keys its reader asked for.
+// tomlPackage is one [[package]] table (or the [manifest] table) of a TOML lock file, with only the keys its reader
+// asked for.
 type tomlPackage struct {
-	fields map[string]string            // key -> raw value, of the [[package]] table itself
+	fields map[string]string            // key -> raw value, of the table itself
 	tables map[string]map[string]string // [package.<name>] -> key -> raw value
 }
 
+// tomlLockSpec names the keys and the subtables of a table that a lock file reader keeps.
+type tomlLockSpec struct{ fields, tables []string }
+
 // tomlLockPackages reads the [[package]] tables of a TOML lock file (uv.lock, pdm.lock) with the statement reader,
-// so a value that spans lines (an array, a multi-line string) is never read as statements. Only the keys in fields
-// and the subtables in tables are kept; everything else is read and dropped. A kept key given twice, as a dotted key
-// or as a table of its own, and a subtable of a kept subtable are parse errors: neither tool writes them, and a
-// reader that took the first or the last value could be made to show another package than the one installed.
-func tomlLockPackages(s *sink, data []byte, name string, fields, tables []string) ([]*tomlPackage, error) {
+// so a value that spans lines (an array, a multi-line string) is never read as statements, and the [manifest] table
+// if manifest names keys. Only the keys and subtables the specs name are kept; everything else is read and dropped.
+// A kept key given twice, as a dotted key or as a table of its own, and a subtable of a kept subtable are parse
+// errors: neither tool writes them, and a reader that took the first or the last value could be made to show
+// another package than the one installed.
+func tomlLockPackages(s *sink, data []byte, name string, pkg, manifest tomlLockSpec) ([]*tomlPackage, *tomlPackage, error) {
 	data, err := prepass(data, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	newTable := func() *tomlPackage {
+		return &tomlPackage{fields: map[string]string{}, tables: map[string]map[string]string{}}
 	}
 	var pkgs []*tomlPackage
-	var cur *tomlPackage
+	var man *tomlPackage
+	manHeader := false
+	var cur *tomlPackage // the [[package]] or [manifest] the headers below belong to
+	var spec tomlLockSpec
 	var into map[string]string // the table the key = value lines go to, nil for one that isn't kept
-	top := false               // into is the [[package]] table itself
+	top := false               // into is cur's own table
 	r := &tomlReader{s: s, data: data}
 	for {
 		st, ok, err := r.next()
 		if err != nil {
-			return nil, scanErr(err, name)
+			return nil, nil, scanErr(err, name)
 		}
 		if !ok {
-			return pkgs, nil
+			return pkgs, man, nil
 		}
 		k := st.Key
 		if st.Header {
 			into, top = nil, false
 			switch {
-			case k[0] != "package":
-				cur = nil // [metadata], [manifest], [options], ...
-			case len(k) == 1 && st.Array:
-				if err := s.entry(); err != nil {
-					return nil, err
+			case k[0] == "package":
+				spec = pkg
+				if len(k) == 1 && st.Array {
+					if err := s.entry(); err != nil {
+						return nil, nil, err
+					}
+					cur = newTable()
+					pkgs = append(pkgs, cur)
+					into, top = cur.fields, true
+					continue
 				}
-				cur = &tomlPackage{fields: map[string]string{}, tables: map[string]map[string]string{}}
-				pkgs = append(pkgs, cur)
-				into, top = cur.fields, true
-			case len(k) == 1 || cur == nil:
-				return nil, parseErr("%s: package table", name)
-			case slices.Contains(fields, k[1]):
-				return nil, parseErr("%s: %s as a table", name, k[1])
-			case slices.Contains(tables, k[1]):
+				if len(k) == 1 || cur == nil || cur == man {
+					return nil, nil, parseErr("%s: package table", name)
+				}
+			case k[0] == "manifest" && (manifest.fields != nil || manifest.tables != nil):
+				spec = manifest
+				if man == nil {
+					man = newTable()
+				}
+				cur = man
+				if len(k) == 1 {
+					if st.Array || manHeader {
+						return nil, nil, parseErr("%s: manifest table", name)
+					}
+					manHeader = true
+					into, top = man.fields, true
+					continue
+				}
+			default:
+				cur = nil // [metadata], [options], ...
+				continue
+			}
+			switch {
+			case slices.Contains(spec.fields, k[1]):
+				return nil, nil, parseErr("%s: %s as a table", name, k[1])
+			case slices.Contains(spec.tables, k[1]):
 				if len(k) > 2 || st.Array || cur.tables[k[1]] != nil {
-					return nil, parseErr("%s: %s table", name, k[1])
+					return nil, nil, parseErr("%s: %s table", name, k[1])
 				}
 				into = map[string]string{}
 				cur.tables[k[1]] = into
@@ -248,18 +281,18 @@ func tomlLockPackages(s *sink, data []byte, name string, fields, tables []string
 		switch {
 		case into == nil:
 			continue
-		case top && slices.Contains(tables, k[0]):
-			return nil, parseErr("%s: %s as a value", name, k[0])
-		case top && !slices.Contains(fields, k[0]):
+		case top && slices.Contains(spec.tables, k[0]):
+			return nil, nil, parseErr("%s: %s as a value", name, k[0])
+		case top && !slices.Contains(spec.fields, k[0]):
 			continue
 		case len(k) > 1:
-			return nil, parseErr("%s: dotted key %s", name, k[0])
+			return nil, nil, parseErr("%s: dotted key %s", name, k[0])
 		}
 		if _, dup := into[k[0]]; dup {
-			return nil, parseErr("%s: %s given twice", name, k[0])
+			return nil, nil, parseErr("%s: %s given twice", name, k[0])
 		}
 		if err := s.entry(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		into[k[0]] = st.Value
 	}
@@ -278,64 +311,26 @@ func pyLockString(p *tomlPackage, key string) (string, error) {
 	return v, nil
 }
 
-// parseUVLock reads the [[package]] tables of uv.lock. A package whose source is `editable` or `virtual` is the
-// project itself or a member of its workspace: it is no dependency, its directory is one the lock covers, and what it
-// depends on (its dependencies, optional-dependencies and dev-dependencies) is direct. A package from a directory or
-// a file on the disk (`directory`, `path`) is part of the repository, not a dependency, as for poetry.
+// parseUVLock reads the [[package]] tables of uv.lock. The workspace members are the package whose source is the
+// lock's own directory (`editable` or `virtual` "."; the project of a lock without a workspace) and the packages the
+// [manifest] members list names with an editable or virtual source: they are no dependencies, their directories are
+// the ones the lock covers, and what they depend on (their dependencies, optional-dependencies and dev-dependencies)
+// is direct, as are the requirements and dependency-groups of the [manifest] (those of a virtual workspace root,
+// which is no package). Any other editable or virtual package (a path dependency outside the workspace) and a
+// package from a directory or a file on the disk (`directory`, `path`) is part of the repository, not a dependency,
+// as for poetry, and what it depends on is not direct.
 func parseUVLock(s *sink, data []byte, _ Finder) error {
-	pkgs, err := tomlLockPackages(s, data, "uv.lock", []string{"name", "version", "source", "dependencies"}, []string{"optional-dependencies", "dev-dependencies"})
+	pkgs, man, err := tomlLockPackages(s, data, "uv.lock",
+		tomlLockSpec{fields: []string{"name", "version", "source", "dependencies"}, tables: []string{"optional-dependencies", "dev-dependencies"}},
+		tomlLockSpec{fields: []string{"members", "requirements"}, tables: []string{"dependency-groups"}})
 	if err != nil {
 		return err
 	}
 	s.info.Dirs = []string{"."}
 	dirs := map[string]bool{".": true}
 	direct := map[string]bool{}
-	var rows []Dependency
-	for _, p := range pkgs {
-		var d Dependency
-		if d.Name, err = pyLockString(p, "name"); err != nil {
-			return err
-		}
-		if d.Version, err = pyLockString(p, "version"); err != nil {
-			return err
-		}
-		source := map[string]string{}
-		if raw, has := p.fields["source"]; has {
-			var ok bool
-			if source, ok = tomlTable(s, raw); !ok {
-				return parseErr("uv.lock: source")
-			}
-		}
-		_, local := source["directory"]
-		if _, file := source["path"]; file {
-			local = true
-		}
-		member := ""
-		for _, kind := range []string{"editable", "virtual"} {
-			if raw, has := source[kind]; has {
-				dir, ok := tomlStr(raw)
-				if !ok {
-					return parseErr("uv.lock: source %s", kind)
-				}
-				member = path.Clean(strings.TrimPrefix(dir, "./"))
-			}
-		}
-		if member == "" {
-			if !local && d.Name != "" {
-				rows = append(rows, d)
-			}
-			continue
-		}
-		if !dirs[member] && ValidPath(member) && member != ".." && !strings.HasPrefix(member, "../") && !path.IsAbs(member) {
-			dirs[member] = true
-			s.info.Dirs = append(s.info.Dirs, member)
-		}
-		lists := []string{p.fields["dependencies"]}
-		for _, t := range p.tables {
-			for _, v := range t {
-				lists = append(lists, v)
-			}
-		}
+	// addNames marks direct the names of an array of requirements ({ name = "x", ... })
+	addNames := func(lists ...string) error {
 		for _, raw := range lists {
 			if raw == "" {
 				continue
@@ -356,6 +351,81 @@ func parseUVLock(s *sink, data []byte, _ Finder) error {
 				direct[normalizePyName(n)] = true
 			}
 		}
+		return nil
+	}
+	tableLists := func(p *tomlPackage, lists []string) []string {
+		for _, t := range p.tables {
+			for _, v := range t {
+				lists = append(lists, v)
+			}
+		}
+		return lists
+	}
+	members := map[string]bool{}
+	if man != nil {
+		if raw, has := man.fields["members"]; has {
+			items, err := tomlArray(s, raw)
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				n, ok := tomlStr(item)
+				if !ok {
+					return parseErr("uv.lock: manifest member")
+				}
+				members[normalizePyName(n)] = true
+			}
+		}
+		if err := addNames(tableLists(man, []string{man.fields["requirements"]})...); err != nil {
+			return err
+		}
+	}
+	var rows []Dependency
+	for _, p := range pkgs {
+		var d Dependency
+		if d.Name, err = pyLockString(p, "name"); err != nil {
+			return err
+		}
+		if d.Version, err = pyLockString(p, "version"); err != nil {
+			return err
+		}
+		source := map[string]string{}
+		if raw, has := p.fields["source"]; has {
+			var ok bool
+			if source, ok = tomlTable(s, raw); !ok {
+				return parseErr("uv.lock: source")
+			}
+		}
+		local, member := false, ""
+		for _, kind := range []string{"directory", "path", "editable", "virtual"} {
+			raw, has := source[kind]
+			if !has {
+				continue
+			}
+			dir, ok := tomlStr(raw)
+			if !ok {
+				return parseErr("uv.lock: source %s", kind)
+			}
+			local = true
+			if kind == "editable" || kind == "virtual" {
+				if dir = path.Clean(strings.TrimPrefix(dir, "./")); dir == "." || members[normalizePyName(d.Name)] {
+					member = dir
+				}
+			}
+		}
+		if member == "" {
+			if !local && d.Name != "" {
+				rows = append(rows, d)
+			}
+			continue
+		}
+		if !dirs[member] && ValidPath(member) && member != ".." && !strings.HasPrefix(member, "../") && !path.IsAbs(member) {
+			dirs[member] = true
+			s.info.Dirs = append(s.info.Dirs, member)
+		}
+		if err := addNames(tableLists(p, []string{p.fields["dependencies"]})...); err != nil {
+			return err
+		}
 	}
 	for _, d := range rows {
 		d.Direct = direct[normalizePyName(d.Name)]
@@ -371,7 +441,7 @@ func parseUVLock(s *sink, data []byte, _ Finder) error {
 // come from the pyproject.toml next to it, if there is one.
 func parsePDMLock(s *sink, data []byte, find Finder) error {
 	direct := pyprojectDirect(s, find)
-	pkgs, err := tomlLockPackages(s, data, "pdm.lock", []string{"name", "version", "path", "url"}, nil)
+	pkgs, _, err := tomlLockPackages(s, data, "pdm.lock", tomlLockSpec{fields: []string{"name", "version", "path", "url"}}, tomlLockSpec{})
 	if err != nil {
 		return err
 	}
@@ -385,6 +455,9 @@ func parsePDMLock(s *sink, data []byte, find Finder) error {
 		}
 		u, err := pyLockString(p, "url")
 		if err != nil {
+			return err
+		}
+		if _, err := pyLockString(p, "path"); err != nil {
 			return err
 		}
 		if _, local := p.fields["path"]; local || strings.HasPrefix(strings.ToLower(u), "file:") || d.Name == "" {

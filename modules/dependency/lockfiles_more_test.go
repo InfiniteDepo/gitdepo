@@ -122,9 +122,96 @@ source = { git = "https://github.com/kjd/idna?rev=v3.7#1234" }
 			"pytest@8.0.0":    {Ecosystem: PyPI, Name: "pytest", Version: "8.0.0", Direct: true},
 			"idna@3.7":        {Ecosystem: PyPI, Name: "idna", Version: "3.7"},
 		}, m)
-		res, err := FormatFor("uv.lock").ParseFull(t.Context(), []byte("[[package]]\nname = \"a\"\nsource = { editable = \"./packages/lib/\" }\n[[package]]\nname = \"b\"\nsource = { virtual = \"../x\" }\n[[package]]\nname = \"c\"\nsource = { editable = \"/etc\" }\n"), nil, 10)
+		res, err := FormatFor("uv.lock").ParseFull(t.Context(), []byte("[manifest]\nmembers = [\"a\", \"b\", \"c\"]\n[[package]]\nname = \"a\"\nsource = { editable = \"./packages/lib/\" }\n[[package]]\nname = \"b\"\nsource = { virtual = \"../x\" }\n[[package]]\nname = \"c\"\nsource = { editable = \"/etc\" }\n"), nil, 10)
 		require.NoError(t, err)
 		assert.Equal(t, []string{".", "packages/lib"}, res.Info.Dirs, "a member outside the lock's directory covers nothing")
+	})
+
+	t.Run("virtual workspace root", func(t *testing.T) {
+		// the root is no package: its requirements and groups are in the [manifest]
+		m := parseText(t, "uv.lock", `version = 1
+
+[manifest]
+members = ["core"]
+requirements = [{ name = "HTTPX", specifier = ">=0.27" }]
+
+[manifest.dependency-groups]
+dev = [{ name = "pytest" }]
+
+[[package]]
+name = "core"
+version = "0.1.0"
+source = { editable = "packages/core" }
+dependencies = [{ name = "idna" }]
+
+[[package]]
+name = "httpx"
+version = "0.27.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "pytest"
+version = "8.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "idna"
+version = "3.7"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "other"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+`, nil)
+		for _, k := range []string{"httpx@0.27.0", "pytest@8.0.0", "idna@3.7"} {
+			assert.True(t, m[k].Direct, k)
+		}
+		assert.False(t, m["other@1.0"].Direct)
+		assert.Len(t, m, 4)
+	})
+
+	t.Run("path dependency outside the workspace", func(t *testing.T) {
+		res, err := FormatFor("uv.lock").ParseFull(t.Context(), []byte(`[manifest]
+members = ["app"]
+
+[[package]]
+name = "app"
+source = { editable = "." }
+dependencies = [{ name = "outside" }, { name = "requests" }]
+
+[[package]]
+name = "outside"
+source = { editable = "../outside" }
+dependencies = [{ name = "left-pad" }]
+
+[[package]]
+name = "tools"
+source = { virtual = "tools" }
+dependencies = [{ name = "rich" }]
+
+[[package]]
+name = "requests"
+version = "2.32.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "left-pad"
+version = "1.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "rich"
+version = "13.0"
+source = { registry = "https://pypi.org/simple" }
+`), nil, 10)
+		require.NoError(t, err)
+		m := index(res.Deps)
+		assert.Len(t, m, 3, "the local packages are no rows")
+		assert.True(t, m["requests@2.32.0"].Direct)
+		assert.False(t, m["left-pad@1.0"].Direct, "a dependency of a path dependency outside the workspace")
+		assert.False(t, m["rich@13.0"].Direct, "a dependency of an editable package that is no member")
+		assert.Equal(t, []string{"."}, res.Info.Dirs, "only the named members are covered")
 	})
 }
 
@@ -201,27 +288,39 @@ func TestMoreLockfilesFailClosed(t *testing.T) {
 			"space in a value":     "a:b:1 =x\n",
 		},
 		"uv.lock": {
-			"name twice":           "[[package]]\nname = \"a\"\nname = \"b\"\nversion = \"1\"\n",
-			"source as a table":    "[[package]]\nname = \"a\"\n[package.source]\nregistry = \"x\"\n",
-			"dotted source":        "[[package]]\nname = \"a\"\nsource.editable = \".\"\n",
-			"name no string":       "[[package]]\nname = 1\n",
-			"source no table":      "[[package]]\nname = \"a\"\nsource = \"registry\"\n",
-			"editable no string":   "[[package]]\nname = \"a\"\nsource = { editable = 1 }\n",
-			"dependency no table":  "[[package]]\nname = \"a\"\nsource = { editable = \".\" }\ndependencies = [\"b\"]\n",
-			"dependency no name":   "[[package]]\nname = \"a\"\nsource = { editable = \".\" }\ndependencies = [{ version = \"1\" }]\n",
-			"dev table twice":      "[[package]]\nname = \"a\"\n[package.dev-dependencies]\ndev = []\n[package.dev-dependencies]\ndev = []\n",
-			"nested dev table":     "[[package]]\nname = \"a\"\n[package.dev-dependencies.x]\ndev = []\n",
-			"dev as a value":       "[[package]]\nname = \"a\"\ndev-dependencies = { dev = [] }\n",
-			"package table":        "[package]\nname = \"a\"\n",
-			"subtable first":       "[package.dev-dependencies]\ndev = []\n",
-			"unterminated array":   "[[package]]\nname = \"a\"\nwheels = [\n",
-			"not toml":             "[[package]]\nname = \"a\"\n<<<<<<< HEAD\n",
-			"lone carriage return": "[[package]]\rname = \"a\"\n",
+			"name twice":             "[[package]]\nname = \"a\"\nname = \"b\"\nversion = \"1\"\n",
+			"source as a table":      "[[package]]\nname = \"a\"\n[package.source]\nregistry = \"x\"\n",
+			"dotted source":          "[[package]]\nname = \"a\"\nsource.editable = \".\"\n",
+			"name no string":         "[[package]]\nname = 1\n",
+			"source no table":        "[[package]]\nname = \"a\"\nsource = \"registry\"\n",
+			"editable no string":     "[[package]]\nname = \"a\"\nsource = { editable = 1 }\n",
+			"dependency no table":    "[[package]]\nname = \"a\"\nsource = { editable = \".\" }\ndependencies = [\"b\"]\n",
+			"dependency no name":     "[[package]]\nname = \"a\"\nsource = { editable = \".\" }\ndependencies = [{ version = \"1\" }]\n",
+			"dev table twice":        "[[package]]\nname = \"a\"\n[package.dev-dependencies]\ndev = []\n[package.dev-dependencies]\ndev = []\n",
+			"nested dev table":       "[[package]]\nname = \"a\"\n[package.dev-dependencies.x]\ndev = []\n",
+			"dev as a value":         "[[package]]\nname = \"a\"\ndev-dependencies = { dev = [] }\n",
+			"package table":          "[package]\nname = \"a\"\n",
+			"subtable first":         "[package.dev-dependencies]\ndev = []\n",
+			"unterminated array":     "[[package]]\nname = \"a\"\nwheels = [\n",
+			"not toml":               "[[package]]\nname = \"a\"\n<<<<<<< HEAD\n",
+			"lone carriage return":   "[[package]]\rname = \"a\"\n",
+			"path no string":         "[[package]]\nname = \"a\"\nsource = { path = 1 }\n",
+			"directory no string":    "[[package]]\nname = \"a\"\nsource = { directory = true }\n",
+			"manifest twice":         "[manifest]\nmembers = []\n[manifest]\nrequirements = []\n",
+			"members twice":          "[manifest]\nmembers = [\"a\"]\nmembers = [\"b\"]\n",
+			"member no string":       "[manifest]\nmembers = [1]\n",
+			"dotted requirements":    "[manifest]\nrequirements.x = 1\n",
+			"requirement no name":    "[manifest]\nrequirements = [{ specifier = \">=1\" }]\n",
+			"groups as a value":      "[manifest]\ndependency-groups = { dev = [] }\n",
+			"groups twice":           "[manifest.dependency-groups]\ndev = []\n[manifest.dependency-groups]\ndev = []\n",
+			"group no table":         "[manifest.dependency-groups]\ndev = [\"pytest\"]\n",
+			"package under manifest": "[manifest]\n[package.dev-dependencies]\ndev = []\n",
 		},
 		"pdm.lock": {
-			"version twice": "[[package]]\nname = \"a\"\nversion = \"1\"\nversion = \"2\"\n",
-			"path dotted":   "[[package]]\nname = \"a\"\npath.x = \"1\"\n",
-			"url no string": "[[package]]\nname = \"a\"\nurl = 1\n",
+			"version twice":  "[[package]]\nname = \"a\"\nversion = \"1\"\nversion = \"2\"\n",
+			"path dotted":    "[[package]]\nname = \"a\"\npath.x = \"1\"\n",
+			"url no string":  "[[package]]\nname = \"a\"\nurl = 1\n",
+			"path no string": "[[package]]\nname = \"a\"\nversion = \"1\"\npath = 1\n",
 		},
 	} {
 		for c, content := range cases {
