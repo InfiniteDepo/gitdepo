@@ -25,6 +25,8 @@ STORAGE_SHARES_ROOT =
 
 The layout only decides where a **new** repository goes. A repository keeps the location recorded for it, so switching the layout moves nothing, and an installation can hold repositories of both layouts. An upgrade records every existing repository at the place it already has (the legacy share and `<owner>/[<project>/]<name>.git`), so nothing moves either.
 
+A recorded location that gitdepo never writes (a share other than lowercase letters, digits and dashes, or a folder that isn't a clean relative path ending in `.git`) is never used: the repository reads as missing and deleting it removes no files. A creation that fails after making its directory removes that directory again.
+
 An adopted repository (Site administration → Unadopted repositories) is always recorded in the legacy layout, since its files are already there.
 
 ## Renames and moves
@@ -36,7 +38,7 @@ An adopted repository (Site administration → Unadopted repositories) is always
 
 `modules/repostorage` defines a provider for shares: create a share, the path it is mounted at, and the bytes it holds. The legacy share is always the repository root and belongs to no provider.
 
-- `local`: each share is a directory under `STORAGE_SHARES_ROOT`, created with the first repository that goes there. The default, `ROOT/.shares`, is on the same volume as the repositories (a user name can't start with a dot, so it can't collide with an owner's directory). On Kubernetes (the Helm chart, kind) that is the `ReadWriteMany` persistence volume every instance mounts; set `config.repository.STORAGE_LAYOUT: by-id` to use it.
+- `local`: each share is a directory under `STORAGE_SHARES_ROOT`, created with the first repository that goes there. The default, `ROOT/.shares`, is on the same volume as the repositories (a user name can't start with a dot, so it can't collide with an owner's directory). A `STORAGE_SHARES_ROOT` that is the repository root, or inside it under a directory not starting with a dot, stops the server at start: renaming or deleting an owner of that name would move or remove every share. On Kubernetes (the Helm chart, kind) that is the `ReadWriteMany` persistence volume every instance mounts; set `config.repository.STORAGE_LAYOUT: by-id` to use it.
 
 Further providers (one Azure Files share per project) come in later steps of #651.
 

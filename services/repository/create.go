@@ -243,6 +243,7 @@ func CreateRepositoryDirectly(ctx context.Context, doer, u *user_model.User, opt
 	}
 
 	var rollbackRepo *repo_model.Repository
+	createdPath := "" // the directory this call made, removed by its path if the creation fails (the row is gone then)
 
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		if err := repo_module.CreateRepositoryByExample(ctx, doer, u, repo, false, false); err != nil {
@@ -275,6 +276,7 @@ func CreateRepositoryDirectly(ctx context.Context, doer, u *user_model.User, opt
 			}
 		}
 
+		createdPath = repoPath
 		if err = initRepository(ctx, repoPath, doer, repo, opts); err != nil {
 			if err2 := util.RemoveAll(repoPath); err2 != nil {
 				log.Error("initRepository: %v", err)
@@ -313,9 +315,21 @@ func CreateRepositoryDirectly(ctx context.Context, doer, u *user_model.User, opt
 				log.Error("Rollback deleteRepository: %v", errDelete)
 			}
 		}
+		removeFailedCreation(createdPath)
 
 		return nil, err
 	}
 
 	return repo, nil
+}
+
+// removeFailedCreation removes the directory of a creation that failed after making it. A rolled-back row can't be
+// found by its ID any more, and a by-id folder left behind would block that ID.
+func removeFailedCreation(repoPath string) {
+	if repoPath == "" {
+		return
+	}
+	if err := util.RemoveAll(repoPath); err != nil {
+		log.Error("Remove the directory %s of a failed creation: %v", repoPath, err)
+	}
 }

@@ -16,12 +16,15 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -108,6 +111,20 @@ func testRepoStorageLocation(t *testing.T, u *url.URL, byID bool) {
 		return repo
 	}
 
+	checkEmptyLocation := func(t *testing.T, id int64, share string) *repo_model.Repository {
+		t.Helper()
+		repo := reload(id)
+		if byID {
+			assert.Equal(t, share, repo.StorageShare)
+			assert.Equal(t, fmt.Sprintf("%d.git", repo.ID), repo.StorageFolder)
+		} else {
+			assert.Empty(t, repo.StorageShare)
+			assert.Equal(t, strings.ToLower(repo.FullName())+".git", repo.StorageFolder)
+		}
+		assert.DirExists(t, repo.RepoPath())
+		return repo
+	}
+
 	var sha string
 	repo := forgery.CreateRepository(t, user2, &forgery.CreateRepositoryOptions{
 		Name: "stor", Files: forgery.MapFS{"README.md": forgery.MapFile("# stor"), "docs.md": forgery.MapFile("hello")}, LatestSha: &sha, DefaultBranch: "main",
@@ -129,6 +146,33 @@ func testRepoStorageLocation(t *testing.T, u *url.URL, byID bool) {
 		doGitAddSomeCommits(dir, "main")(t)
 		doGitPushTestRepository(dir, "origin", "main")(t)
 		assert.Equal(t, headOf(dir), branchCommit(t, repo.ID), "post-receive found the repository")
+	})
+
+	t.Run("push to create over SSH", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Repository.EnablePushCreateUser, true)()
+
+		// serv hands cmd/serv the new repository's location, not the legacy path of its names
+		results, extra := private.ServCommand(t.Context(), 1, "user2", "servcreated", perm.AccessModeWrite, "", "git-receive-pack")
+		require.NoError(t, extra.Error)
+		created := checkEmptyLocation(t, results.RepoID, "u-2")
+		assert.Equal(t, created.StorageShare, results.StorageShare)
+		assert.Equal(t, created.StorageFolder, results.StorageFolder)
+
+		withKeyFile(t, "storage-location", func(keyFile string) {
+			apiCtx := NewAPITestContext(t, "user2", "sshcreated", auth_model.AccessTokenScopeWriteUser)
+			doAPICreateUserKey(apiCtx, "storage-location", keyFile)(t)
+			pushDir := t.TempDir()
+			doGitInitTestRepository(pushDir, git.Sha1ObjectFormat)(t)
+			doGitAddRemote(pushDir, "origin", createSSHUrl("user2/sshcreated.git", u))(t)
+			doGitPushTestRepository(pushDir, "origin", "master")(t)
+			sshRepo, err := repo_model.GetRepositoryByOwnerAndName(t.Context(), "user2", "sshcreated")
+			require.NoError(t, err)
+			assert.False(t, sshRepo.IsEmpty)
+			checkLocation(t, sshRepo.ID, "u-2")
+			branch, err := git_model.GetBranch(t.Context(), sshRepo.ID, "master")
+			require.NoError(t, err)
+			assert.Equal(t, headOf(pushDir), branch.CommitID)
+		})
 	})
 
 	t.Run("web view", func(t *testing.T) {

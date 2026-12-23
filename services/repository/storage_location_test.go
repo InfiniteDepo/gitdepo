@@ -11,10 +11,12 @@ import (
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
+	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 
@@ -83,4 +85,64 @@ func TestStorageLocationRenames(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A creation that fails after making its directory removes it by the path it computed (the rolled-back row can't be
+// found any more), so nothing is left that blocks the name or, by id, the next repository given that ID.
+func TestStorageLocationFailedCreation(t *testing.T) {
+	for _, layout := range []string{setting.RepoStorageLegacy, setting.RepoStorageByID} {
+		t.Run(layout, func(t *testing.T) {
+			unittest.PrepareTestEnv(t)
+			defer test.MockVariableValue(&setting.RepoStorage.Layout, layout)()
+			defer test.MockVariableValue(&setting.RepoStorage.SharesRoot, "")()
+			ctx := audit_model.WithSystem(t.Context(), "test")
+			user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+			template := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}) // has labels
+
+			dirs := func() []string {
+				byID, err := filepath.Glob(filepath.Join(setting.RepoSharesRoot(), "*", "*"))
+				require.NoError(t, err)
+				legacy, err := filepath.Glob(filepath.Join(setting.RepoRootPath, "user2", "failed*"))
+				require.NoError(t, err)
+				return append(byID, legacy...)
+			}
+			before := dirs()
+
+			// every label insert fails, after the repository's directory is made
+			require.NoError(t, repo_module.LoadRepoConfig())
+			_, err := db.GetEngine(ctx).Exec("CREATE TRIGGER fail_label BEFORE INSERT ON label BEGIN SELECT RAISE(ABORT, 'no labels'); END")
+			require.NoError(t, err)
+			t.Cleanup(func() { _, _ = db.GetEngine(db.DefaultContext).Exec("DROP TRIGGER IF EXISTS fail_label") })
+			_, err = CreateRepositoryDirectly(ctx, user2, user2, CreateRepoOptions{Name: "failed", AutoInit: true, Readme: "Default", IssueLabels: "Default"})
+			require.ErrorContains(t, err, "no labels")
+			_, err = GenerateRepository(ctx, user2, user2, template, GenerateRepoOptions{Name: "failed2", IssueLabels: true})
+			require.ErrorContains(t, err, "no labels")
+			_, err = db.GetEngine(ctx).Exec("DROP TRIGGER fail_label")
+			require.NoError(t, err)
+			assert.Equal(t, before, dirs(), "no directory left behind")
+
+			repo, err := CreateRepositoryDirectly(ctx, user2, user2, CreateRepoOptions{Name: "failed", AutoInit: true, Readme: "Default", IssueLabels: "Default"})
+			require.NoError(t, err)
+			assert.DirExists(t, repo.RepoPath())
+			_, err = GenerateRepository(ctx, user2, user2, template, GenerateRepoOptions{Name: "failed2", IssueLabels: true})
+			require.NoError(t, err)
+		})
+	}
+}
+
+// A corrupt location never names another directory: deleting a repository whose row points at its owner's
+// directory removes nothing of the owner's.
+func TestStorageLocationCorruptDelete(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	ctx := audit_model.WithSystem(t.Context(), "test")
+	user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	repo, err := CreateRepositoryDirectly(ctx, user2, user2, CreateRepoOptions{Name: "corrupt"})
+	require.NoError(t, err)
+	repo1 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	require.DirExists(t, repo1.RepoPath())
+
+	_, err = db.GetEngine(ctx).Exec("UPDATE repository SET storage_share = '', storage_folder = 'user2' WHERE id = ?", repo.ID)
+	require.NoError(t, err)
+	require.NoError(t, DeleteRepositoryDirectly(ctx, repo.ID, DeleteRepositoryOpts{}))
+	assert.DirExists(t, repo1.RepoPath(), "the owner's other repositories are still there")
 }

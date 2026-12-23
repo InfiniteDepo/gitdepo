@@ -625,6 +625,7 @@ func ServCommand(ctx *context.PrivateContext) {
 			return
 		}
 		results.RepoID = repo.ID
+		results.StorageShare, results.StorageFolder = repo.StorageShare, repo.StorageFolder
 	}
 
 	if results.IsWiki {

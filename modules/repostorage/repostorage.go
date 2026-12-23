@@ -69,6 +69,11 @@ func CheckedPath(share, folder string) (string, error) {
 	return Path(share, folder), nil
 }
 
+// InvalidPath is the path of an invalid location: a directory gitdepo never creates, under the shares root.
+func InvalidPath() string {
+	return filepath.Join(setting.RepoSharesRoot(), ".invalid-location", "invalid.git")
+}
+
 // WikiPath returns the wiki directory that goes with a repository directory: <name>.git has <name>.wiki.git.
 func WikiPath(repoPath string) string {
 	return strings.TrimSuffix(repoPath, ".git") + ".wiki.git"

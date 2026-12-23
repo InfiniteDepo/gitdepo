@@ -11,6 +11,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 
@@ -37,6 +38,28 @@ func TestRepoPathFromStorageLocation(t *testing.T) {
 	assert.Equal(t, filepath.Join(setting.RepoRootPath, "somewhere", "else.git"), repo.RepoPath(), "the recorded folder, not the names")
 	repo.FollowNames()
 	assert.Equal(t, "renamed/other/renamed.git", repo.StorageFolder)
+}
+
+func TestRepoPathOfInvalidLocation(t *testing.T) {
+	defer test.MockVariableValue(&setting.RepoRootPath, t.TempDir())()
+	defer test.MockVariableValue(&setting.RepoStorage.SharesRoot, "")()
+
+	for _, loc := range [][2]string{
+		{"", "user2"},             // the owner's directory
+		{"", "user2/../org3.git"}, // outside its place
+		{"", "/etc/x.git"},        // absolute
+		{"", ".shares"},           // the shares
+		{"../x", "1.git"},         // a share outside the shares root
+		{"u-2", "."},              // the share itself
+		{"U-2", "1.git"},          // a share gitdepo never creates
+		{"u-2", `..\1.git`},       // a backslash
+		{"u-2", ".hidden/1.git"},  // hidden
+	} {
+		repo := &repo_model.Repository{ID: 1, OwnerName: "user2", Name: "repo1", StorageShare: loc[0], StorageFolder: loc[1]}
+		assert.Equal(t, repostorage.InvalidPath(), repo.RepoPath(), "%q", loc)
+		assert.NoDirExists(t, repo.RepoPath())
+		assert.NotEqual(t, repo.RepoPath(), repo.WikiPath())
+	}
 }
 
 func TestByIDShare(t *testing.T) {

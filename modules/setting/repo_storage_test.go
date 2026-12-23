@@ -36,3 +36,25 @@ STORAGE_SHARES_ROOT = shares
 	assert.Equal(t, RepoStorageByID, RepoStorage.Layout)
 	assert.Equal(t, filepath.Join(AppWorkPath, "shares"), RepoSharesRoot())
 }
+
+func TestCheckSharesRoot(t *testing.T) {
+	root := filepath.FromSlash("/data/repos")
+	for shares, ok := range map[string]bool{
+		"/data/shares":            true,
+		"/data/repos/.shares":     true,
+		"/data/repos/.x/y":        true,
+		"/data/repos..x":          true,
+		"/data/repos/..x":         true,
+		"/data/repos":             false,
+		"/data/repos/shares":      false,
+		"/data/repos/user2":       false,
+		"/data/repos/user2/.deep": false,
+	} {
+		err := checkSharesRoot(filepath.FromSlash(shares), root)
+		if ok {
+			assert.NoError(t, err, shares)
+		} else {
+			assert.Error(t, err, shares)
+		}
+	}
+}

@@ -695,7 +695,14 @@ func (repo *Repository) RepoPath() string {
 	if repo.StorageFolder == "" { // not recorded yet: the legacy place of its names
 		return GroupRepoPath(repo.OwnerName, repo.groupSegment(), repo.Name)
 	}
-	return repostorage.Path(repo.StorageShare, repo.StorageFolder)
+	p, err := repostorage.CheckedPath(repo.StorageShare, repo.StorageFolder)
+	if err != nil {
+		// a corrupt row must never name a directory that isn't its own: nothing exists at this path, so a delete
+		// removes nothing and git finds no repository
+		log.Error("Repository %d: %v", repo.ID, err)
+		return repostorage.InvalidPath()
+	}
+	return p
 }
 
 // Link returns the repository relative url

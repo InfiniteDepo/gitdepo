@@ -292,15 +292,26 @@ exit 1
 EOF
 
 log "The repository is stored in the $STORAGE_LAYOUT layout on the shared volume"
+# the first two ids of the repository's JSON are its own and its owner's
+ids=$(client <<'EOF' || fail "reading the repository"
+curl -fsS -u "$ADMIN:$PASS" "http://gitdepo-http:3000/api/v1/repos/$ADMIN/demo" | grep -o '"id":[0-9]*' | head -2 | cut -d: -f2 | tr '\n' ' '
+EOF
+)
+read -r repo_id owner_id <<<"$ids"
+[ -n "${owner_id:-}" ] || fail "no repository and owner ID in the API answer"
 # look from inside a node: with rootless Docker the host user can't read what the instances wrote
+on_volume() { docker exec "$CLUSTER-worker" find /shared -type d "$@" -print -quit 2>/dev/null || true; }
+by_id=$(on_volume -path "*/.shares/u-$owner_id/$repo_id.git")
+legacy=$(on_volume -path "*/$ADMIN/demo.git")
 if [ "$STORAGE_LAYOUT" = by-id ]; then
-	pattern=(-path '*/.shares/u-*/*.git' -name '[0-9]*.git')
+	[ -n "$by_id" ] || fail "repository $repo_id is not in its by-id folder u-$owner_id/$repo_id.git"
+	[ -z "$legacy" ] || fail "a by-id repository also has a legacy copy at $legacy"
+	echo "found $by_id, no legacy copy"
 else
-	pattern=(-path "*/$ADMIN/demo.git")
+	[ -n "$legacy" ] || fail "the repository is not at its legacy path $ADMIN/demo.git"
+	[ -z "$by_id" ] || fail "a legacy repository also has a by-id copy at $by_id"
+	echo "found $legacy, no by-id copy"
 fi
-where=$(docker exec "$CLUSTER-worker" find /shared -type d "${pattern[@]}" -print -quit 2>/dev/null || true)
-[ -n "$where" ] || fail "the pushed repository is not where the $STORAGE_LAYOUT layout puts it"
-echo "found $where"
 
 log "A container registry token from one instance works on each"
 # the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens

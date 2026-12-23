@@ -4,7 +4,9 @@
 package setting
 
 import (
+	"fmt"
 	"path/filepath"
+	"strings"
 
 	"forgejo.org/modules/log"
 )
@@ -45,7 +47,27 @@ func loadRepoStorageFrom(rootCfg ConfigProvider) {
 			RepoStorage.SharesRoot = filepath.Join(AppWorkPath, RepoStorage.SharesRoot)
 		}
 		RepoStorage.SharesRoot = filepath.Clean(RepoStorage.SharesRoot)
+		if err := checkSharesRoot(RepoStorage.SharesRoot, RepoRootPath); err != nil {
+			log.Fatal("Invalid [repository] STORAGE_SHARES_ROOT: %v", err)
+		}
 	}
+}
+
+// checkSharesRoot refuses a shares root that is the repository root or inside it where a user or organization
+// directory can be (a first path part not starting with "."): renaming or deleting that owner would move or remove
+// every share.
+func checkSharesRoot(sharesRoot, repoRoot string) error {
+	rel, err := filepath.Rel(filepath.Clean(repoRoot), sharesRoot)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil // outside the repository root
+	}
+	if rel == "." {
+		return fmt.Errorf("%s is the repository root", sharesRoot)
+	}
+	if first, _, _ := strings.Cut(rel, string(filepath.Separator)); !strings.HasPrefix(first, ".") {
+		return fmt.Errorf("%s is inside the repository root under %q, a name an owner can take; use a directory starting with \".\" or one outside %s", sharesRoot, first, repoRoot)
+	}
+	return nil
 }
 
 // RepoSharesRoot is the directory of the local provider's shares. The default is inside the repository root, in a
