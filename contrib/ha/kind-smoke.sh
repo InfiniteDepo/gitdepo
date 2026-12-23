@@ -13,9 +13,12 @@
 #   IMAGE=repo:tag   use this image (already built) instead of building Dockerfile.rootless from the checkout
 #   KEEP=1           keep the cluster afterwards (delete it with: kind delete cluster --name "$CLUSTER")
 #   CLUSTER=name     kind cluster name (default gitdepo-ha)
+#   STORAGE_LAYOUT=by-id  store new repositories by ID in shares on the shared volume ([repository] STORAGE_LAYOUT,
+#                    default legacy) and check that the pushed repository is there
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-gitdepo-ha}
+STORAGE_LAYOUT=${STORAGE_LAYOUT:-legacy}
 NS=gitdepo
 RETRIES=${RETRIES:-2}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -209,6 +212,7 @@ persistence: {existingClaim: gitdepo-shared}
 config:
   cron.archive_cleanup: {ENABLED: "true", RUN_AT_START: "true", SCHEDULE: "@every 1h"}
   cron.delete_old_system_notices: {ENABLED: "true", RUN_AT_START: "false", SCHEDULE: "@every 20s"}
+  repository: {STORAGE_LAYOUT: "$STORAGE_LAYOUT"}
 EOF
 helm install gitdepo "$ROOT/helm/gitdepo" -n "$NS" -f "$values" --wait --timeout 15m || fail "helm install"
 rm -f "$values"
@@ -286,6 +290,15 @@ done
 echo "pull request 1 never became mergeable" >&2
 exit 1
 EOF
+
+log "The repository is stored in the $STORAGE_LAYOUT layout on the shared volume"
+if [ "$STORAGE_LAYOUT" = by-id ]; then
+	where=$(find "$SHARED" -type d -path '*/.shares/u-*/*.git' -name '[0-9]*.git' -print -quit 2>/dev/null || true)
+else
+	where=$(find "$SHARED" -type d -path "*/$ADMIN/demo.git" -print -quit 2>/dev/null || true)
+fi
+[ -n "$where" ] || fail "the pushed repository is not where the $STORAGE_LAYOUT layout puts it"
+echo "found ${where#"$SHARED"}"
 
 log "A container registry token from one instance works on each"
 # the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens
