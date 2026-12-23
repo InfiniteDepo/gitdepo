@@ -8,6 +8,8 @@ import (
 
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/globallock/globallocktest"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
@@ -90,19 +92,24 @@ func TestImportBitbucketChecks(t *testing.T) {
 		require.NotErrorIs(t, err, util.ErrPermissionDenied, "a dry run still reaches the server")
 	})
 
-	// one import per organization at a time
-	bitbucketImports.Store(int64(3), true)
-	_, err = ImportBitbucket(t.Context(), "user1", "org3", opts)
-	require.ErrorIs(t, err, util.ErrAlreadyExist)
-	bitbucketImports.Delete(int64(3))
+	// one import per organization at a time, on any instance
+	for _, backend := range globallocktest.Backends() {
+		release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), bitbucketImportKey(3))
+		_, err = ImportBitbucket(t.Context(), "user1", "org3", opts)
+		require.ErrorIs(t, err, util.ErrAlreadyExist, backend)
+		release()
+		globallock.Override.Store(nil)
+	}
 
 	// the site admin gets past the checks and reaches the (missing) server
 	_, err = ImportBitbucket(t.Context(), "user1", "org3", opts)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, util.ErrPermissionDenied)
 	require.NotErrorIs(t, err, util.ErrAlreadyExist)
-	_, held := bitbucketImports.Load(int64(3))
-	assert.False(t, held, "the lock is released")
+	locked, _, release, err := globallock.TryLock(t.Context(), bitbucketImportKey(3))
+	require.NoError(t, err)
+	release()
+	assert.True(t, locked, "the lock is released")
 }
 
 func TestBitbucketKeyExpiry(t *testing.T) {

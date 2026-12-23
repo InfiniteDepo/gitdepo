@@ -29,19 +29,6 @@ func (m *MutexMap) Lock(key string) func() {
 	return m.makeUnlock(mutex, key)
 }
 
-// Attempts to lock the given key, and returns whether the key was locked, and a function that must be invoked to unlock
-// the key and cleanup the mutex.  The returned function must be invoked even if the lock acqusition result was false.
-func (m *MutexMap) TryLock(key string) (bool, func()) {
-	mutex := m.getOrCreateMutex(key)
-	lockAcquired := mutex.TryLock()
-	if !lockAcquired {
-		return false, func() {
-			m.releaseMutex(mutex, key)
-		}
-	}
-	return true, m.makeUnlock(mutex, key)
-}
-
 func (m *MutexMap) getOrCreateMutex(key string) *refcountMutex {
 	m.mu.Lock()
 	if m.mutexMap == nil {

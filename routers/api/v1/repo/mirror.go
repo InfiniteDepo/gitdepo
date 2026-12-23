@@ -107,6 +107,8 @@ func PushMirrorSync(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/conflict"
 	//   "413":
 	//     "$ref": "#/responses/quotaExceeded"
 
@@ -126,7 +128,14 @@ func PushMirrorSync(ctx *context.APIContext) {
 			ctx.ServerError("RecordPushMirrorSync", err)
 			return
 		}
-		ok := mirror_service.SyncPushMirror(ctx, mirror.ID)
+		ok, err := mirror_service.TrySyncPushMirror(ctx, mirror.ID)
+		if errors.Is(err, mirror_service.ErrPushMirrorBusy) {
+			ctx.Error(http.StatusConflict, "PushMirrorSync", "sync already running for push mirror "+mirror.RemoteName)
+			return
+		} else if err != nil {
+			ctx.Error(http.StatusInternalServerError, "PushMirrorSync", "error occurred when syncing push mirror "+mirror.RemoteName)
+			return
+		}
 		if !ok {
 			ctx.Error(http.StatusInternalServerError, "PushMirrorSync", "error occurred when syncing push mirror "+mirror.RemoteName)
 			return

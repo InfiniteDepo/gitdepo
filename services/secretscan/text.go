@@ -23,6 +23,7 @@ import (
 	secretscan_model "forgejo.org/models/secretscan"
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
@@ -58,7 +59,7 @@ const (
 var maxTextItems = 2000
 
 // A text item whose scan failed (a store error, a lost connection) is queued again after a backoff, at most
-// maxTextRetries times; one whose repository is being scanned (repoScans held by a code slice, which can take
+// maxTextRetries times; one whose repository is being scanned (repoScanKey held by a code slice, which can take
 // SCAN_TIMEOUT) is queued again after textBusyDelay without waiting in a worker, and after maxTextBusy such tries it
 // waits for the lock.
 const (
@@ -181,20 +182,25 @@ type textJob struct {
 	doer   int64 // who made the change the item is about (0: unknown)
 }
 
-// lock holds the repository against its scan and the other text items (repoScans) from before its text is read until
+// lock holds the repository against its scan and the other text items (repoScanKey) from before its text is read until
 // the store, so that a pass never stores what an older read of the text found. A repository that is locked is
-// errTextBusy unless the job waits.
-func (j *textJob) lock(repoID int64) (func(), error) {
-	key := strconv.FormatInt(repoID, 10)
+// errTextBusy unless the job waits. The work under the lock uses the returned context, which ends if the lock is lost.
+func (j *textJob) lock(ctx context.Context, repoID int64) (context.Context, func(), error) {
 	if j.wait {
-		return repoScans.Lock(key), nil
+		held, unlock, err := lockRepoScan(ctx, repoID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return held, unlock, nil
 	}
-	ok, unlock := repoScans.TryLock(key)
+	ok, held, unlock, err := globallock.TryLock(ctx, repoScanKey(repoID))
+	if err != nil {
+		return nil, nil, err
+	}
 	if !ok {
-		unlock()
-		return nil, errTextBusy
+		return nil, nil, errTextBusy
 	}
-	return unlock, nil
+	return held, unlock, nil
 }
 
 // handleText runs one queue item. A panic (the keying is not set up, a detector bug) is logged and drops the item.
@@ -223,12 +229,12 @@ func handleText(ctx context.Context, item string) (err error) {
 		return scanCommentText(ctx, nums[0], job)
 	case parts[0] == "x" && len(parts) == 4 && len(nums) == 2:
 		job.repoID = nums[0]
-		unlock, err := job.lock(nums[0])
+		held, unlock, err := job.lock(ctx, nums[0])
 		if err != nil {
 			return err
 		}
 		defer unlock()
-		return secretscan_model.MarkTextGone(ctx, nums[0], parts[1], nums[1])
+		return secretscan_model.MarkTextGone(held, nums[0], parts[1], nums[1])
 	}
 	return nil
 }
@@ -283,7 +289,7 @@ func scanIssueText(ctx context.Context, id int64, job *textJob) error {
 	if !ok {
 		return nil
 	}
-	unlock, err := job.lock(repo.ID)
+	ctx, unlock, err := job.lock(ctx, repo.ID)
 	if err != nil {
 		return err
 	}
@@ -323,7 +329,7 @@ func scanCommentText(ctx context.Context, id int64, job *textJob) error {
 	if !ok || !slices.Contains(textCommentTypes, c.Type) {
 		return nil
 	}
-	unlock, err := job.lock(repo.ID)
+	ctx, unlock, err := job.lock(ctx, repo.ID)
 	if err != nil {
 		return err
 	}

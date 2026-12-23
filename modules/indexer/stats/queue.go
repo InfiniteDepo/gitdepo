@@ -16,16 +16,22 @@ import (
 // statsQueue represents a queue to handle repository stats updates
 var statsQueue *queue.WorkerPoolQueue[int64]
 
-// handle passed PR IDs and test the PRs
-func handler(items ...int64) []int64 {
-	for _, opts := range items {
-		if err := indexer.Index(opts); err != nil {
-			if !setting.IsInTesting {
-				log.Error("stats queue indexer.Index(%d) failed: %v", opts, err)
-			}
+// errRetryLater marks an error after which the queue retries the repository: it is being computed elsewhere, or the
+// lock service couldn't be reached
+var errRetryLater = errors.New("retry later")
+
+// handler computes the stats of the repositories; one that can't be computed now goes back to the queue
+func handler(items ...int64) (unhandled []int64) {
+	for _, id := range items {
+		err := indexer.Index(id)
+		if errors.Is(err, errRetryLater) {
+			unhandled = append(unhandled, id)
+			log.Debug("stats queue indexer.Index(%d): %v", id, err)
+		} else if err != nil && !setting.IsInTesting {
+			log.Error("stats queue indexer.Index(%d) failed: %v", id, err)
 		}
 	}
-	return nil
+	return unhandled
 }
 
 func initStatsQueue() error {

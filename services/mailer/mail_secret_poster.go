@@ -20,6 +20,8 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/cache"
+	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -137,10 +139,10 @@ var posterSlotMu sync.Mutex
 
 // takePosterSlot takes one of the person's MaxPosterNoticesPerDay mails of the (UTC) day before the mail is made. The
 // adapters differ: Incr of a missing key is an error (memory, redis) or a silent nothing (twoqueue), and the memory
-// one is not atomic, so the counter is seeded with Put first and everything runs under one mutex. A counter that can't
-// be read after that fails closed. The counter is in the cache: with a per-process cache (memory, twoqueue) each
-// server counts for itself, with Redis the limit holds across servers (the mutex is per process, so two servers can
-// still race on the seed).
+// one is not atomic, so the counter is seeded with Put first and everything runs under one mutex and the counter's
+// global lock (so two servers sharing a Redis cache don't both seed it). A counter that can't be read after that, or a
+// lock that can't be taken, fails closed. The counter is in the cache: with a per-process cache (memory, twoqueue)
+// each server counts for itself, with Redis the limit holds across servers.
 func takePosterSlot(userID int64) bool {
 	return takePosterSlotIn(cache.GetCache(), userID)
 }
@@ -152,6 +154,12 @@ func takePosterSlotIn(c mc.Cache, userID int64) bool {
 	key := "secret_poster_notices_" + strconv.FormatInt(userID, 10) + "_" + timeutil.TimeStampNow().AsTime().UTC().Format("2006-01-02")
 	posterSlotMu.Lock()
 	defer posterSlotMu.Unlock()
+	_, release, err := globallock.Lock(graceful.GetManager().ShutdownContext(), key)
+	defer release()
+	if err != nil {
+		log.Error("secret poster notice: lock the count of user %d: %v", userID, err)
+		return false
+	}
 	if !c.IsExist(key) {
 		if err := c.Put(key, int64(1), 2*24*60*60); err != nil {
 			log.Error("secret poster notice: store the count of user %d: %v", userID, err)

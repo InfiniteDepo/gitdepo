@@ -208,8 +208,11 @@ func scan(ctx context.Context, repoID int64, rematch *bool) (requeue bool, err e
 		return false, nil
 	}
 	// one scan of a repository at a time, and at most MAX_CONCURRENT_SCANS of all, counted only while one runs
-	unlock := LockRepoScan(repo.ID)
+	ctx, unlock, err := LockRepoScan(ctx, repo.ID)
 	defer unlock()
+	if err != nil {
+		return false, err // the handler hands it back to the queue: queuing it here at once would spin
+	}
 	release, err := AcquireSlot(ctx)
 	if err != nil {
 		return false, err

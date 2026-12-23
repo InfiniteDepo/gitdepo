@@ -10,13 +10,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -101,10 +101,11 @@ type BitbucketImportReport struct {
 	people *bitbucketPeople // with --import-users
 }
 
-// bitbucketImports holds the organizations an import runs into in this process. It never waits, so it can't be held
-// across a transaction someone else waits on; on another pod, a concurrent import fails closed on the name claims and
-// the unique key of the origin rows.
-var bitbucketImports sync.Map
+// bitbucketImportKey is the global lock of the imports into an organization: one at a time on any instance. It is
+// only tried, never waited for, so it can't be held across a transaction someone else waits on.
+func bitbucketImportKey(orgID int64) string {
+	return fmt.Sprintf("bitbucket_import_%d", orgID)
+}
 
 // ImportBitbucket plans the import of Bitbucket Data Center projects into the organization orgName as doerName, a site
 // admin or an acting owner of the organization, and unless it is a dry run or the plan has a conflict, runs it. Every
@@ -157,10 +158,15 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 		return nil, util.NewInvalidArgumentErrorf("--key-expiry: %v", err)
 	}
 
-	if _, busy := bitbucketImports.LoadOrStore(org.ID, true); busy {
+	locked, held, release, err := globallock.TryLock(ctx, bitbucketImportKey(org.ID))
+	defer release()
+	if err != nil {
+		return nil, err
+	}
+	if !locked {
 		return nil, fmt.Errorf("%w: an import into %s is already running", util.ErrAlreadyExist, org.Name)
 	}
-	defer bitbucketImports.Delete(org.ID)
+	ctx = held
 	log.Info("Bitbucket import into %s by %s: %s", org.Name, doer.Name, opts) // String leaves the token out
 
 	d := newBitbucketDataCenterDownloader(ctx, server, "", "", opts.Token)

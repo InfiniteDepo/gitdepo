@@ -9,12 +9,14 @@ package dependency
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/queue"
@@ -39,41 +41,23 @@ var (
 		running int
 		freed   chan struct{} // closed and replaced when a slot is given back
 	}
-
-	// repoScans holds the repositories being scanned in this process: the unique queue forgets an ID once it is
-	// popped, so a push during a scan queues the repository again, and the second scan must wait for the first.
-	repoScans = struct {
-		sync.Mutex
-		running map[int64]*repoScan
-	}{running: map[int64]*repoScan{}}
 )
 
-type repoScan struct {
-	mu   sync.Mutex
-	refs int
+// LockRepoScan waits until no other scan or alert refresh of the repository runs on any instance: the unique queue
+// forgets an ID once it is popped, so a push during a scan queues the repository again, and the second scan (here or
+// on another instance) must wait for the first. Take it before a slot, and do the work on the returned context. The
+// caller holds no database connection or transaction while it waits. An error other than ctx's own is
+// ErrScanLockUnavailable: the queue handlers hand the repository back, so the queue retries it with its delay.
+func LockRepoScan(ctx context.Context, repoID int64) (context.Context, func(), error) {
+	held, release, err := globallock.Lock(ctx, fmt.Sprintf("dependency_scan_%d", repoID))
+	if err != nil && ctx.Err() == nil {
+		err = fmt.Errorf("%w: %w", ErrScanLockUnavailable, err)
+	}
+	return held, release, err
 }
 
-// LockRepoScan waits until no other scan or alert refresh of the repository runs in this process. Take it before a slot. The caller holds no database
-// connection or transaction while it waits.
-func LockRepoScan(repoID int64) (unlock func()) {
-	repoScans.Lock()
-	rs := repoScans.running[repoID]
-	if rs == nil {
-		rs = &repoScan{}
-		repoScans.running[repoID] = rs
-	}
-	rs.refs++
-	repoScans.Unlock()
-	rs.mu.Lock()
-	return func() {
-		rs.mu.Unlock()
-		repoScans.Lock()
-		if rs.refs--; rs.refs == 0 {
-			delete(repoScans.running, repoID)
-		}
-		repoScans.Unlock()
-	}
-}
+// ErrScanLockUnavailable means the lock service couldn't be reached, so the scan or rematch didn't run.
+var ErrScanLockUnavailable = errors.New("the scan lock is unavailable")
 
 // Init starts the queue and listens for pushes. Both are always set up, whatever the switches say: they are read
 // when a push happens and again when a scan runs, so turning the dependency graph on or off needs no restart.
@@ -159,8 +143,9 @@ func handler(items ...int64) (unhandled []int64) {
 	ctx := graceful.GetManager().ShutdownContext()
 	for _, id := range items {
 		if err := Scan(ctx, id); err != nil {
-			if ctx.Err() != nil {
-				unhandled = append(unhandled, id) // shutting down: kept for the next start
+			if ctx.Err() != nil || errors.Is(err, ErrScanLockUnavailable) {
+				// shutting down: kept for the next start; no lock service: retried after the queue's delay
+				unhandled = append(unhandled, id)
 				continue
 			}
 			log.Error("dependency graph: scan of repository %d: %v", id, err)

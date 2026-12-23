@@ -26,6 +26,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
@@ -119,7 +120,24 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 	// the source has a pull request, so refs/pull-requests/2/from, which a gitdepo target refuses: it isn't sent
 	require.NoError(t, git.LinkPullRequestRef(t.Context(), srcRepo.RepoPath(), 2))
 
-	ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+	t.Run("API sync while another holder syncs", func(t *testing.T) {
+		// a sync running elsewhere: the API answers 409 at once instead of waiting for it, and pushes nothing
+		for _, m := range mirrors {
+			held, _, release, err := globallock.TryLock(t.Context(), fmt.Sprintf("mirror_push_sync_%d", m.ID))
+			require.NoError(t, err)
+			require.True(t, held)
+			defer release()
+		}
+		token := getUserToken(t, user.LowerName, auth_model.AccessTokenScopeWriteRepository)
+		resp := MakeRequest(t, NewRequest(t, "POST", "/api/v1/repos/user2/repo1/push_mirrors-sync").AddTokenAuth(token), http.StatusConflict)
+		assert.Contains(t, resp.Body.String(), "sync already running")
+		mirrorGitRepo, err := gitrepo.OpenRepository(git.DefaultContext, mirrorRepo)
+		require.NoError(t, err)
+		defer mirrorGitRepo.Close()
+		assert.False(t, mirrorGitRepo.IsBranchExist("master"), "nothing was pushed")
+	})
+
+	ok := syncPushMirror(t, mirrors[0].ID)
 	assert.True(t, ok)
 	out, _, err := git.NewCommand(t.Context(), "for-each-ref", "--format=%(refname)", "refs/pull-requests/").RunStdString(&git.RunOpts{Dir: mirrorRepo.RepoPath()})
 	require.NoError(t, err)
@@ -721,7 +739,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*") // Tags should always be pushed
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, mirrors[0].ID)
+			ok := syncPushMirror(t, mirrors[0].ID)
 			assert.True(t, ok)
 
 			// Verify only filtered branches were pushed to mirror
@@ -774,7 +792,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*") // Tags should always be pushed
 
 			// Trigger sync operation with updated filter
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, mirror.ID)
+			ok := syncPushMirror(t, mirror.ID)
 			assert.True(t, ok)
 		})
 
@@ -813,7 +831,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*")
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, emptyFilterMirror.ID)
+			ok := syncPushMirror(t, emptyFilterMirror.ID)
 			assert.True(t, ok)
 
 			// Verify all branches were pushed to mirror
@@ -873,7 +891,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*")
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, globMirror.ID)
+			ok := syncPushMirror(t, globMirror.ID)
 			assert.True(t, ok)
 
 			// Verify only matching branches were pushed to mirror
@@ -1163,7 +1181,7 @@ func TestMirrorPushFailOnRedirect(t *testing.T) {
 		lc.StopMark("SyncPushMirror")
 		defer cleanup()
 
-		ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok := syncPushMirror(t, mirrors[0].ID)
 		assert.False(t, ok, "expected push mirror sync to fail due to redirect")
 
 		logFiltered, _ := lc.Check(5 * time.Second)
@@ -1204,7 +1222,7 @@ func TestMirrorPushAddressCheck(t *testing.T) {
 		require.Len(t, mirrors, 1)
 
 		// The push should succeed while localhost is permitted.
-		ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok := syncPushMirror(t, mirrors[0].ID)
 		assert.True(t, ok, "expected push mirror sync to succeed while the remote URL is permitted")
 
 		// Reset the allowed domains to the default, which does not permit localhost.
@@ -1212,7 +1230,15 @@ func TestMirrorPushAddressCheck(t *testing.T) {
 		migrations_allowlist.Init()
 
 		// Re-triggering the push mirror should now fail because the remote URL is no longer permitted.
-		ok = mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok = syncPushMirror(t, mirrors[0].ID)
 		assert.False(t, ok, "expected push mirror sync to fail because the remote URL is no longer permitted")
 	})
+}
+
+// syncPushMirror syncs a push mirror that nothing else syncs and returns whether the sync succeeded.
+func syncPushMirror(t *testing.T, mirrorID int64) bool {
+	t.Helper()
+	ok, err := mirror_service.TrySyncPushMirror(t.Context(), mirrorID)
+	require.NoError(t, err)
+	return ok
 }

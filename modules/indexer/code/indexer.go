@@ -5,6 +5,8 @@ package code
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"runtime/pprof"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/indexer/code/bleve"
 	"forgejo.org/modules/indexer/code/elasticsearch"
@@ -41,7 +44,22 @@ func init() {
 	globalIndexer.Store(dummyIndexer)
 }
 
+// errIndexBusy means another run indexes the repository: the queue retries it later
+var errIndexBusy = errors.New("the repository is being indexed")
+
 func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
+	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and two runs both
+	// start from the stored indexer status, so the one that finishes last could store an older commit as indexed.
+	// A repository being indexed elsewhere goes back to the queue instead of holding a worker here.
+	locked, held, release, err := globallock.TryLock(ctx, fmt.Sprintf("code_indexer_%d", repoID))
+	defer release()
+	if err != nil {
+		return err
+	}
+	if !locked {
+		return errIndexBusy
+	}
+	ctx = held
 	repo, err := repo_model.GetRepositoryByID(ctx, repoID)
 	if repo_model.IsErrRepoNotExist(err) {
 		return indexer.Delete(ctx, repoID)
@@ -273,7 +291,7 @@ func Init() {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
 				if err := index(batchCtx, indexer, indexerData.RepoID); err != nil {
 					unhandled = append(unhandled, indexerData)
-					if !setting.IsInTesting {
+					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
 					}
 				}

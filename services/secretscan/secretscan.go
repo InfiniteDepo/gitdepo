@@ -236,8 +236,9 @@ func handler(items ...int64) (unhandled []int64) {
 	ctx := graceful.GetManager().ShutdownContext()
 	for _, id := range items {
 		if err := Scan(ctx, id); err != nil {
-			if ctx.Err() != nil {
-				unhandled = append(unhandled, id) // shutting down: kept for the next start
+			if ctx.Err() != nil || errors.Is(err, errScanLockUnavailable) {
+				// shutting down: kept for the next start; no lock service: retried after the queue's delay
+				unhandled = append(unhandled, id)
 				continue
 			}
 			log.Error("secret scanning: scan of repository %d: %v", id, err)

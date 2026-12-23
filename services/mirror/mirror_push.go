@@ -18,6 +18,7 @@ import (
 	"forgejo.org/modules/git"
 	giturl "forgejo.org/modules/git/url"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
@@ -134,8 +135,14 @@ func RemovePushMirrorRemote(ctx context.Context, m *repo_model.PushMirror) error
 	return nil
 }
 
-// SyncPushMirror starts the sync of the push mirror and schedules the next run.
-func SyncPushMirror(ctx context.Context, mirrorID int64) bool {
+// ErrPushMirrorBusy means the push mirror is being synced, on this or another instance, so nothing ran.
+var ErrPushMirrorBusy = errors.New("a sync of the push mirror is already running")
+
+// TrySyncPushMirror syncs the push mirror and schedules the next run, unless it is being synced on any instance: two
+// pushes to one remote would race. Then, or if the lock service can't be reached, it returns an error
+// (ErrPushMirrorBusy for the first) without running, and the caller retries later. Otherwise it returns whether the
+// sync succeeded.
+func TrySyncPushMirror(ctx context.Context, mirrorID int64) (ok bool, _ error) {
 	log.Trace("SyncPushMirror [mirror: %d]", mirrorID)
 	defer func() {
 		err := recover()
@@ -146,11 +153,21 @@ func SyncPushMirror(ctx context.Context, mirrorID int64) bool {
 		log.Error("PANIC whilst syncPushMirror[%d] Panic: %v\nStacktrace: %s", mirrorID, err, log.Stack(2))
 	}()
 
+	locked, held, release, err := globallock.TryLock(ctx, fmt.Sprintf("mirror_push_sync_%d", mirrorID))
+	defer release()
+	if err != nil {
+		return false, fmt.Errorf("global lock: %w", err)
+	}
+	if !locked {
+		return false, ErrPushMirrorBusy
+	}
+	ctx = held
+
 	// TODO: Handle "!exist" better
 	m, exist, err := db.GetByID[repo_model.PushMirror](ctx, mirrorID)
 	if err != nil || !exist {
 		log.Error("GetPushMirrorByID [%d]: %v", mirrorID, err)
-		return false
+		return false, nil
 	}
 
 	_ = m.GetRepository(ctx)
@@ -172,12 +189,12 @@ func SyncPushMirror(ctx context.Context, mirrorID int64) bool {
 	if err := repo_model.UpdatePushMirror(ctx, m); err != nil {
 		log.Error("UpdatePushMirror [%d]: %v", m.ID, err)
 
-		return false
+		return false, nil
 	}
 
 	log.Trace("SyncPushMirror [mirror: %d][repo: %-v]: Finished", m.ID, m.Repo)
 
-	return err == nil
+	return err == nil, nil
 }
 
 func recheckPushPermitted(ctx context.Context, m *repo_model.PushMirror, remoteURL *giturl.GitURL) error {

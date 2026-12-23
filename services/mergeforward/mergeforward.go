@@ -26,6 +26,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
@@ -33,7 +34,6 @@ import (
 	"forgejo.org/modules/queue"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
-	"forgejo.org/modules/sync"
 	asymkey_service "forgejo.org/services/asymkey"
 	"forgejo.org/services/branchworkflow"
 	"forgejo.org/services/mailer"
@@ -55,7 +55,6 @@ const (
 
 var (
 	mergeForwardQueue *queue.WorkerPoolQueue[int64]
-	repoLocks         sync.MutexMap // one cascade at a time per repository in this process
 
 	errConflict = errors.New("merge conflict")
 	errRefused  = errors.New("push refused")
@@ -119,7 +118,7 @@ func handler(items ...int64) (unhandled []int64) {
 }
 
 // Run merges the merged pull request prID forward. It returns false, to be retried, while another cascade of the
-// repository runs.
+// repository runs, when the lock service can't be reached, or when the lock was lost during the cascade.
 func Run(ctx context.Context, prID int64) (bool, error) {
 	pr, err := issues_model.GetPullRequestByID(ctx, prID)
 	if err != nil {
@@ -143,30 +142,45 @@ func Run(ctx context.Context, prID int64) (bool, error) {
 		return true, err
 	}
 
-	// a push of a step can mark another pull request as merged, which queues it while this one still runs
-	locked, unlock := repoLocks.TryLock(strconv.FormatInt(repo.ID, 10))
-	defer unlock()
+	// one cascade at a time per repository, on any instance: a push of a step can mark another pull request as
+	// merged, which queues it while this one still runs, and two cascades could open two pull requests for one step
+	locked, held, release, err := globallock.TryLock(ctx, "merge_forward_"+strconv.FormatInt(repo.ID, 10))
+	defer release()
+	if err != nil {
+		log.Warn("merge forward of pull request %d: global lock: %v", prID, err)
+		return false, nil
+	}
 	if !locked {
 		return false, nil
 	}
+	err = runLocked(held, pr, repo, eff, targets)
+	if errors.Is(context.Cause(held), globallock.ErrLockLost) {
+		// another cascade may run now; the queue retries this one, which skips the steps done
+		log.Warn("merge forward of pull request %d: global lock lost, retried later", prID)
+		return false, nil
+	}
+	return true, err
+}
+
+func runLocked(ctx context.Context, pr *issues_model.PullRequest, repo *repo_model.Repository, eff branchworkflow.EffectiveModel, targets []string) (err error) {
 	if err := pr.LoadIssue(ctx); err != nil {
-		return true, err
+		return err
 	}
 
 	c := &cascade{pr: pr, repo: repo, allowBypass: eff.Model.MergeForwardAllowBypass}
 	if c.merger, err = user_model.GetUserByID(ctx, pr.MergerID); err != nil && !user_model.IsErrUserNotExist(err) {
-		return true, err
+		return err
 	}
 	canPush, err := c.mergerCanPush(ctx)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if !canPush {
 		// nobody to merge as; the ghost user is the poster of the entry
 		c.merger = user_model.NewGhostUser()
-		return true, c.stop(ctx, nil, pr.BaseBranch, targets[0], "", ReasonMerger)
+		return c.stop(ctx, nil, pr.BaseBranch, targets[0], "", ReasonMerger)
 	}
-	return true, c.run(ctx, targets)
+	return c.run(ctx, targets)
 }
 
 // Targets returns the effective branching model of the repository and the branches a merge into base is merged
@@ -515,8 +529,8 @@ func BranchName(pr *issues_model.PullRequest, target string) string {
 	return branchworkflow.MergeForwardBranchName(pr.Index, target)
 }
 
-// openPull opens the pull request of a stopped step, or returns the one already open for it. The lookup and the
-// creation are not atomic across processes: two pods running the same step can open two pull requests for it.
+// openPull opens the pull request of a stopped step, or returns the one already open for it. The cascade's global lock
+// makes the lookup and the creation one step across instances.
 func (c *cascade) openPull(ctx context.Context, source, target, sourceSHA string) (*issues_model.PullRequest, error) {
 	branch := BranchName(c.pr, target)
 	if existing, err := issues_model.GetUnmergedPullRequest(ctx, c.repo.ID, c.repo.ID, branch, target, issues_model.PullRequestFlowGithub); err == nil {
