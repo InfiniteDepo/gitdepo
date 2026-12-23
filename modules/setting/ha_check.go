@@ -6,10 +6,10 @@ package setting
 import (
 	"fmt"
 	"net"
-	"net/url"
 	"strings"
 
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/nosql"
 )
 
 // sharedSessionProviders keep sessions where every instance reads them.
@@ -28,25 +28,42 @@ func localBackends(rootCfg ConfigProvider) []string {
 		}
 	}
 	for _, name := range queues {
-		q, err := GetQueueSettings(rootCfg, name)
-		if err == nil && q.Type == "redis" {
-			continue
-		}
 		section := "queue"
 		if name != "" {
 			section += "." + name
 		}
-		add("[%s] TYPE = %s: set TYPE = redis with a CONN_STR every instance reaches", section, q.Type)
+		q, err := GetQueueSettings(rootCfg, name)
+		switch {
+		case err != nil:
+			add("[%s]: %v", section, err)
+		case q.Type == "dummy" || q.Type == "immediate":
+			add("[%s] TYPE = %s: not for production; set TYPE = redis with a CONN_STR every instance reaches", section, q.Type)
+		case q.Type != "redis":
+			add("[%s] TYPE = %s: set TYPE = redis with a CONN_STR every instance reaches", section, q.Type)
+		case localRedis(q.ConnStr):
+			add("[%s] CONN_STR = %s: set a CONN_STR every instance reaches, not a loopback address or a socket", section, redisAddr(q.ConnStr))
+		}
 	}
 
-	if !sharedSessionProviders[SessionConfig.OriginalProvider] {
-		add("[session] PROVIDER = %s: set PROVIDER = db (or redis)", SessionConfig.OriginalProvider)
+	// PROVIDER_CONFIG as set: loadSessionFrom replaces SessionConfig.ProviderConfig with its own JSON
+	sessionConn := strings.Trim(ConfigSectionKeyString(rootCfg.Section("session"), "PROVIDER_CONFIG"), "\" ")
+	switch provider := SessionConfig.OriginalProvider; {
+	case !sharedSessionProviders[provider]:
+		add("[session] PROVIDER = %s: set PROVIDER = db (or redis)", provider)
+	case provider == "redis" && localRedis(sessionConn):
+		add("[session] PROVIDER_CONFIG = %s: set a redis PROVIDER_CONFIG every instance reaches, not a loopback address or a socket", redisAddr(sessionConn))
+	case provider == "memcache" && localMemcache(sessionConn):
+		add("[session] PROVIDER_CONFIG = %s: set a memcache PROVIDER_CONFIG every instance reaches, not a loopback address or a socket", sessionConn)
 	}
 
 	switch CacheService.Adapter {
-	case "redis", "memcache":
-		if loopbackHost(CacheService.Conn) {
-			add("[cache] HOST = %s: set a %s HOST every instance reaches, not a loopback address", CacheService.Conn, CacheService.Adapter)
+	case "redis":
+		if localRedis(CacheService.Conn) {
+			add("[cache] HOST = %s: set a redis HOST every instance reaches, not a loopback address or a socket", redisAddr(CacheService.Conn))
+		}
+	case "memcache":
+		if localMemcache(CacheService.Conn) {
+			add("[cache] HOST = %s: set a memcache HOST every instance reaches, not a loopback address or a socket", CacheService.Conn)
 		}
 	default:
 		add("[cache] ADAPTER = %s: set ADAPTER = redis (or memcache) with a HOST every instance reaches", CacheService.Adapter)
@@ -55,17 +72,18 @@ func localBackends(rootCfg ConfigProvider) []string {
 	for _, s := range []struct {
 		section string
 		storage *Storage
+		used    bool
 	}{
-		{"lfs", LFS.Storage},
-		{"attachment", Attachment.Storage},
-		{"avatar", Avatar.Storage},
-		{"repo-avatar", RepoAvatar.Storage},
-		{"packages", Packages.Storage},
-		{"repo-archive", RepoArchive.Storage},
-		{"actions.logs", Actions.LogStorage},
-		{"actions.artifacts", Actions.ArtifactStorage},
+		{"lfs", LFS.Storage, LFS.StartServer},
+		{"attachment", Attachment.Storage, Attachment.Enabled},
+		{"avatar", Avatar.Storage, true},
+		{"repo-avatar", RepoAvatar.Storage, true},
+		{"packages", Packages.Storage, Packages.Enabled},
+		{"repo-archive", RepoArchive.Storage, true},
+		{"storage.actions_log", Actions.LogStorage, Actions.Enabled},
+		{"actions.artifacts", Actions.ArtifactStorage, Actions.Enabled},
 	} {
-		if s.storage != nil && s.storage.Type == LocalStorageType && !s.storage.Shared {
+		if s.used && s.storage != nil && s.storage.Type == LocalStorageType && !s.storage.Shared {
 			add("[%s] STORAGE_TYPE = local: set STORAGE_TYPE = azureblob (or minio), or a [storage] section of that type, or SHARED = true if its PATH is on a volume every instance mounts", s.section)
 		}
 	}
@@ -80,21 +98,49 @@ func localBackends(rootCfg ConfigProvider) []string {
 	return found
 }
 
-// loopbackHost reports whether a cache HOST (a redis URI, or memcache "host:port;host:port") names a loopback
-// address, which is a different server on each instance.
-func loopbackHost(conn string) bool {
-	for part := range strings.SplitSeq(conn, ";") {
-		host := strings.TrimSpace(part)
-		if u, err := url.Parse(host); err == nil && u.Host != "" {
-			host = u.Hostname()
-		} else if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
-		}
-		if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback() {
+// localRedis reports whether a redis connection string, in any form the redis client takes (empty means
+// 127.0.0.1), reaches a server of this instance only: a unix socket or a loopback address.
+func localRedis(conn string) bool {
+	uri := nosql.ToRedisURI(conn)
+	if uri.Scheme == "redis+socket" {
+		return true
+	}
+	for host := range strings.SplitSeq(uri.Host, ",") { // redis+cluster and redis+sentinel list several
+		if loopback(host) {
 			return true
 		}
 	}
 	return false
+}
+
+// redisAddr is a redis connection string to show: normalized, without its password.
+func redisAddr(conn string) string {
+	return nosql.ToRedisURI(conn).Redacted()
+}
+
+// localMemcache reports whether a memcache server list ("host:port;host:port", empty means none set) names a
+// loopback address or a unix socket (a path).
+func localMemcache(conn string) bool {
+	if strings.TrimSpace(conn) == "" {
+		return true
+	}
+	for host := range strings.SplitSeq(conn, ";") {
+		if loopback(host) || strings.Contains(host, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// loopback reports whether a "host[:port]" names a loopback address, which is a different server on each instance.
+func loopback(hostPort string) bool {
+	host := strings.TrimSpace(hostPort)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.Trim(host, "[]")
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // CheckSharedBackends refuses to start an instance of an installation with several instances ([global_lock]

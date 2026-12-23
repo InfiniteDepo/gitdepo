@@ -8,11 +8,13 @@ gitdepo is being made to run as several active, interchangeable instances (pods)
 
 | Setting | Refused | Set instead |
 |---|---|---|
-| `[queue] TYPE`, and `TYPE` in each `[queue.<name>]` that sets one | anything but `redis` (`level`, `channel`, `immediate`, `dummy`) | `TYPE = redis` with a `CONN_STR` every instance reaches |
+| `[queue] TYPE`, and `TYPE` in each `[queue.<name>]` that sets one (also `[queue.task]` when the old `[task] QUEUE_TYPE` sets it) | `level`, `channel`, `persistable-channel`; `immediate` and `dummy` (not for production) | `TYPE = redis` |
+| `CONN_STR` of each redis queue | none (it defaults to `127.0.0.1`), a loopback address, a socket (`redis+socket://`, `network=unix`) | a Redis every instance reaches |
 | `[session] PROVIDER` | `memory`, `file` | `db` (or `redis`; `mysql`, `postgres`, `couchbase` and `memcache` are accepted too) |
+| `[session] PROVIDER_CONFIG` (redis, memcache) | none, a loopback address, a socket | a server every instance reaches |
 | `[cache] ADAPTER` | `memory`, `twoqueue` | `redis` or `memcache` |
-| `[cache] HOST` (redis, memcache) | a loopback address (`localhost`, `127.0.0.1`, `::1`), which is another server on each instance | a host every instance reaches |
-| `STORAGE_TYPE` of `[lfs]`, `[attachment]`, `[avatar]`, `[repo-avatar]`, `[packages]`, `[repo-archive]`, `[actions.logs]`, `[actions.artifacts]` | `local` (the default), unless `SHARED = true` | `azureblob` (or `minio`), set once in `[storage]` or per section; or keep `local` with `SHARED = true` (see below) |
+| `[cache] HOST` (redis, memcache) | none (redis defaults to `127.0.0.1`), a loopback address (`localhost`, `127.0.0.1`, `::1`, also one node of a `redis+cluster://` list or one server of a memcache `;` list), a socket | a host every instance reaches |
+| `STORAGE_TYPE` of `[lfs]` (when `[server] LFS_START_SERVER = true`), `[attachment]` (when `ENABLED`), `[avatar]`, `[repo-avatar]`, `[packages]` (when `ENABLED`), `[repo-archive]`, `[storage.actions_log]` and `[actions.artifacts]` (when `[actions] ENABLED`) | `local` (the default), unless `SHARED = true` | `azureblob` (or `minio`), set once in `[storage]` or per section; or keep `local` with `SHARED = true` (see below) |
 | `[indexer] ISSUE_INDEXER_TYPE` | `bleve` (the default) | `db`, `elasticsearch` or `meilisearch` |
 | `[indexer] REPO_INDEXER_TYPE`, when `REPO_INDEXER_ENABLED = true` | `bleve`, `zoekt` | `elasticsearch`, or `REPO_INDEXER_ENABLED = false` |
 
@@ -39,7 +41,7 @@ STORAGE_TYPE = azureblob
 
 The repositories (`[repository] ROOT`) are not checked: every instance must mount the same volume there, as the check can't tell a shared file system from a local disk.
 
-`SHARED = true` tells the check that a `local` storage's `PATH` is on a volume every instance mounts (Azure Files, NFS), like the repositories. Set it in `[storage]` for every storage, where `[storage.<name>]` inherits it, or in one section (`[lfs]`, `[storage.packages]`, …), which wins. It changes nothing else: if the path is really on each instance's own disk, every instance sees only the files it wrote itself, and nothing warns you.
+`SHARED = true` tells the check that a `local` storage's `PATH` is on a volume every instance mounts (Azure Files, NFS), like the repositories. Set it in `[storage]` for every storage (`[storage.<name>]` and sections such as `[lfs]` that set their own `STORAGE_TYPE = local` use it), or in one section (`[lfs]`, `[storage.packages]`, …), which wins. It changes nothing else: if the path is really on each instance's own disk, every instance sees only the files it wrote itself, and nothing warns you.
 
 ```ini
 [storage]
