@@ -14,7 +14,7 @@
   token_salt: ffffffffff
   token_last_eight: ffffffff
   log_filename: artifact-test2/2f/47.log
-  log_in_storage: 1
+  log_in_storage: true
   log_length: 707
   log_size: 90179
   log_expired: false
@@ -34,7 +34,7 @@
   token_salt: zombietask
   token_last_eight: zombietk
   log_filename: zombie-task/55.log
-  log_in_storage: 0
+  log_in_storage: false
   log_length: 100
   log_size: 1000
   log_expired: false
