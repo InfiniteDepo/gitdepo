@@ -292,13 +292,15 @@ exit 1
 EOF
 
 log "The repository is stored in the $STORAGE_LAYOUT layout on the shared volume"
+# look from inside a node: with rootless Docker the host user can't read what the instances wrote
 if [ "$STORAGE_LAYOUT" = by-id ]; then
-	where=$(find "$SHARED" -type d -path '*/.shares/u-*/*.git' -name '[0-9]*.git' -print -quit 2>/dev/null || true)
+	pattern=(-path '*/.shares/u-*/*.git' -name '[0-9]*.git')
 else
-	where=$(find "$SHARED" -type d -path "*/$ADMIN/demo.git" -print -quit 2>/dev/null || true)
+	pattern=(-path "*/$ADMIN/demo.git")
 fi
+where=$(docker exec "$CLUSTER-worker" find /shared -type d "${pattern[@]}" -print -quit 2>/dev/null || true)
 [ -n "$where" ] || fail "the pushed repository is not where the $STORAGE_LAYOUT layout puts it"
-echo "found ${where#"$SHARED"}"
+echo "found $where"
 
 log "A container registry token from one instance works on each"
 # the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens
