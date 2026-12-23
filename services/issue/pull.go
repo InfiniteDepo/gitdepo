@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
@@ -147,7 +148,9 @@ func PullRequestCodeOwnersReview(ctx context.Context, issue *issues_model.Issue,
 			return nil, fmt.Errorf("GetUserRepoPermission: %w", err)
 		}
 		if u.ID != issue.Poster.ID && permission.CanRead(unit.TypePullRequests) {
-			comment, err := issues_model.AddReviewRequest(ctx, issue, u, issue.Poster)
+			comment, err := addCodeOwnerRequest(ctx, func(ctx context.Context) (*issues_model.Comment, error) {
+				return issues_model.AddReviewRequest(ctx, issue, u, issue.Poster)
+			})
 			if err != nil {
 				log.Warn("Failed add assignee user: %s to PR review: %s#%d, error: %s", u.Name, pr.BaseRepo.Name, pr.ID, err)
 				return nil, err
@@ -160,7 +163,9 @@ func PullRequestCodeOwnersReview(ctx context.Context, issue *issues_model.Issue,
 		}
 	}
 	for _, t := range uniqTeams {
-		comment, err := issues_model.AddTeamReviewRequest(ctx, issue, t, issue.Poster)
+		comment, err := addCodeOwnerRequest(ctx, func(ctx context.Context) (*issues_model.Comment, error) {
+			return issues_model.AddTeamReviewRequest(ctx, issue, t, issue.Poster)
+		})
 		if err != nil {
 			log.Warn("Failed add assignee team: %s to PR review: %s#%d, error: %s", t.Name, pr.BaseRepo.Name, pr.ID, err)
 			return nil, err
@@ -173,4 +178,15 @@ func PullRequestCodeOwnersReview(ctx context.Context, issue *issues_model.Issue,
 	}
 
 	return notifiers, nil
+}
+
+// addCodeOwnerRequest adds a review request with add and credits it to CODEOWNERS, in one transaction.
+func addCodeOwnerRequest(ctx context.Context, add func(context.Context) (*issues_model.Comment, error)) (comment *issues_model.Comment, err error) {
+	err = db.WithTx(ctx, func(ctx context.Context) (err error) {
+		if comment, err = add(ctx); err != nil || comment == nil {
+			return err
+		}
+		return issues_model.SetReviewRequestOrigin(ctx, comment, issues_model.ReviewRequestOrigin{CodeOwners: true})
+	})
+	return comment, err
 }

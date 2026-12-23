@@ -141,7 +141,7 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 				return err
 			}
 			if len(orgs) > 0 {
-				return util.NewInvalidArgumentErrorf("approval rule %q: %s is an organization, not a user", r.Name, orgs[0])
+				return ErrApprovalRuleOrganization{Rule: r.Name, Org: orgs[0]}
 			}
 		}
 		if err := checkApprovers(r); err != nil {
@@ -431,3 +431,13 @@ func FindApprovalRulesListing(ctx context.Context, userIDs, teamIDs []int64) ([]
 	slices.SortFunc(rules, func(a, b *ApprovalRule) int { return int(a.ID - b.ID) })
 	return rules, nil
 }
+
+// ErrApprovalRuleOrganization is returned when an approval rule lists an organization as a user: an organization never
+// approves. It is an invalid argument.
+type ErrApprovalRuleOrganization struct{ Rule, Org string }
+
+func (e ErrApprovalRuleOrganization) Error() string {
+	return "approval rule " + strconv.Quote(e.Rule) + ": " + e.Org + " is an organization, not a user"
+}
+
+func (e ErrApprovalRuleOrganization) Unwrap() error { return util.ErrInvalidArgument }

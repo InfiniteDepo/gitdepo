@@ -170,6 +170,10 @@ func EditUser(ctx *context.APIContext) {
 	// swagger:operation PATCH /admin/users/{username} admin adminEditUser
 	// ---
 	// summary: Edit an existing user
+	// description: When the change deactivates the user or prohibits their login, and they are among the last who can
+	//   approve an approval rule or a deployment environment, the response has warning headers (see docs/features.md) with a notice, then
+	//   up to 5 approval rules or environments left without enough approvers and how many more there are. The
+	//   warning never blocks the change.
 	// consumes:
 	// - application/json
 	// produces:
@@ -225,6 +229,11 @@ func EditUser(ctx *context.APIContext) {
 	if err := user_service.CheckEditIsOwnAct(ctx, ctx.User(), authOpts, &user_service.UpdateOptions{IsAdmin: optional.FromPtr(form.Admin)}, optional.FromPtr(form.Email).ValueOrDefault("")); err != nil {
 		ctx.Error(http.StatusForbidden, "", err)
 		return
+	}
+	// like the admin page, the checks run before the change, and only for one that deactivates the user or prohibits login
+	var leaving []string
+	if (form.Active != nil && !*form.Active) || (form.ProhibitLogin != nil && *form.ProhibitLogin) {
+		leaving = lastApproverLines(ctx, ctx.User())
 	}
 	if err := user_service.UpdateAuth(ctx, ctx.User(), authOpts); err != nil {
 		switch {
@@ -295,7 +304,39 @@ func EditUser(ctx *context.APIContext) {
 		log.Info("Personal repository size limit of %s changed from %d to %d by %s", ctx.User().Name, oldSizeLimit, ctx.User().PersonalRepoSizeLimit, ctx.Doer().Name)
 	}
 
+	addLastApproverWarnings(ctx, leaving)
 	ctx.JSON(http.StatusOK, convert.ToUser(ctx, ctx.User(), ctx.Doer()))
+}
+
+// lastApproverLines lists what the user leaving would leave without enough approvers
+// (user_service.LastApproverLines), nothing for a user who can't sign in already. A failing check is logged: the
+// warning never blocks the change.
+func lastApproverLines(ctx *context.APIContext, u *user_model.User) []string {
+	if !u.IsActive || u.ProhibitLogin {
+		return nil
+	}
+	warnings, err := user_service.LastApproverWarnings(ctx, []int64{u.ID})
+	if err != nil {
+		log.Error("LastApproverWarnings for user %d: %v", u.ID, err)
+		return nil
+	}
+	return user_service.LastApproverLines(ctx.Locale, warnings, maxWarningHeaders, maxWarningBytes, len(warningHeader)+4)
+}
+
+const (
+	warningHeader = "X-Gitea-Warning"
+	// a few headers, well under the 4 KB response header buffer of common proxies (nginx's proxy_buffer_size): a
+	// proxy that refused the response would answer 502 for a change that was saved
+	maxWarningHeaders = 5
+	maxWarningBytes   = 2048
+)
+
+// addLastApproverWarnings sends the lines of lastApproverLines as X-Gitea-Warning headers: the notice, one per
+// warning, and how many more there are.
+func addLastApproverWarnings(ctx *context.APIContext, lines []string) {
+	for _, line := range lines {
+		ctx.Resp.Header().Add(warningHeader, line)
+	}
 }
 
 // DeleteUser api for deleting a user
@@ -303,6 +344,9 @@ func DeleteUser(ctx *context.APIContext) {
 	// swagger:operation DELETE /admin/users/{username} admin adminDeleteUser
 	// ---
 	// summary: Delete user account
+	// description: When the user is among the last who can approve an approval rule or a deployment environment, the
+	//   response has warning headers (see docs/features.md) with a notice, then up to 5 approval rules or environments left without
+	//   enough approvers and how many more there are.
 	// produces:
 	// - application/json
 	// parameters:
@@ -336,6 +380,7 @@ func DeleteUser(ctx *context.APIContext) {
 		return
 	}
 
+	leaving := lastApproverLines(ctx, ctx.User()) // a deleted user can't approve either
 	if err := user_service.DeleteUser(ctx, ctx.User(), ctx.FormBool("purge")); err != nil {
 		if models.IsErrUserOwnRepos(err) ||
 			models.IsErrUserHasOrgs(err) ||
@@ -349,6 +394,7 @@ func DeleteUser(ctx *context.APIContext) {
 	}
 	log.Trace("Account deleted by admin(%s): %s", ctx.Doer().Name, ctx.User().Name)
 
+	addLastApproverWarnings(ctx, leaving)
 	ctx.Status(http.StatusNoContent)
 }
 

@@ -62,15 +62,23 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 	}
 	// the value says whether a rule with a count asks: only then the request is official and can block
 	userIDs, teamIDs := map[int64]bool{}, map[int64]bool{}
+	// the timeline names the first rule with a count that asks someone, else the first rule that asks them
+	userRule, teamRule := map[int64]string{}, map[int64]string{}
 	budget := git_model.NewPathMatchBudget() // one for all rules, see git_model.PathMatchBudget
 	for _, r := range rules {
 		if !newlyApplies(r, budget, files, oldFiles, oldHead != "") {
 			continue
 		}
 		for _, id := range r.UserIDs {
+			if _, ok := userRule[id]; !ok || r.RequiredCount > 0 && !userIDs[id] {
+				userRule[id] = r.Name
+			}
 			userIDs[id] = userIDs[id] || r.RequiredCount > 0
 		}
 		for _, id := range r.TeamIDs {
+			if _, ok := teamRule[id]; !ok || r.RequiredCount > 0 && !teamIDs[id] {
+				teamRule[id] = r.Name
+			}
 			teamIDs[id] = teamIDs[id] || r.RequiredCount > 0
 		}
 	}
@@ -121,7 +129,7 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 		} else if !ok {
 			continue
 		}
-		comment, err := requestUnofficially(ctx, userIDs[u.ID], func(ctx context.Context) (*issues_model.Comment, error) {
+		comment, err := requestUnofficially(ctx, userIDs[u.ID], userRule[u.ID], func(ctx context.Context) (*issues_model.Comment, error) {
 			return issues_model.AddReviewRequest(ctx, issue, u, issue.Poster)
 		})
 		if err != nil {
@@ -146,7 +154,7 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 				log.Error("%-v MakeAdvisoryRequestOfficial of team %d: %v", pr, id, err)
 			}
 		}
-		comment, err := requestUnofficially(ctx, official, func(ctx context.Context) (*issues_model.Comment, error) {
+		comment, err := requestUnofficially(ctx, official, teamRule[id], func(ctx context.Context) (*issues_model.Comment, error) {
 			return issues_model.AddTeamReviewRequest(ctx, issue, team, issue.Poster)
 		})
 		if err != nil {
@@ -176,11 +184,14 @@ func newlyApplies(r *git_model.ApprovalRule, budget *git_model.PathMatchBudget, 
 	return oldDecided && !oldMatches
 }
 
-// requestUnofficially adds a review request with add and, unless official, makes it advisory, in one transaction.
-// The comment is nil if nothing was requested or the transaction failed.
-func requestUnofficially(ctx context.Context, official bool, add func(context.Context) (*issues_model.Comment, error)) (comment *issues_model.Comment, err error) {
+// requestUnofficially adds a review request with add, credited to the approval rule named rule, and, unless official,
+// makes it advisory, in one transaction. The comment is nil if nothing was requested or the transaction failed.
+func requestUnofficially(ctx context.Context, official bool, rule string, add func(context.Context) (*issues_model.Comment, error)) (comment *issues_model.Comment, err error) {
 	err = db.WithTx(ctx, func(ctx context.Context) (err error) {
-		if comment, err = add(ctx); err != nil || comment == nil || official {
+		if comment, err = add(ctx); err != nil || comment == nil {
+			return err
+		}
+		if err = issues_model.SetReviewRequestOrigin(ctx, comment, issues_model.ReviewRequestOrigin{Rule: rule}); err != nil || official {
 			return err
 		}
 		return issues_model.MarkReviewRequestAdvisory(ctx, comment.ReviewID)

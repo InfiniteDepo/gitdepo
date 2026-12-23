@@ -234,7 +234,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 
 	err := git_model.UpdateOrgProtectBranch(ctx, org.ID, groupID, rule, opts, repoIDs)
 	if errors.Is(err, util.ErrInvalidArgument) {
-		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
+		ctx.Flash.Error(repo_setting.ApprovalRulesInvalid(ctx, err))
 		repo_setting.KeepPostedApprovalRules(ctx, f.RuleName)
 		ctx.Redirect(editLink + "?rule_name=" + url.QueryEscape(f.RuleName))
 		return

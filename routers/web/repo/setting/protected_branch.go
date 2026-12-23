@@ -243,7 +243,7 @@ func SettingsProtectedBranchPost(ctx *context.Context) {
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(storedName)))
 		return
 	} else if errors.Is(err, util.ErrInvalidArgument) {
-		ctx.Flash.Error(ctx.Tr("repo.settings.approval_rules_invalid", err.Error()))
+		ctx.Flash.Error(ApprovalRulesInvalid(ctx, err))
 		KeepPostedApprovalRules(ctx, protectBranch.RuleName)
 		ctx.Redirect(fmt.Sprintf("%s/settings/branches/edit?rule_name=%s", ctx.Repo.RepoLink, url.QueryEscape(protectBranch.RuleName)))
 		return
@@ -429,7 +429,7 @@ func ProtectBranchFromForm(ctx *context.Context, f *forms.ProtectBranchForm, pro
 
 	approvalRules, err := approvalRulesFromForm(ctx, owner)
 	if err != nil {
-		return opts, ctx.Tr("repo.settings.approval_rules_invalid", err.Error())
+		return opts, ApprovalRulesInvalid(ctx, err)
 	}
 
 	deleteTokens, err := writeTokenIDs(ctx, parseIDList(f.DeleteAllowlistDeployKeyIDs))
@@ -715,6 +715,14 @@ const (
 	// maxPostedApprovalRulesBytes bounds what a form that failed validation puts in the session
 	maxPostedApprovalRulesBytes = 64 << 10
 )
+
+// ApprovalRulesInvalid is the message of an invalid approval rule that saving refused.
+func ApprovalRulesInvalid(ctx *context.Context, err error) template.HTML {
+	if orgErr := (git_model.ErrApprovalRuleOrganization{}); errors.As(err, &orgErr) {
+		return ctx.Tr("repo.settings.approval_rule_error_organization", orgErr.Rule, orgErr.Org)
+	}
+	return ctx.Tr("repo.settings.approval_rules_invalid", err.Error())
+}
 
 // KeepPostedApprovalRules keeps the approval rules of the posted form for the edit page of ruleName, which the
 // handler redirects to after a validation error, so that it shows them again instead of the stored ones.

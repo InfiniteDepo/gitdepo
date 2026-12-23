@@ -79,7 +79,7 @@ func ToTimelineComment(ctx context.Context, repo *repo_model.Repository, c *issu
 		HTMLURL:  c.HTMLURL(ctx),
 		IssueURL: c.IssueURL(ctx),
 		PRURL:    c.PRURL(ctx),
-		Body:     c.Content,
+		Body:     timelineBody(c),
 		Created:  c.CreatedUnix.AsTime(),
 		Updated:  c.UpdatedUnix.AsTime(),
 
@@ -178,4 +178,13 @@ func ToTimelineComment(ctx context.Context, repo *repo_model.Repository, c *issu
 	}
 
 	return comment
+}
+
+// timelineBody is the body of a timeline comment. A review request has none: its Content holds what made the request
+// (issues_model.ReviewRequestOrigin), which the timeline shows in words, not data for clients.
+func timelineBody(c *issues_model.Comment) string {
+	if c.Type == issues_model.CommentTypeReviewRequest {
+		return ""
+	}
+	return c.Content
 }

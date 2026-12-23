@@ -691,7 +691,7 @@ func loadLastApproverWarnings(ctx *context.Context, u *user_model.User) []lastAp
 		rows[i] = lastApproverRow{
 			Link: w.Link,
 			Text: w.Name,
-			Kind: lastApproverKind(ctx, w.Kind),
+			Kind: user_service.LastApproverKindLabel(ctx.Locale, w.Kind),
 		}
 		if !isLocalLink(rows[i].Link) {
 			rows[i].Link = ""
@@ -700,25 +700,6 @@ func loadLastApproverWarnings(ctx *context.Context, u *user_model.User) []lastAp
 	ctx.Data["LastApproverWarnings"] = rows[:min(len(rows), maxShownWarnings)]
 	ctx.Data["LastApproverMore"] = max(len(rows)-maxShownWarnings, 0)
 	return rows
-}
-
-// lastApproverKind is the label of a check's warning: its Kind is a locale key where one exists, else plain text
-// (escaped when rendered).
-func lastApproverKind(ctx *context.Context, kind string) string {
-	switch kind { // literal keys, so that the locale lint sees them used
-	case user_service.LastApproverRepoRule:
-		return ctx.Locale.TrString("admin.users.last_approver.kind.repo_rule")
-	case user_service.LastApproverProjectRule:
-		return ctx.Locale.TrString("admin.users.last_approver.kind.project_rule")
-	case user_service.LastApproverOrgRule:
-		return ctx.Locale.TrString("admin.users.last_approver.kind.org_rule")
-	case user_service.LastApproverEnvironment:
-		return ctx.Locale.TrString("admin.users.last_approver.kind.environment")
-	}
-	if ctx.Locale.HasKey(kind) { // another check's key
-		return ctx.Locale.TrString(kind)
-	}
-	return kind
 }
 
 // isLocalLink is true for a path on this site: it starts with one slash, and has no second slash right after it,
