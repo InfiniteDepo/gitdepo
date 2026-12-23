@@ -137,6 +137,25 @@ type ProtectedBranch struct {
 
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
+
+	// FromRulesFile marks the rule a rules file gives a pull request (see GetPullRequestRules): it is never stored,
+	// has ID 0 and is never used for pushes.
+	FromRulesFile bool `xorm:"-"`
+	// RulesFileErrors are the problems of an invalid rules file, which block every merge into the branch.
+	RulesFileErrors []string `xorm:"-"`
+	// RulesFileBranch is the branch the rules file was read from: the target branch, or the default branch.
+	RulesFileBranch    string          `xorm:"-"`
+	rulesFileApprovals []*ApprovalRule `xorm:"-"`
+	rulesFile          *RulesFile      `xorm:"-"` // set when defaultReviewers name rulesFileTarget
+	rulesFileTarget    string          `xorm:"-"`
+}
+
+// ApprovalRules returns the approval rules of the rule, oldest first.
+func (protectBranch *ProtectedBranch) ApprovalRules(ctx context.Context) ([]*ApprovalRule, error) {
+	if protectBranch.FromRulesFile {
+		return slices.Clone(protectBranch.rulesFileApprovals), nil // callers may filter the list in place
+	}
+	return GetApprovalRules(ctx, protectBranch.ID)
 }
 
 // ProtectedBranchRepo is a repository an organization rule with ApplyToSelectedRepos applies to.

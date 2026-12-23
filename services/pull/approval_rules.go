@@ -178,7 +178,7 @@ func ApprovalRuleStatuses(ctx context.Context, pb *git_model.ProtectedBranch, pr
 // approvals and the merge check of one request cost one evaluation however many rules there are. Don't change the
 // returned statuses.
 func EvaluateApprovalRules(ctx context.Context, pb *git_model.ProtectedBranch, pr *issues_model.PullRequest) ([]*ApprovalRuleStatus, error) {
-	rules, err := git_model.GetApprovalRules(ctx, pb.ID)
+	rules, err := pb.ApprovalRules(ctx)
 	// a rule that only requests reviews (count 0) requires nothing and is never applicable
 	rules = slices.DeleteFunc(rules, func(r *git_model.ApprovalRule) bool { return r.RequiredCount == 0 })
 	if err != nil || len(rules) == 0 {

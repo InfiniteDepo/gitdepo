@@ -678,6 +678,39 @@ jobs:
 			assert.True(t, merged(a))
 		})
 
+		t.Run("The rules file's builds are required on the build", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			rulesFile := func(operation string) {
+				t.Helper()
+				_, err := files_service.ChangeRepoFiles(t.Context(), repo, owner, &files_service.ChangeRepoFilesOptions{
+					OldBranch:    "main",
+					LastCommitID: mainTip(),
+					Files: []*files_service.ChangeRepoFile{{
+						Operation:     operation,
+						TreePath:      ".gitdepo/rules.yaml",
+						ContentReader: strings.NewReader(rulesYAML("buildsGreen: {required: [file-ci]}")),
+					}},
+				})
+				require.NoError(t, err)
+			}
+			rulesFile("create")
+			defer rulesFile("delete")
+
+			a := newPull(t)
+			head, err := gitRepo.GetRefCommitID(a.GetGitRefName())
+			require.NoError(t, err)
+			doAPICreateCommitStatus(statusCtx, head, api.CreateStatusOption{State: api.CommitStatusSuccess, Context: "file-ci"})(t)
+			add(t, session, a)
+			e := entry(a)
+			require.NotNil(t, e)
+
+			setStatus(t, statusCtx, e.TempCommitID, api.CommitStatusSuccess)
+			assert.False(t, merged(a), "the build lacks the rules file's build")
+			doAPICreateCommitStatus(statusCtx, e.TempCommitID, api.CreateStatusOption{State: api.CommitStatusSuccess, Context: "file-ci"})(t)
+			settleMergeQueues(t)
+			assert.True(t, merged(a))
+		})
+
 		t.Run("Turning the queue off empties it", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			a := newPull(t)

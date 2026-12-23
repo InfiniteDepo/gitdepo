@@ -251,7 +251,7 @@ func GetPullRequest(ctx *context.APIContext) {
 		return
 	}
 	apiPR := convert.ToAPIPullRequest(ctx, pr, ctx.Doer())
-	pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	pbs, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "GetMatchedProtectedBranchRules", err)
 		return
@@ -1848,7 +1848,7 @@ func GetPullRequestApprovals(ctx *context.APIContext) {
 	}
 
 	rules := []*api.PullApprovalRule{}
-	pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	pbs, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "GetMatchedProtectedBranchRules", err)
 		return

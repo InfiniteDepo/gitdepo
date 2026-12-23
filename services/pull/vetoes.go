@@ -14,6 +14,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	asymkey_service "forgejo.org/services/asymkey"
 )
@@ -40,6 +41,8 @@ const (
 	VetoProtectedFiles          = "protected_files"
 	VetoSigning                 = "signing"
 	VetoDependencies            = "dependencies"
+	VetoRulesFile               = "rules_file"        // the rules file of the target branch is invalid
+	VetoRulesFileChange         = "rules_file_change" // the pull request changes the rules file to an invalid one
 )
 
 // Veto is a check that blocks a merge.
@@ -63,8 +66,14 @@ func MergeVetoes(ctx context.Context, doer *user_model.User, perm *access_model.
 		style = policy.Default // "" if no style is allowed, which vetoes
 	}
 	vetoes := []Veto{}
+	codeReader := perm.CanRead(unit.TypeCode)
 	err := mergeChecks(ctx, doer, perm, pr, MergeCheckTypeGeneral, false, style, func(err error) bool {
-		if v := vetoOf(err); !slices.Contains(vetoes, v) { // the same check can fail under several rules
+		v := vetoOf(err)
+		var disallowed models.ErrDisallowedToMerge
+		if codeReader && errors.As(err, &disallowed) && disallowed.Details != "" {
+			v.Message += ": " + disallowed.Details
+		}
+		if !slices.Contains(vetoes, v) { // the same check can fail under several rules
 			vetoes = append(vetoes, v)
 		}
 		return true

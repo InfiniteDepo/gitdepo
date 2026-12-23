@@ -361,7 +361,7 @@ func ValidReviewers(ctx context.Context, pb *git_model.ProtectedBranch, pr *Pull
 	skipStale := reviewType == ReviewTypeApprove && (pb.IgnoreStaleApprovals || pb.DismissStaleApprovals)
 	// approvals are dismissed by the rules of every level together, so a rule of any level that dismisses decides
 	if reviewType == ReviewTypeApprove && !skipStale {
-		rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+		rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 		if err != nil {
 			return nil, err
 		}
