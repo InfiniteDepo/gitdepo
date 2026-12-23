@@ -4,13 +4,17 @@
 package dependency
 
 import (
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 func init() {
 	register(&Format{Ecosystem: PyPI, Small: true, match: isRequirementsName, parse: parseRequirements})
 	register(&Format{Ecosystem: PyPI, match: func(b string) bool { return b == "poetry.lock" }, parse: parsePoetryLock})
+	register(&Format{Ecosystem: PyPI, match: func(b string) bool { return b == "uv.lock" }, parse: parseUVLock})
+	register(&Format{Ecosystem: PyPI, match: func(b string) bool { return b == "pdm.lock" }, parse: parsePDMLock})
 }
 
 var pyName = `[A-Za-z0-9][A-Za-z0-9._-]*`
@@ -97,13 +101,7 @@ func requirementIsFile(name string) bool {
 // parsePoetryLock reads the [[package]] tables of poetry.lock. The lock file doesn't say what the project asks for,
 // so the direct packages come from the pyproject.toml next to it, if there is one.
 func parsePoetryLock(s *sink, data []byte, find Finder) error {
-	var direct map[string]bool
-	if pp := find("pyproject.toml", false); pp != nil {
-		direct, _ = helperParsed(s.ctx, "pyproject.toml", pp, func() (map[string]bool, int64) {
-			m := pyprojectDeps(s, pp)
-			return m, int64(len(m)) * 96
-		})
-	}
+	direct := pyprojectDirect(s, find)
 	var cur *Dependency
 	inPackage, inSource, onDisk := false, false, false
 	flush := func() error {
@@ -177,4 +175,225 @@ func pyprojectDeps(s *sink, data []byte) map[string]bool {
 		out[normalizePyName(d.Name)] = true
 	}
 	return out
+}
+
+// pyprojectDirect returns the normalized names the pyproject.toml next to a lock file asks for (none without one).
+func pyprojectDirect(s *sink, find Finder) map[string]bool {
+	pp := find("pyproject.toml", false)
+	if pp == nil {
+		return nil
+	}
+	direct, _ := helperParsed(s.ctx, "pyproject.toml", pp, func() (map[string]bool, int64) {
+		m := pyprojectDeps(s, pp)
+		return m, int64(len(m)) * 96
+	})
+	return direct
+}
+
+// tomlPackage is one [[package]] table of a TOML lock file, with only the keys its reader asked for.
+type tomlPackage struct {
+	fields map[string]string            // key -> raw value, of the [[package]] table itself
+	tables map[string]map[string]string // [package.<name>] -> key -> raw value
+}
+
+// tomlLockPackages reads the [[package]] tables of a TOML lock file (uv.lock, pdm.lock) with the statement reader,
+// so a value that spans lines (an array, a multi-line string) is never read as statements. Only the keys in fields
+// and the subtables in tables are kept; everything else is read and dropped. A kept key given twice, as a dotted key
+// or as a table of its own, and a subtable of a kept subtable are parse errors: neither tool writes them, and a
+// reader that took the first or the last value could be made to show another package than the one installed.
+func tomlLockPackages(s *sink, data []byte, name string, fields, tables []string) ([]*tomlPackage, error) {
+	data, err := prepass(data, false)
+	if err != nil {
+		return nil, err
+	}
+	var pkgs []*tomlPackage
+	var cur *tomlPackage
+	var into map[string]string // the table the key = value lines go to, nil for one that isn't kept
+	top := false               // into is the [[package]] table itself
+	r := &tomlReader{s: s, data: data}
+	for {
+		st, ok, err := r.next()
+		if err != nil {
+			return nil, scanErr(err, name)
+		}
+		if !ok {
+			return pkgs, nil
+		}
+		k := st.Key
+		if st.Header {
+			into, top = nil, false
+			switch {
+			case k[0] != "package":
+				cur = nil // [metadata], [manifest], [options], ...
+			case len(k) == 1 && st.Array:
+				if err := s.entry(); err != nil {
+					return nil, err
+				}
+				cur = &tomlPackage{fields: map[string]string{}, tables: map[string]map[string]string{}}
+				pkgs = append(pkgs, cur)
+				into, top = cur.fields, true
+			case len(k) == 1 || cur == nil:
+				return nil, parseErr("%s: package table", name)
+			case slices.Contains(fields, k[1]):
+				return nil, parseErr("%s: %s as a table", name, k[1])
+			case slices.Contains(tables, k[1]):
+				if len(k) > 2 || st.Array || cur.tables[k[1]] != nil {
+					return nil, parseErr("%s: %s table", name, k[1])
+				}
+				into = map[string]string{}
+				cur.tables[k[1]] = into
+			}
+			continue
+		}
+		switch {
+		case into == nil:
+			continue
+		case top && slices.Contains(tables, k[0]):
+			return nil, parseErr("%s: %s as a value", name, k[0])
+		case top && !slices.Contains(fields, k[0]):
+			continue
+		case len(k) > 1:
+			return nil, parseErr("%s: dotted key %s", name, k[0])
+		}
+		if _, dup := into[k[0]]; dup {
+			return nil, parseErr("%s: %s given twice", name, k[0])
+		}
+		if err := s.entry(); err != nil {
+			return nil, err
+		}
+		into[k[0]] = st.Value
+	}
+}
+
+// pyLockString is a string field of a lock file's package: "" if it is absent, a parse error if it isn't a string.
+func pyLockString(p *tomlPackage, key string) (string, error) {
+	raw, has := p.fields[key]
+	if !has {
+		return "", nil
+	}
+	v, ok := tomlStr(raw)
+	if !ok {
+		return "", parseErr("lock file: %s is no string", key)
+	}
+	return v, nil
+}
+
+// parseUVLock reads the [[package]] tables of uv.lock. A package whose source is `editable` or `virtual` is the
+// project itself or a member of its workspace: it is no dependency, its directory is one the lock covers, and what it
+// depends on (its dependencies, optional-dependencies and dev-dependencies) is direct. A package from a directory or
+// a file on the disk (`directory`, `path`) is part of the repository, not a dependency, as for poetry.
+func parseUVLock(s *sink, data []byte, _ Finder) error {
+	pkgs, err := tomlLockPackages(s, data, "uv.lock", []string{"name", "version", "source", "dependencies"}, []string{"optional-dependencies", "dev-dependencies"})
+	if err != nil {
+		return err
+	}
+	s.info.Dirs = []string{"."}
+	dirs := map[string]bool{".": true}
+	direct := map[string]bool{}
+	var rows []Dependency
+	for _, p := range pkgs {
+		var d Dependency
+		if d.Name, err = pyLockString(p, "name"); err != nil {
+			return err
+		}
+		if d.Version, err = pyLockString(p, "version"); err != nil {
+			return err
+		}
+		source := map[string]string{}
+		if raw, has := p.fields["source"]; has {
+			var ok bool
+			if source, ok = tomlTable(s, raw); !ok {
+				return parseErr("uv.lock: source")
+			}
+		}
+		_, local := source["directory"]
+		if _, file := source["path"]; file {
+			local = true
+		}
+		member := ""
+		for _, kind := range []string{"editable", "virtual"} {
+			if raw, has := source[kind]; has {
+				dir, ok := tomlStr(raw)
+				if !ok {
+					return parseErr("uv.lock: source %s", kind)
+				}
+				member = path.Clean(strings.TrimPrefix(dir, "./"))
+			}
+		}
+		if member == "" {
+			if !local && d.Name != "" {
+				rows = append(rows, d)
+			}
+			continue
+		}
+		if !dirs[member] && ValidPath(member) && member != ".." && !strings.HasPrefix(member, "../") && !path.IsAbs(member) {
+			dirs[member] = true
+			s.info.Dirs = append(s.info.Dirs, member)
+		}
+		lists := []string{p.fields["dependencies"]}
+		for _, t := range p.tables {
+			for _, v := range t {
+				lists = append(lists, v)
+			}
+		}
+		for _, raw := range lists {
+			if raw == "" {
+				continue
+			}
+			items, err := tomlArray(s, raw)
+			if err != nil {
+				return err
+			}
+			for _, item := range items {
+				t, ok := tomlTable(s, item)
+				if !ok {
+					return parseErr("uv.lock: dependency")
+				}
+				n, ok := tomlStr(t["name"])
+				if !ok {
+					return parseErr("uv.lock: dependency name")
+				}
+				direct[normalizePyName(n)] = true
+			}
+		}
+	}
+	for _, d := range rows {
+		d.Direct = direct[normalizePyName(d.Name)]
+		if err := s.emit(d); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// parsePDMLock reads the [[package]] tables of pdm.lock. A package from the disk (`path`, or a `file:` URL) is part
+// of the repository, not a dependency. The lock file doesn't say what the project asks for, so the direct packages
+// come from the pyproject.toml next to it, if there is one.
+func parsePDMLock(s *sink, data []byte, find Finder) error {
+	direct := pyprojectDirect(s, find)
+	pkgs, err := tomlLockPackages(s, data, "pdm.lock", []string{"name", "version", "path", "url"}, nil)
+	if err != nil {
+		return err
+	}
+	for _, p := range pkgs {
+		var d Dependency
+		if d.Name, err = pyLockString(p, "name"); err != nil {
+			return err
+		}
+		if d.Version, err = pyLockString(p, "version"); err != nil {
+			return err
+		}
+		u, err := pyLockString(p, "url")
+		if err != nil {
+			return err
+		}
+		if _, local := p.fields["path"]; local || strings.HasPrefix(strings.ToLower(u), "file:") || d.Name == "" {
+			continue
+		}
+		d.Direct = direct[normalizePyName(d.Name)]
+		if err := s.emit(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
