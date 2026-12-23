@@ -161,9 +161,23 @@ Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same
 | Actions job pick-up | `services/actions/task.go:633` | database: the job is claimed with `UPDATE … WHERE task_id = 0` |
 | merge queue pass | `services/mergequeue/mergequeue.go:83` | the `running` map only merges passes within one instance; across instances the entry state changes are conditional updates and the merge is a push with `--force-with-lease`, so one instance wins |
 | trash restore and purge (`LockTrash`) | `services/repository/trash.go:35` | database: conditional `UPDATE` on `trashed_unix` |
-| repository archives | `services/repository/archiver/archiver.go:138`, `models/repo/archiver.go:33` | database: unique `(repo_id, type, commit_id)`; `Has` only saves a push. An instance that dies while building leaves the row "generating" until it is deleted |
+| repository archives | `services/repository/archiver/archiver.go:138`, `models/repo/archiver.go:33` | database: unique `(repo_id, type, commit_id)`; `Has` only saves a push. A build abandoned by a dead instance is taken over by one other instance (see below) |
 | branch and tag sync, issue indexer, repository statistics, feeds | their queues | idempotent: each run re-reads the database, a second run writes the same result |
 | vulnerability database update | `models/vulnerability/mirror.go:118` | database: `ClaimEcosystem` is a conditional update |
 | "already queued" secret scans | `services/secretscan/secretscan.go:176` | the database `MarkQueueStuck`; the in-process map only remembers when this instance first saw a repository |
 
 Per instance by design, since they limit one instance's own resources or files: the scan slots (`MAX_CONCURRENT_SCANS`) and export slots, the connection test throttle, rate limits and git operation limits, the pack cache's file locks, `authorized_keys` writes (`models/asymkey/ssh_key_authorized_keys.go:47`), log shipping, the SAML metadata cache, audit dedupe and aggregation (`models/audit/aggregate.go:37`: an event can be recorded once per instance instead of once in all), the in-process cache's compute lock (`modules/cache/cache.go:24`: two instances can compute the same value twice) and the cron tasks that run on every instance.
+
+## Recovering from an instance that dies
+
+An instance can die in the middle of its work (a pod is deleted with SIGKILL, its node is lost). What it was doing is picked up again by the others:
+
+- **Redis queue items.** Taking an item from a redis queue doesn't remove it from Redis: one script moves it from the list into the queue's in-flight items with a deadline (`<list>_in_flight_items`, `<list>_in_flight_deadlines`, both with the list's name as their hash tag, so this works on Redis Cluster). The instance forgets it once the handler is done with it, or once an item the handler handed back is queued again. Every instance, about every 30 seconds while it takes items, puts back the items whose deadline passed, in one atomic script (no lock); in a unique queue an item that is waiting again already is only forgotten, so a reclaim never queues it twice. The deadline is `IN_FLIGHT_TIMEOUT` (default `10m`), set for all queues in `[queue]` or for one in `[queue.<name>]`:
+
+  ```ini
+  [queue]
+  IN_FLIGHT_TIMEOUT = 10m
+  ```
+
+  A handler that runs longer than `IN_FLIGHT_TIMEOUT` can run twice: another instance takes its item when the deadline passes. The handlers that must not overlap are guarded (see the table above), so the second run waits for or skips the first; set a longer timeout for a queue whose items legitimately take longer. An item of a dead instance waits until its deadline before another instance runs it, and an item that is queued again but not yet forgotten when its instance dies can run twice. The in-process `channel` and `level` queues are not shared and keep their items only until their own instance stops.
+- **Repository archives.** An archive whose build started more than the `repo-archive` queue's `IN_FLIGHT_TIMEOUT` ago and is still "generating" counts as abandoned: the next download request (or the queue item, reclaimed after the same time) builds it again. A conditional update of the row's start time decides which instance takes it over, so only one does; a build that is merely slow and goes past the timeout can run twice, and both write the same file.

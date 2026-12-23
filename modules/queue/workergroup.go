@@ -5,6 +5,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"runtime/pprof"
 	"sync"
 	"sync/atomic"
@@ -35,7 +36,8 @@ type workerGroup[T any] struct {
 	ctxWorkerCancel context.CancelFunc
 
 	batchBuffer []T
-	popItemChan chan []byte
+	batchAcks   []string
+	popItemChan chan poppedItem
 	popItemErr  chan error
 }
 
@@ -46,10 +48,10 @@ func (wg *workerGroup[T]) doPrepareWorkerContext() {
 // doDispatchBatchToWorker dispatches a batch of items to worker's channel.
 // If the channel is full, it tries to start a new worker if possible.
 func (q *WorkerPoolQueue[T]) doDispatchBatchToWorker(wg *workerGroup[T], flushChan chan flushType) {
-	batch := wg.batchBuffer
-	wg.batchBuffer = nil
+	batch := workerBatch[T]{items: wg.batchBuffer, acks: wg.batchAcks}
+	wg.batchBuffer, wg.batchAcks = nil, nil
 
-	if len(batch) == 0 {
+	if len(batch.items) == 0 {
 		return
 	}
 
@@ -82,14 +84,15 @@ func (q *WorkerPoolQueue[T]) doDispatchBatchToWorker(wg *workerGroup[T], flushCh
 			q.doWorkerHandle(batch)
 			q.doFlush(wg, flush)
 		case <-q.ctxRun.Done():
-			wg.batchBuffer = batch // return the batch to buffer, the "doRun" function will handle it
+			// return the batch to buffer, the "doRun" function will handle it
+			wg.batchBuffer, wg.batchAcks = batch.items, batch.acks
 		}
 	}
 }
 
 // doWorkerHandle calls the safeHandler to handle a batch of items, and it increases/decreases the active worker number.
 // If the context has been canceled, it should not be caller because the "Push" still needs the context, in such case, call q.safeHandler directly
-func (q *WorkerPoolQueue[T]) doWorkerHandle(batch []T) {
+func (q *WorkerPoolQueue[T]) doWorkerHandle(batch workerBatch[T]) {
 	q.workerNumMu.Lock()
 	q.workerActiveNum++
 	q.workerNumMu.Unlock()
@@ -100,11 +103,11 @@ func (q *WorkerPoolQueue[T]) doWorkerHandle(batch []T) {
 		q.workerNumMu.Unlock()
 	}()
 
-	unhandled := q.safeHandler(batch...)
+	unhandled := q.safeHandler(batch.items...)
 	// if none of the items were handled, it should back-off for a few seconds
 	// in this case the handler (eg: document indexer) may have encountered some errors/failures
-	if len(unhandled) == len(batch) && unhandledItemRequeueDuration.Load() != 0 {
-		log.Error("Queue %q failed to handle batch of %d items, backoff for a few seconds", q.GetName(), len(batch))
+	if len(unhandled) == len(batch.items) && unhandledItemRequeueDuration.Load() != 0 {
+		log.Error("Queue %q failed to handle batch of %d items, backoff for a few seconds", q.GetName(), len(batch.items))
 		select {
 		case <-q.ctxRun.Done():
 			break
@@ -112,12 +115,19 @@ func (q *WorkerPoolQueue[T]) doWorkerHandle(batch []T) {
 			break
 		}
 	}
+	requeued := true
 	for _, item := range unhandled {
-		if err := q.Push(item); err != nil {
+		if err := q.Push(item); err != nil && !errors.Is(err, ErrAlreadyInQueue) {
 			if !q.basePushForShutdown(item) {
 				log.Error("Failed to requeue item for queue %q when calling handler: %v", q.GetName(), err)
+				requeued = false
 			}
 		}
+	}
+	// the popped items are forgotten once every one is handled or waiting again; otherwise the base queue hands the
+	// batch out again after its in-flight timeout
+	if requeued {
+		q.ack(batch.acks...)
 	}
 }
 
@@ -217,15 +227,16 @@ loop:
 	emptyCounter := 0
 	for {
 		select {
-		case data, dataOk := <-wg.popItemChan:
+		case it, dataOk := <-wg.popItemChan:
 			if !dataOk {
 				return
 			}
 			emptyCounter = 0
-			if v, jsonOk := q.unmarshal(data); !jsonOk {
+			if v, jsonOk := q.unmarshal(it.data); !jsonOk {
+				q.ack(it.ack)
 				continue
 			} else {
-				q.doWorkerHandle([]T{v})
+				q.doWorkerHandle(workerBatch[T]{items: []T{v}, acks: []string{it.ack}})
 			}
 		case err := <-wg.popItemErr:
 			if !q.isCtxRunCanceled() {
@@ -269,7 +280,7 @@ func (q *WorkerPoolQueue[T]) doRun() {
 
 	wg := &workerGroup[T]{q: q}
 	wg.doPrepareWorkerContext()
-	wg.popItemChan, wg.popItemErr = popItemByChan(q.ctxRun, q.baseQueue.PopItem)
+	wg.popItemChan, wg.popItemErr = popItemByChan(q.ctxRun, q.popItem)
 
 	defer func() {
 		q.ctxRunCancel()
@@ -278,15 +289,19 @@ func (q *WorkerPoolQueue[T]) doRun() {
 		// since the queue is shutting down, the items can't be dispatched to workers because the context is canceled
 		// it can't call doWorkerHandle either, because there is no chance to push unhandled items back to the queue
 		var unhandled []T
+		var acks []string
 		close(q.batchChan)
 		for batch := range q.batchChan {
-			unhandled = append(unhandled, batch...)
+			unhandled = append(unhandled, batch.items...)
+			acks = append(acks, batch.acks...)
 		}
 		unhandled = append(unhandled, wg.batchBuffer...)
-		for data := range wg.popItemChan {
-			if v, ok := q.unmarshal(data); ok {
+		acks = append(acks, wg.batchAcks...)
+		for it := range wg.popItemChan {
+			if v, ok := q.unmarshal(it.data); ok {
 				unhandled = append(unhandled, v)
 			}
+			acks = append(acks, it.ack)
 		}
 
 		shutdownTimeout := time.Duration(q.shutdownTimeout.Load())
@@ -306,6 +321,8 @@ func (q *WorkerPoolQueue[T]) doRun() {
 			// if there is no shutdown context, just call the handler to try to handle the items. if the handler fails again, the items are lost
 			q.safeHandler(unhandled...)
 		}
+		// pushed back or handled: the popped copies are forgotten, before the shutdown counts as done
+		q.ack(acks...)
 
 		close(q.shutdownDone)
 	}()
@@ -313,15 +330,17 @@ func (q *WorkerPoolQueue[T]) doRun() {
 	var batchDispatchC <-chan time.Time = infiniteTimerC
 	for {
 		select {
-		case data, dataOk := <-wg.popItemChan:
+		case it, dataOk := <-wg.popItemChan:
 			if !dataOk {
 				return
 			}
-			if v, jsonOk := q.unmarshal(data); !jsonOk {
-				testRecorder.Record("pop:corrupted:%s", data) // in rare cases the levelqueue(leveldb) might be corrupted
+			if v, jsonOk := q.unmarshal(it.data); !jsonOk {
+				testRecorder.Record("pop:corrupted:%s", it.data) // in rare cases the levelqueue(leveldb) might be corrupted
+				q.ack(it.ack)
 				continue
 			} else {
 				wg.batchBuffer = append(wg.batchBuffer, v)
+				wg.batchAcks = append(wg.batchAcks, it.ack)
 			}
 			if len(wg.batchBuffer) >= q.batchLength {
 				q.doDispatchBatchToWorker(wg, q.flushChan)

@@ -80,9 +80,22 @@ func (suite *baseRedisUnitTestSuite) TestBasic() {
 				LLen(mock.Anything, testCase.QueueName).
 				RunAndReturn(mockRedisStore.LLen).
 				Times(1)
+			setName := "{" + testCase.QueueName + "}_unique" // in the list's hash slot
+			// the first pop reclaims (nothing is due), then pops through popScript
 			redisClient.EXPECT().
-				LPop(mock.Anything, testCase.QueueName).
-				RunAndReturn(mockRedisStore.LPop).
+				Eval(mock.Anything, reclaimScript, []string{testCase.QueueName, setName, "{" + testCase.QueueName + "}_in_flight_deadlines", "{" + testCase.QueueName + "}_in_flight_items"}, mock.Anything).
+				Return(redis.NewCmdResult(int64(0), nil)).
+				Times(1)
+			redisClient.EXPECT().
+				Eval(mock.Anything, popScript, []string{testCase.QueueName, setName, "{" + testCase.QueueName + "}_in_flight_deadlines", "{" + testCase.QueueName + "}_in_flight_items"}, mock.Anything).
+				RunAndReturn(func(ctx context.Context, _ string, keys []string, args ...any) *redis.Cmd {
+					suite.Empty(args[0], "PopItem keeps nothing")
+					popped := mockRedisStore.LPop(ctx, keys[0])
+					if args[2] == "1" {
+						mockRedisStore.SRem(ctx, keys[1], []byte(popped.Val()))
+					}
+					return redis.NewCmdResult(popped.Val(), popped.Err())
+				}).
 				Times(1)
 			redisClient.EXPECT().
 				RPush(mock.Anything, testCase.QueueName, mock.Anything).
@@ -93,19 +106,13 @@ func (suite *baseRedisUnitTestSuite) TestBasic() {
 
 			if testCase.Unique {
 				redisClient.EXPECT().
-					SAdd(mock.Anything, testCase.QueueName+"_unique", mock.Anything).
+					SAdd(mock.Anything, setName, mock.Anything).
 					RunAndReturn(func(ctx context.Context, key string, members ...any) *redis.IntCmd {
 						return mockRedisStore.SAdd(ctx, key, members[0].([]byte))
 					}).
 					Times(1)
 				redisClient.EXPECT().
-					SRem(mock.Anything, testCase.QueueName+"_unique", mock.Anything).
-					RunAndReturn(func(ctx context.Context, key string, members ...any) *redis.IntCmd {
-						return mockRedisStore.SRem(ctx, key, members[0].([]byte))
-					}).
-					Times(1)
-				redisClient.EXPECT().
-					SIsMember(mock.Anything, testCase.QueueName+"_unique", mock.Anything).
+					SIsMember(mock.Anything, setName, mock.Anything).
 					RunAndReturn(func(ctx context.Context, key string, member any) *redis.BoolCmd {
 						return mockRedisStore.SIsMember(ctx, key, member.([]byte))
 					}).

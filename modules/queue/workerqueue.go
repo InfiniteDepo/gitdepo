@@ -32,7 +32,7 @@ type WorkerPoolQueue[T any] struct {
 	baseConfig    *BaseConfig
 	baseQueue     baseQueue
 
-	batchChan chan []T
+	batchChan chan workerBatch[T]
 	flushChan chan flushType
 
 	batchLength     int
@@ -43,6 +43,45 @@ type WorkerPoolQueue[T any] struct {
 }
 
 type flushType chan struct{}
+
+// workerBatch is a batch of items for a worker, with the acks of the items that the base queue keeps until they are
+// handled (ackQueue).
+type workerBatch[T any] struct {
+	items []T
+	acks  []string
+}
+
+// popItem pops an item from the base queue, keeping it there until it is acknowledged when the base queue can.
+func (q *WorkerPoolQueue[T]) popItem(ctx context.Context) ([]byte, string, error) {
+	if a, ok := q.baseQueue.(ackQueue); ok {
+		return a.popItemAck(ctx)
+	}
+	data, err := q.baseQueue.PopItem(ctx)
+	return data, "", err
+}
+
+// ack forgets popped items that were handled or queued again. It also runs while the queue shuts down; an item that
+// isn't acknowledged is handled again after the base queue's in-flight timeout.
+func (q *WorkerPoolQueue[T]) ack(acks ...string) {
+	a, ok := q.baseQueue.(ackQueue)
+	if !ok {
+		return
+	}
+	var keep []string
+	for _, ack := range acks {
+		if ack != "" {
+			keep = append(keep, ack)
+		}
+	}
+	if len(keep) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(q.ctxRun), pushBlockTime)
+	defer cancel()
+	if err := a.ackItems(ctx, keep...); err != nil {
+		log.Error("Queue %q: acknowledge %d items: %v (they are handled again after the in-flight timeout)", q.GetName(), len(keep), err)
+	}
+}
 
 var _ ManagedWorkerPoolQueue = (*WorkerPoolQueue[any])(nil)
 
@@ -236,7 +275,7 @@ func NewWorkerPoolQueueWithContext[T any](ctx context.Context, name string, queu
 	log.Trace("Created queue %q of type %q", name, w.baseQueueType)
 
 	w.ctxRun, _, w.ctxRunCancel = process.GetManager().AddTypedContext(ctx, "Queue: "+w.GetName(), process.SystemProcessType, false)
-	w.batchChan = make(chan []T)
+	w.batchChan = make(chan workerBatch[T])
 	w.flushChan = make(chan flushType)
 	w.shutdownDone = make(chan struct{})
 	w.shutdownTimeout.Store(int64(shutdownDefaultTimeout))

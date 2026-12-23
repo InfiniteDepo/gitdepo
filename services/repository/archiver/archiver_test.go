@@ -8,8 +8,11 @@ import (
 	"time"
 
 	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/storage"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/contexttest"
 
 	"github.com/stretchr/testify/assert"
@@ -125,4 +128,54 @@ func TestArchive_Basic(t *testing.T) {
 	// Ideally, the extension would match what we originally requested.
 	assert.NotEqual(t, zipReq.GetArchiveName(), tgzReq.GetArchiveName())
 	assert.NotEqual(t, zipReq.GetArchiveName(), secondReq.GetArchiveName())
+}
+
+// An archive left "generating" by a process that died is generated again by the next request once it is stale; of
+// the processes that read the stale row, only one takes it over.
+func TestArchiveStaleGeneratingTakeover(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx, _ := contexttest.MockContext(t, "user27/repo49")
+	contexttest.LoadRepo(t, ctx, 49)
+	contexttest.LoadGitRepo(t, ctx)
+	defer ctx.Repo.GitRepo.Close()
+
+	req, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	require.NoError(t, err)
+	row := &repo_model.RepoArchiver{RepoID: req.RepoID, Type: req.Type, CommitID: req.CommitID, Status: repo_model.ArchiverGenerating}
+	require.NoError(t, db.Insert(db.DefaultContext, row)) // the process generating it dies here
+
+	// still fresh: another process leaves it alone
+	got, err := doArchive(db.DefaultContext, req)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+	row = unittest.AssertExistsAndLoadBean(t, &repo_model.RepoArchiver{ID: row.ID})
+	assert.EqualValues(t, repo_model.ArchiverGenerating, row.Status)
+
+	// stale: two processes read the row, one takes it over
+	_, err = db.GetEngine(db.DefaultContext).Exec("UPDATE repo_archiver SET created_unix = ? WHERE id = ?", timeutil.TimeStampNow().AddDuration(-2*staleGeneratingAfter), row.ID)
+	require.NoError(t, err)
+	first := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoArchiver{ID: row.ID})
+	second := *first
+	staleBefore := timeutil.TimeStampNow().AddDuration(-staleGeneratingAfter)
+	took, err := repo_model.TakeOverStaleRepoArchiver(db.DefaultContext, first, staleBefore)
+	require.NoError(t, err)
+	assert.True(t, took)
+	took, err = repo_model.TakeOverStaleRepoArchiver(db.DefaultContext, &second, staleBefore)
+	require.NoError(t, err)
+	assert.False(t, took, "the other one lost")
+	took, err = repo_model.TakeOverStaleRepoArchiver(db.DefaultContext, first, staleBefore)
+	require.NoError(t, err)
+	assert.False(t, took, "fresh again after the takeover")
+
+	// the next request after it went stale again generates it
+	_, err = db.GetEngine(db.DefaultContext).Exec("UPDATE repo_archiver SET created_unix = ? WHERE id = ?", timeutil.TimeStampNow().AddDuration(-2*staleGeneratingAfter), row.ID)
+	require.NoError(t, err)
+	got, err = doArchive(db.DefaultContext, req)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.EqualValues(t, repo_model.ArchiverReady, got.Status)
+	row = unittest.AssertExistsAndLoadBean(t, &repo_model.RepoArchiver{ID: row.ID})
+	assert.EqualValues(t, repo_model.ArchiverReady, row.Status)
+	_, err = storage.RepoArchives.Stat(row.RelativePath())
+	require.NoError(t, err)
 }

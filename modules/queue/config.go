@@ -4,6 +4,8 @@
 package queue
 
 import (
+	"time"
+
 	"forgejo.org/modules/setting"
 )
 
@@ -15,6 +17,8 @@ type BaseConfig struct {
 	Length  int
 
 	QueueFullName, SetFullName string
+
+	InFlightTimeout time.Duration // redis: see setting.QueueSettings
 }
 
 func toBaseConfig(managedName string, queueSetting setting.QueueSettings) *BaseConfig {
@@ -24,6 +28,8 @@ func toBaseConfig(managedName string, queueSetting setting.QueueSettings) *BaseC
 
 		ConnStr: queueSetting.ConnStr,
 		Length:  queueSetting.Length,
+
+		InFlightTimeout: queueSetting.InFlightTimeout,
 	}
 
 	// queue name and set name
