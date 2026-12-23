@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"sync"
 
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/log"
@@ -60,7 +59,9 @@ func StaticRedirect(target string) func(w http.ResponseWriter, req *http.Request
 	}
 }
 
-var defaultRobotsTxt = sync.OnceValue(func() []byte {
+// defaultRobotsTxt is built on every request: it names the docs of setting.AppDocsVer, and a body cached once kept the
+// version of whoever asked first (tests that mock the version depended on their order).
+func defaultRobotsTxt() []byte {
 	return []byte(`# The default gitdepo robots.txt
 # For more information: ` + setting.AppDocsURL("admin/advanced/search-engines/") + `
 
@@ -132,7 +133,7 @@ Disallow: /*q=*
 Disallow: /*sort=*
 Disallow: /*repo-search-archived=*
 `)
-})
+}
 
 func RobotsTxt(w http.ResponseWriter, req *http.Request) {
 	httpcache.SetCacheControlInHeader(w.Header(), setting.StaticCacheTime)

@@ -126,6 +126,7 @@ func TestBaseTemplateTitle(t *testing.T) {
 func TestRobotsTxt(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.AppDocsVer, func() string { return "v0.1" })()
+	defer test.MockVariableValue(&setting.CustomPath, t.TempDir())() // no custom/public/robots.txt replaces the default
 
 	req := NewRequest(t, "GET", "/robots.txt")
 	resp := MakeRequest(t, req, http.StatusOK)
