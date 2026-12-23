@@ -37471,6 +37471,11 @@
         "target_share"
       ],
       "properties": {
+        "read_only": {
+          "description": "refuse pushes, merges and other changes of the repository's git data until the move ends (comments and reviews\nstill work); the copy is faster then",
+          "type": "boolean",
+          "x-go-name": "ReadOnly"
+        },
         "target_share": {
           "description": "share to move the repository to: p-\u003cproject ID\u003e, o-\u003corganization ID\u003e-direct or u-\u003cuser ID\u003e",
           "type": "string",
@@ -44546,6 +44551,11 @@
           "type": "integer",
           "format": "int64",
           "x-go-name": "ID"
+        },
+        "read_only": {
+          "description": "the repository refuses changes of its git data until the move ends",
+          "type": "boolean",
+          "x-go-name": "ReadOnly"
         },
         "retain_until": {
           "description": "when the kept old copy of a done move is removed; a rollback is possible until then",

@@ -345,7 +345,7 @@ func editFilePost(ctx *context.Context, form forms.EditRepoFileForm, isNewFile b
 	}); err != nil {
 		// This is where we handle all the errors thrown by files_service.ChangeRepoFiles
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 			return
 		}
 		if git.IsErrNotExist(err) {
@@ -580,7 +580,7 @@ func DeleteFilePost(ctx *context.Context) {
 	}); err != nil {
 		// This is where we handle all the errors thrown by repofiles.DeleteRepoFile
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 			return
 		}
 		if git.IsErrNotExist(err) || models.IsErrRepoFileDoesNotExist(err) {
@@ -799,7 +799,7 @@ func UploadFilePost(ctx *context.Context) {
 		Committer:    gitIdentity,
 	}); err != nil {
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 			return
 		}
 		if git_model.IsErrLFSFileLocked(err) {

@@ -75,4 +75,40 @@ func TestLockWrite(t *testing.T) {
 		assert.Equal(t, "u-2", repo.StorageShare)
 		assert.Equal(t, "1.git", repo.StorageFolder)
 	})
+
+	t.Run("ReadOnlyMove", func(t *testing.T) {
+		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 2})
+		held, release, err := LockWrite(t.Context(), repo)
+		require.NoError(t, err)
+		defer release()
+
+		m := &repo_model.RepoMove{RepoID: repo.ID, ReadOnly: true, TargetShare: "u-2", TargetFolder: "2.git"}
+		require.NoError(t, repo_model.InsertRepoMove(t.Context(), m))
+		defer func() {
+			_, err := db.GetEngine(t.Context()).ID(m.ID).Delete(new(repo_model.RepoMove))
+			require.NoError(t, err)
+		}()
+
+		// every change is refused at once, with its own message
+		_, _, err = LockWrite(t.Context(), repo)
+		require.ErrorIs(t, err, repo_model.ErrSwitchingStorage{RepoID: 2, ReadOnly: true})
+		assert.True(t, repo_model.IsErrSwitchingStorage(err))
+		assert.Equal(t, repo_model.ReadOnlyMoveMessage, err.Error())
+		assert.Equal(t, repo_model.ReadOnlyMoveRetryAfter, err.(repo_model.ErrSwitchingStorage).RetryAfter())
+
+		// a change already holding the lock (a push's hooks) goes on, and so does background work
+		_, releaseNested, err := LockWrite(held, repo)
+		require.NoError(t, err)
+		releaseNested()
+		_, releaseWait, err := LockWriteWait(t.Context(), repo)
+		require.NoError(t, err)
+		releaseWait()
+
+		// not once the move ended
+		m.State = repo_model.RepoMoveDone
+		require.NoError(t, repo_model.UpdateRepoMove(t.Context(), m, []string{repo_model.RepoMoveQueued}))
+		_, release2, err := LockWrite(t.Context(), repo)
+		require.NoError(t, err)
+		release2()
+	})
 }

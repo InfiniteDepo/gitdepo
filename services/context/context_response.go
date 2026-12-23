@@ -185,7 +185,7 @@ func (ctx *Context) ServerError(logMsg string, logErr error) {
 
 func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
 	if repo_model.IsErrSwitchingStorage(logErr) {
-		ctx.SwitchingStorage()
+		ctx.SwitchingStorage(logErr)
 		return
 	}
 	if logErr != nil {
@@ -206,11 +206,16 @@ func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
 	ctx.HTML(http.StatusInternalServerError, tplStatus500)
 }
 
-// SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
-// Retry-After, as JSON to a request that asks for it.
-func (ctx *Context) SwitchingStorage() {
-	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+// SwitchingStorage answers a change of git data refused by err, a repo_model.ErrSwitchingStorage (it waited too long
+// for its repository's storage switch, or the repository is read-only during a move): 503 with Retry-After, as JSON to
+// a request that asks for it.
+func (ctx *Context) SwitchingStorage(err error) {
+	refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
 	msg := ctx.Locale.TrString("repo.switching_storage")
+	if refusal.ReadOnly {
+		msg = ctx.Locale.TrString("repo.read_only_move")
+	}
 	if strings.Contains(ctx.Req.Header.Get("Accept"), "application/json") {
 		ctx.JSON(http.StatusServiceUnavailable, map[string]any{"errorMessage": msg, "renderFormat": "text"})
 		return

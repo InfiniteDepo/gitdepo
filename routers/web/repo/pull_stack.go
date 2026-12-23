@@ -261,7 +261,7 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 		ctx.ServerError("StackRequiresMergeQueue", err)
 		return
 	}
-	view.CanMerge = allowMerge && !view.MergeQueue && !ctx.Repo.PersonalRepoLocked && len(view.Styles) > 0
+	view.CanMerge = allowMerge && !view.MergeQueue && !ctx.Repo.WritesLocked() && len(view.Styles) > 0
 	if view.CanMerge && !view.TooLong && view.Blocked == "" {
 		prepareStackChildren(ctx, view, stack, current)
 	}

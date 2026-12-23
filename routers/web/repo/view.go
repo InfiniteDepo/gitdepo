@@ -352,7 +352,7 @@ func renderReadmeFile(ctx *context.Context, subfolder string, readmeFile *git.Tr
 		ctx.Data["EscapeStatus"], ctx.Data["FileContent"] = charset.EscapeControlHTML(template.HTML(contentEscaped), ctx.Locale, charset.FileviewContext)
 	}
 
-	if !fInfo.isLFSFile && ctx.Repo.CanEnableEditor(ctx, ctx.Doer) && !ctx.Repo.PersonalRepoLocked {
+	if !fInfo.isLFSFile && ctx.Repo.CanEnableEditor(ctx, ctx.Doer) && !ctx.Repo.WritesLocked() {
 		ctx.Data["CanEditReadmeFile"] = true
 	}
 }
@@ -1259,7 +1259,7 @@ PostRecentBranchCheck:
 			return
 		}
 
-		if syncForkInfo.Allowed && !ctx.Repo.PersonalRepoLocked {
+		if syncForkInfo.Allowed && !ctx.Repo.WritesLocked() {
 			ctx.Data["CanSyncFork"] = true
 			ctx.Data["ForkCommitsBehind"] = syncForkInfo.CommitsBehind
 			ctx.Data["BaseBranchLink"] = fmt.Sprintf("%s/src/branch/%s", ctx.Repo.Repository.BaseRepo.HTMLURL(), util.PathEscapeSegments(ctx.Repo.BranchName))

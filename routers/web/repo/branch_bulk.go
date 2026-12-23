@@ -187,6 +187,10 @@ func restoreReasonText(locale translation.Locale, code string) string {
 		return locale.TrString("repo.branch.bulk.restore_reason.already_exists")
 	case restoreTypeRequired:
 		return locale.TrString("repo.branch.bulk.restore_reason.type_required")
+	case restoreSwitchingStorage:
+		return locale.TrString("repo.switching_storage")
+	case restoreReadOnlyMove:
+		return locale.TrString("repo.read_only_move")
 	}
 	return locale.TrString("repo.branch.bulk.restore_reason.failed")
 }

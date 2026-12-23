@@ -40,12 +40,12 @@ An administrator of a repository can move it to another share, e.g. to its proje
 
 ```sh
 # API (202 Accepted, the move runs in the background)
-POST /api/v1/repos/{owner}/{repo}/storage/moves      {"target_share": "p-12"}
+POST /api/v1/repos/{owner}/{repo}/storage/moves      {"target_share": "p-12", "read_only": false}
 GET  /api/v1/repos/{owner}/{repo}/storage/moves[/{id}]
 POST /api/v1/repos/{owner}/{repo}/storage/moves/{id}/cancel
 POST /api/v1/repos/{owner}/{repo}/storage/moves/{id}/rollback
 # command line, on a server node (the server's cron task repo_moves picks the move up within a minute)
-gitdepo admin repo-move start --repo org/project/api --to p-12
+gitdepo admin repo-move start --repo org/project/api --to p-12 [--read-only]
 gitdepo admin repo-move status --repo org/project/api [--id 7]
 gitdepo admin repo-move cancel|rollback --repo org/project/api --id 7
 ```
@@ -58,6 +58,12 @@ A move is a row in `repo_move` that runs as a background job (`services/repomove
 4. **The old copy is kept read-only** for `STORAGE_MOVE_RETENTION` (default 7 days), then the cron task `repo_moves` removes it; it removes the old copy of a repository deleted for good (not one in the trash) at its next run. A legacy old copy is set aside as `ROOT/.repo-moves/<move id>.git`, out of its owner's directory, just before the switch, and put back if the switch fails or the server stops before it commits. Within that time, a rollback is a move back into the kept copy: it is made writable, filled with what changed since, and switched to the same way. LFS objects, attachments and packages are not in the repository's share, so a move doesn't copy them.
 
 A change that waits for a cutover longer than `[repository] STORAGE_MOVE_LOCK_TIMEOUT` (default 1 minute) is refused with `503 Service Unavailable`, `Retry-After: 10` and "This repository is switching storage, try again in a moment"; git shows the same text for a push over HTTP or SSH. Auto merges, the merge queue, mirror syncs and merge forward steps wait as long as it takes and are never dropped. Maintenance (`git gc`, the health check, the repack after narrowing a mirror's filter) skips a repository while it is being moved.
+
+### Read-only during a move
+
+A move started with `read_only` (CLI `--read-only`; the default is off) makes the repository refuse every change of its git data from its start until it ends (switched, failed or cancelled): pushes over HTTP and SSH, merges, web and API edits, branch and tag changes, including deletes. They are refused at once with `503 Service Unavailable`, `Retry-After: 60` and "This repository is read-only while it moves to another storage location, try again once the move has finished" (git shows it for a push). Comments, reviews, approvals, labels and settings are stored in the database only and keep working. Every repository page shows a banner and hides the merge, edit and branch buttons. Auto merges and the merge queue wait: they are left as they are while the move runs and looked at again as soon as it ends. Mirror syncs and the follow-ups of a change accepted before the move started (a pull request's head update, merge forward) are not refused; the cutover copies what they wrote. Since nothing changes meanwhile, the copy needs no catch-up rounds.
+
+The refusal is checked in `repo_module.LockWrite` once the shared lock is held (`repo_model.IsReadOnlyForMove`), so it covers the same changes as the cutover's wait; `LockWriteWait` doesn't refuse.
 
 The lock is a shared/exclusive lock of `modules/globallock` (`RLock`/`WLock`, on Redis with `[global_lock] SERVICE_TYPE = redis`), so it holds across instances; an exclusive waiter stops new shared holders. A change that calls another one passes the context that holds the lock, and the hooks of a push are marked as holding it, so nested changes never wait for a cutover that waits for them.
 

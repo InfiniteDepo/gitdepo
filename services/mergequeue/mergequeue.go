@@ -380,6 +380,10 @@ func TryProcess(ctx context.Context, repoID int64, branch string) (bool, error) 
 }
 
 func processOnce(ctx context.Context, repoID int64, branch string) (again bool, err error) {
+	// a read-only move of the repository keeps the queue as it is until the move ends, which triggers it again
+	if readOnly, err := repo_model.IsReadOnlyForMove(ctx, repoID); err != nil || readOnly {
+		return false, err
+	}
 	entries, err := pull_model.FindMergeQueue(ctx, repoID, branch)
 	if err != nil {
 		return false, err

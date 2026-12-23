@@ -73,7 +73,7 @@
 							{{if .IsPullBranchDeletable}}
 							<button class="delete-button ui button" data-url="{{.DeleteBranchLink}}" data-modal-id="delete-branch">{{ctx.Locale.Tr "repo.branch.delete_html"}}</button>
 							{{end}}
-							{{if and .CanRevertPull (not $.PersonalRepoLocked)}}
+							{{if and .CanRevertPull (not $.RepoWritesLocked)}}
 							<form method="post" action="{{.Issue.Link}}/revert">
 								<button class="ui button" id="revert-pull-request">{{ctx.Locale.Tr "repo.pulls.revert"}}</button>
 							</form>
@@ -302,11 +302,11 @@
 
 				{{if .MergeQueueEntry}}
 					{{template "repo/issue/view_content/merge_queue_box" $}}
-				{{else if and .AllowMerge $.PersonalRepoLocked}}{{/* merging is refused; no numbers for anyone here */}}
+				{{else if and .AllowMerge $.RepoWritesLocked}}{{/* merging is refused; no numbers for anyone here */}}
 					<div class="divider"></div>
 					<div class="item" id="personal-repo-merge-locked">
 						{{svg "octicon-alert"}}
-						{{ctx.Locale.Tr "repo.personal_repos.limit_reached_owner"}}
+						{{if $.ReadOnlyMove}}{{ctx.Locale.Tr "repo.read_only_move"}}{{else}}{{ctx.Locale.Tr "repo.personal_repos.limit_reached_owner"}}{{end}}
 					</div>
 					<div class="tw-flex tw-gap-2">
 						<button class="ui primary button" disabled>{{ctx.Locale.Tr "repo.pulls.merge_pull_request"}}</button>

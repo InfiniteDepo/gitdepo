@@ -452,6 +452,13 @@ func handlePullRequestAutoMerge(pullID int64, sha string) {
 		return
 	}
 
+	// a read-only move of the base repository keeps the auto merge until the move ends, which checks it again
+	if readOnly, err := repo_model.IsReadOnlyForMove(ctx, pr.BaseRepoID); err != nil || readOnly {
+		if err != nil {
+			log.Error("%-v IsReadOnlyForMove: %v", pr, err)
+		}
+		return
+	}
 	// a storage switch of the base repository is waited for before the row goes, so the merge is never dropped
 	ctx, unlock, err := repo_module.LockWriteWait(ctx, &repo_model.Repository{ID: pr.BaseRepoID})
 	if err != nil {

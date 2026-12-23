@@ -33,7 +33,7 @@
 								<p class="info tw-flex tw-items-center tw-my-1">{{svg "octicon-git-commit" 16 "tw-mr-1"}}<a href="{{.RepoLink}}/commit/{{PathEscape .DefaultBranchBranch.DBBranch.CommitID}}">{{ShortSha .DefaultBranchBranch.DBBranch.CommitID}}</a> · <span class="commit-message">{{RenderCommitMessage $.Context .DefaultBranchBranch.DBBranch.CommitMessage (.Repository.ComposeMetas ctx)}}</span> · {{ctx.Locale.Tr "org.repo_updated" (DateUtils.TimeSince .DefaultBranchBranch.DBBranch.CommitTime)}}{{if .DefaultBranchBranch.DBBranch.Pusher}} &nbsp;{{template "shared/user/avatarlink" dict "user" .DefaultBranchBranch.DBBranch.Pusher}}{{template "shared/user/namelink" .DefaultBranchBranch.DBBranch.Pusher}}{{end}}</p>
 							</td>
 							<td class="right aligned middle aligned overflow-visible">
-								{{if and $.IsWriter (not $.Repository.IsArchived) (not $.Repository.IsMirror) (not .IsDeleted) (not $.PersonalRepoLocked)}}
+								{{if and $.IsWriter (not $.Repository.IsArchived) (not $.Repository.IsMirror) (not .IsDeleted) (not $.RepoWritesLocked)}}
 									<button class="btn interact-bg show-create-branch-modal tw-p-2"
 										data-branch-from="{{$.DefaultBranchBranch.DBBranch.Name}}"
 										data-tooltip-content="{{ctx.Locale.Tr "repo.branch.new_branch_from" ($.DefaultBranchBranch.DBBranch.Name)}}"
@@ -143,13 +143,13 @@
 				<button type="button" class="ui small basic button tw-hidden" id="branch-select-all"></button>
 				<button type="button" class="ui small basic button tw-hidden" id="branch-clear-selection">{{ctx.Locale.Tr "repo.branch.bulk.clear"}}</button>
 				{{if .BranchFilter.Deleted}}
-				{{if not .PersonalRepoLocked}}<button class="ui small primary button tw-ml-auto" id="branch-restore-selected" form="restore-selected-form" disabled></button>{{end}}
+				{{if not .RepoWritesLocked}}<button class="ui small primary button tw-ml-auto" id="branch-restore-selected" form="restore-selected-form" disabled></button>{{end}}
 				{{else}}
 				<button type="button" class="ui small red button tw-ml-auto" id="branch-delete-selected" disabled></button>
 				{{end}}
 			</div>
 		</div>
-		{{if and .BranchFilter.Deleted (not .PersonalRepoLocked)}}<form id="restore-selected-form" method="post" action="{{.Link}}/restore_selected"></form>{{end}}
+		{{if and .BranchFilter.Deleted (not .RepoWritesLocked)}}<form id="restore-selected-form" method="post" action="{{.Link}}/restore_selected"></form>{{end}}
 		{{end}}
 
 		<div class="ui attached table segment">
@@ -164,7 +164,7 @@
 							{{if $.CanBulkDelete}}
 							<td class="branch-select-cell">
 								{{if .DBBranch.IsDeleted}}
-									{{if and $.BranchFilter.Deleted (not .IsProtected) (not $.PersonalRepoLocked)}}<input type="checkbox" class="branch-select" name="branch_id" form="restore-selected-form" value="{{.DBBranch.ID}}"{{if index $.SelectedNames .DBBranch.Name}} checked{{end}} aria-label="{{ctx.Locale.Tr "repo.branch.bulk.row_select" .DBBranch.Name}}">{{end}}
+									{{if and $.BranchFilter.Deleted (not .IsProtected) (not $.RepoWritesLocked)}}<input type="checkbox" class="branch-select" name="branch_id" form="restore-selected-form" value="{{.DBBranch.ID}}"{{if index $.SelectedNames .DBBranch.Name}} checked{{end}} aria-label="{{ctx.Locale.Tr "repo.branch.bulk.row_select" .DBBranch.Name}}">{{end}}
 								{{else}}
 									{{$kept := index $.KeptTexts .DBBranch.Name}}
 									<input type="checkbox" class="branch-select" value="{{.DBBranch.CommitID}}:{{.DBBranch.Name}}" data-name="{{.DBBranch.Name}}"{{if $kept}} disabled aria-describedby="branch-kept-{{.Order}}"{{end}} aria-label="{{ctx.Locale.Tr "repo.branch.bulk.row_select" .DBBranch.Name}}">
@@ -244,7 +244,7 @@
 								{{end}}
 							</td>
 							<td class="three wide right aligned overflow-visible">
-								{{if and $.IsWriter (not $.Repository.IsArchived) (not $.Repository.IsMirror) (not .DBBranch.IsDeleted) (not $.PersonalRepoLocked)}}
+								{{if and $.IsWriter (not $.Repository.IsArchived) (not $.Repository.IsMirror) (not .DBBranch.IsDeleted) (not $.RepoWritesLocked)}}
 									<button class="btn interact-bg tw-p-2 show-create-branch-modal"
 										data-branch-from="{{.DBBranch.Name}}"
 										data-tooltip-content="{{ctx.Locale.Tr "repo.branch.new_branch_from" .DBBranch.Name}}"
@@ -274,7 +274,7 @@
 									</button>
 								{{end}}
 								{{if and $.IsWriter (not $.IsMirror) (not $.Repository.IsArchived)}}
-									{{if and .DBBranch.IsDeleted (not .IsProtected) (not $.PersonalRepoLocked)}}
+									{{if and .DBBranch.IsDeleted (not .IsProtected) (not $.RepoWritesLocked)}}
 										<button class="btn interact-bg tw-p-2 link-action restore-branch-button" data-url="{{$.Link}}/restore?branch_id={{.DBBranch.ID}}&name={{.DBBranch.Name}}&page={{$.Page.Paginater.Current}}" data-tooltip-content="{{ctx.Locale.Tr "repo.branch.restore" (.DBBranch.Name)}}">
 											<span class="text blue">
 												{{svg "octicon-reply"}}
@@ -309,7 +309,7 @@
 	{{template "base/modal_actions_confirm" .}}
 </div>
 
-{{if and (not .PersonalRepoLocked) .BranchDialog}}
+{{if and (not .RepoWritesLocked) .BranchDialog}}
 {{template "repo/branch/create_dialog" .}}
 {{end}}
 

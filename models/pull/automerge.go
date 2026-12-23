@@ -163,6 +163,13 @@ func TakeExpiredScheduledAutoMerges(ctx context.Context, now timeutil.TimeStamp)
 	return taken, nil
 }
 
+// FindAutoMergePullIDsByBaseRepoID lists the pull requests of a repository with an auto merge.
+func FindAutoMergePullIDsByBaseRepoID(ctx context.Context, repoID int64) ([]int64, error) {
+	var ids []int64
+	return ids, db.GetEngine(ctx).Table("pull_auto_merge").Join("INNER", "pull_request", "pull_request.id = pull_auto_merge.pull_id").
+		Where("pull_request.base_repo_id = ?", repoID).Cols("pull_auto_merge.pull_id").Find(&ids)
+}
+
 // GetScheduleByBaseRepoID returns the auto merges of a repository that have a time or a deadline, keyed by pull ID
 func GetScheduleByBaseRepoID(ctx context.Context, repoID int64) (map[int64]*AutoMerge, error) {
 	var rows []*AutoMerge

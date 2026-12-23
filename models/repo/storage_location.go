@@ -91,13 +91,32 @@ const SwitchingStorageMessage = "This repository is switching storage, try again
 // SwitchingStorageRetryAfter is the Retry-After, in seconds, of a refusal with SwitchingStorageMessage.
 const SwitchingStorageRetryAfter = 10
 
-// ErrSwitchingStorage refuses a change of git data that waited too long for its repository's storage switch.
+// ReadOnlyMoveMessage is what a change of git data answers while its repository is read-only during a move.
+const ReadOnlyMoveMessage = "This repository is read-only while it moves to another storage location, try again once the move has finished"
+
+// ReadOnlyMoveRetryAfter is the Retry-After, in seconds, of a refusal with ReadOnlyMoveMessage.
+const ReadOnlyMoveRetryAfter = 60
+
+// ErrSwitchingStorage refuses a change of git data that waited too long for its repository's storage switch, or that
+// came while the repository is read-only during a move (ReadOnly).
 type ErrSwitchingStorage struct {
-	RepoID int64
+	RepoID   int64
+	ReadOnly bool
 }
 
 func (err ErrSwitchingStorage) Error() string {
+	if err.ReadOnly {
+		return ReadOnlyMoveMessage
+	}
 	return SwitchingStorageMessage
+}
+
+// RetryAfter is the Retry-After, in seconds, of the refusal.
+func (err ErrSwitchingStorage) RetryAfter() int {
+	if err.ReadOnly {
+		return ReadOnlyMoveRetryAfter
+	}
+	return SwitchingStorageRetryAfter
 }
 
 // IsErrSwitchingStorage reports whether err is or wraps an ErrSwitchingStorage.

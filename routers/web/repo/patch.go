@@ -104,7 +104,7 @@ func NewDiffPatchPost(ctx *context.Context) {
 	})
 	if err != nil {
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 			return
 		}
 		if git_model.IsErrBranchAlreadyExists(err) {

@@ -59,7 +59,7 @@
 							<a class="ui small button escape-button">{{ctx.Locale.Tr "repo.escape_control_characters"}}</a>
 						{{end}}
 						{{if and .CanWriteWiki (not .Repository.IsMirror)}}
-							{{if not .PersonalRepoLocked}}
+							{{if not .RepoWritesLocked}}
 							<a class="ui small button" href="{{.RepoLink}}/wiki/{{.PageURL}}?action=_edit">{{ctx.Locale.Tr "repo.wiki.edit_page_button"}}</a>
 							<a class="ui small primary button" href="{{.RepoLink}}/wiki?action=_new">{{ctx.Locale.Tr "repo.wiki.new_page_button"}}</a>
 							{{end}}
@@ -90,7 +90,7 @@
 			{{if .sidebarPresent}}
 			<div class="file-view markup wiki-content-sidebar">
 				{{template "repo/unicode_escape_prompt" dict "EscapeStatus" .sidebarEscapeStatus "root" $}}
-				{{if and .CanWriteWiki (not .Repository.IsMirror) (not .PersonalRepoLocked)}}
+				{{if and .CanWriteWiki (not .Repository.IsMirror) (not .RepoWritesLocked)}}
 					<a class="tw-float-right muted" href="{{.RepoLink}}/wiki/_Sidebar?action=_edit" aria-label="{{ctx.Locale.Tr "repo.wiki.edit_page_button"}}">{{svg "octicon-pencil"}}</a>
 				{{end}}
 				{{.sidebarContent | TrustHTML}}
@@ -102,7 +102,7 @@
 			{{if .footerPresent}}
 			<div class="file-view markup wiki-content-footer">
 				{{template "repo/unicode_escape_prompt" dict "EscapeStatus" .sidebarEscapeStatus "root" $}}
-				{{if and .CanWriteWiki (not .Repository.IsMirror) (not .PersonalRepoLocked)}}
+				{{if and .CanWriteWiki (not .Repository.IsMirror) (not .RepoWritesLocked)}}
 					<a class="tw-float-right muted" href="{{.RepoLink}}/wiki/_Footer?action=_edit" aria-label="{{ctx.Locale.Tr "repo.wiki.edit_page_button"}}">{{svg "octicon-pencil"}}</a>
 				{{end}}
 				{{.footerContent | TrustHTML}}
