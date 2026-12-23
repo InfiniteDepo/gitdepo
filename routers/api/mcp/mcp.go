@@ -210,6 +210,15 @@ func (c *caller) send(method, path string, body any, limit int) (rawJSON, error)
 	if s := setting.GetMaintenance(c.ctx); s.ReadOnly() {
 		return nil, errReadOnly(s) // the API would refuse it too; say why
 	}
+	return c.exchange(method, path, body, limit)
+}
+
+// postRead sends a POST that only reads (one of common.MaintenanceReadRoutes), so it works in read-only mode too.
+func (c *caller) postRead(path string, body any) (rawJSON, error) {
+	return c.exchange(http.MethodPost, path, body, maxResponse)
+}
+
+func (c *caller) exchange(method, path string, body any, limit int) (rawJSON, error) {
 	u, err := url.Parse("/api/v1" + path)
 	if err != nil {
 		return nil, err

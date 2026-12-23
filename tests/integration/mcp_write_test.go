@@ -209,6 +209,31 @@ func TestMCPWrite(t *testing.T) {
 		assert.Contains(t, resp.Body.String(), `"merged":true`)
 	})
 
+	t.Run("rules file validation", func(t *testing.T) {
+		out := call(t, "rules_file_validate", map[string]any{"content": "version: 1\nbranches:\n  - match: main\n    checks: {minApprovals: 1}\n"})
+		assert.Equal(t, true, out["valid"])
+		out = call(t, "rules_file_validate", map[string]any{"content": "version: 1\nbranches:\n  - match: main\n    checks: {minApprovals: lots}\n"})
+		assert.Equal(t, false, out["valid"])
+		assert.NotEmpty(t, out["errors"])
+		out = call(t, "rules_file_validate", map[string]any{"ref": "rf-base"})
+		assert.Equal(t, true, out["valid"])
+		assert.Equal(t, "rf-base", out["branch"])
+
+		// it reads: a reader may check, someone who can't read the repository can't, as in the API
+		out, errText := mcpCall(t, mcpSession(t, "Bearer "+reader), "rules_file_validate", map[string]any{"repo": repo, "ref": "rf-base"})
+		require.Empty(t, errText)
+		assert.Equal(t, true, out["found"])
+		outsider := getUserToken(t, "user8", writeAll...)
+		MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/"+repo+"/rules-file/validate", map[string]string{"ref": "rf-base"}).AddTokenAuth(outsider), http.StatusNotFound)
+		_, errText = mcpCall(t, mcpSession(t, "Bearer "+outsider), "rules_file_validate", map[string]any{"repo": repo, "ref": "rf-base"})
+		assert.True(t, strings.HasPrefix(errText, "404 "), errText)
+
+		// and works in read-only maintenance mode, like the API
+		defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+		out = call(t, "rules_file_validate", map[string]any{"ref": "rf-base"})
+		assert.Equal(t, true, out["valid"])
+	})
+
 	t.Run("commit paths and operations", func(t *testing.T) {
 		for _, f := range []map[string]any{
 			{"operation": "create", "path": "/abs.txt", "content": "x"},

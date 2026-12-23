@@ -62,7 +62,7 @@ the API requests it makes.
 | `read:organization` | `git_projects_list` |
 | `read:repository` | `git_repos_list` (its `org` and `project_id` filters also need `read:organization`), `git_repo_get`, the content tools, `code_search`, `pr_list`, `pr_get`, `pr_diff`, `pr_changes`, `pr_commits`, `pr_merge_check`, `build_status_list` |
 | `read:repository` and `read:issue` | `pr_activities`, `pr_comments_list` |
-| `write:repository` | the write tools below, and `pr_tasks_list` with `read:repository` |
+| `write:repository` | the write tools below and `rules_file_validate` |
 | `read:repository` and `write:issue` | `pr_comment` |
 
 OAuth2 tokens without scopes and Actions job tokens see every tool.
@@ -103,6 +103,7 @@ copy for older clients. Lists take `page` (from 1) and `limit` (default 30, at m
 | `build_status_list` | `repo`, `ref` | `GET /repos/{repo}/commits/{ref}/status`: the combined state and each status |
 
 | `pr_tasks_list` | `repo`, `number` | `GET /repos/{repo}/pulls/{number}/tasks` |
+| `rules_file_validate` | `repo`, `content` or `ref` | `POST /repos/{repo}/rules-file/validate`: checks a draft of [`.gitdepo/rules.yaml`](rules-file.md), or the file a pull request into `ref` would follow; it only reads (it works in read-only maintenance mode), but as a POST of the API it needs `write:repository` |
 
 ### Write tools
 
