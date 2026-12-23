@@ -168,7 +168,7 @@ func TestFetch(t *testing.T) {
 }
 
 func TestFetchLimits(t *testing.T) {
-	l := &fetchLimits{users: map[int64]*userFetchState{}}
+	l := &FetchLimits{}
 	now := time.Now()
 	for range fetchBurst {
 		release, err := l.take(1, now)

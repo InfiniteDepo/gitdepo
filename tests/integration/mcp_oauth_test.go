@@ -117,7 +117,7 @@ func newClientDocServer(t *testing.T) *clientDocServer {
 	pool.AddCert(s.Certificate())
 	t.Cleanup(test.MockVariableValue(&clientmetadata.TLSClientConfig, &tls.Config{RootCAs: pool}))
 	t.Cleanup(test.MockVariableValue(&clientmetadata.AllowedHosts, "loopback"))
-	t.Cleanup(clientmetadata.ResetFetchLimits)
+	t.Cleanup(test.MockVariableValue(&clientmetadata.UserFetches, &clientmetadata.FetchLimits{}))
 	return s
 }
 
@@ -125,7 +125,7 @@ func newClientDocServer(t *testing.T) *clientDocServer {
 // application is the cache), and returns the client ID.
 func (s *clientDocServer) add(t *testing.T, doc func(id string) string) string {
 	// tests fetch more documents for one user than the per-user limit allows
-	clientmetadata.ResetFetchLimits()
+	clientmetadata.UserFetches = &clientmetadata.FetchLimits{} // restored by newClientDocServer
 	s.n++
 	path := fmt.Sprintf("/%s/client-%d.json", strings.ReplaceAll(t.Name(), "/", "_"), s.n)
 	id := s.URL + path
@@ -420,7 +420,7 @@ func TestMCPOAuth(t *testing.T) {
 		for i := range ids {
 			ids[i] = srv.add(t, func(id string) string { return `{"client_id":"` + id + `","redirect_uris":["` + redirect + `"]}` })
 		}
-		clientmetadata.ResetFetchLimits()
+		clientmetadata.UserFetches = &clientmetadata.FetchLimits{} // restored by newClientDocServer
 		for _, id := range ids[:10] {
 			session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(id, redirect, "", "", "S256", challenge)), http.StatusOK)
 		}
@@ -453,9 +453,15 @@ func TestMCPOAuth(t *testing.T) {
 			fresh := srv.add(t, func(id string) string { return `{"client_id":"` + id + `","redirect_uris":["` + redirect + `"]}` })
 			session.MakeRequest(t, NewRequest(t, "GET", authorizeQuery(fresh, redirect, "", "", "S256", challenge)), http.StatusOK)
 
-			removed, err := clientmetadata.DeleteUnused(t.Context(), time.Hour)
+			since := auditMaxID(t)
+			removed, err := clientmetadata.DeleteUnused(audit_model.WithSystem(t.Context(), "cron"), time.Hour)
 			require.NoError(t, err)
 			assert.EqualValues(t, len(ids), removed, "the old documents without grants")
+			deleted := auditActions(t, since, "credential.oauth2_app.deleted")
+			assert.Len(t, deleted, len(ids), "each one is recorded")
+			for _, e := range deleted {
+				assert.Equal(t, audit_model.ActorSystem, e.ActorType)
+			}
 			for _, id := range ids {
 				_, err := auth_model.GetOAuth2ApplicationByClientID(db.DefaultContext, id)
 				assert.True(t, auth_model.IsErrOauthClientIDInvalid(err), id)

@@ -233,7 +233,7 @@ func Application(ctx context.Context, doerID int64, clientID string) (*auth_mode
 	if app != nil && app.UpdatedUnix.AddDuration(cacheTTL) > timeutil.TimeStampNow() {
 		return app, nil
 	}
-	release, err := userFetches.take(doerID, time.Now())
+	release, err := UserFetches.take(doerID, time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -264,11 +264,31 @@ func Application(ctx context.Context, doerID int64, clientID string) (*auth_mode
 }
 
 // DeleteUnused removes the metadata document clients that have no grant and weren't fetched for olderThan, so the
-// clients signed-in users merely named don't pile up. A client in use keeps its row (it holds the grants).
+// clients signed-in users merely named don't pile up. A client in use keeps its row (it holds the grants). Each one
+// is deleted, and recorded as credential.oauth2_app.deleted, by auth_model.DeleteOAuth2Application, after its
+// conditions are checked again in that transaction.
 func DeleteUnused(ctx context.Context, olderThan time.Duration) (int64, error) {
-	return db.GetEngine(ctx).
-		Where(builder.Like{"client_id", "https://%"}).
-		And("updated_unix < ?", timeutil.TimeStampNow().AddDuration(-olderThan)).
-		And(builder.NotExists(builder.Select("1").From("oauth2_grant").Where(builder.Expr("oauth2_grant.application_id = oauth2_application.id")))).
-		Delete(new(auth_model.OAuth2Application))
+	unused := func() builder.Cond {
+		return builder.Like{"client_id", "https://%"}.
+			And(builder.Lt{"updated_unix": timeutil.TimeStampNow().AddDuration(-olderThan)}).
+			And(builder.NotExists(builder.Select("1").From("oauth2_grant").Where(builder.Expr("oauth2_grant.application_id = oauth2_application.id"))))
+	}
+	var ids []int64
+	if err := db.GetEngine(ctx).Table("oauth2_application").Where(unused()).Cols("id").Find(&ids); err != nil {
+		return 0, err
+	}
+	var removed int64
+	for _, id := range ids {
+		err := db.WithTx(ctx, func(ctx context.Context) error {
+			if still, err := db.GetEngine(ctx).Table("oauth2_application").Where(unused().And(builder.Eq{"id": id})).Exist(); err != nil || !still {
+				return err
+			}
+			removed++
+			return auth_model.DeleteOAuth2Application(ctx, id, 0)
+		})
+		if err != nil {
+			return removed, err
+		}
+	}
+	return removed, nil
 }

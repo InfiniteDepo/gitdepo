@@ -21,9 +21,9 @@ const (
 // ErrTooManyFetches is the error of a user who asked for too many documents; it is no fault of the document.
 var ErrTooManyFetches = invalid("too many client metadata documents were fetched for you: try again in a minute")
 
-// fetchLimits is a per-process token bucket and running count per user, so naming client IDs can't make gitdepo
+// FetchLimits is a per-process token bucket and running count per user, so naming client IDs can't make gitdepo
 // fetch without bound on someone's behalf.
-type fetchLimits struct {
+type FetchLimits struct {
 	mu    sync.Mutex
 	users map[int64]*userFetchState
 }
@@ -34,12 +34,16 @@ type userFetchState struct {
 	running int
 }
 
-var userFetches = &fetchLimits{users: map[int64]*userFetchState{}}
+// UserFetches holds the limits of every user; tests replace it to start from none.
+var UserFetches = &FetchLimits{}
 
 // take claims a fetch for the user at now; release ends it.
-func (l *fetchLimits) take(userID int64, now time.Time) (release func(), err error) {
+func (l *FetchLimits) take(userID int64, now time.Time) (release func(), err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.users == nil {
+		l.users = map[int64]*userFetchState{}
+	}
 	st := l.users[userID]
 	if st == nil {
 		if len(l.users) >= maxTrackedUsers {
@@ -63,17 +67,10 @@ func (l *fetchLimits) take(userID int64, now time.Time) (release func(), err err
 }
 
 // sweep drops the users with no running fetch and a full bucket.
-func (l *fetchLimits) sweep(now time.Time) {
+func (l *FetchLimits) sweep(now time.Time) {
 	for id, st := range l.users {
 		if st.running == 0 && st.tokens+float64(now.Sub(st.last))/float64(fetchRefill) >= fetchBurst {
 			delete(l.users, id)
 		}
 	}
-}
-
-// ResetFetchLimits forgets every user's fetches, for tests.
-func ResetFetchLimits() {
-	userFetches.mu.Lock()
-	clear(userFetches.users)
-	userFetches.mu.Unlock()
 }
