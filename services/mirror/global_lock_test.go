@@ -25,7 +25,6 @@ func TestSyncPushMirrorBusyWhileOtherHolderSyncs(t *testing.T) {
 			ok, err := TrySyncPushMirror(t.Context(), 5)
 			require.ErrorIs(t, err, ErrPushMirrorBusy)
 			assert.False(t, ok)
-			assert.False(t, SyncPushMirror(t.Context(), 5))
 			req := &SyncRequest{Type: PushMirrorType, ReferenceID: 5}
 			assert.Equal(t, []*SyncRequest{req}, queueHandler(req))
 			assert.Less(t, time.Since(start), 5*time.Second, "nothing waited for the lock")

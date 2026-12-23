@@ -137,7 +137,7 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 		assert.False(t, mirrorGitRepo.IsBranchExist("master"), "nothing was pushed")
 	})
 
-	ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+	ok := syncPushMirror(t, mirrors[0].ID)
 	assert.True(t, ok)
 	out, _, err := git.NewCommand(t.Context(), "for-each-ref", "--format=%(refname)", "refs/pull-requests/").RunStdString(&git.RunOpts{Dir: mirrorRepo.RepoPath()})
 	require.NoError(t, err)
@@ -739,7 +739,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*") // Tags should always be pushed
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, mirrors[0].ID)
+			ok := syncPushMirror(t, mirrors[0].ID)
 			assert.True(t, ok)
 
 			// Verify only filtered branches were pushed to mirror
@@ -792,7 +792,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*") // Tags should always be pushed
 
 			// Trigger sync operation with updated filter
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, mirror.ID)
+			ok := syncPushMirror(t, mirror.ID)
 			assert.True(t, ok)
 		})
 
@@ -831,7 +831,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*")
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, emptyFilterMirror.ID)
+			ok := syncPushMirror(t, emptyFilterMirror.ID)
 			assert.True(t, ok)
 
 			// Verify all branches were pushed to mirror
@@ -891,7 +891,7 @@ func TestPushMirrorBranchFilterSyncOperations(t *testing.T) {
 			assert.Contains(t, output, "+refs/tags/*:refs/tags/*")
 
 			// Trigger sync operation
-			ok := mirror_service.SyncPushMirror(db.DefaultContext, globMirror.ID)
+			ok := syncPushMirror(t, globMirror.ID)
 			assert.True(t, ok)
 
 			// Verify only matching branches were pushed to mirror
@@ -1181,7 +1181,7 @@ func TestMirrorPushFailOnRedirect(t *testing.T) {
 		lc.StopMark("SyncPushMirror")
 		defer cleanup()
 
-		ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok := syncPushMirror(t, mirrors[0].ID)
 		assert.False(t, ok, "expected push mirror sync to fail due to redirect")
 
 		logFiltered, _ := lc.Check(5 * time.Second)
@@ -1222,7 +1222,7 @@ func TestMirrorPushAddressCheck(t *testing.T) {
 		require.Len(t, mirrors, 1)
 
 		// The push should succeed while localhost is permitted.
-		ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok := syncPushMirror(t, mirrors[0].ID)
 		assert.True(t, ok, "expected push mirror sync to succeed while the remote URL is permitted")
 
 		// Reset the allowed domains to the default, which does not permit localhost.
@@ -1230,7 +1230,15 @@ func TestMirrorPushAddressCheck(t *testing.T) {
 		migrations_allowlist.Init()
 
 		// Re-triggering the push mirror should now fail because the remote URL is no longer permitted.
-		ok = mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
+		ok = syncPushMirror(t, mirrors[0].ID)
 		assert.False(t, ok, "expected push mirror sync to fail because the remote URL is no longer permitted")
 	})
+}
+
+// syncPushMirror syncs a push mirror that nothing else syncs and returns whether the sync succeeded.
+func syncPushMirror(t *testing.T, mirrorID int64) bool {
+	t.Helper()
+	ok, err := mirror_service.TrySyncPushMirror(t.Context(), mirrorID)
+	require.NoError(t, err)
+	return ok
 }

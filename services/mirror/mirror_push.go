@@ -138,19 +138,10 @@ func RemovePushMirrorRemote(ctx context.Context, m *repo_model.PushMirror) error
 // ErrPushMirrorBusy means the push mirror is being synced, on this or another instance, so nothing ran.
 var ErrPushMirrorBusy = errors.New("a sync of the push mirror is already running")
 
-// SyncPushMirror syncs the push mirror and schedules the next run. It returns false if the sync failed or didn't run
-// (see TrySyncPushMirror).
-func SyncPushMirror(ctx context.Context, mirrorID int64) bool {
-	ok, err := TrySyncPushMirror(ctx, mirrorID)
-	if err != nil {
-		log.Warn("SyncPushMirror [mirror: %d]: %v", mirrorID, err)
-	}
-	return ok
-}
-
-// TrySyncPushMirror syncs the push mirror unless it is being synced on any instance: two pushes to one remote would
-// race. Then, or if the lock service can't be reached, it returns an error (ErrPushMirrorBusy for the first) without
-// running, and the caller retries later. Otherwise it returns whether the sync succeeded.
+// TrySyncPushMirror syncs the push mirror and schedules the next run, unless it is being synced on any instance: two
+// pushes to one remote would race. Then, or if the lock service can't be reached, it returns an error
+// (ErrPushMirrorBusy for the first) without running, and the caller retries later. Otherwise it returns whether the
+// sync succeeded.
 func TrySyncPushMirror(ctx context.Context, mirrorID int64) (ok bool, _ error) {
 	log.Trace("SyncPushMirror [mirror: %d]", mirrorID)
 	defer func() {
