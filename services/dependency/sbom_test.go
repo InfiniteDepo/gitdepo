@@ -13,6 +13,7 @@ import (
 	"time"
 
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/dependency"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -385,4 +386,51 @@ func unpinnedSBOM() *SBOM {
 		{Ecosystem: "npm", Name: "express", Version: "4.18.2", ManifestPath: "package-lock.json", Direct: true},
 		{Ecosystem: "crates.io", Name: "serde", ManifestPath: "Cargo.toml", Direct: true},
 	}}
+}
+
+// The rows of the Gradle, uv and pdm fixtures give SBOMs that validate, one package per purl.
+func TestSBOMMoreLockfiles(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppURL, "https://git.example.com/")()
+	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
+	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
+	for _, rel := range []string{"solr/solr/solrj/gradle.lockfile", "pydantic/uv.lock", "pdm/pdm.lock"} {
+		t.Run(rel, func(t *testing.T) {
+			dir := filepath.Join("..", "..", "modules", "dependency", "testdata")
+			data, err := os.ReadFile(filepath.Join(dir, rel))
+			require.NoError(t, err)
+			find := func(name string, _ bool) []byte {
+				b, _ := os.ReadFile(filepath.Join(dir, filepath.Dir(rel), name))
+				return b
+			}
+			f := dependency.FormatFor(filepath.Base(rel))
+			res, err := f.ParseFull(t.Context(), data, find, dependency.DefaultMaxDependencies)
+			require.NoError(t, err)
+			require.NotEmpty(t, res.Deps)
+			s := &SBOM{
+				Repo: &repo_model.Repository{ID: 7, OwnerName: "acme", Name: "api"},
+				Scan: &repo_model.DependencyScan{RepoID: 7, CommitSHA: "0123456789abcdef0123456789abcdef01234567"},
+			}
+			purls := map[string]bool{}
+			for _, d := range res.Deps {
+				s.Deps = append(s.Deps, &repo_model.Dependency{RepoID: 7, Ecosystem: d.Ecosystem, Name: d.Name, Version: d.Version, ManifestPath: rel, Direct: d.Direct})
+				purls[dependency.PURL(d.Ecosystem, d.Name, d.Version)] = true
+			}
+			spdx, err := s.GenerateSPDX(now, id)
+			require.NoError(t, err)
+			validateDoc(t, loadSchema(t, spdxBase, ""), spdx)
+			cdx, err := s.GenerateCycloneDX(now, id)
+			require.NoError(t, err)
+			validateDoc(t, loadSchema(t, cdxBase+"bom-1.6.schema.json", ""), cdx)
+			var out struct {
+				Components []struct {
+					PURL string `json:"purl"`
+				} `json:"components"`
+			}
+			require.NoError(t, json.Unmarshal(cdx, &out))
+			assert.Len(t, out.Components, len(purls))
+			for _, c := range out.Components {
+				assert.True(t, purls[c.PURL], c.PURL)
+			}
+		})
+	}
 }
