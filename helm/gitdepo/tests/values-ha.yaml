@@ -1,0 +1,9 @@
+# Several instances with the in-chart Redis and the repositories and data on a ReadWriteMany volume.
+replicaCount: 2
+ha:
+  enabled: true
+  existingSecret: gitdepo-ha
+  redis:
+    internal: true
+persistence:
+  accessModes: [ReadWriteMany]

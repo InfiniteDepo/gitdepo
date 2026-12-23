@@ -566,17 +566,10 @@ func GenKeyPair(keyPath string) error {
 	}
 
 	privateKeyPEM := &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey)}
-	f, err := os.OpenFile(keyPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err = f.Close(); err != nil {
-			logger.Error("Close: %v", err)
-		}
-	}()
-
-	if err := pem.Encode(f, privateKeyPEM); err != nil {
+	// another instance that shares the directory may create it at the same time: every instance uses the one that
+	// got there first, which is never seen half written
+	created, err := util.CreateFileExclusive(keyPath, pem.EncodeToMemory(privateKeyPEM), 0o600)
+	if err != nil || !created {
 		return err
 	}
 

@@ -1,0 +1,137 @@
+---
+# Source: gitdepo/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: gitdepo/templates/pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Source: gitdepo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-http
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      serviceAccountName: gitdepo
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitdepo
+          image: "ghcr.io/infinitedepo/gitdepo:261018.09.04"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: GITEA__SERVER__ROOT_URL, value: "https://git.example.com/"}
+            - {name: GITEA__SERVER__SSH_PORT, value: "22"}
+            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+            # mounted at /run/forgejo: let it create a folder of its own there
+            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+            - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
+            - {name: GITEA__DATABASE__HOST, value: "postgres.example.com:5432"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__USER, value: "gitdepo"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - name: GITEA__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+          ports:
+            - {name: http, containerPort: 3000}
+            - {name: ssh, containerPort: 2222}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gitdepo
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}

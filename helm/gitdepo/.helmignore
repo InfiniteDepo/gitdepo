@@ -1,2 +1,2 @@
-README.md
-examples/
+# Chart tests (tests/run.sh), not part of the package.
+tests/

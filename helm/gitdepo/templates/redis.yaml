@@ -1,0 +1,58 @@
+{{- if and .Values.ha.enabled .Values.ha.redis.internal }}
+# A single Redis without a password or persistence, for tests: use ha.redis.existingSecret in production.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "gitdepo.redisName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "gitdepo.redisSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitdepo.redisSelector" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: {{ .Values.ha.redis.image | quote }}
+          args: ["--save", "", "--appendonly", "no"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            tcpSocket: {port: redis}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gitdepo.redisName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    {{- include "gitdepo.redisSelector" . | nindent 4 }}
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
+{{- end }}

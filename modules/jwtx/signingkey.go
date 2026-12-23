@@ -394,17 +394,10 @@ func createAsymmetricKey(keyPath, algorithm string) error {
 		return err
 	}
 
-	f, err := os.OpenFile(keyPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err = f.Close(); err != nil {
-			log.Error("Close: %v", err)
-		}
-	}()
-
-	return pem.Encode(f, privateKeyPEM)
+	// another instance that shares the directory may create it at the same time: every instance uses the one that
+	// got there first, which is never seen half written
+	_, err = util.CreateFileExclusive(keyPath, pem.EncodeToMemory(privateKeyPEM), 0o600)
+	return err
 }
 
 func loadPrivateKey(keyPath string) (any, error) {
