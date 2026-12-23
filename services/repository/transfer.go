@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/branchworkflow"
 	notify_service "forgejo.org/services/notify"
@@ -189,6 +190,7 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 	repo.Owner = newOwner
 	repo.OwnerName = newOwner.Name
 	repo.GroupID, repo.GroupName = 0, ""
+	repo.FollowNames() // a repository off the legacy share stays where it is
 
 	if err := repo_model.ClaimRepoName(ctx, repo); err != nil {
 		return err
@@ -201,7 +203,7 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 	if _, err := sess.ID(repo.ID).Update(repo); err != nil {
 		return fmt.Errorf("update owner: %w", err)
 	}
-	if _, err := sess.ID(repo.ID).Cols("group_id", "group_name").Update(repo); err != nil { // zero values
+	if _, err := sess.ID(repo.ID).Cols("group_id", "group_name", "storage_folder").Update(repo); err != nil { // zero values
 		return fmt.Errorf("update project: %w", err)
 	}
 
@@ -345,30 +347,27 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		}
 	}
 
-	// Rename remote repository to new path and delete local copy.
-	dir := user_model.UserPath(newOwner.Name)
-
-	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-		return fmt.Errorf("Failed to create dir %s: %w", dir, err)
-	}
-
-	if err := util.Rename(oldRepoPath, repo_model.RepoPath(newOwner.Name, repo.Name)); err != nil {
-		return fmt.Errorf("rename repository directory: %w", err)
-	}
-	repoRenamed = true
-	git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
-
-	// Rename remote wiki repository to new path and delete local copy.
-	wikiPath := oldWikiPath
-
-	if isExist, err := util.IsExist(wikiPath); err != nil {
-		log.Error("Unable to check if %s exists. Error: %v", wikiPath, err)
-		return err
-	} else if isExist {
-		if err := util.Rename(wikiPath, repo_model.WikiPath(newOwner.Name, repo.Name)); err != nil {
-			return fmt.Errorf("rename repository wiki: %w", err)
+	if repo.IsLegacyStorage() { // its directories follow the new names
+		dir := user_model.UserPath(newOwner.Name)
+		if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+			return fmt.Errorf("Failed to create dir %s: %w", dir, err)
 		}
-		wikiRenamed = true
+
+		if err := util.Rename(oldRepoPath, repo.RepoPath()); err != nil {
+			return fmt.Errorf("rename repository directory: %w", err)
+		}
+		repoRenamed = true
+		git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
+
+		if isExist, err := util.IsExist(oldWikiPath); err != nil {
+			log.Error("Unable to check if %s exists. Error: %v", oldWikiPath, err)
+			return err
+		} else if isExist {
+			if err := util.Rename(oldWikiPath, repo.WikiPath()); err != nil {
+				return fmt.Errorf("rename repository wiki: %w", err)
+			}
+			wikiRenamed = true
+		}
 	}
 
 	accepted, err := models.DeleteRepositoryTransfer(ctx, repo.ID)
@@ -413,11 +412,16 @@ func changeRepositoryName(ctx context.Context, repo *repo_model.Repository, newR
 		return err
 	}
 
-	// the new paths are next to the old ones, in the repository's project if it is in one
-	newRepoPath := filepath.Join(filepath.Dir(repo.RepoPath()), newRepoName+".git")
-	newWikiPath := filepath.Join(filepath.Dir(repo.WikiPath()), newRepoName+".wiki.git")
+	// on the legacy share the new paths are next to the old ones, in the repository's project if it is in one; on any
+	// other share nothing moves
+	oldRepoPath, wikiPath, oldLowerName, oldFolder := repo.RepoPath(), repo.WikiPath(), repo.LowerName, repo.StorageFolder
+	newRepoPath, newWikiPath := oldRepoPath, wikiPath
+	if repo.IsLegacyStorage() {
+		newRepoPath = filepath.Join(filepath.Dir(oldRepoPath), newRepoName+".git")
+		newWikiPath = repostorage.WikiPath(newRepoPath)
+	}
 	has, err := repo_model.IsRepositoryModelExistInGroup(ctx, repo.OwnerID, repo.GroupID, newRepoName)
-	if err == nil && !has {
+	if err == nil && !has && newRepoPath != oldRepoPath {
 		has, err = util.IsDir(newRepoPath)
 	}
 	if err != nil {
@@ -429,20 +433,22 @@ func changeRepositoryName(ctx context.Context, repo *repo_model.Repository, newR
 		}
 	}
 
-	oldRepoPath, oldLowerName := repo.RepoPath(), repo.LowerName
-	if err = util.Rename(oldRepoPath, newRepoPath); err != nil {
-		return fmt.Errorf("rename repository directory: %w", err)
+	if newRepoPath != oldRepoPath {
+		if err = util.Rename(oldRepoPath, newRepoPath); err != nil {
+			return fmt.Errorf("rename repository directory: %w", err)
+		}
 	}
 
 	// the directories go back if the database refuses the name (a project holding it, say)
-	wikiPath := repo.WikiPath()
 	wikiRenamed := false
 	defer func() {
 		if err == nil {
 			return
 		}
-		repo.Name, repo.LowerName = oldRepoName, oldLowerName
-		moveDirsBack(newRepoPath, oldRepoPath)
+		repo.Name, repo.LowerName, repo.StorageFolder = oldRepoName, oldLowerName, oldFolder
+		if newRepoPath != oldRepoPath {
+			moveDirsBack(newRepoPath, oldRepoPath)
+		}
 		if wikiRenamed {
 			moveDirsBack(newWikiPath, wikiPath)
 		}
@@ -453,7 +459,7 @@ func changeRepositoryName(ctx context.Context, repo *repo_model.Repository, newR
 		log.Error("Unable to check if %s exists. Error: %v", wikiPath, err)
 		return err
 	}
-	if isExist {
+	if isExist && newWikiPath != wikiPath {
 		if err = util.Rename(wikiPath, newWikiPath); err != nil {
 			return fmt.Errorf("rename repository wiki: %w", err)
 		}
@@ -471,13 +477,14 @@ func changeRepositoryName(ctx context.Context, repo *repo_model.Repository, newR
 		return err
 	}
 	repo.Name, repo.LowerName = newName, newRepoName
+	repo.FollowNames()
 	if err = repo_model.ClaimRepoName(ctx, repo); err != nil {
 		return err
 	}
 	if err = repo_model.TakeRedirectPath(ctx, repo.Owner, repo.GroupID, newName, repo.ID); err != nil {
 		return err
 	}
-	if err = repo_model.UpdateRepositoryCols(ctx, repo, "name", "lower_name"); err != nil {
+	if err = repo_model.UpdateRepositoryCols(ctx, repo, "name", "lower_name", "storage_folder"); err != nil {
 		return err
 	}
 	if err = repo_model.RecordRepo(ctx, "repo.repository.renamed", repo, map[string]any{

@@ -24,7 +24,7 @@ func FixPushMirrorsWithoutGitRemote(ctx context.Context, logger log.Logger, auto
 		}
 
 		for i := range pushMirrors {
-			_, err = repo_model.GetPushMirrorRemoteAddress(repo.OwnerName, repo.Name, pushMirrors[i].RemoteName)
+			_, err = repo_model.GetPushMirrorRemoteAddress(repo.RepoPath(), pushMirrors[i].RemoteName)
 			if err != nil {
 				if strings.Contains(err.Error(), "No such remote") {
 					missingMirrors = append(missingMirrors, pushMirrors[i])

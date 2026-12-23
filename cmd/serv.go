@@ -31,6 +31,7 @@ import (
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/process"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 
@@ -181,6 +182,13 @@ func servRepoPath(results *private.ServCommandResults) (string, error) {
 	}
 	if results.OwnerName == "" || results.RepoName == "" {
 		return "", errors.New("missing name in the repository path")
+	}
+	if results.StorageFolder != "" { // its recorded location
+		repoPath, err := repostorage.CheckedPath(results.StorageShare, results.StorageFolder)
+		if err == nil && results.IsWiki {
+			repoPath = repostorage.WikiPath(repoPath)
+		}
+		return repoPath, err
 	}
 	if results.IsWiki {
 		return repo_model.GroupWikiPath(results.OwnerName, results.GroupName, results.RepoName), nil

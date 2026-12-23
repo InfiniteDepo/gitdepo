@@ -232,7 +232,7 @@ func moveTrashedRepository(ctx context.Context, doer, newOwner *user_model.User,
 	renamedRepoPath := filepath.Join(filepath.Dir(oldRepoPath), strings.ToLower(finalName)+".git")
 	renamedWikiPath := filepath.Join(filepath.Dir(oldWikiPath), strings.ToLower(finalName)+".wiki.git")
 	defer func() {
-		if err == nil {
+		if err == nil || !repo.IsLegacyStorage() { // off the legacy share nothing moved
 			return
 		}
 		if transferred { // to the root of the new owner

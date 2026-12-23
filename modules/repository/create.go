@@ -65,7 +65,21 @@ func CreateRepositoryByExample(ctx context.Context, doer, u *user_model.User, re
 		}
 	}
 
-	repoPath := repo_model.GroupRepoPath(u.Name, repo.GroupName, repo.Name)
+	if err = repo_model.ClaimRepoName(ctx, repo); err != nil {
+		return err
+	}
+	if err = repo_model.TakeRedirectPath(ctx, u, repo.GroupID, repo.Name, 0); err != nil {
+		return err
+	}
+	repo.StorageShare, repo.StorageFolder = "", "" // never the caller's: assigned once the ID is known
+	if err = db.Insert(ctx, repo); err != nil {
+		return err
+	}
+	// an adopted repository stays where its files are
+	if err = repo_model.AssignStorageLocation(ctx, u, repo, overwriteOrAdopt); err != nil {
+		return err
+	}
+	repoPath := repo.RepoPath()
 	isExist, err := util.IsExist(repoPath)
 	if err != nil {
 		log.Error("Unable to check if %s exists. Error: %v", repoPath, err)
@@ -77,16 +91,6 @@ func CreateRepositoryByExample(ctx context.Context, doer, u *user_model.User, re
 			Uname: u.Name,
 			Name:  repo.Name,
 		}
-	}
-
-	if err = repo_model.ClaimRepoName(ctx, repo); err != nil {
-		return err
-	}
-	if err = repo_model.TakeRedirectPath(ctx, u, repo.GroupID, repo.Name, 0); err != nil {
-		return err
-	}
-	if err = db.Insert(ctx, repo); err != nil {
-		return err
 	}
 
 	// insert units for repo

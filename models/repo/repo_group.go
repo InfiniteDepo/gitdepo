@@ -194,8 +194,10 @@ func RenameRepoGroup(ctx context.Context, owner *user_model.User, group *RepoGro
 		if _, err := db.GetEngine(ctx).ID(group.ID).Cols("name", "lower_name").Update(group); err != nil {
 			return err
 		}
-		_, err := db.GetEngine(ctx).Exec("UPDATE `repository` SET group_name = ? WHERE owner_id = ? AND group_id = ?", newName, owner.ID, group.ID)
-		return err
+		if _, err := db.GetEngine(ctx).Exec("UPDATE `repository` SET group_name = ? WHERE owner_id = ? AND group_id = ?", newName, owner.ID, group.ID); err != nil {
+			return err
+		}
+		return SyncLegacyStorageFolders(ctx, builder.Eq{"owner_id": owner.ID, "group_id": group.ID})
 	})
 }
 

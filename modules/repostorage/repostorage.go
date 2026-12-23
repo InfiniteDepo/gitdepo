@@ -1,0 +1,116 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package repostorage resolves where a repository's git data lives: a share (a volume) and a folder in it, as
+// recorded per repository. See docs/storage-layout.md.
+package repostorage
+
+import (
+	"context"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"forgejo.org/modules/setting"
+)
+
+// LegacyShare is the repository root itself: legacy repositories are at <owner>/[<project>/]<name>.git in it.
+const LegacyShare = ""
+
+// Provider creates and measures the shares repositories live on. The legacy share is not the provider's: it is
+// always the repository root.
+type Provider interface {
+	// CreateShare makes a share ready for repositories; creating one that exists is no error.
+	CreateShare(ctx context.Context, share string) error
+	// SharePath returns the directory the share is mounted at.
+	SharePath(share string) string
+	// Usage returns the bytes the share holds.
+	Usage(ctx context.Context, share string) (int64, error)
+}
+
+var shareNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// ValidShare reports whether a share name is one gitdepo creates: lowercase letters, digits and dashes.
+func ValidShare(share string) bool {
+	return share == LegacyShare || shareNamePattern.MatchString(share)
+}
+
+// ValidFolder reports whether a folder is a clean relative path to a bare repository, so that it can't point
+// outside its share.
+func ValidFolder(folder string) bool {
+	return !path.IsAbs(folder) && !strings.ContainsRune(folder, '\\') && path.Clean(folder) == folder &&
+		!strings.HasPrefix(folder, ".") && strings.HasSuffix(folder, ".git")
+}
+
+// GetProvider returns the configured provider.
+func GetProvider() Provider {
+	return localProvider{}
+}
+
+// Path returns the directory of a folder on a share.
+func Path(share, folder string) string {
+	root := setting.RepoRootPath
+	if share != LegacyShare {
+		root = GetProvider().SharePath(share)
+	}
+	return filepath.Join(root, filepath.FromSlash(folder))
+}
+
+// CheckedPath is Path for a location that didn't come from this process's database, such as one an internal API
+// call returned: an invalid share or folder is an error.
+func CheckedPath(share, folder string) (string, error) {
+	if !ValidShare(share) || !ValidFolder(folder) {
+		return "", fmt.Errorf("invalid storage location %q %q", share, folder)
+	}
+	return Path(share, folder), nil
+}
+
+// WikiPath returns the wiki directory that goes with a repository directory: <name>.git has <name>.wiki.git.
+func WikiPath(repoPath string) string {
+	return strings.TrimSuffix(repoPath, ".git") + ".wiki.git"
+}
+
+// localProvider keeps every share as a directory under setting.RepoSharesRoot(), e.g. on a ReadWriteMany volume.
+type localProvider struct{}
+
+func (localProvider) CreateShare(_ context.Context, share string) error {
+	if share == LegacyShare || !ValidShare(share) {
+		return fmt.Errorf("invalid share name %q", share)
+	}
+	return os.MkdirAll(filepath.Join(setting.RepoSharesRoot(), share), os.ModePerm)
+}
+
+func (localProvider) SharePath(share string) string {
+	return filepath.Join(setting.RepoSharesRoot(), share)
+}
+
+func (p localProvider) Usage(_ context.Context, share string) (int64, error) {
+	dir := setting.RepoRootPath
+	if share != LegacyShare {
+		dir = p.SharePath(share)
+	}
+	var size int64
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if os.IsNotExist(err) { // removed while walking
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		size += info.Size()
+		return nil
+	}) // a share that doesn't exist yet holds 0 bytes
+	return size, err
+}

@@ -27,6 +27,9 @@ database:
 config: {}
 #  service:
 #    DISABLE_REGISTRATION: "true"
+#  repository:
+#    # new repositories at <share>/<id>.git, shares under ROOT/.shares on the persistence volume (docs/storage-layout.md)
+#    STORAGE_LAYOUT: by-id
 extraEnv: []
 extraEnvFrom: []
 
