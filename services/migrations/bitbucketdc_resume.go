@@ -236,6 +236,7 @@ func importBitbucketRepository(ctx context.Context, doer *user_model.User, org *
 		ritem.set(BitbucketFailed, "the import was cancelled during the build statuses; run it again to resume it")
 		return
 	}
+	importBitbucketDevSensei(ctx, doer, migrated, ritem, report)
 	if err := repo_model.FinishBitbucketImport(ctx, cursor); err != nil {
 		failure(ritem, fmt.Errorf("recording the origin failed: %w; run the import again to resume it", err))
 		return

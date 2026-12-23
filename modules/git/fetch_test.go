@@ -3,6 +3,7 @@
 package git
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -102,4 +103,24 @@ func TestFetch(t *testing.T) {
 			assert.Empty(t, fetchedCommitID)
 		})
 	})
+}
+
+// TestFetchCommitGraphLocked checks that a fetch doesn't need the commit-graph lock: fetch.writeCommitGraph is set
+// globally, and concurrent fetches into one repository (pull requests opened at once) failed on the lock another
+// fetch held ("Unable to create '.../commit-graph-chain.lock': File exists").
+func TestFetchCommitGraphLocked(t *testing.T) {
+	dstDir := t.TempDir()
+	require.NoError(t, Clone(t.Context(), filepath.Join(testReposDir, "repo1_bare"), dstDir, CloneRepoOptions{Bare: true}))
+	graphs := filepath.Join(dstDir, "objects", "info", "commit-graphs")
+	require.NoError(t, os.MkdirAll(graphs, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(graphs, "commit-graph-chain.lock"), nil, 0o644)) // held by another fetch
+
+	repo, err := OpenRepository(t.Context(), dstDir)
+	require.NoError(t, err)
+	defer repo.Close()
+	otherRepoPath, err := filepath.Abs(filepath.Join(testReposDir, "language_stats_repo"))
+	require.NoError(t, err)
+	fetchedCommitID, err := repo.Fetch(otherRepoPath, "refs/heads/master")
+	require.NoError(t, err)
+	assert.Equal(t, "5684d0c8cfdfb17fcd59101826efc9ff54b80df4", fetchedCommitID)
 }
