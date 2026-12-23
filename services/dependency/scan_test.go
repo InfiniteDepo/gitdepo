@@ -664,7 +664,7 @@ func TestLostWriteRequeuesWhenHeadMoved(t *testing.T) {
 		err     error
 	}, 1)
 	go func() {
-		r, err := scan(t.Context(), repo.ID, new(bool))
+		r, err := scan(t.Context(), repo.ID, new(bool), new(bool))
 		done <- struct {
 			requeue bool
 			err     error
@@ -692,7 +692,7 @@ func TestScanRequeuesWhenHeadUnreadable(t *testing.T) {
 		require.NoError(t, err, string(out))
 		return orig(ctx, f, data, find, maxRows)
 	})()
-	requeue, err := scan(t.Context(), repo.ID, new(bool))
+	requeue, err := scan(t.Context(), repo.ID, new(bool), new(bool))
 	require.NoError(t, err)
 	assert.True(t, requeue)
 	assert.Len(t, rowsOf(t, repo.ID), 2, "the scan of the commit read at the start is stored")
@@ -874,7 +874,7 @@ func TestFailedRefreshRequeuesWithoutDeadlock(t *testing.T) {
 				return result.stats, result.err
 			})()
 			var rematched atomic.Int32
-			defer test.MockVariableValue(&RematchAlerts, func(id int64) {
+			defer test.MockVariableValue(&RematchAlerts, func(id int64, _ bool) {
 				// what Rematch does, run synchronously as an immediate queue does
 				ctx, unlock, err := LockRepoScan(t.Context(), id)
 				defer unlock()
@@ -953,4 +953,33 @@ func TestAcquireSlotLiveLimit(t *testing.T) {
 	scanSlots.Lock()
 	assert.Zero(t, scanSlots.running)
 	scanSlots.Unlock()
+}
+
+// The first scan that stores dependencies (also the first after the rows were deleted) opens its alerts without a
+// notification, and a rematch it asks for is silent too; later scans name what they open.
+func TestFirstScanNamesNoAlerts(t *testing.T) {
+	repo := enable(t)
+	var requeue bool
+	defer test.MockVariableValue(&refreshAlerts, func(context.Context, int64, func(context.Context) (bool, error)) (vulnerability_model.ApplyStats, error) {
+		return vulnerability_model.ApplyStats{NotifyIdentities: []string{"x"}, Requeue: requeue}, nil
+	})()
+	var named int
+	defer test.MockVariableValue(&AlertsOpened, func(context.Context, int64, []string) { named++ })()
+	var silent []bool
+	defer test.MockVariableValue(&RematchAlerts, func(_ int64, s bool) { silent = append(silent, s) })()
+
+	commitFiles(t, repo, map[string]string{"go.mod": goMod}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Zero(t, named, "first scan")
+
+	commitFiles(t, repo, map[string]string{"go.mod": goMod + "\n"}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Equal(t, 1, named, "a later scan")
+
+	require.NoError(t, DeleteRepoRows(t.Context(), repo.ID)) // the graph turned off, then on again
+	requeue = true
+	commitFiles(t, repo, map[string]string{"go.mod": goMod + "\n\n"}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Equal(t, 1, named, "first scan after the rows were deleted")
+	assert.Equal(t, []bool{true}, silent, "its rematch is silent")
 }

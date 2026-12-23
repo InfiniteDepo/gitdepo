@@ -108,7 +108,8 @@ func CreateRepoTransferNotification(ctx context.Context, doer, newOwner *user_mo
 }
 
 // NotifyVulnerabilityAlerts gives each user an unread notification that the repository has new vulnerability alerts:
-// their existing one of the repository is made unread again (and moves to the top), or one is created.
+// their existing one of the repository moves to the top and a read one becomes unread (a pinned one stays pinned), or
+// one is created.
 func NotifyVulnerabilityAlerts(ctx context.Context, repoID int64, userIDs []int64) error {
 	if len(userIDs) == 0 {
 		return nil
@@ -121,8 +122,14 @@ func NotifyVulnerabilityAlerts(ctx context.Context, repoID int64, userIDs []int6
 			return err
 		}
 		if len(existing) > 0 {
-			if _, err := e.Where(builder.Eq{"repo_id": repoID, "source": NotificationSourceVulnerabilityAlert}).In("user_id", existing).
-				Cols("status", "updated_unix").Update(&Notification{Status: NotificationStatusUnread, UpdatedUnix: timeutil.TimeStampNow()}); err != nil {
+			// every one moves to the top; only a read one becomes unread, a pinned one stays pinned
+			cond := builder.Eq{"repo_id": repoID, "source": NotificationSourceVulnerabilityAlert}
+			if _, err := e.Where(cond).In("user_id", existing).
+				Cols("updated_unix").Update(&Notification{UpdatedUnix: timeutil.TimeStampNow()}); err != nil {
+				return err
+			}
+			if _, err := e.Where(cond).And("status = ?", NotificationStatusRead).In("user_id", existing).
+				Cols("status").Update(&Notification{Status: NotificationStatusUnread}); err != nil {
 				return err
 			}
 		}
