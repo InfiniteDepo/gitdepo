@@ -208,11 +208,6 @@ func TestActionConcurrencyGroupQueue(t *testing.T) {
 }
 
 func TestActionConcurrencyGroupQueueFetchNext(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		// mock repo runner only supported on SQLite testing
-		t.Skip()
-	}
-
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 
