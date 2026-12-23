@@ -52,9 +52,6 @@ func setEnvironmentReviewers(ctx context.Context, e *actions_model.ActionEnviron
 // Required reviewers, approvals, expiry, allowed workflows, referenced secrets, the OIDC environment claim and the
 // refusal of a monolithic call that names an environment, each through the real Actions, API and cron code.
 func TestActionsEnvironmentReviews(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		user4 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4})

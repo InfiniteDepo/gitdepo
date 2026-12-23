@@ -76,9 +76,6 @@ func envRules(o api.CreateOrUpdateEnvironmentOption) api.CreateOrUpdateEnvironme
 }
 
 func TestAPIActionsEnvironments(t *testing.T) {
-	if !setting.Database.Type.IsSQLite3() {
-		t.Skip()
-	}
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		ownerToken := getUserToken(t, user2.Name, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser)
