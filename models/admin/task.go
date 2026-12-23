@@ -6,6 +6,7 @@ package admin
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"forgejo.org/models/db"
@@ -124,6 +125,21 @@ func ClaimTask(ctx context.Context, task *Task) (bool, error) {
 	task.StartTime = start
 	task.Status = structs.TaskStatusRunning
 	return true, nil
+}
+
+// ErrTaskTakenOver is the answer of a write by a run that no longer owns its task: a retry took the task over (see
+// ClaimStaleTask) or the task was cancelled.
+var ErrTaskTakenOver = errors.New("the task was taken over or cancelled")
+
+// UpdateColsIfClaimed is UpdateCols for the run that claimed the task (ClaimTask set its start time): it writes only
+// while the task is still running under that claim, else it is ErrTaskTakenOver.
+func (task *Task) UpdateColsIfClaimed(ctx context.Context, cols ...string) error {
+	n, err := db.GetEngine(ctx).Where("id = ? AND status = ? AND start_time = ?", task.ID, structs.TaskStatusRunning, task.StartTime).
+		Cols(cols...).Update(task)
+	if err == nil && n != 1 {
+		err = ErrTaskTakenOver
+	}
+	return err
 }
 
 // TouchTask records that the running task is still alive.
@@ -288,6 +304,5 @@ func FinishMigrateTask(ctx context.Context, task *Task) error {
 	}
 	task.PayloadContent = string(confBytes)
 
-	_, err = db.GetEngine(ctx).ID(task.ID).Cols("status", "end_time", "payload_content").Update(task)
-	return err
+	return task.UpdateColsIfClaimed(ctx, "status", "end_time", "payload_content")
 }

@@ -160,6 +160,47 @@ func TestRetryStaleMigrateTask(t *testing.T) {
 	})
 }
 
+// A run whose task a retry took over stores neither its result nor its error (#23): the new run owns the status.
+func TestMigrateTaskTakenOver(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+
+	task := &admin_model.Task{DoerID: 2, OwnerID: 2, RepoID: 1, Type: structs.TaskTypeMigrateRepo, Status: structs.TaskStatusQueued, PayloadContent: "{}"}
+	require.NoError(t, admin_model.CreateTask(t.Context(), task))
+	claimed, err := admin_model.ClaimTask(t.Context(), task)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	oldRun := *task
+
+	// the old run's instance stops for a long time: a retry takes the task over and a new run claims it
+	_, err = db.GetEngine(t.Context()).Exec("UPDATE task SET start_time = start_time - 1000, updated = 1 WHERE id = ?", task.ID)
+	require.NoError(t, err)
+	oldRun.StartTime -= 1000
+	claimed, err = admin_model.ClaimStaleTask(t.Context(), &oldRun, timeutil.TimeStampNow())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	_, err = db.GetEngine(t.Context()).Exec("UPDATE task SET status = ?, message = '', end_time = 0 WHERE id = ?", structs.TaskStatusQueued, task.ID)
+	require.NoError(t, err)
+	newRun := *task
+	claimed, err = admin_model.ClaimTask(t.Context(), &newRun)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	oldRun.Status = structs.TaskStatusRunning
+
+	require.ErrorIs(t, admin_model.FinishMigrateTask(t.Context(), &oldRun), admin_model.ErrTaskTakenOver)
+	oldRun.Status, oldRun.Message = structs.TaskStatusFailed, "late error"
+	require.ErrorIs(t, oldRun.UpdateColsIfClaimed(t.Context(), "status", "message", "end_time"), admin_model.ErrTaskTakenOver)
+
+	stored := unittest.AssertExistsAndLoadBean(t, &admin_model.Task{ID: task.ID})
+	assert.Equal(t, structs.TaskStatusRunning, stored.Status)
+	assert.Equal(t, newRun.StartTime, stored.StartTime)
+	assert.Empty(t, stored.Message)
+	assert.Zero(t, stored.EndTime)
+
+	// the new run still finishes
+	require.NoError(t, admin_model.FinishMigrateTask(t.Context(), &newRun))
+	assert.Equal(t, structs.TaskStatusFinished, unittest.AssertExistsAndLoadBean(t, &admin_model.Task{ID: task.ID}).Status)
+}
+
 // A queue may hand out a task twice (#23): only the run that claims the queued task runs it.
 func TestMigrateTaskRunsOnce(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
