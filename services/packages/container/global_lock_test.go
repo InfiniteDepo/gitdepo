@@ -16,15 +16,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// The first upload of an image creates its package on one instance at a time: an upload waits while another instance
+// The first upload of an image creates its package under one holder at a time: an upload waits while another holder
 // creates it, and then finds the package that one made.
-func TestGetOrCreateUploadVersionAcrossInstances(t *testing.T) {
+func TestGetOrCreateUploadVersionOtherHolder(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	for _, backend := range globallocktest.Backends() {
 		t.Run(backend, func(t *testing.T) {
 			pi := &packages_service.PackageInfo{Owner: owner, Name: "Lock-" + backend}
-			release := globallocktest.Hold(t, globallocktest.Instances(t, backend), "container_upload_2_lock-"+backend)
+			release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), "container_upload_2_lock-"+backend)
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
 			_, err := GetOrCreateUploadVersion(ctx, pi)

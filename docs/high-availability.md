@@ -77,11 +77,11 @@ Some changes must never run twice at once for the same object, because they work
 | `mirror_pull_sync_<repository ID>` | a pull mirror is synced (its repack and prune must not overlap a fetch) |
 | `runner_fetch_<runner ID>_<request key>` | an Actions runner fetches tasks with a request key |
 | `maven_upload_<package>`, `pkg_<owner>_arch_pkg_<group>`, `pkg_<owner>_arch_db_<group>` | a Maven file is uploaded, an Arch package is pushed or removed and its database rebuilt (the package writes stop when the lock is lost; the lookups before them don't) |
-| `mirror_push_sync_<push mirror ID>` | a push mirror is pushed |
-| `merge_forward_<repository ID>` | a merge forward cascade runs in a repository (a second cascade goes back to the queue and is retried, so two instances never open the same step pull request twice) |
+| `mirror_push_sync_<push mirror ID>` | a push mirror is pushed (a sync request while another runs is not waited for: the queue retries it later, `POST /repos/{owner}/{repo}/push_mirrors-sync` answers `409 Conflict`) |
+| `merge_forward_<repository ID>` | a merge forward cascade runs in a repository (a second cascade goes back to the queue and is retried, so two instances never open the same step pull request twice; a cascade whose lock is lost stops and is retried too, skipping the steps done) |
 | `secret_scan_<repository ID>` | a repository's code or text (issues, comments) is scanned for secrets |
 | `dependency_scan_<repository ID>` | a repository's dependencies are scanned or its vulnerability alerts matched again |
-| `code_indexer_<repository ID>`, `repo_stats_<repository ID>` | a repository's code search index or language statistics are updated (two runs could store an older commit after a newer one) |
+| `code_indexer_<repository ID>`, `repo_stats_<repository ID>` | a repository's code search index or language statistics are updated (two runs could store an older commit after a newer one; a run that finds the repository busy goes back to the queue instead of holding a worker) |
 | `contributor_stats_<cache key>` | the contributors graph of a repository is computed (other instances answer "being generated") |
 | `container_upload_<owner ID>_<image>` | a container blob upload creates or finds the image's upload version |
 | `bitbucket_import_<organization ID>` | a Bitbucket import runs into an organization (a second one is refused) |
@@ -136,21 +136,21 @@ Cancelling the work when a lock is lost is cooperative and best-effort. What run
 
 ## Work in progress across instances
 
-Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same way) only drop an item that is already *waiting*: an instance removes the item from the unique set when it takes it, so the same item pushed again while another instance is working on it runs a second time, at once and in parallel. Everything that must not run twice at once therefore takes a lock or claims a row itself, whichever queue brought it. The table lists every guard against duplicate or overlapping work and what makes it hold across instances.
+Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same way) only drop an item that is already *waiting*: an instance removes the item from the unique set when it takes it, so the same item pushed again while another instance is working on it runs a second time, at once and in parallel. Everything that must not run twice at once therefore takes a lock or claims a row itself, whichever queue brought it. A handler that can't take its lock (busy elsewhere, or the lock service unreachable) mostly hands the item back to the queue instead of waiting or queuing it again at once: the queue pushes it again, after 5 seconds when the whole batch came back, so a long run on one instance doesn't pin the workers of the others. The table lists every guard against duplicate or overlapping work and what makes it hold across instances.
 
 | Guard | Where | Across instances |
 |---|---|---|
 | merge forward cascade per repository | `services/mergeforward/mergeforward.go:147` | global lock `merge_forward_` (was an in-process mutex map) |
-| push mirror sync | `services/mirror/mirror_push.go:152` | global lock `mirror_push_sync_` (had no lock) |
-| dependency scan and vulnerability rematch | `services/dependency/dependency.go:51`, `services/vulnerability/vulnerability.go:84` | global lock `dependency_scan_` (was an in-process map) |
-| secret scan of code and text | `services/secretscan/scan.go:145`, `services/secretscan/text.go:196` | global lock `secret_scan_`; a text item that finds it held is queued again later, as before |
+| push mirror sync | `services/mirror/mirror_push.go:165` | global lock `mirror_push_sync_`, never waited for (had no lock) |
+| dependency scan and vulnerability rematch | `services/dependency/dependency.go:52`, `services/vulnerability/vulnerability.go:84` | global lock `dependency_scan_` (was an in-process map); without the lock service the item goes back to the queue |
+| secret scan of code and text | `services/secretscan/scan.go:146`, `services/secretscan/text.go:196` | global lock `secret_scan_`; a text item that finds it held is queued again later, as before; without the lock service the scan goes back to the queue |
 | SAML assertion and logout replay check | `services/auth/source/saml/response.go:148` | global lock `saml_<kind>_…` around the cache check and put (was an in-process mutex); the IDs themselves live in the cache, so use a shared cache (Redis) with several instances |
 | daily count of secret alert mails to a poster | `services/mailer/mail_secret_poster.go:157` | global lock `secret_poster_notices_` around the seed and increment of the shared cache counter |
 | Bitbucket import into an organization | `services/migrations/bitbucketdc_import.go:161` | global lock `bitbucket_import_` (was an in-process `sync.Map`) |
 | container upload version | `services/packages/container/blob.go:124` | global lock `container_upload_` per image (was one in-process mutex for every image) |
 | contributors graph generation | `services/repository/contributors_graph.go:90` | global lock `contributor_stats_` (was an in-process pool) |
-| code search index update | `modules/indexer/code/indexer.go:49` | global lock `code_indexer_` |
-| language statistics update | `modules/indexer/stats/db.go:30` | global lock `repo_stats_` |
+| code search index update | `modules/indexer/code/indexer.go:54` | global lock `code_indexer_`, never waited for |
+| language statistics update | `modules/indexer/stats/db.go:31` | global lock `repo_stats_`, never waited for |
 | pull mirror sync | `services/mirror/mirror_pull.go:359` | global lock `mirror_pull_sync_` (#693) |
 | pull request test, update, merge, auto merge | `services/pull` (`pull_working_`) | global lock (#693); `prPatchCheckerQueue.Has` (`services/pull/check.go:239`) reads the shared queue |
 | repository transfer, move, trash restore; wiki edits | `services/repository`, `services/wiki` | global locks `repo_working_`, `wiki_working_` (#693) |

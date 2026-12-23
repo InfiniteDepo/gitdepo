@@ -26,12 +26,17 @@ func (db *DBIndexer) Index(id int64) error {
 	defer finished()
 
 	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and a run that
-	// finishes after a newer one would store the stats of an older commit
-	ctx, release, err := globallock.Lock(ctx, fmt.Sprintf("repo_stats_%d", id))
+	// finishes after a newer one would store the stats of an older commit. A repository being computed elsewhere
+	// goes back to the queue instead of holding a worker here.
+	locked, held, release, err := globallock.TryLock(ctx, fmt.Sprintf("repo_stats_%d", id))
 	defer release()
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errRetryLater, err)
 	}
+	if !locked {
+		return fmt.Errorf("%w: the repository is being computed", errRetryLater)
+	}
+	ctx = held
 
 	repo, err := repo_model.GetRepositoryByID(ctx, id)
 	if err != nil {

@@ -211,7 +211,7 @@ func scan(ctx context.Context, repoID int64, rematch *bool) (requeue bool, err e
 	ctx, unlock, err := LockRepoScan(ctx, repo.ID)
 	defer unlock()
 	if err != nil {
-		return true, err
+		return false, err // the handler hands it back to the queue: queuing it here at once would spin
 	}
 	release, err := AcquireSlot(ctx)
 	if err != nil {

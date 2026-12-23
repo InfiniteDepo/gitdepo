@@ -5,34 +5,29 @@ package stats
 
 import (
 	"testing"
-	"time"
 
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/globallock/globallocktest"
+	"forgejo.org/modules/test"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// The stats of a repository are computed by one instance at a time: a run waits while another instance holds them.
-func TestRepoStatsWaitForOtherInstance(t *testing.T) {
+// The stats of a repository are computed by one holder at a time: while another holds them, the run returns at once
+// and the queue handler hands the repository back for a retry.
+func TestRepoStatsSkipWhileOtherHolderRuns(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
+	defer test.MockVariableValue[Indexer](&indexer, &DBIndexer{})()
 	for _, backend := range globallocktest.Backends() {
 		t.Run(backend, func(t *testing.T) {
-			release := globallocktest.Hold(t, globallocktest.Instances(t, backend), "repo_stats_1")
-			done := make(chan error, 1)
-			go func() { done <- (&DBIndexer{}).Index(1) }()
-			select {
-			case <-done:
-				t.Fatal("the run didn't wait for the other instance")
-			case <-time.After(300 * time.Millisecond):
-			}
+			release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), "repo_stats_1")
+			require.ErrorIs(t, indexer.Index(1), errRetryLater)
+			assert.Equal(t, []int64{1}, handler(1))
+
 			release()
-			select {
-			case err := <-done:
-				require.NoError(t, err)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the run didn't start after the other instance released it")
-			}
+			require.NoError(t, indexer.Index(1))
+			assert.Empty(t, handler(1))
 		})
 	}
 }

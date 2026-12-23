@@ -17,20 +17,25 @@ import (
 	"forgejo.org/modules/setting"
 )
 
-// doMirrorSync causes this request to mirror itself
-func doMirrorSync(ctx context.Context, req *SyncRequest) {
+// doMirrorSync causes this request to mirror itself. It returns false when the request has to be retried later: a
+// push mirror being synced elsewhere goes back to the queue instead of holding a worker the pull mirrors need.
+func doMirrorSync(ctx context.Context, req *SyncRequest) (done bool) {
 	if req.ReferenceID == 0 {
 		log.Warn("Skipping mirror sync request, no mirror ID was specified")
-		return
+		return true
 	}
 	switch req.Type {
 	case PushMirrorType:
-		_ = SyncPushMirror(audit_model.WithSystem(ctx, fmt.Sprintf("push_mirror:%d", req.ReferenceID)), req.ReferenceID)
+		if _, err := TrySyncPushMirror(audit_model.WithSystem(ctx, fmt.Sprintf("push_mirror:%d", req.ReferenceID)), req.ReferenceID); err != nil {
+			log.Debug("push mirror %d: %v, retried later", req.ReferenceID, err)
+			return false
+		}
 	case PullMirrorType:
 		_ = SyncPullMirror(audit_model.WithSystem(ctx, fmt.Sprintf("mirror:%d", req.ReferenceID)), req.ReferenceID)
 	default:
 		log.Error("Unknown Request type in queue: %v for MirrorID[%d]", req.Type, req.ReferenceID)
 	}
+	return true
 }
 
 var errLimit = errors.New("reached limit")
@@ -135,11 +140,13 @@ func Update(ctx context.Context, pullLimit, pushLimit int) error {
 	return nil
 }
 
-func queueHandler(items ...*SyncRequest) []*SyncRequest {
+func queueHandler(items ...*SyncRequest) (unhandled []*SyncRequest) {
 	for _, req := range items {
-		doMirrorSync(graceful.GetManager().ShutdownContext(), req)
+		if !doMirrorSync(graceful.GetManager().ShutdownContext(), req) {
+			unhandled = append(unhandled, req)
+		}
 	}
-	return nil
+	return unhandled
 }
 
 // InitSyncMirrors initializes a go routine to sync the mirrors

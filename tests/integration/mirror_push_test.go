@@ -26,6 +26,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
@@ -118,6 +119,23 @@ func testMirrorPush(t *testing.T, u *url.URL) {
 
 	// the source has a pull request, so refs/pull-requests/2/from, which a gitdepo target refuses: it isn't sent
 	require.NoError(t, git.LinkPullRequestRef(t.Context(), srcRepo.RepoPath(), 2))
+
+	t.Run("API sync while another holder syncs", func(t *testing.T) {
+		// a sync running elsewhere: the API answers 409 at once instead of waiting for it, and pushes nothing
+		for _, m := range mirrors {
+			held, _, release, err := globallock.TryLock(t.Context(), fmt.Sprintf("mirror_push_sync_%d", m.ID))
+			require.NoError(t, err)
+			require.True(t, held)
+			defer release()
+		}
+		token := getUserToken(t, user.LowerName, auth_model.AccessTokenScopeWriteRepository)
+		resp := MakeRequest(t, NewRequest(t, "POST", "/api/v1/repos/user2/repo1/push_mirrors-sync").AddTokenAuth(token), http.StatusConflict)
+		assert.Contains(t, resp.Body.String(), "sync already running")
+		mirrorGitRepo, err := gitrepo.OpenRepository(git.DefaultContext, mirrorRepo)
+		require.NoError(t, err)
+		defer mirrorGitRepo.Close()
+		assert.False(t, mirrorGitRepo.IsBranchExist("master"), "nothing was pushed")
+	})
 
 	ok := mirror_service.SyncPushMirror(t.Context(), mirrors[0].ID)
 	assert.True(t, ok)

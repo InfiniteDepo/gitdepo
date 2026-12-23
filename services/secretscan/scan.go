@@ -141,9 +141,18 @@ func repoScanKey(repoID int64) string {
 	return "secret_scan_" + strconv.FormatInt(repoID, 10)
 }
 
+// lockRepoScan waits for the repository's scan lock. An error other than ctx's own is errScanLockUnavailable.
 func lockRepoScan(ctx context.Context, repoID int64) (context.Context, func(), error) {
-	return globallock.Lock(ctx, repoScanKey(repoID))
+	held, release, err := globallock.Lock(ctx, repoScanKey(repoID))
+	if err != nil && ctx.Err() == nil {
+		err = fmt.Errorf("%w: %w", errScanLockUnavailable, err)
+	}
+	return held, release, err
 }
+
+// errScanLockUnavailable means the lock service couldn't be reached: the queue handler hands the repository back,
+// so the queue retries it with its delay.
+var errScanLockUnavailable = errors.New("the scan lock is unavailable")
 
 func scan(ctx context.Context, repoID int64) (requeue bool, err error) {
 	if !SiteEnabled(ctx) {
@@ -163,7 +172,7 @@ func scan(ctx context.Context, repoID int64) (requeue bool, err error) {
 	ctx, unlock, err := lockRepoScan(ctx, repo.ID)
 	defer unlock()
 	if err != nil {
-		return true, err
+		return false, err // the handler hands it back to the queue: queuing it here at once would spin
 	}
 	// read once per scan (a disable or a delete counts from the next scan on), and before the slot: loading and
 	// checking them is not scan work

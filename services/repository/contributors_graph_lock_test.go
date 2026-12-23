@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// While another instance generates a repository's contributor stats, this one doesn't start a generation of its own.
-func TestGetContributorStatsOtherInstance(t *testing.T) {
+// While another holder generates a repository's contributor stats, this one doesn't start a generation of its own.
+func TestGetContributorStatsOtherHolder(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
 	const revision = "65f1bf27bc3bf70f64657658635e66094edbcb4d"
@@ -30,7 +30,7 @@ func TestGetContributorStatsOtherInstance(t *testing.T) {
 			// the memory adapter is shared by every cacher of the process
 			require.NoError(t, c.Delete(key))
 			t.Cleanup(func() { _ = c.Delete(key) })
-			release := globallocktest.Hold(t, globallocktest.Instances(t, backend), "contributor_stats_"+key)
+			release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), "contributor_stats_"+key)
 			_, err = GetContributorStats(t.Context(), c, repo, revision)
 			require.ErrorIs(t, err, ErrAwaitGeneration)
 			time.Sleep(time.Second)

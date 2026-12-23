@@ -451,10 +451,10 @@ func TestMergeForward(t *testing.T) {
 			require.Len(t, comments(second, issues_model.CommentTypePRMergedForward), 1)
 		})
 
-		t.Run("a cascade running on another instance holds the repository", func(t *testing.T) {
+		t.Run("a cascade running on another holder holds the repository", func(t *testing.T) {
 			_, row := mergedWithoutCascade(t, "fix-other", "fixother.txt")
 			for _, backend := range globallocktest.Backends() {
-				release := globallocktest.Hold(t, globallocktest.Instances(t, backend), fmt.Sprintf("merge_forward_%d", repo.ID))
+				release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), fmt.Sprintf("merge_forward_%d", repo.ID))
 				ran, err := mergeforward.Run(t.Context(), row.ID)
 				require.NoError(t, err)
 				assert.False(t, ran, "%s: the queue retries it", backend)
@@ -462,7 +462,16 @@ func TestMergeForward(t *testing.T) {
 				release()
 				globallock.Override.Store(nil)
 			}
+
+			// a cascade whose lock is lost stops and goes back to the queue instead of being dropped
+			globallocktest.LoseLocks(t)
 			ran, err := mergeforward.Run(t.Context(), row.ID)
+			require.NoError(t, err)
+			assert.False(t, ran, "lost lock: the queue retries it")
+			assert.False(t, has(t, "develop", "fixother.txt"))
+			globallock.Override.Store(nil)
+
+			ran, err = mergeforward.Run(t.Context(), row.ID)
 			require.NoError(t, err)
 			assert.True(t, ran)
 			assert.True(t, has(t, "develop", "fixother.txt"))

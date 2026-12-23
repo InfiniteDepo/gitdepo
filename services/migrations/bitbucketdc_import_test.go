@@ -94,7 +94,7 @@ func TestImportBitbucketChecks(t *testing.T) {
 
 	// one import per organization at a time, on any instance
 	for _, backend := range globallocktest.Backends() {
-		release := globallocktest.Hold(t, globallocktest.Instances(t, backend), bitbucketImportKey(3))
+		release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), bitbucketImportKey(3))
 		_, err = ImportBitbucket(t.Context(), "user1", "org3", opts)
 		require.ErrorIs(t, err, util.ErrAlreadyExist, backend)
 		release()
