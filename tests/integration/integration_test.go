@@ -152,6 +152,7 @@ func TestMain(m *testing.M) {
 	// FIXME: the console logger is deleted by mistake, so if there is any `log.Fatal`, developers won't see any error message.
 	// Instead, "No tests were found",  last nonsense log is "According to the configuration, subsequent logs will not be printed to the console"
 	exitCode := m.Run()
+	tests.RemoveTempDirs()
 
 	if err := testlogger.WriterCloser.Reset(); err != nil {
 		fmt.Printf("testlogger.WriterCloser.Reset: error ignored: %v\n", err)

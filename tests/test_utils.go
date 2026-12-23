@@ -49,7 +49,19 @@ func exitf(format string, args ...any) {
 	os.Exit(1)
 }
 
-var preparedDir string
+var preparedDir, localUploadDir string
+
+// RemoveTempDirs removes the temporary directories InitTest created; TestMain calls it after m.Run.
+func RemoveTempDirs() {
+	for _, dir := range []string{preparedDir, localUploadDir} {
+		if dir == "" {
+			continue
+		}
+		if err := util.RemoveAll(dir); err != nil {
+			fmt.Printf("util.RemoveAll(%s): %v\n", dir, err)
+		}
+	}
+}
 
 // DelegateToMainApp must be the first call in TestMain.
 // If the call must be delegated to the main, it will exit upon completion.
@@ -224,6 +236,7 @@ func InitTest() {
 	if err != nil {
 		log.Fatal("os.MkdirTemp: %v", err)
 	}
+	localUploadDir = setting.Repository.Local.LocalCopyPath
 
 	if err := unittest.CopyDir(path.Join(setting.AppWorkPath, "tests/gitea-repositories-meta"), dir); err != nil {
 		log.Fatal("os.CopyDir: %v", err)
