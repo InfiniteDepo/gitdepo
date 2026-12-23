@@ -44,6 +44,7 @@ func NewContext(original context.Context) {
 	lock.Unlock()
 	graceful.GetManager().RunAtShutdown(context.Background(), func() {
 		scheduler.Stop()
+		releaseTickClaims() // a restarted instance runs the RUN_AT_START tasks at once
 		lock.Lock()
 		started = false
 		lock.Unlock()

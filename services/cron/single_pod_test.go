@@ -72,7 +72,7 @@ func TestCronSingleInstance(t *testing.T) {
 				})
 				wg.Go(func() {
 					<-start
-					if _, release, ok := task.claimRun(other, true); ok {
+					if _, release, result := task.claimRun(other, true); result == RunStarted {
 						runs.Add(1)
 						release()
 					}
@@ -83,13 +83,38 @@ func TestCronSingleInstance(t *testing.T) {
 
 				// the tick stays claimed after a quick run: an instance whose scheduler fires later (another phase of
 				// "@every") doesn't run it again, nor does this one
-				_, _, ok := task.claimRun(other, true)
-				assert.False(t, ok)
+				_, _, result := task.claimRun(other, true)
+				assert.Equal(t, RunBusy, result)
 				task.Run()
 				assert.EqualValues(t, 1, runs.Load())
 
 				// a run by hand doesn't wait for the tick
-				task.RunWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil)
+				assert.Equal(t, RunStarted, task.RunWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil))
+				assert.EqualValues(t, 2, runs.Load())
+
+				// at shutdown the instance gives its tick up, so a restarted instance runs at start
+				releaseTickClaims()
+				_, release, result := task.claimRun(other, true)
+				require.Equal(t, RunStarted, result)
+				release()
+			})
+
+			// The tick claim counts from the start of the run: a run longer than the margin before the next tick
+			// doesn't make the next tick skip.
+			t.Run("LongRun", func(t *testing.T) {
+				instances(t, backend)
+				var runs atomic.Int32
+				var first time.Time
+				task := &Task{Name: t.Name() + time.Now().Format(time.RFC3339Nano), config: &BaseConfig{Schedule: "@every 2s"}, fun: func(context.Context, *user_model.User, Config) error {
+					if runs.Add(1) == 1 {
+						first = time.Now()
+						time.Sleep(time.Second) // longer than the 200 ms margin
+					}
+					return nil
+				}}
+				task.Run()
+				time.Sleep(time.Until(first.Add(2 * time.Second))) // the next tick
+				task.Run()
 				assert.EqualValues(t, 2, runs.Load())
 			})
 
@@ -101,7 +126,7 @@ func TestCronSingleInstance(t *testing.T) {
 				_, release, err := other.Lock(t.Context(), "cron_"+task.Name) // another instance runs it
 				require.NoError(t, err)
 				task.Run()
-				task.RunWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil)
+				assert.Equal(t, RunBusy, task.StartWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil))
 				assert.Zero(t, runs.Load(), "neither a scheduled run nor a run by hand starts")
 				assert.Zero(t, task.ExecTimes, "and an instance that skips writes no bookkeeping")
 				assert.Empty(t, task.Status)
@@ -147,14 +172,16 @@ func TestCronPerInstance(t *testing.T) {
 	defer test.MockVariableValue(&setting.Maintenance.Mode, setting.MaintenanceOff)()
 	other := instances(t, "memory")
 	var runs atomic.Int32
-	task := newCountingTask(t, "@every 30s", &runs)
-	task.Name = "reload_log_shipping"
-	_, release, err := other.Lock(t.Context(), "cron_"+task.Name)
-	require.NoError(t, err)
-	defer release()
-	task.Run()
-	task.Run()
-	assert.EqualValues(t, 2, runs.Load())
+	for _, name := range []string{"reload_log_shipping", "resync_all_sshkeys", "resync_all_sshprincipals"} {
+		task := newCountingTask(t, "@every 30s", &runs)
+		task.Name = name
+		_, release, err := other.Lock(t.Context(), "cron_"+task.Name)
+		require.NoError(t, err)
+		task.Run()
+		task.Run()
+		release()
+	}
+	assert.EqualValues(t, 6, runs.Load())
 }
 
 // An instance that died while running a task leaves its locks behind; they expire with their lease, and the next tick
@@ -193,7 +220,7 @@ func TestCronSkippedOnLockFailure(t *testing.T) {
 	var failing globallock.Locker = failingLocker{}
 	globallock.Override.Store(&failing)
 	task.Run()
-	task.RunWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil)
+	assert.Equal(t, RunUnavailable, task.RunWithUser(context.Background(), &user_model.User{ID: 1, Name: "user1"}, nil))
 	assert.Zero(t, runs.Load())
 
 	instances(t, "memory")
@@ -215,4 +242,7 @@ func TestTickClaim(t *testing.T) {
 	} {
 		assert.Equal(t, want, tickClaim(schedule, at), schedule)
 	}
+	// a scheduler that fires a moment early still claims until shortly before the following tick
+	assert.Equal(t, 24*time.Hour+100*time.Millisecond-time.Minute, tickClaim("0 3 * * *", at.Add(-100*time.Millisecond)))
+	assert.Equal(t, 9*time.Minute, tickClaim("@every 10m", at.Add(-100*time.Millisecond)))
 }

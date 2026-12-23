@@ -42,15 +42,17 @@ Every instance runs the cron scheduler, so with `[global_lock] SERVICE_TYPE = re
 
 | Lock | Held |
 |---|---|
-| `cron_tick_<task>` | by a scheduled run, or a run at start (`RUN_AT_START`), from its start until shortly before the next scheduled run: a tenth of the interval before it, at most a minute |
+| `cron_tick_<task>` | by a scheduled run, or a run at start (`RUN_AT_START`), from the moment the run starts until shortly before the next scheduled run (a tenth of the interval before it, at most a minute), however long the run takes |
 | `cron_<task>` | by every run, scheduled or started by hand, while it runs |
 
 - The instance that gets both runs the task; the others skip that run and write nothing for it (no run count, status, "last run" or system notice). So a task runs once per tick, also when the instances' schedulers fire a moment apart or, for `@every` schedules, at different phases (each instance counts from its own start).
-- Because the tick stays claimed after a quick run, an instance that starts later doesn't run its `RUN_AT_START` tasks again until the interval is nearly over, as long as the instance that claimed the tick keeps running. A claim lives on its renewals, so it ends 30 seconds after its instance stops: in a rolling restart the instances that start after that run their `RUN_AT_START` tasks again.
-- A run started by hand (from Site administration or the admin API) takes only `cron_<task>`: it runs at once unless the task is running on any instance, in which case it is skipped, as it is when the task is already running on the instance you are on.
+- Because the tick stays claimed after a quick run, an instance that starts later doesn't run its `RUN_AT_START` tasks again until the interval is nearly over, as long as the instance that claimed the tick keeps running. An instance that shuts down releases its claims, so in a rolling restart the instances that start afterwards run their `RUN_AT_START` tasks again; an instance that dies leaves them until they expire (30 seconds).
+- A claim held for hours lives on its renewals. If Redis restarts without persistence, or fails over to a replica that missed the claim (see the failover note above), the claim is gone and another instance can run the task again before its next tick.
+- A run started by hand (from Site administration or the admin API) takes only `cron_<task>`: it runs at once unless the task is running on any instance. Then it is not started, and Site administration shows a warning; the API answers `409 Conflict`, or `503 Service Unavailable` when the lock service can't be reached.
 - If an instance dies during a run, its locks expire with their lease (30 seconds), and the next tick runs on another instance.
 - If the lock service can't be reached, the run is skipped, never run unlocked; the next tick tries again.
-- `reload_log_shipping` runs on every instance, since it applies the log shipping settings to its own process.
+- `reload_log_shipping`, `resync_all_sshkeys` and `resync_all_sshprincipals` run on every instance, since they change the instance itself: its log writers, or the `authorized_keys` and `authorized_principals` files on its disk. Run by hand, they update only the instance that serves the request.
+- The other tasks assume storage that every instance shares: archives, packages, avatars and the other `[storage]` data must be on shared storage (Azure Blob Storage, or one shared file system), not on each instance's own disk, or a cleanup on one instance misses the files of the others.
 - The Status, Last run and Executions columns of the cron task list show the runs of the instance that serves the page. A run on another instance appears only there.
 
 With the default `memory` locks a single instance behaves as before: one scheduled run per tick, and a run by hand never overlaps a running one.

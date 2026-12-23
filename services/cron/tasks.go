@@ -66,27 +66,61 @@ func (t *Task) GetConfig() Config {
 	return reflect.New(reflect.TypeOf(t.config)).Elem().Interface().(Config)
 }
 
+// RunResult tells whether a run of a task started.
+type RunResult int
+
+const (
+	// RunStarted means the run started.
+	RunStarted RunResult = iota
+	// RunBusy means the task is already running on this or another instance (or, for a scheduled run, another
+	// instance has this tick).
+	RunBusy
+	// RunUnavailable means the run was not started: the lock service failed, maintenance mode is on or the run
+	// couldn't be recorded.
+	RunUnavailable
+)
+
 // Run runs the task on its schedule (and at start). With several instances, only the one that claims the tick runs
 // it: the claim lasts most of the interval, so the instances whose scheduler fires a moment later (or at another
 // phase of an "@every" schedule) skip it.
 func (t *Task) Run() {
-	t.run(context.Background(), &user_model.User{
+	if exec, _ := t.start(context.Background(), &user_model.User{
 		ID:        -1,
 		Name:      "(Cron)",
 		LowerName: "(cron)",
-	}, t.config, true)
+	}, t.config, true); exec != nil {
+		exec()
+	}
 }
 
-// RunWithUser runs the task. A run started by a user (ctx is their request) records them as the audit actor;
-// scheduled runs record the system actor "cron:<task>". It doesn't run while the task runs on any instance.
-func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Config) {
-	t.run(ctx, doer, config, false)
+// RunWithUser runs the task and returns when it is done. A run started by a user (ctx is their request) records them
+// as the audit actor; scheduled runs record the system actor "cron:<task>". It doesn't run while the task runs on
+// any instance.
+func (t *Task) RunWithUser(ctx context.Context, doer *user_model.User, config Config) RunResult {
+	exec, result := t.start(ctx, doer, config, false)
+	if exec != nil {
+		exec()
+	}
+	return result
+}
+
+// StartWithUser is RunWithUser, but returns once the run has its locks and runs it in the background.
+func (t *Task) StartWithUser(ctx context.Context, doer *user_model.User, config Config) RunResult {
+	exec, result := t.start(ctx, doer, config, false)
+	if exec != nil {
+		go exec()
+	}
+	return result
 }
 
 // cronTickMargin bounds how long before the next scheduled run a tick claim ends, so the next tick is always free.
 var cronTickMargin = time.Minute
 
-// tickClaim is how long a scheduled run started at start keeps its tick: until shortly before the next run.
+// tickEarly is how early a scheduler may fire and still count as the tick it fired for.
+const tickEarly = 500 * time.Millisecond
+
+// tickClaim is how long a scheduled run started at start keeps its tick: until shortly before the next run. A
+// scheduler that fires a moment before its tick still gets the whole interval.
 func tickClaim(schedule string, start time.Time) time.Duration {
 	parse := robfig.ParseStandard
 	if scheduleHasSeconds(schedule) {
@@ -96,58 +130,91 @@ func tickClaim(schedule string, start time.Time) time.Duration {
 	if err != nil {
 		return 0
 	}
-	interval := sched.Next(start).Sub(start)
+	interval := sched.Next(start.Add(tickEarly)).Sub(start)
+	if every, ok := sched.(robfig.ConstantDelaySchedule); ok {
+		interval = every.Delay // its Next is rounded to whole seconds
+	}
 	return interval - min(interval/10, cronTickMargin)
 }
 
-// perInstance are the tasks that change only the state of their own process, so every instance runs them.
+// perInstance are the tasks that change only the state of their own process or disk, so every instance runs them.
 var perInstance = map[string]bool{
-	"reload_log_shipping": true, // swaps this process's log writers
+	"reload_log_shipping":      true, // swaps this process's log writers
+	"resync_all_sshkeys":       true, // rewrites this instance's authorized_keys
+	"resync_all_sshprincipals": true, // rewrites this instance's authorized_principals
 }
 
-// claimRun takes the locks of a run on locker: for a scheduled run the tick ("cron_tick_<task>", released only when
-// the tick claim ends), then the run itself ("cron_<task>", held while it runs). ok is false when another instance
-// has the tick or the run, or the lock service failed: the run is skipped, never run unlocked.
-func (t *Task) claimRun(locker globallock.Locker, scheduled bool) (held context.Context, release func(), ok bool) {
+// tickClaims are the tick claims this instance holds, by task, released at shutdown so that a restarted instance
+// runs the RUN_AT_START tasks.
+var tickClaims sync.Map // name -> *tickClaimRelease
+
+type tickClaimRelease struct {
+	once    sync.Once
+	release func()
+}
+
+// releaseTickClaims releases the tick claims of this instance.
+func releaseTickClaims() {
+	tickClaims.Range(func(_, claim any) bool {
+		claim.(*tickClaimRelease).release()
+		return true
+	})
+}
+
+// claimRun takes the locks of a run on locker: for a scheduled run the tick ("cron_tick_<task>", held until the
+// claim taken at the start of the run ends, or this instance shuts down), then the run itself ("cron_<task>", held
+// while it runs). It returns RunBusy when another instance has the tick or the run and RunUnavailable when the lock
+// service failed: the run is skipped, never run unlocked.
+func (t *Task) claimRun(locker globallock.Locker, scheduled bool) (held context.Context, release func(), result RunResult) {
 	ctx := graceful.GetManager().ShutdownContext()
 	if perInstance[t.Name] {
-		return ctx, func() {}, true
+		return ctx, func() {}, RunStarted
 	}
 	releaseTick := func() {}
 	if scheduled {
-		claim := tickClaim(t.config.GetSchedule(), time.Now())
+		start := time.Now()
+		deadline := start.Add(tickClaim(t.config.GetSchedule(), start))
 		got, _, releaseClaim, err := locker.TryLock(ctx, "cron_tick_"+t.Name)
-		if err != nil || !got {
-			if err != nil {
-				log.Error("Skipping cron task %s: %v", t.Name, err)
-			}
-			return nil, nil, false
+		if err != nil {
+			log.Error("Skipping cron task %s: %v", t.Name, err)
+			return nil, nil, RunUnavailable
+		} else if !got {
+			return nil, nil, RunBusy
 		}
-		releaseTick = func() {
-			if claim <= 0 {
+		claim := &tickClaimRelease{}
+		claim.release = func() {
+			claim.once.Do(func() {
+				tickClaims.CompareAndDelete(t.Name, claim)
 				releaseClaim()
+			})
+		}
+		tickClaims.Store(t.Name, claim)
+		releaseTick = func() {
+			if wait := time.Until(deadline); wait > 0 {
+				time.AfterFunc(wait, claim.release)
 			} else {
-				time.AfterFunc(claim, releaseClaim)
+				claim.release()
 			}
 		}
 	}
 	got, runCtx, releaseRun, err := locker.TryLock(ctx, "cron_"+t.Name)
 	if err != nil || !got {
+		releaseTick() // still running elsewhere since an earlier tick: this tick is skipped everywhere
 		if err != nil {
 			log.Error("Skipping cron task %s: %v", t.Name, err)
-		} else {
-			log.Debug("Skipping cron task %s: it runs on another instance", t.Name)
+			return nil, nil, RunUnavailable
 		}
-		releaseTick() // still running elsewhere since an earlier tick: this tick is skipped everywhere
-		return nil, nil, false
+		log.Debug("Skipping cron task %s: it runs on another instance", t.Name)
+		return nil, nil, RunBusy
 	}
 	return runCtx, func() {
 		releaseRun()
 		releaseTick()
-	}, true
+	}, RunStarted
 }
 
-func (t *Task) run(ctx context.Context, doer *user_model.User, config Config, scheduled bool) {
+// start takes the run's locks and returns the run to execute, or nil with the reason it doesn't run.
+func (t *Task) start(ctx context.Context, doer *user_model.User, config Config, scheduled bool) (exec func(), result RunResult) {
 	actor := audit_model.SystemActor("cron:" + t.Name)
 	if requestActor := audit_model.ActorFromContext(ctx); requestActor != nil && doer != nil && doer.ID > 0 {
 		run := *requestActor
@@ -157,24 +224,17 @@ func (t *Task) run(ctx context.Context, doer *user_model.User, config Config, sc
 	// jobs that change data wait while maintenance mode is on, and run on their next schedule after it
 	if setting.GetMaintenance(graceful.GetManager().ShutdownContext()).ReadOnly() {
 		log.Info("Skipping cron task %s: maintenance mode is on", t.Name)
-		return
+		return nil, RunUnavailable
 	}
 	if !taskStatusTable.StartIfNotRunning(t.Name) {
-		return
+		return nil, RunBusy
 	}
-	defer taskStatusTable.Stop(t.Name)
 	// the run's locks across instances come before any bookkeeping, so an instance that skips the run writes none
-	held, release, ok := t.claimRun(globallock.DefaultLocker(), scheduled)
-	if !ok {
-		return
+	held, release, result := t.claimRun(globallock.DefaultLocker(), scheduled)
+	if result != RunStarted {
+		taskStatusTable.Stop(t.Name)
+		return nil, result
 	}
-	defer release()
-	t.lock.Lock()
-	if config == nil {
-		config = t.config
-	}
-	t.ExecTimes++
-	t.lock.Unlock()
 	if actor.Type == audit_model.ActorUser {
 		// a run started by hand is recorded once it starts, and not run when it can't be recorded
 		if err := audit_model.Record(audit_model.WithActor(ctx, actor), audit_model.Event{
@@ -182,9 +242,25 @@ func (t *Task) run(ctx context.Context, doer *user_model.User, config Config, sc
 			Data: map[string]any{"name": t.Name},
 		}); err != nil {
 			log.Error("Not running cron task %s: audit: %v", t.Name, err)
-			return
+			release()
+			taskStatusTable.Stop(t.Name)
+			return nil, RunUnavailable
 		}
 	}
+	return func() {
+		defer taskStatusTable.Stop(t.Name)
+		defer release()
+		t.exec(held, actor, doer, config)
+	}, RunStarted
+}
+
+func (t *Task) exec(held context.Context, actor *audit_model.Actor, doer *user_model.User, config Config) {
+	t.lock.Lock()
+	if config == nil {
+		config = t.config
+	}
+	t.ExecTimes++
+	t.lock.Unlock()
 	graceful.GetManager().RunWithShutdownContext(func(context.Context) {
 		defer func() {
 			if err := recover(); err != nil {

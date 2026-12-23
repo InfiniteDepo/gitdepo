@@ -273,7 +273,7 @@ func StorageRecalculate(ctx *context.Context) {
 		}
 		config.OwnerID = owner.ID
 	}
-	go task.RunWithUser(audit_model.WithActor(stdCtx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer, config) // a run already in progress makes this a no-op
-	ctx.Flash.Success(ctx.Tr("admin.storage.recalculate.started"))
+	flashCronStart(ctx, task.StartWithUser(audit_model.WithActor(stdCtx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer, config),
+		ctx.Tr("admin.storage.recalculate.started"), ctx.Tr("admin.dashboard.recalculate_repo_sizes"))
 	ctx.Redirect(setting.AppSubURL + "/admin/storage")
 }
