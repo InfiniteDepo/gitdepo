@@ -94,6 +94,11 @@ func reqReview(t int64, name string, delReq bool) *issues_model.Comment {
 	return c
 }
 
+func withOrigin(c *issues_model.Comment, content string) *issues_model.Comment {
+	c.Content = content
+	return c
+}
+
 func ghostReqReview(t, id int64) *issues_model.Comment {
 	c := testComment(t)
 	c.Type = issues_model.CommentTypeReviewRequest
@@ -594,6 +599,24 @@ func TestCombineReviewRequests(t *testing.T) {
 			afterCombined: []*issues_model.Comment{
 				reqReviewList(1, false, "titi", "toto-team"),
 				reqReviewList(121, true, "titi", "toto-team"),
+			},
+		},
+
+		// Requests of an approval rule or CODEOWNERS combine among themselves, never with others
+		{
+			name: "origins_apart",
+			beforeCombined: []*issues_model.Comment{
+				withOrigin(reqReview(1, "titi", false), `{"rule":"Docs"}`),
+				withOrigin(reqReview(2, "toto", false), `{"rule":"Docs"}`),
+				withOrigin(reqReview(3, "tata", false), `{"rule":"Gate"}`),
+				withOrigin(reqReview(4, "tutu-team", false), `{"code_owners":true}`),
+				reqReview(5, "tyty", false),
+			},
+			afterCombined: []*issues_model.Comment{
+				withOrigin(reqReviewList(1, false, "titi", "toto"), `{"rule":"Docs"}`),
+				withOrigin(reqReviewList(3, false, "tata"), `{"rule":"Gate"}`),
+				withOrigin(reqReviewList(4, false, "tutu-team"), `{"code_owners":true}`),
+				reqReviewList(5, false, "tyty"),
 			},
 		},
 

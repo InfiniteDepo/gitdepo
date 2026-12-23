@@ -272,6 +272,10 @@
 		"one": "%d branch could not be deleted or changed since the preview. It is offered again next time.",
 		"other": "%d branches could not be deleted or changed since the preview. They are offered again next time."
 	},
+	"repo.issues.review.add_review_request_by_rule": "The approval rule <strong>%[3]s</strong> requested review from %[1]s %[2]s",
+	"repo.issues.review.add_review_requests_by_rule": "The approval rule <strong>%[3]s</strong> requested reviews from %[1]s %[2]s",
+	"repo.issues.review.add_review_request_by_code_owners": "CODEOWNERS requested review from %[1]s %[2]s",
+	"repo.issues.review.add_review_requests_by_code_owners": "CODEOWNERS requested reviews from %[1]s %[2]s",
 	"repo.issues.review.apply_suggestion": "Apply suggestion",
 	"repo.issues.review.suggested_change_commit": "Apply suggestion",
 	"repo.issues.review.add_suggestion_to_batch": "Add suggestion to batch",
@@ -1947,6 +1951,7 @@
 	"repo.settings.approval_rule_error_codeowners0": "A rule that only requests reviews (0 approvals) can't require code owners.",
 	"repo.settings.approval_rule_error_pattern": "A pattern is too complex: at most 255 bytes, 6 wildcards (* and ?) and 3 alternations ({a,b}), not nested.",
 	"repo.settings.approval_rule_error_count": "At least 1 approval is required, or 0 when the rule requests reviews.",
+	"repo.settings.approval_rule_error_organization": "Approval rule \"%[1]s\": %[2]s is an organization, which can't approve. Pick a team of it or its members instead.",
 	"repo.settings.approval_rule_error_approvers": "Choose at least one user or team, or require code owners.",
 	"repo.settings.approval_rule_name_help": "Shown in pull requests. Clear it to remove the rule when JavaScript is off.",
 	"repo.settings.approval_rule_count_help": "How many of the users and teams below must approve. 0 (only with review requests) requires nothing.",

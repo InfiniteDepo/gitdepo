@@ -11,6 +11,7 @@ import (
 
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/translation"
 	user_service "forgejo.org/services/user"
 
 	"github.com/urfave/cli/v3"
@@ -81,5 +82,24 @@ func runDeleteUser(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("The user %s does not match the provided id %d", user.Name, c.Int64("id"))
 	}
 
-	return user_service.DeleteUser(ctx, user, c.Bool("purge"))
+	// like the admin page, warn of what the user leaving leaves without enough approvers; the warning never blocks
+	var leaving []string
+	if user.IsActive && !user.ProhibitLogin {
+		translation.InitLocales(ctx)
+		if warnings, err := user_service.LastApproverWarnings(ctx, []int64{user.ID}); err != nil {
+			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Could not check the approvers this change affects: %v\n", err)
+		} else {
+			leaving = user_service.LastApproverLines(translation.NewLocale("en-US"), warnings, 20, 0, 0)
+		}
+	}
+	if err := user_service.DeleteUser(ctx, user, c.Bool("purge")); err != nil {
+		return err
+	}
+	for i, line := range leaving {
+		if i > 0 {
+			line = "  - " + line
+		}
+		_, _ = fmt.Fprintln(c.Root().Writer, line)
+	}
+	return nil
 }

@@ -29,6 +29,7 @@ import (
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -308,6 +309,62 @@ func TestDefaultReviewersNeverRequested(t *testing.T) {
 			index := p.pr("master", "head-private", "x", create("x.txt", "x"))
 			assert.Empty(t, p.requested(index))
 		})
+	})
+}
+
+// timelineEvents returns the texts of the event items on the pull request page, whitespace collapsed.
+func timelineEvents(t *testing.T, link string) []string {
+	t.Helper()
+	resp := loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+	var texts []string
+	NewHTMLParser(t, resp.Body).Find(".timeline-item.event .text").Each(func(_ int, s *goquery.Selection) {
+		texts = append(texts, strings.Join(strings.Fields(s.Text()), " "))
+	})
+	return texts
+}
+
+// The timeline credits a default-reviewer request to the approval rule that made it, never to the pull request
+// author, and keeps it apart from requests of another rule or made by hand at the same time.
+func TestDefaultReviewersTimelineCredit(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		e := newDREnv(t, 1)
+		for _, name := range []string{"user4", "user5", "user8", "user10"} {
+			e.collaborator(name, "write")
+		}
+		e.branch("dr-credit")
+		e.protect("dr-credit", requestRule("Docs", 0, "", "user4", "user5"), requestRule("Gate", 1, "", "user5", "user10"))
+		index := e.pr("dr-credit", "head-credit", "credit", create("credit.txt", "c"))
+		require.Equal(t, []string{"user10", "user4", "user5"}, e.requested(index))
+		e.do("POST", fmt.Sprintf("/pulls/%d/requested_reviewers", index), &api.PullReviewRequestOptions{Reviewers: []string{"user8"}}, http.StatusCreated)
+
+		var events []string
+		for _, text := range timelineEvents(t, fmt.Sprintf("/user2/repo1/pulls/%d", index)) {
+			if strings.Contains(text, "review") {
+				events = append(events, text)
+			}
+		}
+		require.Len(t, events, 3, "%q", events)
+		// user5 is asked by both rules and credited to Gate, whose approval counts, not to the advisory Docs
+		docs, gate := "The approval rule Docs requested review from user4 ", `^The approval rule Gate requested reviews from (user10, user5|user5, user10) `
+		if !strings.HasPrefix(events[0], docs) { // users are asked in no particular order
+			events[0], events[1] = events[1], events[0]
+		}
+		assert.True(t, strings.HasPrefix(events[0], docs), "%q", events)
+		assert.Regexp(t, gate, events[1])
+		assert.Regexp(t, `^user2 requested review from user8 `, events[2])
+
+		// the API timeline shows no body for review requests, only the origin's words on the page
+		var timeline []*api.TimelineComment
+		token := getUserToken(t, "user2", auth_model.AccessTokenScopeReadIssue)
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("%s/issues/%d/timeline", e.api, index)).AddTokenAuth(token), http.StatusOK), &timeline)
+		requests := 0
+		for _, c := range timeline {
+			if c.Type == "review_request" {
+				requests++
+				assert.Empty(t, c.Body)
+			}
+		}
+		assert.Equal(t, 4, requests)
 	})
 }
 

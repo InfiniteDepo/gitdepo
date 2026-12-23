@@ -23,6 +23,10 @@ func TestDefaultRobotsTxt(t *testing.T) {
 	robotsTxt := string(defaultRobotsTxt())
 	assert.Contains(t, robotsTxt, "https://forgejo.org/docs/v0.0/admin/advanced/search-engines/") // derived from setting.AppDocsVer
 	assert.Equal(t, robotsTxt, string(defaultRobotsTxt()), "subsequent call still works")
+
+	// nothing is kept from an earlier call: a later version shows (TestRobotsTxt failed after any earlier request)
+	defer test.MockVariableValue(&setting.AppDocsVer, func() string { return "v0.1" })()
+	assert.Contains(t, string(defaultRobotsTxt()), "https://forgejo.org/docs/v0.1/admin/advanced/search-engines/")
 }
 
 func TestRobotsTxtSitemap(t *testing.T) {
@@ -44,7 +48,7 @@ func TestRobotsTxtSitemap(t *testing.T) {
 	setting.Service.Explore.RequireSigninView = false
 	setting.Other.EnableSitemap = false
 	assert.NotContains(t, get(), "Sitemap:")
-	assert.NotContains(t, string(defaultRobotsTxt()), "Sitemap:", "the cached default is never changed")
+	assert.NotContains(t, string(defaultRobotsTxt()), "Sitemap:", "the default is never changed")
 }
 
 func TestLlmsTxt(t *testing.T) {

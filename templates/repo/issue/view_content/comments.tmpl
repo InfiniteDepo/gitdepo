@@ -543,7 +543,19 @@
 				</div>
 			</div>
 		{{else if eq .Type 27}}
-			{{if or .AddedRequestReview .RemovedRequestReview}}
+			{{$origin := .ReviewRequestOrigin}}
+			{{if and (or $origin.Rule $origin.CodeOwners) .AddedRequestReview (not .RemovedRequestReview)}}
+				<div class="timeline-item event" id="{{.HashTag}}">
+					<span class="badge">{{svg "octicon-eye"}}</span>
+					<span class="text grey muted-links">
+						{{if $origin.CodeOwners}}
+							{{ctx.Locale.TrN (len .AddedRequestReview) "repo.issues.review.add_review_request_by_code_owners" "repo.issues.review.add_review_requests_by_code_owners" (RenderReviewRequest $.Context .AddedRequestReview) $createdStr}}
+						{{else}}
+							{{ctx.Locale.TrN (len .AddedRequestReview) "repo.issues.review.add_review_request_by_rule" "repo.issues.review.add_review_requests_by_rule" (RenderReviewRequest $.Context .AddedRequestReview) $createdStr $origin.Rule}}
+						{{end}}
+					</span>
+				</div>
+			{{else if or .AddedRequestReview .RemovedRequestReview}}
 				<div class="timeline-item event" id="{{.HashTag}}">
 					<span class="badge">{{svg "octicon-eye"}}</span>
 					{{template "shared/user/avatarlink" dict "user" .Poster}}

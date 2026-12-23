@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +75,9 @@ func CodeOwnerTestCommon(t *testing.T, u *url.URL, codeownerTest CodeownerTest) 
 
 		pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, HeadBranch: "user2/codeowner-normal"})
 		unittest.AssertExistsIf(t, true, &issues_model.Review{IssueID: pr.IssueID, Type: issues_model.ReviewTypeRequest, ReviewerID: 5})
+		// the timeline credits the request to CODEOWNERS, not to the pull request author
+		events := timelineEvents(t, fmt.Sprintf("%s/pulls/%d", repo.Link(), pr.Index))
+		require.True(t, slices.ContainsFunc(events, func(e string) bool { return strings.HasPrefix(e, "CODEOWNERS requested review from user5 ") }), "%q", events)
 	})
 
 	t.Run("Forked repository", func(t *testing.T) {

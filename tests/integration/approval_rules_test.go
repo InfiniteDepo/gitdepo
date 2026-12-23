@@ -397,6 +397,13 @@ func TestApprovalRulesMerge(t *testing.T) {
 			require.Equal(t, 1, cards.Length())
 			assert.Equal(t, "Web2", cards.AttrOr("value", ""))
 			assert.Equal(t, "Web2", get("ar-edit-web")[0].Name)
+			// an organization as a user is refused with its own message, and the typed card is kept
+			values = url.Values{"rule_id": {ruleID}, "rule_name": {"ar-edit-web"}, "approval_rule_name": {"Org"}, "approval_rule_count": {"1"}, "approval_rule_users": {"org3"}}
+			e.owner.Session.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/user2/repo1/settings/branches/edit", values), http.StatusSeeOther)
+			page = edit()
+			assert.Contains(t, page.Find(".flash-error").Text(), `Approval rule "Org": org3 is an organization, which can't approve.`)
+			assert.Equal(t, "org3", page.Find(`.approval-rule-cards input[name="approval_rule_users"]`).AttrOr("value", ""))
+			assert.Equal(t, "Web2", get("ar-edit-web")[0].Name)
 			// only the trailing empty field: the rules are cleared and the editor shows no card
 			e.owner.Session.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/user2/repo1/settings/branches/edit", url.Values{"rule_id": {ruleID}, "rule_name": {"ar-edit-web"}, "approval_rule_name": {""}}), http.StatusSeeOther)
 			assert.Empty(t, get("ar-edit-web"))
