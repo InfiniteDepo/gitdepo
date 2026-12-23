@@ -151,8 +151,8 @@ func ownedTokenUserNames(ctx *context.APIContext, tokens []*auth_model.AccessTok
 	return names, nil
 }
 
-// ownedTokenRepos resolves the repositories an organization token selects ("repo" or "project/repo"); a name outside
-// the organization is refused.
+// ownedTokenRepos resolves the repositories an organization token selects ("repo" or "project/repo",
+// RepoByPathInOwner); an unknown, foreign or malformed path is one plain 422.
 func ownedTokenRepos(ctx *context.APIContext, orgName string, names []string) ([]*repo_model.Repository, bool) {
 	if len(names) > maxOwnedTokenRepos {
 		ctx.Error(http.StatusUnprocessableEntity, "", fmt.Sprintf("at most %d repositories", maxOwnedTokenRepos))
@@ -160,16 +160,12 @@ func ownedTokenRepos(ctx *context.APIContext, orgName string, names []string) ([
 	}
 	repos := make([]*repo_model.Repository, 0, len(names))
 	for _, name := range names {
-		project, leaf, ok := strings.Cut(name, "/")
-		if !ok {
-			project, leaf = "", name
-		}
-		repo, err := repo_model.GetRepositoryByRef(ctx, orgName, project, leaf)
+		repo, err := RepoByPathInOwner(ctx, orgName, name)
 		if err != nil {
 			if repo_model.IsErrRepoNotExist(err) {
-				ctx.Error(http.StatusUnprocessableEntity, "", "repository not found in the organization: "+name)
+				ctx.Error(http.StatusUnprocessableEntity, "", "a repository is not found in the organization")
 			} else {
-				ctx.Error(http.StatusInternalServerError, "GetRepositoryByRef", err)
+				ctx.Error(http.StatusInternalServerError, "RepoByPathInOwner", err)
 			}
 			return nil, false
 		}
