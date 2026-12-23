@@ -575,13 +575,14 @@ func pullBranchProtectionChecks(ctx context.Context, pr *issues_model.PullReques
 		return fmt.Errorf("LoadBaseRepo: %w", err)
 	}
 
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return fmt.Errorf("LoadProtectedBranch: %v", err)
 	}
 	queued := git_model.MergeQueueRule(rules) != nil
 	for _, pb := range rules {
-		if exempt != nil && exempt(pb) {
+		// a rules file has no exemption: it only adds checks, an admin changes it on the target branch
+		if exempt != nil && !pb.FromRulesFile && exempt(pb) {
 			continue
 		}
 		goOn := true
@@ -626,6 +627,11 @@ func withPusherNote(ctx context.Context, pb *git_model.ProtectedBranch, pr *issu
 }
 
 func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest, pb *git_model.ProtectedBranch, skipProtectedFilesCheck, queued bool, veto func(check, reason string) bool) error {
+	if len(pb.RulesFileErrors) > 0 {
+		veto(VetoRulesFile, fmt.Sprintf("The rules file %s of the branch %s is invalid: %s", git_model.RulesFilePath, pb.RulesFileBranch, strings.Join(pb.RulesFileErrors, "; ")))
+		return nil // an invalid file sets no other check
+	}
+
 	isPass, err := isPullCommitStatusPass(ctx, pr, pb)
 	if errors.Is(err, ErrHeadBranchMissing) {
 		if !veto(VetoHeadBranchMissing, "The head branch does not exist") {

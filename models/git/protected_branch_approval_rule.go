@@ -50,6 +50,10 @@ type ApprovalRule struct {
 	UpdatedUnix         timeutil.TimeStamp `xorm:"updated"`
 
 	paths *pathMatcher `xorm:"-"` // PathPatterns compiled once, by pathMatcher
+
+	// PickRandom asks only this many of the users (and members of the teams) for a review, chosen at random; only
+	// rules from a rules file set it.
+	PickRandom int `xorm:"-"`
 }
 
 // pathMatcher holds the compiled path patterns of a rule; invalid if a stored pattern is beyond the limits.

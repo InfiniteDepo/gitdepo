@@ -471,6 +471,8 @@ func TestPusherApprovalsOrg(t *testing.T) {
 			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/reviews", link, pr.Index), &api.CreatePullReviewOptions{Event: api.ReviewStateApproved}).AddTokenAuth(ctx.Token), http.StatusOK)
 		}
 		merge := func(expected int) string {
+			// a push starts the pull request check in a goroutine, and a merge during it is refused ("try again later")
+			require.Eventually(t, func() bool { return !pullTaskRunning() }, 15*time.Second, 50*time.Millisecond)
 			req := NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/merge", link, pr.Index), &forms.MergePullRequestForm{Do: "merge"}).AddTokenAuth(repo.Token)
 			return MakeRequest(t, req, expected).Body.String()
 		}

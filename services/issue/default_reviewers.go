@@ -6,6 +6,8 @@ package issue
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
@@ -35,13 +37,13 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return nil, err
 	}
-	matched, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	matched, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return nil, err
 	}
 	var rules []*git_model.ApprovalRule
 	for _, pb := range matched {
-		approvalRules, err := git_model.GetApprovalRules(ctx, pb.ID)
+		approvalRules, err := pb.ApprovalRules(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -65,28 +67,35 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 	// the timeline names the first rule with a count that asks someone, else the first rule that asks them
 	userRule, teamRule := map[int64]string{}, map[int64]string{}
 	budget := git_model.NewPathMatchBudget() // one for all rules, see git_model.PathMatchBudget
-	for _, r := range rules {
-		if !newlyApplies(r, budget, files, oldFiles, oldHead != "") {
-			continue
-		}
-		for _, id := range r.UserIDs {
-			if _, ok := userRule[id]; !ok || r.RequiredCount > 0 && !userIDs[id] {
-				userRule[id] = r.Name
-			}
-			userIDs[id] = userIDs[id] || r.RequiredCount > 0
-		}
-		for _, id := range r.TeamIDs {
-			if _, ok := teamRule[id]; !ok || r.RequiredCount > 0 && !teamIDs[id] {
-				teamRule[id] = r.Name
-			}
-			teamIDs[id] = teamIDs[id] || r.RequiredCount > 0
-		}
-	}
 	// a person removed these requests: they are never made again on this pull request
 	var removed []*issues_model.Comment
 	if err := db.GetEngine(ctx).Cols("assignee_id", "assignee_team_id").Where("issue_id = ? AND type = ? AND removed_assignee = ?",
 		issue.ID, issues_model.CommentTypeReviewRequest, true).Find(&removed); err != nil {
 		return nil, err
+	}
+	for _, r := range rules {
+		if !newlyApplies(r, budget, files, oldFiles, oldHead != "") {
+			continue
+		}
+		ruleUserIDs, ruleTeamIDs := r.UserIDs, r.TeamIDs
+		if r.PickRandom > 0 {
+			if ruleUserIDs, err = pickReviewers(ctx, issue, pr, r, removed); err != nil {
+				return nil, err
+			}
+			ruleTeamIDs = nil
+		}
+		for _, id := range ruleUserIDs {
+			if _, ok := userRule[id]; !ok || r.RequiredCount > 0 && !userIDs[id] {
+				userRule[id] = r.Name
+			}
+			userIDs[id] = userIDs[id] || r.RequiredCount > 0
+		}
+		for _, id := range ruleTeamIDs {
+			if _, ok := teamRule[id]; !ok || r.RequiredCount > 0 && !teamIDs[id] {
+				teamRule[id] = r.Name
+			}
+			teamIDs[id] = teamIDs[id] || r.RequiredCount > 0
+		}
 	}
 	for _, c := range removed {
 		delete(userIDs, c.AssigneeID)
@@ -164,6 +173,53 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 		}
 	}
 	return notifiers, nil
+}
+
+// pickReviewers returns r.PickRandom of the users of the rule and the members of its teams, chosen at random among
+// those who may be asked. One who already reviews or was asked counts as one of them, so asking again picks nobody
+// new, and one whose request a person removed is never picked.
+func pickReviewers(ctx context.Context, issue *issues_model.Issue, pr *issues_model.PullRequest, r *git_model.ApprovalRule, removed []*issues_model.Comment) ([]int64, error) {
+	ids := slices.Clone(r.UserIDs)
+	members, err := org_model.GetTeamsMemberIDs(ctx, r.TeamIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, teamID := range r.TeamIDs {
+		ids = append(ids, members[teamID]...)
+	}
+	ids = slices.DeleteFunc(ids, func(id int64) bool {
+		return slices.ContainsFunc(removed, func(c *issues_model.Comment) bool { return c.AssigneeID == id })
+	})
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	users, err := user_model.GetUserByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	rand.Shuffle(len(users), func(i, j int) { users[i], users[j] = users[j], users[i] })
+	var picked []int64
+	have := 0
+	for _, u := range users {
+		if have >= r.PickRandom {
+			break
+		}
+		_, err := issues_model.GetReviewByIssueIDUserIDAndTypes(ctx, issue.ID, u.ID, []issues_model.ReviewType{
+			issues_model.ReviewTypeApprove, issues_model.ReviewTypeReject, issues_model.ReviewTypeComment, issues_model.ReviewTypeRequest,
+		})
+		if err == nil {
+			have++
+			continue
+		} else if !issues_model.IsErrReviewNotExist(err) {
+			return nil, err
+		}
+		if ok, err := mayRequestReview(ctx, issue, pr, u); err != nil {
+			log.Error("%-v default reviewer %d: %v", pr, u.ID, err)
+		} else if ok {
+			picked = append(picked, u.ID)
+			have++
+		}
+	}
+	return picked, nil
 }
 
 // newlyApplies returns whether the rule asks now: when the pull request opens or is retargeted (push false) if its

@@ -14,6 +14,7 @@
 	{{- else if .PRTitleRuleError}}red
 	{{- else if .IsFilesConflicted}}grey
 	{{- else if .IsPullRequestBroken}}red
+	{{- else if .RulesFileErrors}}red
 	{{- else if .IsBlockedByApprovals}}red
 	{{- else if .IsBlockedByApprovalRules}}red
 	{{- else if .IsBlockedByRejection}}red
@@ -150,6 +151,15 @@
 					{{ctx.Locale.Tr "repo.pulls.is_ancestor"}}
 				</div>
 			{{else if or .Issue.PullRequest.CanAutoMerge .Issue.PullRequest.IsEmpty}}
+				{{if .RulesFileErrors}}
+					<div class="item rules-file-errors">
+						{{svg "octicon-x"}}
+						{{ctx.Locale.Tr "repo.pulls.blocked_by_rules_file" .RulesFilePath .RulesFileBranch}}
+					</div>
+					<ul class="rules-file-errors">
+						{{range .RulesFileErrors}}<li>{{.}}</li>{{end}}
+					</ul>
+				{{end}}
 				{{template "repo/issue/view_content/approval_rules" .}}
 				{{if not .IsBlockedByApprovals}}{{template "repo/issue/view_content/pusher_notes" .}}{{end}}
 				{{if .IsBlockedByApprovals}}
@@ -219,7 +229,7 @@
 					</div>
 				{{end}}
 
-				{{$notAllOverridableChecksOk := or .IsBlockedByApprovals .IsBlockedByApprovalRules .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
+				{{$notAllOverridableChecksOk := or .RulesFileErrors .IsBlockedByApprovals .IsBlockedByApprovalRules .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
 
 				{{/* admin can merge without checks, writer can merge when checks succeed */}}
 				{{$canMergeNow := and (or .AdminCanOverride (not $notAllOverridableChecksOk)) (or (not .AllowMerge) (not $signingBlocksAllMergeStyles))}}

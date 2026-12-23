@@ -719,6 +719,7 @@ func Routes() *web.Route {
 			m.Get("/announcements", misc.ListActiveAnnouncements)
 			m.Get("/signing-key.gpg", misc.SigningKey)
 			m.Get("/signing-key.ssh", misc.SSHSigningKey)
+			m.Get("/rules-file/schema.json", misc.RulesFileSchema)
 			m.Post("/markup", reqToken(), bind(api.MarkupOption{}), misc.Markup)
 			m.Post("/markdown", reqToken(), bind(api.MarkdownOption{}), misc.Markdown)
 			m.Post("/markdown/raw", reqToken(), misc.MarkdownRaw)
@@ -1133,6 +1134,7 @@ func Routes() *web.Route {
 				m.Post("/markup", reqToken(), bind(api.MarkupOption{}), misc.Markup)
 				m.Post("/markdown", reqToken(), bind(api.MarkdownOption{}), misc.Markdown)
 				m.Post("/markdown/raw", reqToken(), misc.MarkdownRaw)
+				m.Post("/rules-file/validate", reqToken(), reqRepoReader(unit.TypeCode), bind(api.RulesFileValidateOption{}), repo.ValidateRulesFile)
 				if !setting.Repository.DisableStars {
 					m.Get("/stargazers", repo.ListStargazers)
 				}

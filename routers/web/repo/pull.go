@@ -610,7 +610,7 @@ func PrepareViewPullInfo(ctx *context.Context, issue *issues_model.Issue) *git.C
 
 	setMergeTarget(ctx, pull)
 
-	pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, repo.ID, pull.BaseBranch)
+	pbs, err := git_model.GetPullRequestRules(ctx, repo.ID, pull.BaseBranch)
 	if err != nil {
 		ctx.ServerError("LoadProtectedBranch", err)
 		return nil
@@ -1520,6 +1520,8 @@ func mergeVetoText(ctx *context.Context, check string) template.HTML {
 		return ctx.Tr("repo.pulls.veto.signing")
 	case pull_service.VetoDependencies:
 		return ctx.Tr("repo.pulls.veto.dependencies")
+	case pull_service.VetoRulesFile:
+		return ctx.Tr("repo.pulls.veto.rules_file")
 	}
 	return ctx.Tr("repo.pulls.veto.other") // merged and closed pull requests have no merge box
 }

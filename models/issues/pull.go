@@ -967,7 +967,7 @@ func countsStaleApprovals(ctx context.Context, protectBranch *git_model.Protecte
 		protectBranch.DismissStaleApprovals && protectBranch.DismissStaleApprovalsMode != git_model.DismissApprovalsCodeOwners {
 		return false, nil
 	}
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, pr.BaseRepoID, pr.BaseBranch)
+	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, err
 	}

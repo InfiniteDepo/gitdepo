@@ -72,7 +72,7 @@ func StackStatuses(ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 		return nil, err
 	}
 
-	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, repo.ID, stack.BaseBranch)
+	rules, err := git_model.GetPullRequestRules(ctx, repo.ID, stack.BaseBranch)
 	if err != nil {
 		return nil, err
 	}

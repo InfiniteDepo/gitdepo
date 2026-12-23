@@ -2007,7 +2007,7 @@ func ViewIssue(ctx *context.Context) {
 		ctx.Data["DefaultSquashMergeBody"] = defaultSquashMergeBody
 
 		// the merge box shows what every matching rule (repository and organization) still needs
-		pbs, err := git_model.GetMatchedProtectedBranchRules(ctx, pull.BaseRepoID, pull.BaseBranch)
+		pbs, err := git_model.GetPullRequestRules(ctx, pull.BaseRepoID, pull.BaseBranch)
 		if err != nil {
 			ctx.ServerError("LoadProtectedBranch", err)
 			return
@@ -2021,6 +2021,11 @@ func ViewIssue(ctx *context.Context) {
 			ctx.Data["ProtectedBranch"] = pbs[0]
 			for _, pb := range pbs {
 				pb.Repo = pull.BaseRepo
+				if len(pb.RulesFileErrors) > 0 {
+					ctx.Data["RulesFileErrors"] = pb.RulesFileErrors
+					ctx.Data["RulesFileBranch"] = pb.RulesFileBranch
+					ctx.Data["RulesFilePath"] = git_model.RulesFilePath
+				}
 				if ctx.Doer != nil {
 					showMergeInstructions = showMergeInstructions && pb.CanUserPush(ctx, ctx.Doer)
 				}

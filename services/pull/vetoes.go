@@ -40,6 +40,7 @@ const (
 	VetoProtectedFiles          = "protected_files"
 	VetoSigning                 = "signing"
 	VetoDependencies            = "dependencies"
+	VetoRulesFile               = "rules_file" // the rules file of the target branch is invalid
 )
 
 // Veto is a check that blocks a merge.
