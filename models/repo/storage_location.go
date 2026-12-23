@@ -5,6 +5,7 @@ package repo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -81,4 +82,42 @@ func AssignStorageLocation(ctx context.Context, owner *user_model.User, repo *Re
 		}
 	}
 	return UpdateRepositoryCols(ctx, repo, "storage_share", "storage_folder")
+}
+
+// SwitchingStorageMessage is what a change of git data answers when it waited too long for its repository's storage
+// switch: web pages, the API (503 with Retry-After) and git's own output.
+const SwitchingStorageMessage = "This repository is switching storage, try again in a moment"
+
+// SwitchingStorageRetryAfter is the Retry-After, in seconds, of a refusal with SwitchingStorageMessage.
+const SwitchingStorageRetryAfter = 10
+
+// ErrSwitchingStorage refuses a change of git data that waited too long for its repository's storage switch.
+type ErrSwitchingStorage struct {
+	RepoID int64
+}
+
+func (err ErrSwitchingStorage) Error() string {
+	return SwitchingStorageMessage
+}
+
+// IsErrSwitchingStorage reports whether err is or wraps an ErrSwitchingStorage.
+func IsErrSwitchingStorage(err error) bool {
+	return errors.As(err, &ErrSwitchingStorage{})
+}
+
+// GetStorageLocation reads the stored location of a repository, for code that waited for a switch with a repository
+// loaded before it.
+func GetStorageLocation(ctx context.Context, repoID int64) (share, folder string, err error) {
+	var loc struct {
+		StorageShare  string
+		StorageFolder string
+	}
+	has, err := db.GetEngine(ctx).Table("repository").Cols("storage_share", "storage_folder").Where("id = ?", repoID).Get(&loc)
+	if err != nil {
+		return "", "", err
+	}
+	if !has {
+		return "", "", ErrRepoNotExist{ID: repoID}
+	}
+	return loc.StorageShare, loc.StorageFolder, nil
 }

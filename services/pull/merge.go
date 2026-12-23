@@ -25,6 +25,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/references"
@@ -220,6 +221,20 @@ func MergeForwardSkipped(ctx context.Context) bool {
 // Merge merges pull request to base repository.
 // Caller should check PR is ready to be merged (review and status checks)
 func Merge(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, baseGitRepo *git.Repository, mergeStyle repo_model.MergeStyle, expectedHeadCommitID, message string, wasAutoMerged bool) error {
+	// the base repository takes the merge: a storage switch waits for it (its paths are read below, once held). The
+	// write lock comes before the pull request's: one order everywhere (see repo_module.LockWrite).
+	ctx, unlock, err := repo_module.LockWrite(ctx, &repo_model.Repository{ID: pr.BaseRepoID})
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// merges into one branch run one after another: the later one builds on the earlier one's result instead of losing
+	// the push race (merges held back by a storage switch all resume at once)
+	ctx, releaseBase, err := globallock.Lock(ctx, fmt.Sprintf("pull_merge_%d_%s", pr.BaseRepoID, pr.BaseBranch))
+	if err != nil {
+		return err
+	}
+	defer releaseBase()
 	ctx, release, err := lockPull(ctx, pr.ID)
 	if err != nil {
 		return err

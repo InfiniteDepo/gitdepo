@@ -37,6 +37,10 @@ func ShrinkAfterDelete(ctx context.Context, repo *repo_model.Repository, locked 
 	if !locked {
 		return
 	}
+	// a repository being moved is skipped: its copy is filled with fetches that pruning could break
+	if moving, err := repo_model.HasActiveRepoMove(ctx, repo.ID); err != nil || moving {
+		return
+	}
 	for _, dir := range []string{repo.RepoPath(), repo.WikiPath()} {
 		if isDir, _ := util.IsDir(dir); !isDir {
 			continue

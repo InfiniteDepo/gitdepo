@@ -225,9 +225,19 @@ func runPushSync(ctx context.Context, m *repo_model.PushMirror) error {
 		// git config.  We need to remove any `fetch` configurations that were leftover from that error, as they caused
 		// source repository references to rollback: https://codeberg.org/forgejo/forgejo/issues/14273 Exit code 5 is
 		// ignored; that occurs when `git config --unset-all` finds nothing to remove.
-		if _, _, err := git.NewCommand(ctx, "config", "--unset-all").
-			AddDynamicArguments("remote." + m.RemoteName + ".fetch").
-			RunStdString(&git.RunOpts{Dir: path}); err != nil && !git.IsErrorExitCode(err, 5) {
+		if err := repository.WithWriteWait(ctx, repo, func(ctx context.Context) error {
+			if isWiki {
+				path = repo.WikiPath()
+			} else {
+				path = repo.RepoPath()
+			}
+			if _, _, err := git.NewCommand(ctx, "config", "--unset-all").
+				AddDynamicArguments("remote." + m.RemoteName + ".fetch").
+				RunStdString(&git.RunOpts{Dir: path}); err != nil && !git.IsErrorExitCode(err, 5) {
+				return err
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 		remoteURL, err := git.GetRemoteURL(ctx, path, m.RemoteName)

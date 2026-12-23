@@ -31,8 +31,35 @@ An adopted repository (Site administration → Unadopted repositories) is always
 
 ## Renames and moves
 
-- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Copying repositories to the share of their new owner or project comes in a later step of #651.
+- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share).
 - **legacy:** as before, the directories follow the names: a rename or transfer moves them on disk, and the recorded folder is updated in the same change.
+
+## Moving a repository to another share
+
+An administrator of a repository can move it to another share, e.g. to its project's share after a transfer, without taking it offline. Only by-id shares are targets (`p-<project id>`, `o-<org id>-direct`, `u-<user id>`); the doer must also be allowed to create repositories where the share belongs (a member of a team that may create repositories in that organization, the user of a `u-` share, or a site administrator).
+
+```sh
+# API (202 Accepted, the move runs in the background)
+POST /api/v1/repos/{owner}/{repo}/storage/moves      {"target_share": "p-12"}
+GET  /api/v1/repos/{owner}/{repo}/storage/moves[/{id}]
+POST /api/v1/repos/{owner}/{repo}/storage/moves/{id}/cancel
+POST /api/v1/repos/{owner}/{repo}/storage/moves/{id}/rollback
+# command line, on a server node (the server's cron task repo_moves picks the move up within a minute)
+gitdepo admin repo-move start --repo org/project/api --to p-12
+gitdepo admin repo-move status --repo org/project/api [--id 7]
+gitdepo admin repo-move cancel|rollback --repo org/project/api --id 7
+```
+
+A move is a row in `repo_move` that runs as a background job (`services/repomove`) and resumes after a crash or a restart from the state it was in (`queued`, `copying`, `cutover`; the cron task `repo_moves` queues the moves an instance left). Each move is recorded in the audit log: `repo.storage.move_started`, `repo.storage.cutover`, `repo.storage.move_finished`, `repo.storage.move_cancelled`, `repo.storage.move_failed`.
+
+1. **Copy, without a lock.** The target is created (`git init --bare`, and the wiki if there is one) and filled with `git fetch --prune` of every ref from the source, until a fetch finds nothing new (at most 5 rounds). Users keep pushing and merging meanwhile: git objects never change once written.
+2. **Cutover, under the repository's write lock.** Every change of git data holds the lock `repo_write_<repository ID>` shared (pushes over HTTP and SSH, merges, updates of pull requests, web and API edits, branch and tag changes, releases, wiki edits, mirror syncs, the merge queue, merge forward, git hook edits); the cutover takes it exclusively, together with `repo_working_<repository ID>`, so transfers and renames wait too. It waits at most 20 seconds for the running changes to finish; if they don't, it lets the waiting changes through, copies again and retries 10 seconds later (up to 30 times). Once held, it makes the source read-only, fetches once more, copies HEAD and the symbolic refs, `config`, `description`, `hooks`, `info` and `git-daemon-export-ok`, compares the ref lists of source and target (they must be identical) and runs `git fsck --connectivity-only` on the target. Then one transaction switches `storage_share` and `storage_folder`, and the changes that waited go on at the new location.
+3. **Failure or cancel before the switch** leaves the source as it was (writable again) and deletes the partial target. A move can be cancelled while it is queued or copying, not during its cutover.
+4. **The old copy is kept read-only** for `STORAGE_MOVE_RETENTION` (default 7 days), then the cron task `repo_moves` removes it; it removes the old copy of a repository deleted for good (not one in the trash) at its next run. A legacy old copy is kept as `ROOT/.repo-moves/<move id>.git`, out of its owner's directory. Within that time, a rollback is a move back into the kept copy: it is made writable, filled with what changed since, and switched to the same way. LFS objects, attachments and packages are not in the repository's share, so a move doesn't copy them.
+
+A change that waits for a cutover longer than `[repository] STORAGE_MOVE_LOCK_TIMEOUT` (default 1 minute) is refused with `503 Service Unavailable`, `Retry-After: 10` and "This repository is switching storage, try again in a moment"; git shows the same text for a push over HTTP or SSH. Auto merges, the merge queue, mirror syncs and merge forward steps wait as long as it takes and are never dropped. Maintenance (`git gc`, the health check, the repack after narrowing a mirror's filter) skips a repository while it is being moved.
+
+The lock is a shared/exclusive lock of `modules/globallock` (`RLock`/`WLock`, on Redis with `[global_lock] SERVICE_TYPE = redis`), so it holds across instances; an exclusive waiter stops new shared holders. A change that calls another one passes the context that holds the lock, and the hooks of a push are marked as holding it, so nested changes never wait for a cutover that waits for them.
 
 ## Providers
 

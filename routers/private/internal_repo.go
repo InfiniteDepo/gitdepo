@@ -12,10 +12,17 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
+	repo_module "forgejo.org/modules/repository"
 	app_context "forgejo.org/services/context"
 )
 
 // This file contains common functions relating to setting the Repository for the internal routes
+
+// pushHoldsWriteLock marks the repository's write lock as held for a hook: the push that runs it holds it (git HTTP and
+// serv take it before git runs), so a change the hook makes never waits for a storage switch that waits for the push.
+func pushHoldsWriteLock(ctx *app_context.PrivateContext) {
+	ctx.AppendContextValue(repo_module.WriteHeldKey(ctx.ParamsInt64(":repoid")), true)
+}
 
 // RepoAssignment assigns the repository and gitrepository to the private context
 func RepoAssignment(ctx *app_context.PrivateContext) context.CancelFunc {

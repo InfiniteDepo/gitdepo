@@ -126,3 +126,49 @@ func ServOperationSlot(ctx context.Context, holder string) (release func(), extr
 		cancel()
 	}, extra
 }
+
+// WriteLockLocation is where the repository's git data is while a ServWriteLock is held.
+type WriteLockLocation struct {
+	StorageShare  string `json:"storage_share"`
+	StorageFolder string `json:"storage_folder"`
+}
+
+// ServWriteLock holds the repository's write lock (repo_module.LockWrite) for a push over SSH until release is called,
+// and returns the repository's location then: a storage switch waits for the push, and the push goes to where the
+// repository is once it may. A push that waited too long is refused with status 503 and a message for the user.
+func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, release func(), extra ResponseExtra) {
+	ctx, cancel := context.WithCancel(ctx)
+	req := newInternalRequest(ctx, fmt.Sprintf("/api/internal/serv/write/%d", repoID), "GET").SetTimeout(10*time.Second, 0)
+	resp, err := req.Response()
+	if err != nil {
+		cancel()
+		extra.UserMsg = "Internal Server Connection Error"
+		extra.Error = fmt.Errorf("unable to contact gitea %q: %w", req.GoString(), err)
+		return nil, nil, extra
+	}
+	release = func() {
+		resp.Body.Close()
+		cancel()
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer release()
+		var respErr Response
+		_ = json.NewDecoder(resp.Body).Decode(&respErr)
+		extra.StatusCode = resp.StatusCode
+		extra.UserMsg = respErr.UserMsg
+		if extra.UserMsg == "" {
+			extra.UserMsg = "Internal Server Error (no message for end users)"
+		}
+		extra.Error = responseError{statusCode: resp.StatusCode, errorString: respErr.Err}
+		return nil, nil, extra
+	}
+	// the server keeps the lock until this connection closes
+	loc = &WriteLockLocation{}
+	if err := json.NewDecoder(resp.Body).Decode(loc); err != nil {
+		release()
+		extra.UserMsg = "Internal Server Error (no message for end users)"
+		extra.Error = fmt.Errorf("decode the repository location: %w", err)
+		return nil, nil, extra
+	}
+	return loc, release, extra
+}

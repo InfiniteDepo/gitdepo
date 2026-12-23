@@ -22,6 +22,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/translation"
@@ -234,6 +235,11 @@ func DeleteIssue(ctx context.Context, doer *user_model.User, gitRepo *git.Reposi
 
 	// delete pull request related git data
 	if issue.IsPull && gitRepo != nil {
+		_, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, issue.Repo, gitRepo)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		// the symbolic ref first, so a failure can't leave it dangling
 		if err := gitRepo.RemoveReference(fmt.Sprintf("%s%d/from", git.PullRequestsPrefix, issue.PullRequest.Index)); err != nil {
 			return err

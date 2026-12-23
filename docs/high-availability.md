@@ -74,6 +74,9 @@ Some changes must never run twice at once for the same object, because they work
 | `pull_working_<pull request ID>` | a pull request is updated, retargeted, merged (also by the merge queue or by hand) or checked for conflicts (creating one takes no lock: its number comes from the database) |
 | `repo_working_<repository ID>`, `repo_working_group-<project ID>` | a repository is transferred, moved between projects or restored from the trash, and a project is renamed |
 | `wiki_working_<repository ID>` | a wiki page is edited or deleted |
+| `pull_merge_<repository ID>_<branch>` | a pull request is merged into that branch (taken before `pull_working_`) |
+| `repo_write_<repository ID>` (shared/exclusive) | shared by every change of a repository's git data, exclusive while a [storage move](storage-layout.md#moving-a-repository-to-another-share) switches it |
+| `repo_move_<move ID>` | a storage move runs (another instance skips it) |
 | `mirror_pull_sync_<repository ID>` | a pull mirror is synced (its repack and prune must not overlap a fetch) |
 | `runner_fetch_<runner ID>_<request key>` | an Actions runner fetches tasks with a request key |
 | `maven_upload_<package>`, `pkg_<owner>_arch_pkg_<group>`, `pkg_<owner>_arch_db_<group>` | a Maven file is uploaded, an Arch package is pushed or removed and its database rebuilt (the package writes stop when the lock is lost; the lookups before them don't) |

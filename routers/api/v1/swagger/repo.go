@@ -14,6 +14,20 @@ type swaggerResponseRepository struct {
 	Body api.Repository `json:"body"`
 }
 
+// RepoStorageMove
+// swagger:response RepoStorageMove
+type swaggerResponseRepoStorageMove struct {
+	// in:body
+	Body api.RepoStorageMove `json:"body"`
+}
+
+// RepoStorageMoveList
+// swagger:response RepoStorageMoveList
+type swaggerResponseRepoStorageMoveList struct {
+	// in:body
+	Body []api.RepoStorageMove `json:"body"`
+}
+
 // RepositoryList
 // swagger:response RepositoryList
 type swaggerResponseRepositoryList struct {

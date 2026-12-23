@@ -568,6 +568,21 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	}
 	defer release()
 
+	if service == "receive-pack" {
+		// a storage switch waits for the push, and the push goes to where the repository is once it may
+		_, unlock, err := repo_module.LockWrite(ctx, h.repo)
+		if err != nil {
+			if repo_model.IsErrSwitchingStorage(err) {
+				refuseSwitching(ctx)
+			} else if ctx.Err() == nil {
+				log.Error("Lock the repository for a push: %v", err)
+				ctx.Resp.WriteHeader(http.StatusInternalServerError)
+			}
+			return
+		}
+		defer unlock()
+	}
+
 	ctx.Resp.Header().Set("Content-Type", fmt.Sprintf("application/x-git-%s-result", service))
 
 	reqBody := ctx.Req.Body
@@ -649,6 +664,12 @@ func gitOperationHolder(ctx *context.Context) string {
 	return "ip:" + common.ClientIP(ctx.Req).String()
 }
 
+// refuseSwitching refuses a push that waited too long for the repository's storage switch.
+func refuseSwitching(ctx *context.Context) {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+	ctx.PlainText(http.StatusServiceUnavailable, repo_model.SwitchingStorageMessage)
+}
+
 func refuseBusy(ctx *context.Context) {
 	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(git.OperationRetryAfter))
 	ctx.PlainText(http.StatusServiceUnavailable, "The server is busy, please try again in a moment.")
@@ -722,6 +743,21 @@ func GetInfoRefs(ctx *context.Context) {
 		if git.OperationsFull() {
 			refuseBusy(ctx)
 			return
+		}
+		if service == "receive-pack" {
+			// wait for a storage switch here, where git shows the refusal, and advertise the refs of the new location
+			_, unlock, err := repo_module.LockWrite(ctx, h.repo)
+			if err != nil {
+				if repo_model.IsErrSwitchingStorage(err) {
+					ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+					refuseGitPush(ctx, repo_model.SwitchingStorageMessage)
+				} else if ctx.Err() == nil {
+					log.Error("Lock the repository for a push: %v", err)
+					ctx.Resp.WriteHeader(http.StatusInternalServerError)
+				}
+				return
+			}
+			unlock()
 		}
 		if protocol := ctx.Req.Header.Get("Git-Protocol"); protocol != "" && safeGitProtocolHeader.MatchString(protocol) {
 			h.environ = append(h.environ, "GIT_PROTOCOL="+protocol)

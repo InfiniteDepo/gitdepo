@@ -142,7 +142,11 @@ func applyRefFilter(ctx context.Context, m *repo_model.Mirror, repoPath string, 
 	if _, _, err := git.NewCommand(ctx, "update-ref", "--stdin").RunStdString(&git.RunOpts{Dir: repoPath, Stdin: strings.NewReader(stdin.String())}); err != nil {
 		return nil, err
 	}
-	// the refs are gone already; if this fails, the unreachable objects stay until the next narrowing or a gc
+	// the refs are gone already; if this fails, the unreachable objects stay until the next narrowing or a gc. A
+	// repository being moved keeps them until then: its copy is filled with fetches that pruning would break.
+	if moving, err := repo_model.HasActiveRepoMove(ctx, m.RepoID); err != nil || moving {
+		return results, err
+	}
 	if _, _, err := git.NewCommand(ctx, "repack", "-a", "-d", "-q").RunStdString(opts); err != nil {
 		return results, fmt.Errorf("refs deleted, but repack failed: %w", err)
 	}

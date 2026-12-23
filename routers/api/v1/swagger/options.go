@@ -139,6 +139,8 @@ type swaggerParameterBodies struct {
 	// in:body
 	TransferRepoOption api.TransferRepoOption
 	// in:body
+	CreateRepoStorageMoveOption api.CreateRepoStorageMoveOption
+	// in:body
 	CreateForkOption api.CreateForkOption
 	// in:body
 	GenerateRepoOption api.GenerateRepoOption

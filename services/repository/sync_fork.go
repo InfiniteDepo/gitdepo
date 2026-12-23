@@ -18,7 +18,12 @@ import (
 
 // SyncFork syncs a branch of a fork with the base repo
 func SyncFork(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, branch string) error {
-	err := repo.MustNotBeArchived()
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	err = repo.MustNotBeArchived()
 	if err != nil {
 		return err
 	}

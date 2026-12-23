@@ -751,3 +751,37 @@ func ServOperationSlot(ctx *context.PrivateContext) {
 	case <-graceful.GetManager().IsShutdown():
 	}
 }
+
+// ServWriteLock holds a repository's write lock for a push over SSH until the serv command closes the connection, and
+// answers the repository's location once held (see private.ServWriteLock).
+func ServWriteLock(ctx *context.PrivateContext) {
+	repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, ctx.ParamsInt64(":repoid"))
+	if err != nil {
+		if repo_model.IsErrRepoNotExist(err) {
+			ctx.JSON(http.StatusNotFound, private.Response{UserMsg: "The repository does not exist"})
+			return
+		}
+		log.Error("ServWriteLock: %v", err)
+		ctx.JSON(http.StatusInternalServerError, private.Response{Err: err.Error()})
+		return
+	}
+	held, release, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		if repo_model.IsErrSwitchingStorage(err) {
+			ctx.JSON(http.StatusServiceUnavailable, private.Response{UserMsg: repo_model.SwitchingStorageMessage})
+			return
+		}
+		if ctx.Err() == nil {
+			log.Error("ServWriteLock: %v", err)
+			ctx.JSON(http.StatusInternalServerError, private.Response{Err: err.Error()})
+		}
+		return
+	}
+	defer release()
+	ctx.JSON(http.StatusOK, private.WriteLockLocation{StorageShare: repo.StorageShare, StorageFolder: repo.StorageFolder})
+	ctx.Resp.Flush()
+	select {
+	case <-held.Done(): // the connection closed, or the lock was lost
+	case <-graceful.GetManager().IsShutdown():
+	}
+}
