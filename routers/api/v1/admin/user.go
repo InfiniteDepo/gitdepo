@@ -171,8 +171,9 @@ func EditUser(ctx *context.APIContext) {
 	// ---
 	// summary: Edit an existing user
 	// description: When the change deactivates the user or prohibits their login, and they are among the last who can
-	//   approve an approval rule or a deployment environment, the response has one X-Gitea-Warning header per
-	//   approval rule or environment left without enough approvers. The warning never blocks the change.
+	//   approve an approval rule or a deployment environment, the response has X-Gitea-Warning headers with a notice, then
+	//   up to 5 approval rules or environments left without enough approvers and how many more there are. The
+	//   warning never blocks the change.
 	// consumes:
 	// - application/json
 	// produces:
@@ -319,14 +320,22 @@ func lastApproverLines(ctx *context.APIContext, u *user_model.User) []string {
 		log.Error("LastApproverWarnings for user %d: %v", u.ID, err)
 		return nil
 	}
-	return user_service.LastApproverLines(ctx.Locale, warnings)
+	return user_service.LastApproverLines(ctx.Locale, warnings, maxWarningHeaders, maxWarningBytes, len(warningHeader)+4)
 }
 
-// addLastApproverWarnings sends the lines of lastApproverLines as X-Gitea-Warning headers, one per warning, each
-// starting with the notice.
+const (
+	warningHeader = "X-Gitea-Warning"
+	// a few headers, well under the 4 KB response header buffer of common proxies (nginx's proxy_buffer_size): a
+	// proxy that refused the response would answer 502 for a change that was saved
+	maxWarningHeaders = 5
+	maxWarningBytes   = 2048
+)
+
+// addLastApproverWarnings sends the lines of lastApproverLines as X-Gitea-Warning headers: the notice, one per
+// warning, and how many more there are.
 func addLastApproverWarnings(ctx *context.APIContext, lines []string) {
-	for _, line := range lines[min(len(lines), 1):] {
-		ctx.Resp.Header().Add("X-Gitea-Warning", lines[0]+" "+line)
+	for _, line := range lines {
+		ctx.Resp.Header().Add(warningHeader, line)
 	}
 }
 
@@ -336,7 +345,8 @@ func DeleteUser(ctx *context.APIContext) {
 	// ---
 	// summary: Delete user account
 	// description: When the user is among the last who can approve an approval rule or a deployment environment, the
-	//   response has one X-Gitea-Warning header per approval rule or environment left without enough approvers.
+	//   response has X-Gitea-Warning headers with a notice, then up to 5 approval rules or environments left without
+	//   enough approvers and how many more there are.
 	// produces:
 	// - application/json
 	// parameters:

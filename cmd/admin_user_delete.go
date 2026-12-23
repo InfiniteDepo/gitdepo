@@ -89,7 +89,7 @@ func runDeleteUser(ctx context.Context, c *cli.Command) error {
 		if warnings, err := user_service.LastApproverWarnings(ctx, []int64{user.ID}); err != nil {
 			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Could not check the approvers this change affects: %v\n", err)
 		} else {
-			leaving = user_service.LastApproverLines(translation.NewLocale("en-US"), warnings)
+			leaving = user_service.LastApproverLines(translation.NewLocale("en-US"), warnings, 20, 0, 0)
 		}
 	}
 	if err := user_service.DeleteUser(ctx, user, c.Bool("purge")); err != nil {

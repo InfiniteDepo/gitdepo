@@ -89,28 +89,55 @@ func LastApproverKindLabel(locale translation.Locale, kind string) string {
 	return kind
 }
 
-// MaxLastApproverLines is how many warnings LastApproverLines lists before it says how many more there are.
-const MaxLastApproverLines = 20
+// maxNamePart is how many characters of each part of a warning's name (rule, branch rule, repository, ...) are kept,
+// so that a cut long part never hides the parts after it.
+const maxNamePart = 80
+
+func namePart(s string) string {
+	if t := util.TruncateRunes(s, maxNamePart); t != s {
+		return t + "…"
+	}
+	return s
+}
+
+// maxLastApproverName bounds the name of a warning of another check, whose parts this package doesn't cut.
+const maxLastApproverName = 4 * maxNamePart
 
 // LastApproverLines returns the warnings in words for the admin API and the CLI, which show what the admin page
-// shows: the page's notice, then one "name (kind)" line per warning (at most MaxLastApproverLines, then "and N more"),
-// names cut to 80 characters and control characters replaced, so that a line is safe in a header or a terminal.
-func LastApproverLines(locale translation.Locale, warnings []LastApproverWarning) []string {
+// shows: the page's notice, then one "name (kind)" line per warning, and "and N more" for those left out. At most
+// maxLines warnings are listed, and with maxBytes > 0 only as many as keep the total length of all lines, counting
+// lineOverhead bytes for each, at most maxBytes. Control and bidirectional formatting characters are replaced, so a
+// line is safe in a header or a terminal.
+func LastApproverLines(locale translation.Locale, warnings []LastApproverWarning, maxLines, maxBytes, lineOverhead int) []string {
 	if len(warnings) == 0 {
 		return nil
 	}
 	clean := func(s string) string {
-		if t := util.TruncateRunes(s, 80); t != s {
+		if t := util.TruncateRunes(s, maxLastApproverName); t != s {
 			s = t + "…"
 		}
 		return util.StripFormatting(util.StripControl(s))
 	}
+	more := func(n int) string { return locale.TrString("admin.users.last_approver_more", n) }
 	lines := []string{locale.TrString("admin.users.last_approver_flash")}
-	for _, w := range warnings[:min(len(warnings), MaxLastApproverLines)] {
-		lines = append(lines, clean(w.Name)+" ("+clean(LastApproverKindLabel(locale, w.Kind))+")")
+	size := len(lines[0]) + lineOverhead
+	for i, w := range warnings {
+		if i == maxLines {
+			break
+		}
+		line := clean(w.Name) + " (" + clean(LastApproverKindLabel(locale, w.Kind)) + ")"
+		reserve := 0 // room for the "more" line if this one isn't the last
+		if i+1 < len(warnings) {
+			reserve = len(more(len(warnings))) + lineOverhead
+		}
+		if maxBytes > 0 && size+len(line)+lineOverhead+reserve > maxBytes {
+			break
+		}
+		lines = append(lines, line)
+		size += len(line) + lineOverhead
 	}
-	if len(warnings) > MaxLastApproverLines {
-		lines = append(lines, locale.TrString("admin.users.last_approver_more", len(warnings)-MaxLastApproverLines))
+	if shown := len(lines) - 1; shown < len(warnings) {
+		lines = append(lines, more(len(warnings)-shown))
 	}
 	return lines
 }
@@ -129,9 +156,9 @@ func environmentReviewerWarnings(ctx context.Context, userIDs []int64) ([]LastAp
 	}
 	warnings := make([]LastApproverWarning, 0, len(found))
 	for _, f := range found {
-		link, name := f.Repo.Link(), translation.NewLocale("").TrString("admin.users.last_approver.environment_item", f.Env.Name, f.Repo.FullName())
+		link, name := f.Repo.Link(), translation.NewLocale("").TrString("admin.users.last_approver.environment_item", namePart(f.Env.Name), namePart(f.Repo.FullName()))
 		if f.Org != nil {
-			link, name = f.Org.OrganisationLink(), translation.NewLocale("").TrString("admin.users.last_approver.environment_item_org", f.Env.Name, f.Org.Name, f.Repo.FullName())
+			link, name = f.Org.OrganisationLink(), translation.NewLocale("").TrString("admin.users.last_approver.environment_item_org", namePart(f.Env.Name), namePart(f.Org.Name), namePart(f.Repo.FullName()))
 		}
 		link += "/settings/actions/environments/" + strconv.FormatInt(f.Env.ID, 10)
 		if f.Addition { // the repository's own list of an organization environment
@@ -193,7 +220,7 @@ func approvalRuleWarnings(ctx context.Context, userIDs []int64) ([]LastApproverW
 		}
 		w := LastApproverWarning{UserID: res.Leaving}
 		name := func(where string) string {
-			return translation.NewLocale("").TrString("admin.users.last_approver_item", r.Name, pb.RuleName, where)
+			return translation.NewLocale("").TrString("admin.users.last_approver_item", namePart(r.Name), namePart(pb.RuleName), namePart(where))
 		}
 		edit := "/settings/branches/edit?rule_name=" + url.QueryEscape(pb.RuleName)
 		switch {

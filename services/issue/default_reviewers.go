@@ -62,7 +62,7 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 	}
 	// the value says whether a rule with a count asks: only then the request is official and can block
 	userIDs, teamIDs := map[int64]bool{}, map[int64]bool{}
-	// the first rule that asks someone is the one the timeline names
+	// the timeline names the first rule with a count that asks someone, else the first rule that asks them
 	userRule, teamRule := map[int64]string{}, map[int64]string{}
 	budget := git_model.NewPathMatchBudget() // one for all rules, see git_model.PathMatchBudget
 	for _, r := range rules {
@@ -70,16 +70,16 @@ func DefaultReviewerRequests(ctx context.Context, issue *issues_model.Issue, pr 
 			continue
 		}
 		for _, id := range r.UserIDs {
-			userIDs[id] = userIDs[id] || r.RequiredCount > 0
-			if _, ok := userRule[id]; !ok {
+			if _, ok := userRule[id]; !ok || r.RequiredCount > 0 && !userIDs[id] {
 				userRule[id] = r.Name
 			}
+			userIDs[id] = userIDs[id] || r.RequiredCount > 0
 		}
 		for _, id := range r.TeamIDs {
-			teamIDs[id] = teamIDs[id] || r.RequiredCount > 0
-			if _, ok := teamRule[id]; !ok {
+			if _, ok := teamRule[id]; !ok || r.RequiredCount > 0 && !teamIDs[id] {
 				teamRule[id] = r.Name
 			}
+			teamIDs[id] = teamIDs[id] || r.RequiredCount > 0
 		}
 	}
 	// a person removed these requests: they are never made again on this pull request

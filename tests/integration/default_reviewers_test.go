@@ -344,10 +344,27 @@ func TestDefaultReviewersTimelineCredit(t *testing.T) {
 			}
 		}
 		require.Len(t, events, 3, "%q", events)
-		// user5 is asked by both rules and credited to the first one
-		assert.Regexp(t, `^The approval rule Docs requested reviews from (user4, user5|user5, user4) `, events[0])
-		assert.Regexp(t, `^The approval rule Gate requested review from user10 `, events[1])
+		// user5 is asked by both rules and credited to Gate, whose approval counts, not to the advisory Docs
+		docs, gate := "The approval rule Docs requested review from user4 ", `^The approval rule Gate requested reviews from (user10, user5|user5, user10) `
+		if !strings.HasPrefix(events[0], docs) { // users are asked in no particular order
+			events[0], events[1] = events[1], events[0]
+		}
+		assert.True(t, strings.HasPrefix(events[0], docs), "%q", events)
+		assert.Regexp(t, gate, events[1])
 		assert.Regexp(t, `^user2 requested review from user8 `, events[2])
+
+		// the API timeline shows no body for review requests, only the origin's words on the page
+		var timeline []*api.TimelineComment
+		token := getUserToken(t, "user2", auth_model.AccessTokenScopeReadIssue)
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("%s/issues/%d/timeline", e.api, index)).AddTokenAuth(token), http.StatusOK), &timeline)
+		requests := 0
+		for _, c := range timeline {
+			if c.Type == "review_request" {
+				requests++
+				assert.Empty(t, c.Body)
+			}
+		}
+		assert.Equal(t, 4, requests)
 	})
 }
 

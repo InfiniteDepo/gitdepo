@@ -154,29 +154,50 @@ func keysOf(m map[string]string) []string {
 	return keys
 }
 
-// The API and CLI lines are the page's: the notice, then "name (kind)", cut, without control characters, at most
-// MaxLastApproverLines of them and a line for the rest.
+// The API and CLI lines are the page's: the notice, then "name (kind)" without control characters, at most maxLines
+// of them (and within maxBytes) and a line for the rest.
 func TestLastApproverLines(t *testing.T) {
 	locale := translation.NewLocale("en-US")
-	assert.Nil(t, LastApproverLines(locale, nil))
+	assert.Nil(t, LastApproverLines(locale, nil, 20, 0, 0))
 
 	warnings := []LastApproverWarning{
 		{Kind: LastApproverRepoRule, Name: "Rule\x1b[31m red\r\nX-Injected: 1"},
-		{Kind: "Custom kind", Name: strings.Repeat("n", 100)},
+		{Kind: "Custom kind", Name: strings.Repeat("n", 400)},
 		{Kind: LastApproverEnvironment, Name: "Env \u202eevil"},
 	}
 	assert.Equal(t, []string{
 		locale.TrString("admin.users.last_approver_flash"),
 		"Rule?[31m red??X-Injected: 1 (" + locale.TrString("admin.users.last_approver.kind.repo_rule") + ")",
-		strings.Repeat("n", 80) + "… (Custom kind)",
+		strings.Repeat("n", maxLastApproverName) + "… (Custom kind)",
 		"Env evil (" + locale.TrString("admin.users.last_approver.kind.environment") + ")",
-	}, LastApproverLines(locale, warnings))
+	}, LastApproverLines(locale, warnings, 20, 0, 0))
 
-	many := make([]LastApproverWarning, MaxLastApproverLines+3)
+	many := make([]LastApproverWarning, 23)
 	for i := range many {
 		many[i] = LastApproverWarning{Kind: "k", Name: "n"}
 	}
-	lines := LastApproverLines(locale, many)
-	require.Len(t, lines, 1+MaxLastApproverLines+1)
+	lines := LastApproverLines(locale, many, 20, 0, 0)
+	require.Len(t, lines, 1+20+1)
 	assert.Equal(t, locale.TrString("admin.users.last_approver_more", 3), lines[len(lines)-1])
+
+	// a byte budget lists fewer, and the total stays within it
+	for i := range many {
+		many[i].Name = strings.Repeat("規則", 150)
+	}
+	lines = LastApproverLines(locale, many, 5, 2048, 20)
+	size := 0
+	for _, l := range lines {
+		size += len(l) + 20
+	}
+	assert.LessOrEqual(t, size, 2048)
+	require.Greater(t, len(lines), 2, "at least one warning fits")
+	assert.Less(t, len(lines), 1+5+1)
+	assert.Equal(t, locale.TrString("admin.users.last_approver_more", len(many)-(len(lines)-2)), lines[len(lines)-1])
+}
+
+// Each part of a warning's name is cut on its own, so a long rule name never hides where the rule is.
+func TestLastApproverNameParts(t *testing.T) {
+	long := strings.Repeat("x", 200)
+	assert.Equal(t, strings.Repeat("x", maxNamePart)+"…", namePart(long))
+	assert.Equal(t, "short", namePart("short"))
 }

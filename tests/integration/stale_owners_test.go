@@ -473,7 +473,8 @@ func TestStaleOwnersAdminAPIAndCLI(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		e := newApprovalRulesEnv(t)
 		e.protect("so-api", true, &api.ApprovalRule{Name: "Only user4", RequiredCount: 1, Usernames: []string{"user4"}})
-		const want = "This account can no longer approve. Approvers this change affects: Approval rule Only user4 of branch rule so-api in user2/repo1 (Repository approval rule)"
+		const notice = "This account can no longer approve. Approvers this change affects:"
+		want := []string{notice, "Approval rule Only user4 of branch rule so-api in user2/repo1 (Repository approval rule)"}
 		token := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
 		patch := func(name string, opt api.EditUserOption) []string {
 			resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/admin/users/"+name, &opt).AddTokenAuth(token), http.StatusOK)
@@ -483,11 +484,11 @@ func TestStaleOwnersAdminAPIAndCLI(t *testing.T) {
 
 		assert.Empty(t, patch("user4", api.EditUserOption{Active: new(true), ProhibitLogin: new(false)}), "nothing changes: no warning")
 		assert.Empty(t, patch("user8", api.EditUserOption{Active: new(false)}), "an unrelated user has none")
-		assert.Equal(t, []string{want}, patch("user4", api.EditUserOption{ProhibitLogin: new(true)}))
+		assert.Equal(t, want, patch("user4", api.EditUserOption{ProhibitLogin: new(true)}))
 		assert.True(t, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4}).ProhibitLogin, "the warning never blocks")
 		assert.Empty(t, patch("user4", api.EditUserOption{Active: new(false)}), "a user who can't sign in already approves nothing")
 		require.NoError(t, user_model.UpdateUserCols(t.Context(), &user_model.User{ID: 4, IsActive: true}, "is_active", "prohibit_login"))
-		assert.Equal(t, []string{want}, patch("user4", api.EditUserOption{Active: new(false)}))
+		assert.Equal(t, want, patch("user4", api.EditUserOption{Active: new(false)}))
 
 		// a user who leaves by being deleted, through the API and the CLI
 		for _, name := range []string{"so-leaver-api", "so-leaver-cli"} {
@@ -499,12 +500,31 @@ func TestStaleOwnersAdminAPIAndCLI(t *testing.T) {
 			e.protect("so-"+name, true, &api.ApprovalRule{Name: "Only " + name, RequiredCount: 1, Usernames: []string{name}})
 		}
 		resp := MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/admin/users/so-leaver-api").AddTokenAuth(token), http.StatusNoContent)
-		assert.Equal(t, []string{"This account can no longer approve. Approvers this change affects: Approval rule Only so-leaver-api of branch rule so-so-leaver-api in user2/repo1 (Repository approval rule)"},
+		assert.Equal(t, []string{notice, "Approval rule Only so-leaver-api of branch rule so-so-leaver-api in user2/repo1 (Repository approval rule)"},
 			resp.Header().Values("X-Gitea-Warning"))
 
 		out, err := runMainApp("admin", "user", "delete", "--username", "so-leaver-cli")
 		require.NoError(t, err)
 		assert.Contains(t, out, "This account can no longer approve. Approvers this change affects:\n  - Approval rule Only so-leaver-cli of branch rule so-so-leaver-cli in user2/repo1 (Repository approval rule)\n")
 		unittest.AssertNotExistsBean(t, &user_model.User{LowerName: "so-leaver-cli"})
+
+		// many rules with long names: a few headers, small enough for a proxy's response header buffer
+		require.NoError(t, user_model.UpdateUserCols(t.Context(), &user_model.User{ID: 4, IsActive: true}, "is_active", "prohibit_login"))
+		const rules = 25
+		for i := range rules {
+			long := fmt.Sprintf("規則%02d", i) + strings.Repeat("長", 78) // 242 bytes, under the 255 a name may have
+			e.protect(fmt.Sprintf("so-many-%02d-", i)+strings.Repeat("枝", 60), true, &api.ApprovalRule{Name: long, RequiredCount: 1, Usernames: []string{"user4"}})
+		}
+		warnings := patch("user4", api.EditUserOption{Active: new(false)})
+		size := 0
+		for _, v := range warnings {
+			size += len("X-Gitea-Warning: ") + len(v) + len("\r\n")
+		}
+		assert.LessOrEqual(t, size, 2048, "%q", warnings)
+		require.GreaterOrEqual(t, len(warnings), 3, "the notice, at least one rule and the rest")
+		assert.LessOrEqual(t, len(warnings), 1+5+1)
+		assert.Equal(t, notice, warnings[0])
+		assert.Contains(t, warnings[1], "in user2/repo1 (Repository approval rule)", "a long name is cut by its parts, the repository stays")
+		assert.Equal(t, fmt.Sprintf("and %d more", rules+1-(len(warnings)-2)), warnings[len(warnings)-1], "the first rule and the 25 long ones")
 	})
 }
