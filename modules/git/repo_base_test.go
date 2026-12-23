@@ -87,8 +87,8 @@ func TestCatFileBatch(t *testing.T) {
 
 		wr2, r2, cancel2, err := repo.CatFileBatch(ctx)
 		require.NoError(t, err)
-		assert.NotEqual(t, wr1, wr2)
-		assert.NotEqual(t, r1, r2)
+		assert.NotSame(t, wr1, wr2)
+		assert.NotSame(t, r1, r2)
 		cancel2(nil)
 	})
 
@@ -211,8 +211,8 @@ func TestCatFileBatchCheck(t *testing.T) {
 
 		wr2, r2, cancel2, err := repo.CatFileBatchCheck(ctx)
 		require.NoError(t, err)
-		assert.NotEqual(t, wr1, wr2)
-		assert.NotEqual(t, r1, r2)
+		assert.NotSame(t, wr1, wr2)
+		assert.NotSame(t, r1, r2)
 		cancel2(nil)
 	})
 
