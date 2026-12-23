@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
@@ -18,6 +20,7 @@ import (
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/util"
+	actions_service "forgejo.org/services/actions"
 	"forgejo.org/services/context"
 )
 
@@ -111,4 +114,16 @@ func ParseScope(ctx gocontext.Context, scope string) (ownerID, repoID int64, err
 		return 0, 0, err
 	}
 	return 0, r.ID, nil
+}
+
+// RotateActionsIDTokenKey replaces the Actions ID token signing key; only `forgejo actions rotate-id-token-key` calls
+// it, with the internal token, so the actor is the CLI.
+func RotateActionsIDTokenKey(ctx *context.PrivateContext) {
+	oldKID, newKID, retireAt, err := actions_service.RotateIDTokenKey(audit_model.WithCLI(ctx))
+	if err != nil {
+		log.Error("RotateIDTokenKey: %v", err)
+		ctx.JSON(http.StatusInternalServerError, private.Response{Err: err.Error()})
+		return
+	}
+	ctx.PlainText(http.StatusOK, fmt.Sprintf("Rotated the Actions ID token key %s to %s. The JWKS publishes %s until %s, when the last token it signed has expired.", oldKID, newKID, oldKID, retireAt.UTC().Format(time.RFC3339)))
 }

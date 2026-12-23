@@ -2300,6 +2300,7 @@
 	"admin.audit.action.admin.quota_group.user_removed": "Removed a user from quota group %s",
 	"admin.audit.action.admin.quota_group.user_groups_set": "Set the quota groups of a user",
 	"admin.audit.action.admin.cron.run": "Ran the scheduled task %s",
+	"admin.audit.action.admin.actions.id_token_key_rotated": "Rotated the Actions ID token signing key to %s",
 	"admin.audit.action.admin.logging.changed": "Changed logging at runtime",
 	"admin.audit.action.audit.instance.started": "Started the instance",
 	"admin.audit.action.activity.api.sudo": "API request as another user",

@@ -118,6 +118,18 @@ func (a *AuthorizedIntegration) Verify(req *http.Request, w http.ResponseWriter,
 			// signing key to validate the JWT.  It is critical we do this after the `checkClaims` above so that we
 			// don't miss important validation of the JWT.
 			if internalIssuer != nil {
+				// an issuer that rotates its key picks the key by the token's kid, so tokens signed before a
+				// rotation verify until they expire
+				if byID, ok := internalIssuer.(auth_service.InternalIssuerKeyByID); ok {
+					kid, _ := t.Header["kid"].(string)
+					key := byID.SigningKeyByID(kid)
+					if key == nil {
+						return nil, fmt.Errorf("unknown key ID %q", kid)
+					} else if key.SigningMethod().Alg() != t.Method.Alg() {
+						return nil, fmt.Errorf("kid %q doesn't match expected algorithm %s", kid, t.Method.Alg())
+					}
+					return key.VerifyKey(), nil
+				}
 				key := internalIssuer.SigningKey().VerifyKey()
 				return key, nil
 			}

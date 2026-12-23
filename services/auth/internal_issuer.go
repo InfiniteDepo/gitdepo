@@ -65,3 +65,9 @@ type InternalIssuer interface {
 	// Value to store in [auth_model.AuthorizedIntegration]'s Issuer field to reflect the use of this internal issuer.
 	IssuerPlaceholder() string
 }
+
+// InternalIssuerKeyByID is implemented by an internal issuer that publishes several keys (a rotated key until the
+// tokens it signed have expired): the JWT is verified with the key named by its kid (nil if there is none).
+type InternalIssuerKeyByID interface {
+	SigningKeyByID(kid string) jwtx.SigningKey
+}
