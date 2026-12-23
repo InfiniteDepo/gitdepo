@@ -2,6 +2,43 @@
 
 gitdepo is being made to run as several active, interchangeable instances (pods) behind one load balancer, sharing one database, one Redis and one repository volume ([#23](https://github.com/InfiniteDepo/gitdepo/issues/23)). This page lists what is in place so far.
 
+## Required settings
+
+`[global_lock] SERVICE_TYPE = redis` marks an installation with several instances. An instance of such an installation refuses to start while a setting below keeps state to itself, and its log lists each one with what to set instead. With the default `memory`, nothing is checked.
+
+| Setting | Refused | Set instead |
+|---|---|---|
+| `[queue] TYPE`, and `TYPE` in each `[queue.<name>]` that sets one | anything but `redis` (`level`, `channel`, `immediate`, `dummy`) | `TYPE = redis` with a `CONN_STR` every instance reaches |
+| `[session] PROVIDER` | `memory`, `file` | `db` (or `redis`; `mysql`, `postgres`, `couchbase` and `memcache` are accepted too) |
+| `[cache] ADAPTER` | `memory`, `twoqueue` | `redis` or `memcache` |
+| `[cache] HOST` (redis, memcache) | a loopback address (`localhost`, `127.0.0.1`, `::1`), which is another server on each instance | a host every instance reaches |
+| `STORAGE_TYPE` of `[lfs]`, `[attachment]`, `[avatar]`, `[repo-avatar]`, `[packages]`, `[repo-archive]`, `[actions.logs]`, `[actions.artifacts]` | `local` (the default) | `azureblob` (or `minio`), set once in `[storage]` or per section |
+
+```ini
+[global_lock]
+SERVICE_TYPE = redis
+SERVICE_CONN_STR = redis://redis.example.internal:6379/0
+
+[queue]
+TYPE = redis
+CONN_STR = redis://redis.example.internal:6379/1
+
+[session]
+PROVIDER = db
+
+[cache]
+ADAPTER = redis
+HOST = redis://redis.example.internal:6379/2
+
+[storage]
+STORAGE_TYPE = azureblob
+; AZURE_BLOB_ENDPOINT, AZURE_BLOB_ACCOUNT_NAME, AZURE_BLOB_ACCOUNT_KEY, AZURE_BLOB_CONTAINER
+```
+
+The repositories (`[repository] ROOT`) are not checked: every instance must mount the same volume there, as the check can't tell a shared file system from a local disk.
+
+To run several instances on one host for tests, set `[global_lock] ALLOW_LOCAL_BACKENDS = true`: the instance then starts and logs the same list as a warning. Don't set it in production.
+
 ## Locks across instances (`[global_lock]`)
 
 Some changes must never run twice at once for the same object, because they work on one git repository or one set of rows. gitdepo takes a lock for each of them:
