@@ -929,6 +929,8 @@
 	"admin.dashboard.operation_switch": "Switch",
 	"admin.dashboard.operation_run": "Run",
 	"admin.dashboard.task.started": "Started Task: %[1]s",
+	"admin.dashboard.task.busy": "Task %s is already running, on this or another instance. It was not started again.",
+	"admin.dashboard.task.not_started": "Task %s could not be started. The server log has the reason.",
 	"admin.dashboard.task.process": "Task: %[1]s",
 	"admin.dashboard.task.cancelled": "Task: %[1]s canceled: %[3]s",
 	"admin.dashboard.task.error": "Error in Task: %[1]s: %[3]s",

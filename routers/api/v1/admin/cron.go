@@ -76,14 +76,25 @@ func PostCronTask(ctx *context.APIContext) {
 	//     "$ref": "#/responses/empty"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     description: the task is already running, on this or another instance
+	//   "503":
+	//     description: the task could not be started (lock service, maintenance mode or audit log failure)
 	task := cron.GetTask(ctx.Params(":task"))
 	if task == nil {
 		ctx.NotFound()
 		return
 	}
 	// the run records the admin as its audit actor
-	task.RunWithUser(audit_model.WithActor(stdctx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer(), nil)
-	log.Trace("Cron Task %s started by admin(%s)", task.Name, ctx.Doer().Name)
+	switch task.RunWithUser(audit_model.WithActor(stdctx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer(), nil) {
+	case cron.RunBusy:
+		ctx.Error(http.StatusConflict, "", "the task is already running")
+		return
+	case cron.RunUnavailable:
+		ctx.Error(http.StatusServiceUnavailable, "", "the task could not be started")
+		return
+	}
+	log.Trace("Cron Task %s run by admin(%s)", task.Name, ctx.Doer().Name)
 
 	ctx.Status(http.StatusNoContent)
 }

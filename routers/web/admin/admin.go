@@ -7,6 +7,7 @@ package admin
 import (
 	stdCtx "context"
 	"fmt"
+	"html/template"
 	"net/http"
 	"reflect"
 	"runtime"
@@ -211,8 +212,8 @@ func DashboardPost(ctx *context.Context) {
 		default:
 			task := cron.GetTask(form.Op)
 			if task != nil {
-				go task.RunWithUser(audit_model.WithActor(stdCtx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer, nil)
-				ctx.Flash.Success(ctx.Tr("admin.dashboard.task.started", ctx.Tr("admin.dashboard."+form.Op)))
+				flashCronStart(ctx, task.StartWithUser(audit_model.WithActor(stdCtx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer, nil),
+					ctx.Tr("admin.dashboard.task.started", ctx.Tr("admin.dashboard."+form.Op)), ctx.Tr("admin.dashboard."+form.Op))
 			} else {
 				ctx.Flash.Error(ctx.Tr("admin.dashboard.task.unknown", form.Op))
 			}
@@ -222,6 +223,18 @@ func DashboardPost(ctx *context.Context) {
 		ctx.Redirect(setting.AppSubURL + "/admin/monitor/cron")
 	} else {
 		ctx.Redirect(setting.AppSubURL + "/admin")
+	}
+}
+
+// flashCronStart tells the admin whether the task they started runs.
+func flashCronStart(ctx *context.Context, result cron.RunResult, started, name template.HTML) {
+	switch result {
+	case cron.RunStarted:
+		ctx.Flash.Success(started)
+	case cron.RunBusy:
+		ctx.Flash.Warning(ctx.Tr("admin.dashboard.task.busy", name))
+	default:
+		ctx.Flash.Error(ctx.Tr("admin.dashboard.task.not_started", name))
 	}
 }
 

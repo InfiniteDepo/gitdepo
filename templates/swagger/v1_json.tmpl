@@ -1051,6 +1051,12 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "description": "the task is already running, on this or another instance"
+          },
+          "503": {
+            "description": "the task could not be started (lock service, maintenance mode or audit log failure)"
           }
         }
       }

@@ -36,6 +36,27 @@ How the Redis locks behave:
 - If an instance can't reach Redis to take a lock, the change fails with an error instead of running unlocked. A conflict check that couldn't take its lock is queued again.
 - An instance waiting for a lock asks again every 100 ms until it gets it or its request ends. For a pull request merge, the second request then sees that the pull request is already merged and is refused.
 
+## Scheduled tasks on one instance
+
+Every instance runs the cron scheduler, so with `[global_lock] SERVICE_TYPE = redis` each scheduled task takes two global locks before it runs:
+
+| Lock | Held |
+|---|---|
+| `cron_tick_<task>` | by a scheduled run, or a run at start (`RUN_AT_START`), from the moment the run starts until shortly before the next scheduled run (a tenth of the interval before it, at most a minute), however long the run takes |
+| `cron_<task>` | by every run, scheduled or started by hand, while it runs |
+
+- The instance that gets both runs the task; the others skip that run and write nothing for it (no run count, status, "last run" or system notice). So a task runs once per tick, also when the instances' schedulers fire a moment apart or, for `@every` schedules, at different phases (each instance counts from its own start).
+- Because the tick stays claimed after a quick run, an instance that starts later doesn't run its `RUN_AT_START` tasks again until the interval is nearly over, as long as the instance that claimed the tick keeps running. An instance that shuts down releases its claims, so in a rolling restart the instances that start afterwards run their `RUN_AT_START` tasks again; an instance that dies leaves them until they expire (30 seconds).
+- A claim held for hours lives on its renewals. If Redis restarts without persistence, or fails over to a replica that missed the claim (see the failover note above), the claim is gone and another instance can run the task again before its next tick.
+- A run started by hand (from Site administration or the admin API) takes only `cron_<task>`: it runs at once unless the task is running on any instance. Then it is not started, and Site administration shows a warning; the API answers `409 Conflict`, or `503 Service Unavailable` when the lock service can't be reached.
+- If an instance dies during a run, its locks expire with their lease (30 seconds), and the next tick runs on another instance.
+- If the lock service can't be reached, the run is skipped, never run unlocked; the next tick tries again.
+- `reload_log_shipping`, `resync_all_sshkeys` and `resync_all_sshprincipals` run on every instance, since they change the instance itself: its log writers, or the `authorized_keys` and `authorized_principals` files on its disk. Run by hand, they update only the instance that serves the request.
+- The other tasks assume storage that every instance shares: archives, packages, avatars and the other `[storage]` data must be on shared storage (Azure Blob Storage, or one shared file system), not on each instance's own disk, or a cleanup on one instance misses the files of the others.
+- The Status, Last run and Executions columns of the cron task list show the runs of the instance that serves the page. A run on another instance appears only there.
+
+With the default `memory` locks a single instance behaves as before: one scheduled run per tick, and a run by hand never overlaps a running one.
+
 ### Limits
 
 Cancelling the work when a lock is lost is cooperative and best-effort. What runs on the cancelled context stops: git commands are killed and database transactions roll back. What doesn't look at it finishes anyway: a directory rename (`os.Rename`) during a transfer, the parts of a conflict check that run without a context, and a push that `git receive-pack` has already accepted. The locks carry no fencing token, so an instance paused for longer than the lease (a long garbage-collection pause, a frozen VM) can overlap with the next holder when it resumes. Together with the Redis failover above, these are the cases where two instances can still run the same change at once.
