@@ -36,6 +36,11 @@ const (
 // InitWiki initializes a wiki for repository,
 // it does nothing when repository already has wiki.
 func InitWiki(ctx context.Context, repo *repo_model.Repository) error {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if repo.HasWiki() {
 		return nil
 	}
@@ -52,6 +57,11 @@ func InitWiki(ctx context.Context, repo *repo_model.Repository) error {
 
 // NormalizeWikiBranch renames a repository wiki's branch to `setting.Repository.DefaultBranch`
 func NormalizeWikiBranch(ctx context.Context, repo *repo_model.Repository, to string) error {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	from := repo.GetWikiBranchName()
 
 	if err := repo.MustNotBeArchived(); err != nil {
@@ -129,6 +139,11 @@ func prepareGitPath(gitRepo *git.Repository, branch string, wikiPath WebPath) (b
 
 // updateWikiPage adds a new page or edits an existing page in repository wiki.
 func updateWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, oldWikiName, newWikiName WebPath, content, message string, isNew bool) (err error) {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	err = repo.MustNotBeArchived()
 	if err != nil {
 		return err
@@ -305,6 +320,11 @@ func EditWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model.R
 
 // DeleteWikiPage deletes a wiki page identified by its path.
 func DeleteWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, wikiName WebPath) (err error) {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	err = repo.MustNotBeArchived()
 	if err != nil {
 		return err
@@ -417,6 +437,11 @@ func DeleteWikiPage(ctx context.Context, doer *user_model.User, repo *repo_model
 
 // DeleteWiki removes the actual and local copy of repository wiki.
 func DeleteWiki(ctx context.Context, repo *repo_model.Repository) error {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if err := repo_service.UpdateRepositoryUnits(ctx, repo, nil, []unit.Type{unit.TypeWiki}); err != nil {
 		return err
 	}

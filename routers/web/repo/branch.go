@@ -268,6 +268,9 @@ func RestoreBranchPost(ctx *context.Context) {
 	case restoreAlreadyExists:
 		ctx.Flash.Error(ctx.Tr("repo.branch.already_exists", name))
 		return
+	case restoreSwitchingStorage:
+		ctx.Flash.Error(ctx.Tr("repo.switching_storage"))
+		return
 	default:
 		ctx.Flash.Error(ctx.Tr("repo.branch.restore_failed", name))
 		return
@@ -280,6 +283,8 @@ const (
 	restoreFailed        = "failed"
 	restoreAlreadyExists = "already_exists"
 	restoreTypeRequired  = "type_required" // the branching model requires a branch type the name lacks
+	// the repository is switching storage (repo_model.ErrSwitchingStorage)
+	restoreSwitchingStorage = "switching_storage"
 )
 
 // restoreDeletedBranch pushes the deleted branch with that ID back, with the hooks of a push, and returns its name
@@ -303,7 +308,16 @@ func restoreDeletedBranch(ctx *context.Context, branchID int64, branchName strin
 		return deletedBranch.Name, restoreFailed
 	}
 
-	if err := git.Push(ctx, ctx.Repo.Repository.RepoPath(), git.PushOptions{
+	held, unlock, err := repo_module.LockWrite(ctx, ctx.Repo.Repository)
+	if err != nil {
+		if repo_model.IsErrSwitchingStorage(err) {
+			return deletedBranch.Name, restoreSwitchingStorage
+		}
+		log.Error("RestoreBranch: LockWrite: %v", err)
+		return deletedBranch.Name, restoreFailed
+	}
+	defer unlock()
+	if err := git.Push(held, ctx.Repo.Repository.RepoPath(), git.PushOptions{
 		Remote: ctx.Repo.Repository.RepoPath(),
 		Branch: fmt.Sprintf("%s:%s%s", deletedBranch.CommitID, git.BranchPrefix, deletedBranch.Name),
 		Env:    repo_module.PushingEnvironment(ctx, ctx.Doer, ctx.Repo.Repository),

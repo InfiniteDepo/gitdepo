@@ -11,11 +11,23 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
+	repo_module "forgejo.org/modules/repository"
 )
 
 // UpdateGitHook sets the content of the server-side hook of repo (empty removes it) and records
 // repo.git_hook.updated with its name and whether it is active, never its content; nothing when it doesn't change.
 func UpdateGitHook(ctx context.Context, repo *repo_model.Repository, hook *git.Hook, content string) error {
+	ctx, unlock, err := repo_module.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	// the repository may have switched storage since the hook was read
+	fresh, err := git.GetHook(repo.RepoPath(), hook.Name())
+	if err != nil {
+		return err
+	}
+	*hook = *fresh // the caller answers with it
 	active := strings.TrimSpace(content) != ""
 	if active == hook.IsActive && (!active || strings.ReplaceAll(content, "\r", "") == hook.Content) {
 		return nil

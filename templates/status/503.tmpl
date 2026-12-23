@@ -2,7 +2,7 @@
 <div role="main" aria-label="{{.Title}}" class="page-content ui">
 	<div class="ui container center">
 		<h1 style="margin-top: 100px" class="error-code">503</h1>
-		<p>{{ctx.Locale.Tr "maintenance.page_desc"}}</p>
+		<p>{{if .StatusMessage}}{{.StatusMessage}}{{else}}{{ctx.Locale.Tr "maintenance.page_desc"}}{{end}}</p>
 		<div class="divider"></div>
 		<br>
 	</div>
