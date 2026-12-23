@@ -4,6 +4,7 @@
 package private
 
 import (
+	stdctx "context"
 	"errors"
 	"fmt"
 	"net"
@@ -778,10 +779,14 @@ func ServWriteLock(ctx *context.PrivateContext) {
 		return
 	}
 	defer release()
+	defer holdWriteLock(ctx, held)
 	ctx.JSON(http.StatusOK, private.WriteLockLocation{StorageShare: repo.StorageShare, StorageFolder: repo.StorageFolder})
+}
+
+// holdWriteLock keeps ServWriteLock's lock until git is done (serv closes the connection): a graceful shutdown waits for
+// the push like for any request. The response ends when the lock is lost or at the hammer, and serv stops git then.
+func holdWriteLock(ctx *context.PrivateContext, held stdctx.Context) {
 	ctx.Resp.Flush()
-	// held until git is done (serv closes the connection): a graceful shutdown waits for the push like for any request.
-	// The response ends when the lock is lost or at the hammer, and serv stops git then.
 	select {
 	case <-held.Done(): // the connection closed, or the lock was lost
 	case <-graceful.GetManager().IsHammer():
