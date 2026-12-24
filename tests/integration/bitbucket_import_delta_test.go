@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
@@ -55,18 +56,32 @@ func bitbucketDeltaUser(id int, name string) map[string]any {
 	return map[string]any{"id": id, "name": name, "emailAddress": name + "@example.com"}
 }
 
-// serveBitbucketDeltaPulls makes the mock serve the pull requests of DLT/svc as pulls holds them at each request.
-func serveBitbucketDeltaPulls(m *bitbucketMock, mu *sync.Mutex, pulls map[int64]*bitbucketDeltaPull, master string) {
+// bitbucketDeltaServer is what the mock serves of DLT/svc, as it holds it at each request.
+type bitbucketDeltaServer struct {
+	mu     sync.Mutex
+	pulls  map[int64]*bitbucketDeltaPull
+	clock  int64           // the server's time (Unix seconds), sent as the Date of the pull request answers
+	onPage func(start int) // called, under mu, before a page of the pull request list is served
+}
+
+// serveBitbucketDeltaPulls makes the mock serve the pull requests of DLT/svc, one per page.
+func serveBitbucketDeltaPulls(m *bitbucketMock, srv *bitbucketDeltaServer, master string) {
+	mu, pulls := &srv.mu, srv.pulls
 	m.restHook.Store(new(func(w http.ResponseWriter, r *http.Request, rest []string) bool {
 		if len(rest) < 5 || !strings.EqualFold(rest[1], "DLT") || rest[4] != "pull-requests" {
 			return false
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		w.Header().Set("Date", time.Unix(srv.clock, 0).UTC().Format(http.TimeFormat))
 		ref := func(branch, commit string) map[string]any {
 			return map[string]any{"displayId": branch, "latestCommit": commit, "repository": map[string]any{"slug": "svc", "project": map[string]string{"key": "DLT"}}}
 		}
 		if len(rest) == 5 {
+			start, _ := strconv.Atoi(r.URL.Query().Get("start"))
+			if srv.onPage != nil {
+				srv.onPage(start)
+			}
 			ids := make([]int64, 0, len(pulls))
 			for id := range pulls {
 				ids = append(ids, id)
@@ -86,7 +101,11 @@ func serveBitbucketDeltaPulls(m *bitbucketMock, mu *sync.Mutex, pulls map[int64]
 				}
 				values = append(values, v)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"isLastPage": true, "values": values})
+			page := map[string]any{"isLastPage": start+1 >= len(values), "values": values[min(start, len(values)):min(start+1, len(values))]}
+			if start+1 < len(values) {
+				page["nextPageStart"] = start + 1
+			}
+			_ = json.NewEncoder(w).Encode(page)
 			return true
 		}
 		if len(rest) == 7 && rest[6] == "activities" {
@@ -126,8 +145,9 @@ func TestBitbucketImportDelta(t *testing.T) {
 		}
 		task := comment(12, "Fix the build", bob)
 		task.Severity, task.State = "BLOCKER", "OPEN"
-		var mu sync.Mutex
-		pulls := map[int64]*bitbucketDeltaPull{
+		srv := &bitbucketDeltaServer{clock: 1700000260}
+		mu := &srv.mu
+		srv.pulls = map[int64]*bitbucketDeltaPull{
 			1: {
 				ID: 1, Title: "One", Body: "Body", State: "OPEN", Head: branch2, Updated: 1700000200000,
 				Reviewers: []map[string]any{{"user": bob, "status": "UNAPPROVED"}},
@@ -136,7 +156,8 @@ func TestBitbucketImportDelta(t *testing.T) {
 			2: {ID: 2, Title: "Two", Body: "Body", State: "OPEN", Head: branch2, Updated: 1700000200001, Comments: []*bitbucketDeltaComment{comment(20, "Twenty", alice)}},
 			3: {ID: 3, Title: "Three", Body: "Body", State: "MERGED", Head: branch2, Updated: 1700000150000, Comments: []*bitbucketDeltaComment{comment(30, "Thirty", alice)}},
 		}
-		serveBitbucketDeltaPulls(server, &mu, pulls, master)
+		pulls := srv.pulls
+		serveBitbucketDeltaPulls(server, srv, master)
 		opts := migrations.BitbucketImportOptions{Server: server.URL, Token: bitbucketTestToken, Projects: []string{"DLT"}, PullRequests: true}
 		items := func(report *migrations.BitbucketImportReport) map[string]string {
 			s := map[string]string{}
@@ -152,7 +173,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 		svc, err := repo_model.GetRepositoryByPath(db.DefaultContext, 3, "delta", "svc")
 		require.NoError(t, err)
 		origin := unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID})
-		assert.EqualValues(t, 1700000200001, origin.PullUpdated, "the cursor is the latest updatedDate imported")
+		assert.EqualValues(t, 1700000200000, origin.PullUpdated, "the cursor is the server's time of the listing, less a minute")
 		assert.Equal(t, 3, unittest.GetCount(t, &repo_model.BitbucketImported{RepoID: svc.ID, Kind: repo_model.BitbucketImportedPull}))
 		assert.Equal(t, 5, unittest.GetCount(t, &repo_model.BitbucketImported{RepoID: svc.ID, Kind: repo_model.BitbucketImportedComment}))
 
@@ -201,6 +222,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 			p1.Comments = append(p1.Comments, comment(13, "New", alice))
 			pulls[2].State, pulls[2].Updated, pulls[2].Comments[0].Text = "DECLINED", 1700000300001, "Twenty v2"
 			pulls[4] = &bitbucketDeltaPull{ID: 4, Title: "Four", Body: "Body", State: "OPEN", Head: branch2, Updated: 1700000300002, Comments: []*bitbucketDeltaComment{comment(40, "Forty", bob)}}
+			srv.clock = 1700000360
 			mu.Unlock()
 			git("update-ref", "refs/pull-requests/1/from", master)
 			git("update-ref", "refs/pull-requests/4/from", branch2)
@@ -236,7 +258,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 			issue4, _ := pull(4)
 			assert.Equal(t, "Four", issue4.Title)
 			assert.Equal(t, []string{"Forty"}, texts(4))
-			assert.EqualValues(t, 1700000300002, unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID}).PullUpdated)
+			assert.EqualValues(t, 1700000300000, unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID}).PullUpdated)
 
 			refs, err := exec.Command("git", "-C", svc.RepoPath(), "for-each-ref", "refs/bitbucket-delta/").Output()
 			require.NoError(t, err)
@@ -254,6 +276,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 		t.Run("a merge in Bitbucket is applied", func(t *testing.T) {
 			mu.Lock()
 			pulls[1].State, pulls[1].Updated = "MERGED", 1700000400000
+			srv.clock = 1700000460
 			mu.Unlock()
 			report, err := migrations.ImportBitbucket(ctx, "user1", "org3", opts)
 			require.NoError(t, err)
@@ -262,6 +285,83 @@ func TestBitbucketImportDelta(t *testing.T) {
 			assert.True(t, issue1.IsClosed)
 			assert.True(t, pr1.HasMerged)
 			assert.EqualValues(t, 1700000400, pr1.MergedUnix)
+		})
+
+		run := func(t *testing.T, clock int64) map[string]string {
+			t.Helper()
+			mu.Lock()
+			srv.clock = clock
+			mu.Unlock()
+			report, err := migrations.ImportBitbucket(ctx, "user1", "org3", opts)
+			require.NoError(t, err)
+			return items(report)
+		}
+		title := func(index int64) string {
+			issue, _ := pull(index)
+			return issue.Title
+		}
+
+		t.Run("a pull request changed while a run reads the list is read again", func(t *testing.T) {
+			mu.Lock()
+			pulls[3].Title, pulls[3].Updated = "Three v2", 1700000500000
+			srv.onPage = func(start int) {
+				if start == 3 { // #3 is read, #4 not yet: both change in Bitbucket, #3 first
+					pulls[3].Title, pulls[3].Updated = "Three v3", 1700000561000
+					pulls[4].Title, pulls[4].Updated = "Four v2", 1700000562000
+				}
+			}
+			mu.Unlock()
+			assert.Equal(t, migrations.BitbucketUpdated+": 2 updated, 0 new", run(t, 1700000560)["pull_requests DLT/svc"])
+			assert.Equal(t, "Three v2", title(3), "as listed")
+			assert.Equal(t, "Four v2", title(4))
+			assert.EqualValues(t, 1700000500000, unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID}).PullUpdated,
+				"the cursor never passes the listing's start")
+
+			mu.Lock()
+			srv.onPage = nil
+			mu.Unlock()
+			assert.Equal(t, migrations.BitbucketUpdated+": 1 updated, 0 new", run(t, 1700000660)["pull_requests DLT/svc"])
+			assert.Equal(t, "Three v3", title(3), "the change made during the earlier run")
+		})
+
+		t.Run("a pull request imported by an earlier version is taken as it is", func(t *testing.T) {
+			issue4, _ := pull(4)
+			_, err := db.GetEngine(db.DefaultContext).Where("issue_id = ?", issue4.ID).Delete(new(repo_model.BitbucketImported))
+			require.NoError(t, err)
+			mu.Lock()
+			pulls[4].Title, pulls[4].Updated = "Four v3", 1700000700000
+			mu.Unlock()
+			got := run(t, 1700000760)
+			assert.Equal(t, migrations.BitbucketUpdated+": 0 updated, 0 new, 1 imported by an earlier version taken as they are: later changes in Bitbucket update them", got["pull_requests DLT/svc"])
+			assert.NotContains(t, got, "pull_request DLT/svc #4")
+			assert.Equal(t, "Four v2", title(4), "nothing changed")
+
+			mu.Lock()
+			pulls[4].Title, pulls[4].Updated = "Four v4", 1700000800000
+			pulls[4].Comments[0].Text = "Forty v2"
+			pulls[4].Comments = append(pulls[4].Comments, comment(41, "Forty-one", alice))
+			mu.Unlock()
+			got = run(t, 1700000860)
+			assert.Equal(t, migrations.BitbucketUpdated+": 1 updated, 0 new", got["pull_requests DLT/svc"])
+			assert.Equal(t, migrations.BitbucketPartial+": comment 40, imported by an earlier version, was edited in Bitbucket: the edit not applied", got["pull_request DLT/svc #4"])
+			assert.Equal(t, "Four v4", title(4))
+			assert.Equal(t, []string{"Forty", "Forty-one"}, texts(4), "only the new comment is added")
+		})
+
+		t.Run("a pull request deleted in Bitbucket is reported once", func(t *testing.T) {
+			mu.Lock()
+			delete(pulls, 3)
+			mu.Unlock()
+			got := run(t, 1700000960)
+			assert.Equal(t, migrations.BitbucketPartial+": deleted in Bitbucket: kept in gitdepo", got["pull_request DLT/svc #3"])
+			assert.Equal(t, "Three v3", title(3))
+			// a head left by a run that died is dropped, also by a run with nothing to read
+			out, err := exec.Command("git", "-C", svc.RepoPath(), "update-ref", "refs/bitbucket-delta/9", master).CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.NotContains(t, run(t, 1700001060), "pull_request DLT/svc #3")
+			refs, err := exec.Command("git", "-C", svc.RepoPath(), "for-each-ref", "refs/bitbucket-delta/").Output()
+			require.NoError(t, err)
+			assert.Empty(t, strings.TrimSpace(string(refs)))
 		})
 	})
 }

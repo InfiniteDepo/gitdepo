@@ -29,11 +29,11 @@ const BitbucketResumed = "resumed"
 // bitbucketResume moves the cursor of one repository while it is migrated: to the pull request phase when the git
 // data is in, and to the last pull request of a batch once the batch, its comments and its reviews are stored.
 type bitbucketResume struct {
-	ctx     context.Context // not cancelled with the run, so a completed batch is always recorded
-	cursor  *repo_model.BitbucketImportCursor
-	last    int64 // the highest pull request ID the downloader handed out
-	updated int64 // the latest updatedDate of the pull requests it handed out
-	err     error // a cursor update failed: the migration stops at the next page
+	ctx    context.Context // not cancelled with the run, so a completed batch is always recorded
+	cursor *repo_model.BitbucketImportCursor
+	last   int64 // the highest pull request ID the downloader handed out
+	listed int64 // the cursor of this run's pull request listing (bitbucketListedSince)
+	err    error // a cursor update failed: the migration stops at the next page
 }
 
 type bitbucketResumeKey struct{}
@@ -68,7 +68,9 @@ func (r *bitbucketResume) messenger(key string, _ ...any) {
 func (r *bitbucketResume) move(phase string, pr int64) {
 	old := *r.cursor
 	r.cursor.Phase, r.cursor.PullRequest = phase, pr
-	r.cursor.PullUpdated = max(r.cursor.PullUpdated, r.updated)
+	if r.cursor.PullUpdated == 0 { // of the first run that stored pull requests: they changed after it if at all
+		r.cursor.PullUpdated = r.listed
+	}
 	if r.err = repo_model.UpdateBitbucketImportCursor(r.ctx, r.cursor); r.err != nil {
 		*r.cursor = old
 	}

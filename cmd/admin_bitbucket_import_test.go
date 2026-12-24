@@ -40,6 +40,10 @@ func TestBitbucketImportToken(t *testing.T) {
 
 	require.NoError(t, cmd.Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--requests-per-second", "2.5"}))
 	assert.InDelta(t, 2.5, params.RequestsPerSecond, 0)
+	for _, rps := range []string{"0", "-1"} {
+		err := subcmdBitbucketImport().Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--requests-per-second", rps})
+		require.ErrorContains(t, err, "--requests-per-second must be a positive number", rps)
+	}
 
 	t.Setenv("BITBUCKET_TOKEN", "")
 	_, err := bitbucketToken("")

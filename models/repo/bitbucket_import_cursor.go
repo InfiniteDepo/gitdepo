@@ -28,7 +28,7 @@ type BitbucketImportCursor struct {
 	RepoID      int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	Phase       string             `xorm:"NOT NULL"`
 	PullRequest int64              `xorm:"NOT NULL DEFAULT 0"` // the highest Bitbucket pull request ID imported with its comments and reviews
-	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // the latest Bitbucket updatedDate (ms) of those pull requests
+	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // Bitbucket ms: the server time, less a minute, at which the first run that stored pull requests listed them
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 

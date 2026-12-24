@@ -91,6 +91,22 @@ type BitbucketDataCenterDownloader struct {
 	prNextPageStart int
 	prOverlap       int
 	prListed        int64
+	// the Date of the first and the latest answer of the server, for the pull request cursor (bitbucketListedSince)
+	firstDate, lastDate time.Time
+}
+
+// bitbucketCursorMargin is how far before the server's time a listing starts the pull request cursor: a change the
+// server dated a little before it answered is read again.
+const bitbucketCursorMargin = time.Minute
+
+// bitbucketListedSince returns the pull request cursor (Bitbucket ms) of a listing the server answered at date: every
+// pull request changed after it has a later updatedDate. Without a Date it is the local time; re-reading a pull
+// request that didn't change writes nothing.
+func bitbucketListedSince(date time.Time) int64 {
+	if date.IsZero() {
+		date = time.Now()
+	}
+	return date.Add(-bitbucketCursorMargin).UnixMilli()
 }
 
 type bitbucketUser struct {
@@ -279,6 +295,12 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 		if resp, err = d.client.Do(req); err != nil {
 			return err
 		}
+		if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+			d.lastDate = date
+			if d.firstDate.IsZero() {
+				d.firstDate = date
+			}
+		}
 		if (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) || attempt == bitbucketMaxRetries {
 			break
 		}
@@ -466,6 +488,9 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	if err := d.callAPI(fmt.Sprintf("api/1.0/projects/%s/repos/%s/pull-requests", d.project, d.repoSlug), query, &resp); err != nil {
 		return nil, false, err
 	}
+	if resume != nil && resume.listed == 0 { // the first page of this run
+		resume.listed = bitbucketListedSince(d.lastDate)
+	}
 
 	if !resp.IsLastPage && resp.NextPageStart <= d.prNextPageStart {
 		return nil, false, fmt.Errorf("pull requests: the next page starts at %d, not after %d", resp.NextPageStart, d.prNextPageStart)
@@ -477,7 +502,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	if resume != nil {
 		seen = max(seen, resume.cursor.PullRequest) // imported, with its comments and reviews, by an earlier run
 	}
-	last, updated := seen, int64(0)
+	last := seen
 	var prev int64
 	for _, pr := range resp.Values {
 		if pr.ID <= prev {
@@ -487,7 +512,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		if pr.ID <= seen {
 			continue
 		}
-		last, updated = pr.ID, max(updated, pr.UpdatedDate)
+		last = pr.ID
 		result, err := d.convertPullRequest(pr)
 		if err != nil {
 			return nil, false, err
@@ -503,7 +528,6 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	d.prListed = last
 	if resume != nil {
 		resume.last = last
-		resume.updated = max(resume.updated, updated)
 	}
 	if n := bitbucketNotesFrom(d.ctx); n != nil {
 		for _, note := range notes {

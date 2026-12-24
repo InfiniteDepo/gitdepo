@@ -28,7 +28,7 @@ type BitbucketOrigin struct {
 	OwnerID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	RepoID      int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	GroupID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
-	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // of a repository: the delta cursor, the latest Bitbucket updatedDate (ms) of the pull requests read whole
+	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // of a repository: the delta cursor (Bitbucket ms), the server time less a minute of the last listing read whole
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 

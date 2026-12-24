@@ -253,6 +253,10 @@ for re in '^repository +reused +PRJ/api ' '^repository +reused +OPS/deploy ' '^a
   '^All 2 run\(s\)'; do
   grep -qE "$re" "$out/rerun.txt" || { echo "::error::the second run has no line matching: $re"; failed=1; }
 done
+if grep -E '^pull_requests +failed' "$out/rerun.txt"; then
+  echo "::error::the second run failed to update pull requests"
+  failed=1
+fi
 if grep -E '^(repository|project) +(created|resumed|failed|conflict)' "$out/rerun.txt"; then
   echo "::error::the second run imported something again"
   failed=1
