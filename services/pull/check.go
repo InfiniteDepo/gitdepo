@@ -17,6 +17,7 @@ import (
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	access_model "forgejo.org/models/perm/access"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -95,6 +96,14 @@ func mergeChecks(stdCtx context.Context, doer *user_model.User, perm *access_mod
 			return err
 		} else if pr.Issue.IsClosed {
 			veto(ErrIsClosed)
+			return nil
+		}
+
+		// a queued pull request merges only through the queue, which checks its target on its own: a stacked one
+		// targets the branch below it, whose rules don't require the queue
+		if e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pr.ID); err != nil {
+			return err
+		} else if e != nil && !veto(ErrInMergeQueue(e.BaseBranch)) {
 			return nil
 		}
 

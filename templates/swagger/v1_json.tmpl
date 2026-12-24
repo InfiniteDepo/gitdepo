@@ -4142,7 +4142,8 @@
               "enum": [
                 "issue",
                 "pull",
-                "repository"
+                "repository",
+                "vulnerability_alert"
               ],
               "type": "string"
             },
@@ -9214,6 +9215,64 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/projects/{id}/transfer": {
+      "post": {
+        "description": "With dry_run, lists what the move would do without moving anything. Otherwise confirm must be true, and the answer lists what the move did. While the preview lists conflicts, nothing moves (409).",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Move a project with its repositories to another organization (site admins only)",
+        "operationId": "orgTransferProject",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/TransferProjectOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectTransferPreview"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/ProjectTransferPreview"
           },
           "422": {
             "$ref": "#/responses/validationError"
@@ -21937,7 +21996,8 @@
               "enum": [
                 "issue",
                 "pull",
-                "repository"
+                "repository",
+                "vulnerability_alert"
               ],
               "type": "string"
             },
@@ -23853,6 +23913,76 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/pulls/{index}/stack/merge-queue": {
+      "post": {
+        "description": "The base branch of the stack must have a branch protection rule that requires a merge queue. The pull requests join the queue one after the other, in order, after the same checks as Merge stack. Each but the bottom one keeps targeting the head branch of the one below it until that one merges, is tested with only its own commits when that one is squash- or rebase-merged, and leaves the queue when that one leaves it unmerged. Either all of them are added or none.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Add the pull requests of a stack, from the bottom up to this one, to the merge queue",
+        "operationId": "repoAddStackToMergeQueue",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "index of the top pull request to add",
+            "name": "index",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/AddStackToMergeQueueOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/MergeQueueEntryList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "405": {
+            "$ref": "#/responses/error"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "413": {
+            "$ref": "#/responses/quotaExceeded"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
           }
         }
       }
@@ -34374,6 +34504,36 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "AddStackToMergeQueueOption": {
+      "description": "AddStackToMergeQueueOption adds the pull requests of a stack, from the bottom up to the one of the request, to the\nmerge queue of the stack's base branch",
+      "type": "object",
+      "properties": {
+        "Do": {
+          "description": "merge style; the merge queue rule's style wins when it sets one",
+          "type": "string",
+          "enum": [
+            "merge",
+            "rebase",
+            "rebase-merge",
+            "squash"
+          ]
+        },
+        "delete_branch_after_merge": {
+          "description": "delete the head branch of each pull request after it merged",
+          "type": "boolean",
+          "x-go-name": "DeleteBranchAfterMerge"
+        },
+        "pull_requests": {
+          "description": "the pull requests from the bottom of the stack up to the one of the request, each with the head it must still\nhave (see GET /repos/{owner}/{repo}/pulls/{index}/stack)",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StackHeadOption"
+          },
+          "x-go-name": "PullRequests"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "AddTimeOption": {
       "description": "AddTimeOption options for adding time to an issue",
       "type": "object",
@@ -37026,6 +37186,7 @@
           "x-go-name": "PushWhitelistUsernames"
         },
         "repos": {
+          "description": "Paths of the repositories in the organization to apply the rule to, \"repo\" or \"project/repo\"",
           "type": "array",
           "items": {
             "type": "string"
@@ -39270,6 +39431,7 @@
           "x-go-name": "PushWhitelistUsernames"
         },
         "repos": {
+          "description": "Paths of the repositories in the organization to apply the rule to, \"repo\" or \"project/repo\"",
           "type": "array",
           "items": {
             "type": "string"
@@ -42628,7 +42790,7 @@
           "x-go-name": "PushWhitelistUsernames"
         },
         "repos": {
-          "description": "Names of the selected repositories",
+          "description": "Paths of the selected repositories in the organization, \"repo\" or \"project/repo\"",
           "type": "array",
           "items": {
             "type": "string"
@@ -43296,6 +43458,138 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ProjectTransferConflict": {
+      "description": "ProjectTransferConflict is one reason a project can't move",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "name_taken, repo_busy, approval_rule or quota",
+          "type": "string",
+          "x-go-name": "Kind"
+        },
+        "name": {
+          "description": "the project, repository or \"branch rule/approval rule\" concerned",
+          "type": "string",
+          "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectTransferPreview": {
+      "description": "ProjectTransferPreview lists what moving a project to another organization does (or did)",
+      "type": "object",
+      "properties": {
+        "branch_rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectTransferRule"
+          },
+          "x-go-name": "BranchRules"
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectTransferConflict"
+          },
+          "x-go-name": "Conflicts"
+        },
+        "deleted_repo_tokens": {
+          "description": "the repositories' own access tokens, deleted (\"repository: token\")",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DeletedRepoTokens"
+        },
+        "from": {
+          "type": "string",
+          "x-go-name": "From"
+        },
+        "linked_teams": {
+          "description": "teams of the old organization whose link to the project is removed",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "LinkedTeams"
+        },
+        "moved_counts": {
+          "description": "what the project owns and takes along",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "MovedCounts"
+        },
+        "old_org_counts": {
+          "description": "what the old organization defines for all its repositories, which stops applying to these",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "OldOrgCounts"
+        },
+        "project": {
+          "$ref": "#/definitions/Project"
+        },
+        "removed_collaborators": {
+          "description": "collaborators who are members of the new organization, removed (\"repository: user\")",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RemovedCollaborators"
+        },
+        "repositories": {
+          "description": "repositories that move with the project, trashed ones included",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Repositories"
+        },
+        "revoked_tokens": {
+          "description": "the project's access tokens, revoked",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RevokedTokens"
+        },
+        "to": {
+          "type": "string",
+          "x-go-name": "To"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectTransferRule": {
+      "description": "ProjectTransferRule is a project branch rule whose allow-lists lose teams and users in the move",
+      "type": "object",
+      "properties": {
+        "dropped_teams": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DroppedTeams"
+        },
+        "dropped_users": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DroppedUsers"
+        },
+        "rule_name": {
+          "type": "string",
+          "x-go-name": "RuleName"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "PublicKey": {
       "description": "PublicKey publickey is a user key to push code to repository",
       "type": "object",
@@ -43441,7 +43735,8 @@
             "signing",
             "dependencies",
             "rules_file",
-            "rules_file_change"
+            "rules_file_change",
+            "merge_queue"
           ],
           "x-go-name": "Check"
         },
@@ -44640,12 +44935,19 @@
       "description": "RepoStorageMove is a move of a repository to another storage location (share)",
       "type": "object",
       "properties": {
+        "bytes_copied": {
+          "description": "size of the copy so far, with the wiki, in bytes",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BytesCopied"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time",
           "x-go-name": "Created"
         },
         "error": {
+          "description": "why the move failed; only site admins get the reason, which can name paths of the server",
           "type": "string",
           "x-go-name": "Error"
         },
@@ -45737,6 +46039,22 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "StackHeadOption": {
+      "description": "StackHeadOption is a pull request of a stack and the head commit it must still have",
+      "type": "object",
+      "properties": {
+        "head_sha": {
+          "type": "string",
+          "x-go-name": "HeadSHA"
+        },
+        "number": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Number"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "StackedPullRequest": {
       "description": "StackedPullRequest is a pull request of a stack",
       "type": "object",
@@ -46398,6 +46716,31 @@
         "user_name": {
           "type": "string",
           "x-go-name": "UserName"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "TransferProjectOption": {
+      "description": "TransferProjectOption options for moving a project to another organization",
+      "type": "object",
+      "required": [
+        "new_org"
+      ],
+      "properties": {
+        "confirm": {
+          "description": "must be true to move the project (not needed for a dry run)",
+          "type": "boolean",
+          "x-go-name": "Confirm"
+        },
+        "dry_run": {
+          "description": "list what the move would do without moving anything",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "new_org": {
+          "description": "name of the organization the project moves to",
+          "type": "string",
+          "x-go-name": "NewOrg"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48494,6 +48837,12 @@
         "items": {
           "$ref": "#/definitions/Project"
         }
+      }
+    },
+    "ProjectTransferPreview": {
+      "description": "ProjectTransferPreview",
+      "schema": {
+        "$ref": "#/definitions/ProjectTransferPreview"
       }
     },
     "PublicKey": {

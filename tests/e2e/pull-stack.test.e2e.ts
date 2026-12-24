@@ -246,7 +246,7 @@ test('Stacked pull requests: merge stops at a pull request that conflicts', asyn
   }
 });
 
-test('Stacked pull requests: no Merge stack when the base requires the merge queue', async ({page, request}) => {
+test('Stacked pull requests: Merge stack adds the stack to the merge queue the base requires', async ({page, request}) => {
   const id = Date.now();
   const h = stackHelpers(request);
   const [a, b] = ['a', 'b'].map((n) => `stack-queue-${n}-${id}`);
@@ -263,8 +263,13 @@ test('Stacked pull requests: no Merge stack when the base requires the merge que
     await page.goto(`/user2/repo1/pulls/${prB}`);
     const notice = page.locator('#pull-stack-merge');
     await expect(notice).toContainText(`This pull request is stacked on`);
-    await expect(page.locator('#merge-stack-queue')).toContainText("Merge stack isn't available because master requires the merge queue. Add the pull requests to the queue from the bottom up.");
     await expect(notice.getByRole('button', {name: /Merge stack/})).toHaveCount(0);
+    await notice.getByRole('button', {name: 'Add stack (2 pull requests) to the merge queue of master', exact: true}).click();
+    const dialog = page.locator('#merge-stack');
+    await expect(dialog.locator('#merge-stack-title')).toHaveText('Add 2 pull requests to the merge queue of master?');
+    await expect(dialog.locator('#merge-stack-style option[value="fast-forward-only"]')).toHaveCount(0);
+    await dialog.getByRole('button', {name: 'Add 2 pull requests to the merge queue', exact: true}).click();
+    await expect(page.locator('.flash-message')).toContainText('Added 2 pull requests to the merge queue.');
   } finally {
     await request.delete(`${rule}/master`, {headers: adminAuth()});
     await h.cleanup();

@@ -1482,6 +1482,8 @@ func mergeCheckMessage(ctx *context.Context, issue *issues_model.Issue, err erro
 		return mergeStyleMessage(ctx, err), true
 	case errors.Is(err, pull_service.ErrNotMergeableState):
 		return ctx.Tr("repo.pulls.no_merge_not_ready"), true
+	case pull_service.IsErrInMergeQueue(err):
+		return ctx.Tr("repo.pulls.merge_queue.merge_refused"), true
 	case models.IsErrDisallowedToMerge(err):
 		return ctx.Tr("repo.pulls.no_merge_not_ready"), true
 	case asymkey_service.IsErrWontSign(err):
@@ -1535,6 +1537,8 @@ func mergeVetoText(ctx *context.Context, check string) template.HTML {
 		return ctx.Tr("repo.pulls.veto.rules_file")
 	case pull_service.VetoRulesFileChange:
 		return ctx.Tr("repo.pulls.veto.rules_file_change")
+	case pull_service.VetoMergeQueue:
+		return ctx.Tr("repo.pulls.veto.merge_queue")
 	}
 	return ctx.Tr("repo.pulls.veto.other") // merged and closed pull requests have no merge box
 }

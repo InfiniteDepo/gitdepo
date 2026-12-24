@@ -51,7 +51,8 @@ func LookupGroupRepoRedirect(ctx context.Context, doer *user_model.User, reducer
 	if renamed {
 		var groupID int64
 		if groupID, err = repo_model.GetRepoGroupRedirect(ctx, owner.ID, groupName); err == nil {
-			group, err = repo_model.GetRepoGroupByID(ctx, owner.ID, groupID)
+			// the project may have moved to another organization since
+			group, err = repo_model.GetRepoGroupByIDAnyOwner(ctx, groupID)
 		}
 	}
 	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
@@ -62,11 +63,11 @@ func LookupGroupRepoRedirect(ctx context.Context, doer *user_model.User, reducer
 
 	var repo *repo_model.Repository
 	if renamed { // the repository may still be there
-		repo, err = repo_model.GetRepositoryByPath(ctx, owner.ID, group.Name, repoName)
+		repo, err = repo_model.GetRepositoryByPath(ctx, group.OwnerID, group.Name, repoName)
 	}
 	if !renamed || repo_model.IsErrRepoNotExist(err) {
 		var repoID int64
-		if repoID, err = repo_model.GetRedirect(ctx, owner.ID, group.ID, repoName); err == nil {
+		if repoID, err = repo_model.GetRedirect(ctx, group.OwnerID, group.ID, repoName); err == nil {
 			repo, err = repo_model.GetRepositoryByID(ctx, repoID)
 		}
 	}

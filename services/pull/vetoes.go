@@ -43,7 +43,19 @@ const (
 	VetoDependencies            = "dependencies"
 	VetoRulesFile               = "rules_file"        // the rules file of the target branch is invalid
 	VetoRulesFileChange         = "rules_file_change" // the pull request changes the rules file to an invalid one
+	VetoMergeQueue              = "merge_queue"       // the pull request is in a merge queue
 )
+
+// ErrInMergeQueue refuses a merge of a pull request in the merge queue of branch other than the queue's own
+func ErrInMergeQueue(branch string) error {
+	return models.ErrDisallowedToMerge{Check: VetoMergeQueue, Reason: "The pull request is in the merge queue of " + branch + "; remove it first"}
+}
+
+// IsErrInMergeQueue reports whether err is an ErrInMergeQueue
+func IsErrInMergeQueue(err error) bool {
+	var disallowed models.ErrDisallowedToMerge
+	return errors.As(err, &disallowed) && disallowed.Check == VetoMergeQueue
+}
 
 // Veto is a check that blocks a merge.
 type Veto struct {

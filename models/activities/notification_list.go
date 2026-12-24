@@ -288,7 +288,26 @@ func (nl NotificationList) LoadIssues(ctx context.Context) ([]int, error) {
 // UnitHidden reports whether n is about an issue (or pull request) whose unit the site policy hides in its
 // repository. The rows are filtered by permission when written, but a unit may have been hidden since. Call it after
 // loading the repository and the issue.
+//
+// A vulnerability alert notification is hidden as well when its user can no longer see the repository's alerts
+// (CanSeeAlerts in services/vulnerability: write access to the code; the row names a repository with alerts).
 func (n *Notification) UnitHidden(ctx context.Context) bool {
+	if n.Source == NotificationSourceVulnerabilityAlert && n.Repository != nil {
+		u := n.User
+		if u == nil {
+			var err error
+			if u, err = user_model.GetUserByID(ctx, n.UserID); err != nil {
+				log.Error("GetUserByID: %v", err)
+				return true
+			}
+		}
+		perm, err := access_model.GetUserRepoPermission(ctx, n.Repository, u)
+		if err != nil {
+			log.Error("GetUserRepoPermission: %v", err)
+			return true
+		}
+		return !perm.CanWrite(unit.TypeCode)
+	}
 	if n.Issue == nil || n.Repository == nil {
 		return false
 	}
@@ -302,7 +321,7 @@ func (n *Notification) UnitHidden(ctx context.Context) bool {
 	return repo_model.HiddenUnits(ctx, n.Repository.Owner).Contains(unit.TypeIssues)
 }
 
-// WithoutHiddenUnits drops the notifications for which UnitHidden is true.
+// WithoutHiddenUnits drops the notifications for which UnitHidden is true. Call it after LoadRepos.
 func (nl NotificationList) WithoutHiddenUnits(ctx context.Context) NotificationList {
 	return slices.DeleteFunc(nl, func(n *Notification) bool { return n.UnitHidden(ctx) })
 }

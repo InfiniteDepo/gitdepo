@@ -1200,6 +1200,7 @@ func Routes() *web.Route {
 						m.Get("/files", common.RateLimitAPIHeavy, repo.GetPullRequestFiles)
 						m.Get("/approvals", reqRepoReader(unit.TypePullRequests), repo.GetPullRequestApprovals)
 						m.Get("/stack", repo.GetPullRequestStack)
+						m.Post("/stack/merge-queue", reqToken(), mustNotBeArchived(), bind(api.AddStackToMergeQueueOption{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeGitAll, context.QuotaTargetRepo), repo.AddStackToMergeQueue)
 						m.Get("/merge-check", reqToken(), reqRepoReader(unit.TypePullRequests), common.RateLimitAPIHeavy, repo.GetPullRequestMergeCheck)
 						m.Combo("/merge").Get(repo.IsPullRequestMerged).
 							Post(reqToken(), mustNotBeArchived(), bind(forms.MergePullRequestForm{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeGitAll, context.QuotaTargetRepo), repo.MergePullRequest).
@@ -1605,6 +1606,7 @@ func Routes() *web.Route {
 					m.Post("", bind(api.CreateProjectOption{}), org.CreateProject)
 					m.Combo("/{id}").Patch(bind(api.EditProjectOption{}), org.EditProject).
 						Delete(org.DeleteProject)
+					m.Post("/{id}/transfer", bind(api.TransferProjectOption{}), org.TransferProject)
 					m.Combo("/{id}/keys").Get(org.ListProjectDeployKeys).
 						Post(bind(api.CreateKeyOption{}), org.CreateProjectDeployKey)
 					m.Combo("/{id}/keys/{key_id}").Get(org.GetProjectDeployKey).

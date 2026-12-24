@@ -27,6 +27,7 @@ func TestNotificationSettingsChain(t *testing.T) {
 	assert.True(t, s[2].Enabled(e), "built-in default")
 	assert.False(t, s[2].Enabled(user_model.NotifyEventWatchEveryComment), "every comment is off by default")
 	assert.False(t, s[2].Enabled(user_model.NotifyEventOwnActions))
+	assert.False(t, s[2].Enabled(user_model.NotifyEventVulnerabilityMaybe), "may be affected alerts are opt-in")
 	assert.False(t, s[2].HasRepoOverride())
 
 	t.Run("instance list", func(t *testing.T) {

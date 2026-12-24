@@ -35,11 +35,15 @@ var RepoStorage = struct {
 	// MoveRetention is how long the old copy of a moved repository is kept, read-only, for a rollback.
 	MoveRetention time.Duration
 	Azure         RepoStorageAzureConfig
+	// MountCheck is what the server does at start when a repository mount lacks the NFS options git needs:
+	// MountCheckRefuse or MountCheckWarn (CheckRepoMounts).
+	MountCheck string
 }{
 	Layout:          RepoStorageLegacy,
 	Provider:        "local",
 	MoveLockTimeout: time.Minute,
 	MoveRetention:   7 * 24 * time.Hour,
+	MountCheck:      MountCheckRefuse,
 }
 
 // RepoStorageAzureConfig is [repository.azure]: where the Azure Files provider creates its storage accounts, private
@@ -99,6 +103,10 @@ func loadRepoStorageFrom(rootCfg ConfigProvider) {
 	RepoStorage.MoveRetention, errRetention = sec.Key("STORAGE_MOVE_RETENTION").MustDuration(7 * 24 * time.Hour)
 	if errTimeout != nil || errRetention != nil || RepoStorage.MoveLockTimeout <= 0 || RepoStorage.MoveRetention < 0 {
 		log.Fatal("Invalid [repository] STORAGE_MOVE_LOCK_TIMEOUT or STORAGE_MOVE_RETENTION: the timeout must be positive, the retention not negative")
+	}
+	RepoStorage.MountCheck = sec.Key("STORAGE_MOUNT_CHECK").MustString(MountCheckRefuse)
+	if RepoStorage.MountCheck != MountCheckRefuse && RepoStorage.MountCheck != MountCheckWarn {
+		log.Fatal("Invalid [repository] STORAGE_MOUNT_CHECK %q: must be %s or %s", RepoStorage.MountCheck, MountCheckRefuse, MountCheckWarn)
 	}
 	RepoStorage.SharesRoot = sec.Key("STORAGE_SHARES_ROOT").String()
 	if RepoStorage.SharesRoot != "" {

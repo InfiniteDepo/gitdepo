@@ -1108,6 +1108,7 @@ func registerRoutes(m *web.Route) {
 		})
 
 		m.Get("/storage", admin.Storage)
+		m.Get("/storage/moves", admin.RepoMoves)
 		m.Post("/storage/recalculate", admin.StorageRecalculate)
 		m.Get("/access-reports", admin.AccessReports)
 
@@ -1237,6 +1238,7 @@ func registerRoutes(m *web.Route) {
 		m.Group("/{id}/settings", func() {
 			m.Combo("").Get(org.RepoGroupSettings).Post(web.Bind(forms.RepoGroupForm{}), org.RepoGroupSettingsPost)
 			m.Post("/delete", org.RepoGroupDeletePost)
+			m.Combo("/transfer").Get(org.RepoGroupTransfer).Post(org.RepoGroupTransferPost)
 			m.Combo("/delete_merged").Get(common.RateLimitHeavy, org.RepoGroupDeleteMerged).Post(org.RepoGroupDeleteMergedPost)
 			m.Post("/teams/link", org.RepoGroupTeamLink)
 			m.Post("/teams/unlink", org.RepoGroupTeamUnlink)
@@ -1562,6 +1564,11 @@ func registerRoutes(m *web.Route) {
 			m.Post("/avatar/delete", repo_setting.SettingsDeleteAvatar)
 
 			m.Get("/access", repo_setting.Access)
+			m.Group("/storage", func() {
+				m.Combo("").Get(repo_setting.Storage).Post(repo_setting.StoragePost)
+				m.Post("/{id}/cancel", repo_setting.StorageCancel)
+				m.Post("/{id}/rollback", repo_setting.StorageRollback)
+			})
 			m.Group("/collaboration", func() {
 				m.Combo("").Get(repo_setting.Collaboration).Post(repo_setting.CollaborationPost)
 				m.Post("/access_mode", repo_setting.ChangeCollaborationAccessMode)

@@ -32,7 +32,7 @@ An adopted repository (Site administration → Unadopted repositories) is always
 
 ## Renames and moves
 
-- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share).
+- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share). A project that moves to another organization keeps its `p-<project id>` share, so its repositories stay where they are.
 - **legacy:** as before, the directories follow the names: a rename or transfer moves them on disk, and the recorded folder is updated in the same change.
 
 ## Moving a repository to another share
@@ -67,6 +67,12 @@ A move started with `read_only` (CLI `--read-only`; the default is off) makes th
 The refusal is checked in `repo_module.LockWrite` once the shared lock is held (`repo_model.IsReadOnlyForMove`), so it covers the same changes as the cutover's wait; `LockWriteWait` doesn't refuse, so the writers that take it (mirror sync, merge forward, the stale build branch cleanup, the copy of a fork's head) check `IsReadOnlyForMove` themselves once they hold it.
 
 The lock is a shared/exclusive lock of `modules/globallock` (`RLock`/`WLock`, on Redis with `[global_lock] SERVICE_TYPE = redis`), so it holds across instances; an exclusive waiter stops new shared holders. A change that calls another one passes the context that holds the lock, and the hooks of a push are marked as holding it, so nested changes never wait for a cutover that waits for them.
+
+### Following a move
+
+A repository admin starts, follows, cancels and rolls back moves on the repository's **Settings → Storage** page (the same rules as the API: one move at a time, cancel while queued or copying, rollback while the old copy is kept). It shows the current location, the shares the admin may move it to (the owner's share, for the owner themselves; for an organization, to someone who may create repositories in it, its direct share and the share of each project they can see), and the latest moves with their state, the bytes copied so far (`bytes_copied`, also in the API, measured after each copy round; a round that can't be measured keeps the last value), and when they started, finished and how long the old copy is kept; the list refreshes every 5 seconds while a move runs. The error of a failed move can name paths of the server, so only site admins read it, on the page and in the API; anyone else gets "The move failed. A site administrator can see why." Site admins see the latest moves of every repository at **Site administration → Repository moves** (`/admin/storage/moves`).
+
+While a move runs, every repository page shows signed-in users a banner ("moving", "switching" with a badge during the cutover, or the read-only text above), with a link to the progress page for admins. A push during a move that isn't read-only prints "This repository is moving to another storage location. A push or merge may pause for a few seconds while it switches over." (from post-receive, so a clone or fetch shows nothing).
 
 ## Providers
 
@@ -181,6 +187,24 @@ gitdepo authenticates with the pods' **workload identity** (`azidentity`'s defau
 ```
 
 Recommended guardrails on the resource group: an Azure Policy that allows only `FileStorage` accounts with `Premium_ZRS`, the configured region, public network access and shared-key access disabled and minimum TLS 1.2; and a `CanNotDelete` lock. The Helm example [`values-aks.yaml`](../helm/gitdepo/examples/values-aks.yaml) has the settings.
+
+## Git on NFS
+
+Several instances share the repositories on an NFS volume (Azure Files NFS on AKS, see `helm/gitdepo/examples/storage-azurefile-nfs.yaml`). Git is safe there only with these mount options:
+
+- `hard`: a `soft` (or `softerr`) mount returns an error when the server doesn't answer in time, in the middle of writing an object, a pack or a ref, and leaves it corrupt;
+- `lookupcache=positive` (or `none`): with the default `all`, a client caches "no such file" answers, so an instance can miss a ref, a lock file or an object another instance just wrote;
+- NFS 4.1 or later (`nfsvers=4.1`): sessions give exactly-once replies, so a create or rename the client sends again after a lost reply isn't applied twice.
+
+At start, each instance reads `/proc/self/mountinfo` and checks the mount of the repository root, of the shares root and of every mount inside them. If one is NFS without these options, the server refuses to start and names the mount and the missing options:
+
+```ini
+[repository]
+; refuse (default) stops the server; warn only logs the same message
+STORAGE_MOUNT_CHECK = refuse
+```
+
+Mount options apply when a volume is mounted: after changing a StorageClass or PersistentVolume, restart the pods. Other systems than Linux have no mountinfo and aren't checked. `contrib/ha/kind-smoke.sh` with `NFS=1` runs the multi-instance smoke test on a real NFSv4.1 mount (the kernel NFS server and csi-driver-nfs in kind) with these options.
 
 ## Backups
 

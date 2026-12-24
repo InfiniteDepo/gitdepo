@@ -49,6 +49,35 @@ outdated branches is skipped, since the queue always tests on the latest branch.
 
 A push to the branch outside the queue (allowed by the push settings) rebuilds every entry on the new branch.
 
+## Stacked pull requests
+
+When the base branch of a stack (see the stack panel of a pull request based on another one's branch) requires the
+merge queue, **Merge stack** becomes **Add stack to the merge queue**: it adds the pull requests from the bottom of the
+stack up to the open one as consecutive entries, in order, after the same checks as Merge stack (each must be
+mergeable as if it targeted the base branch, with the head the page showed). Either all of them are added or none. The
+API does the same with `POST /repos/{owner}/{repo}/pulls/{index}/stack/merge-queue` (body: `Do`, `pull_requests`
+with each one's `number` and `head_sha` from the bottom up, as `GET …/pulls/{index}/stack` lists them, and
+`delete_branch_after_merge`).
+
+- **Targets.** Each pull request but the bottom one keeps targeting the head branch of the one below it while queued,
+  so its reviews stay as they are. The queue checks it against the rules of the base branch on every pass (who may
+  merge, approvals, required checks), as if it targeted it, and moves it onto the base branch right after the one
+  below it merges.
+- **Restack in the queue.** When the one below is squash- or rebase-merged, its commits are not in the base branch as
+  such: the queue then builds the next one with only its own commits, rebased onto the test commit ahead of it. The
+  head branch of the pull request is not rewritten; a conflict of its own commits takes it out of the queue
+  (`conflict`). After a merge commit nothing needs restacking.
+- **Failures.** When an entry leaves the queue without merging, for any reason, the entries stacked on it leave too,
+  with the reason "the pull request below it in the stack left the merge queue" and a link to it. A pull request below
+  that merged anywhere but into the base branch counts as leaving, so the ones above never reach the base branch
+  without it. They keep their targets, so the stack is as it was: fix the one that left and add the stack again from
+  there.
+- **Only through the queue.** A queued pull request can't be merged any other way (merge, merge when checks succeed,
+  a scheduled merge, marking it as merged manually), although the head branch below it that it targets has no queue
+  rule: remove it from the queue first.
+- **Permissions.** Adding needs what a merge of each pull request needs; each entry is checked again on every pass as
+  its own, and runs as the user who added the stack.
+
 ## Required checks
 
 The required status checks must pass on the test commit, and only statuses reported after the test commit was

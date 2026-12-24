@@ -1,0 +1,390 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package integration
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"testing"
+
+	asymkey_model "forgejo.org/models/asymkey"
+	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
+	"forgejo.org/models/organization"
+	"forgejo.org/models/perm"
+	quota_model "forgejo.org/models/quota"
+	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
+	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	webhook_model "forgejo.org/models/webhook"
+	"forgejo.org/modules/setting"
+	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
+	"forgejo.org/modules/util"
+	repo_service "forgejo.org/services/repository"
+	"forgejo.org/tests"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"xorm.io/builder"
+)
+
+// Moving a project of org3 with everything it owns to org17: only a site admin may, the preview lists what changes
+// and what refuses it, and afterwards the project's rows belong to org17 and the old paths redirect.
+func TestRepoGroupTransfer(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "xfer", "")
+		require.NoError(t, err)
+		repo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+			Name: "xfer-api", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+		})
+		require.NoError(t, err)
+
+		// what the project owns
+		require.NoError(t, repo_service.LinkTeamToRepoGroup(ctx, admin, organization.OrgFromUser(org3), 2, group.ID))
+		rule := &git_model.ProtectedBranch{
+			OrgID: org3.ID, GroupID: group.ID, RuleName: "main", EnableWhitelist: true,
+			WhitelistUserIDs: []int64{2, 4}, WhitelistTeamIDs: []int64{2}, EnableApprovalsWhitelist: true, ApprovalsWhitelistUserIDs: []int64{4},
+		}
+		require.NoError(t, db.Insert(ctx, rule))
+		approval := &git_model.ApprovalRule{ProtectedBranchID: rule.ID, Name: "leads", RequiredCount: 1, TeamIDs: []int64{2}}
+		require.NoError(t, db.Insert(ctx, approval))
+		hook := &webhook_model.Webhook{OwnerID: org3.ID, GroupID: group.ID, URL: "http://example.com/xfer", HTTPMethod: "POST", ContentType: webhook_model.ContentTypeJSON, Type: "forgejo", Events: "{}"}
+		require.NoError(t, db.Insert(ctx, hook))
+		_, err = secret_model.InsertEncryptedSecret(ctx, org3.ID, group.ID, 0, "XFER_SECRET", "value")
+		require.NoError(t, err)
+		key, err := asymkey_model.AddOrgDeployKey(ctx, org3.ID, group.ID, "xfer-key", newOrgDeployKeyContent(t), true, false, nil, 0)
+		require.NoError(t, err)
+		token := &auth_model.AccessToken{OwnerType: auth_model.AccessTokenOwnerProject, OwnerID: org3.ID, GroupID: group.ID, Mode: perm.AccessModeRead, Name: "xfer-token", TokenHash: "xfer-token-hash"}
+		require.NoError(t, db.Insert(ctx, token))
+		// the repository's own rules name a team of org3: it leaves them, and an approval rule left without approvers
+		// refuses the move
+		repoRule := &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "main", EnableMergeWhitelist: true, MergeWhitelistTeamIDs: []int64{2}}
+		require.NoError(t, db.Insert(ctx, repoRule))
+		repoApproval := &git_model.ApprovalRule{ProtectedBranchID: repoRule.ID, Name: "reviewers", RequiredCount: 1, TeamIDs: []int64{2}}
+		require.NoError(t, db.Insert(ctx, repoApproval))
+		tagRule := &git_model.ProtectedTag{RepoID: repo.ID, NamePattern: "v*", AllowlistTeamIDs: []int64{2}}
+		require.NoError(t, git_model.InsertProtectedTag(ctx, tagRule))
+		// a member of org17: the collaboration goes, as in a transfer
+		require.NoError(t, db.Insert(ctx, &repo_model.Collaboration{RepoID: repo.ID, UserID: 15, Mode: perm.AccessModeWrite}))
+
+		ownerSession := loginUser(t, "user2")
+		ownerToken := getTokenForLoggedInUser(t, ownerSession, auth_model.AccessTokenScopeWriteOrganization)
+		adminSession := loginUser(t, "user1")
+		adminToken := getTokenForLoggedInUser(t, adminSession, auth_model.AccessTokenScopeWriteOrganization)
+		settings := fmt.Sprintf("/org/org3/groups/%d/settings", group.ID)
+		apiPath := fmt.Sprintf("/api/v1/orgs/org3/projects/%d/transfer", group.ID)
+		preview := func(t *testing.T, status int) *api.ProjectTransferPreview {
+			t.Helper()
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", DryRun: true}).AddTokenAuth(adminToken), status)
+			p := &api.ProjectTransferPreview{}
+			DecodeJSON(t, resp, p)
+			return p
+		}
+		reload := func() *repo_model.Repository {
+			return unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+		}
+
+		t.Run("site admins only", func(t *testing.T) {
+			resp := ownerSession.MakeRequest(t, NewRequest(t, "GET", settings), http.StatusOK)
+			assert.NotContains(t, resp.Body.String(), `name="new_org"`)
+			resp = adminSession.MakeRequest(t, NewRequest(t, "GET", settings), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), `name="new_org"`)
+
+			ownerSession.MakeRequest(t, NewRequest(t, "GET", settings+"/transfer?new_org=org17"), http.StatusNotFound)
+			ownerSession.MakeRequest(t, NewRequestWithValues(t, "POST", settings+"/transfer", map[string]string{
+				"new_org": "org17", "confirm_name": "org3/xfer",
+			}), http.StatusNotFound)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(ownerToken), http.StatusForbidden)
+			// only to an organization
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "user2", DryRun: true}).AddTokenAuth(adminToken), http.StatusUnprocessableEntity)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org3", DryRun: true}).AddTokenAuth(adminToken), http.StatusUnprocessableEntity)
+			// the service refuses on its own too, also an owner of both organizations
+			_, err := repo_service.PreviewRepoGroupTransfer(ctx, user2, group, org17)
+			require.ErrorIs(t, err, util.ErrPermissionDenied)
+			require.ErrorIs(t, repo_service.TransferRepoGroup(ctx, user2, group, org17), util.ErrPermissionDenied)
+			assert.Equal(t, org3.ID, reload().OwnerID)
+		})
+
+		t.Run("an approval rule left without approvers refuses", func(t *testing.T) {
+			p := preview(t, http.StatusConflict)
+			assert.Equal(t, []*api.ProjectTransferConflict{
+				{Kind: repo_service.GroupConflictApprovalRule, Name: "org3/xfer/xfer-api: main/reviewers"},
+				{Kind: repo_service.GroupConflictApprovalRule, Name: "main/leads"},
+			}, p.Conflicts)
+			resp := adminSession.MakeRequest(t, NewRequest(t, "GET", settings+"/transfer?new_org=org17"), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), "would have no approvers left")
+			assert.NotContains(t, resp.Body.String(), `name="confirm_name"`)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusConflict)
+			assert.Equal(t, org3.ID, reload().OwnerID)
+
+			approval.UserIDs = []int64{2}
+			_, err := db.GetEngine(ctx).ID(approval.ID).Cols("user_i_ds").Update(approval)
+			require.NoError(t, err)
+			repoApproval.UserIDs = []int64{2}
+			_, err = db.GetEngine(ctx).ID(repoApproval.ID).Cols("user_i_ds").Update(repoApproval)
+			require.NoError(t, err)
+		})
+
+		t.Run("the new organization over its quota refuses", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Quota.Enabled, true)()
+			_, err := quota_model.CreateRule(ctx, "xfer-deny", 0, quota_model.LimitSubjects{quota_model.LimitSubjectSizeAll})
+			require.NoError(t, err)
+			defer func() { require.NoError(t, quota_model.DeleteRuleByName(ctx, "xfer-deny")) }()
+			qg, err := quota_model.CreateGroup(ctx, "xfer-limited")
+			require.NoError(t, err)
+			defer func() { require.NoError(t, quota_model.DeleteGroupByName(ctx, "xfer-limited")) }()
+			require.NoError(t, qg.AddRuleByName(ctx, "xfer-deny"))
+			require.NoError(t, qg.AddUserByID(ctx, org17.ID))
+
+			p := preview(t, http.StatusConflict)
+			assert.Equal(t, []*api.ProjectTransferConflict{{Kind: repo_service.GroupConflictQuota, Name: "org17"}}, p.Conflicts)
+			resp := adminSession.MakeRequest(t, NewRequest(t, "GET", settings+"/transfer?new_org=org17"), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), "over its quota")
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusConflict)
+			assert.Equal(t, org3.ID, reload().OwnerID)
+		})
+
+		t.Run("a name taken in the new organization refuses", func(t *testing.T) {
+			taken, err := repo_model.CreateRepoGroup(ctx, org17, "xfer", "")
+			require.NoError(t, err)
+			p := preview(t, http.StatusConflict)
+			assert.Equal(t, []*api.ProjectTransferConflict{{Kind: repo_service.GroupConflictNameTaken, Name: "xfer"}}, p.Conflicts)
+			require.NoError(t, repo_model.DeleteRepoGroup(ctx, taken))
+		})
+
+		t.Run("preview", func(t *testing.T) {
+			p := preview(t, http.StatusOK)
+			assert.Empty(t, p.Conflicts)
+			assert.Equal(t, []string{"org3/xfer/xfer-api"}, p.Repositories)
+			assert.Equal(t, []string{"team1"}, p.LinkedTeams)
+			assert.Equal(t, []*api.ProjectTransferRule{
+				{RuleName: "org3/xfer/xfer-api: main", DroppedTeams: []string{"team1"}},
+				{RuleName: "org3/xfer/xfer-api: tags v*", DroppedTeams: []string{"team1"}},
+				{RuleName: "main", DroppedTeams: []string{"team1"}, DroppedUsers: []string{"user4"}},
+			}, p.BranchRules)
+			assert.Equal(t, []string{"xfer-token"}, p.RevokedTokens)
+			assert.Equal(t, []string{"org3/xfer/xfer-api: user15"}, p.RemovedCollaborators)
+			assert.Equal(t, map[string]int64{"branch_rules": 1, "webhooks": 1, "secrets": 1, "variables": 0, "deploy_keys": 1}, p.MovedCounts)
+			assert.Equal(t, "org17", p.To)
+			// nothing moved
+			assert.Equal(t, org3.ID, reload().OwnerID)
+			unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID, RevokedUnix: 0})
+
+			resp := adminSession.MakeRequest(t, NewRequest(t, "GET", settings+"/transfer?new_org=org17"), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), `name="confirm_name"`)
+			assert.Contains(t, resp.Body.String(), "xfer-token")
+		})
+
+		t.Run("confirmation", func(t *testing.T) {
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17"}).AddTokenAuth(adminToken), http.StatusUnprocessableEntity)
+			adminSession.MakeRequest(t, NewRequestWithValues(t, "POST", settings+"/transfer", map[string]string{
+				"new_org": "org17", "confirm_name": "org3/other",
+			}), http.StatusSeeOther)
+			assert.Equal(t, org3.ID, reload().OwnerID)
+		})
+
+		t.Run("move", func(t *testing.T) {
+			since := auditSinceID(t)
+			resp := adminSession.MakeRequest(t, NewRequestWithValues(t, "POST", settings+"/transfer", map[string]string{
+				"new_org": "org17", "confirm_name": "org3/xfer",
+			}), http.StatusSeeOther)
+			assert.Equal(t, "/org17/xfer", resp.Header().Get("Location"))
+
+			moved := reload()
+			assert.Equal(t, org17.ID, moved.OwnerID)
+			assert.Equal(t, "org17/xfer/xfer-api", moved.FullName())
+			assert.Equal(t, group.ID, moved.GroupID)
+			unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID, OwnerID: org17.ID})
+			unittest.AssertExistsAndLoadBean(t, &webhook_model.Webhook{ID: hook.ID, OwnerID: org17.ID, GroupID: group.ID})
+			unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{OwnerID: org17.ID, GroupID: group.ID, Name: "XFER_SECRET"})
+			unittest.AssertExistsAndLoadBean(t, &asymkey_model.OrgDeployKey{ID: key.ID, OrgID: org17.ID, GroupID: group.ID})
+			assert.NotZero(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID}).RevokedUnix)
+			unittest.AssertNotExistsBean(t, &organization.TeamGroup{GroupID: group.ID})
+			unittest.AssertNotExistsBean(t, &organization.TeamRepo{RepoID: repo.ID, TeamID: 2})
+			unittest.AssertNotExistsBean(t, &repo_model.Collaboration{RepoID: repo.ID, UserID: 15})
+
+			stored := unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{ID: rule.ID})
+			assert.Equal(t, org17.ID, stored.OrgID)
+			assert.Equal(t, []int64{2}, stored.WhitelistUserIDs)
+			assert.Empty(t, stored.WhitelistTeamIDs)
+			assert.Empty(t, stored.ApprovalsWhitelistUserIDs, "a stricter rule: nobody's approval counts")
+			storedApproval := unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: approval.ID})
+			assert.Equal(t, []int64{2}, storedApproval.UserIDs)
+			assert.Empty(t, storedApproval.TeamIDs)
+
+			// the repository's own rules lost org3's team
+			storedRepoRule := unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{ID: repoRule.ID})
+			assert.Empty(t, storedRepoRule.MergeWhitelistTeamIDs)
+			storedRepoApproval := unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: repoApproval.ID})
+			assert.Empty(t, storedRepoApproval.TeamIDs)
+			assert.Equal(t, []int64{2}, storedRepoApproval.UserIDs)
+			assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedTag{ID: tagRule.ID}).AllowlistTeamIDs)
+
+			// recorded in both organizations
+			for _, ownerID := range []int64{org3.ID, org17.ID} {
+				entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "org.project.transferred", OwnerID: ownerID}, builder.Expr("id > ?", since))
+				assert.Equal(t, group.ID, entry.TargetID)
+				assert.Contains(t, entry.Data, `"after":{"owner_id":17,"owner_name":"org17"}`)
+			}
+			for _, ownerID := range []int64{org3.ID, org17.ID} {
+				entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "org.project.transferred", OwnerID: ownerID}, builder.Expr("id > ?", since))
+				assert.Contains(t, entry.Data, `"teams_unlinked":1`)
+			}
+			repoEntry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.repository.transferred", RepoID: repo.ID}, builder.Expr("id > ?", since))
+			assert.Contains(t, repoEntry.Data, `"rules_teams_dropped":2`)
+			assert.Contains(t, repoEntry.Data, `"deploy_key_selections":`)
+			unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "credential.access_token.deleted", TargetID: token.ID}, builder.Expr("id > ?", since))
+		})
+
+		t.Run("old paths redirect", func(t *testing.T) {
+			for path, location := range map[string]string{
+				"/org3/xfer":                 "/org17/xfer",
+				"/org3/xfer/xfer-api":        "/org17/xfer/xfer-api",
+				"/org3/xfer/xfer-api/issues": "/org17/xfer/xfer-api/issues",
+			} {
+				resp := MakeRequest(t, NewRequest(t, "GET", path), http.StatusMovedPermanently)
+				assert.Equal(t, location, resp.Header().Get("Location"), path)
+			}
+			c := *u
+			c.Path = "/org3/xfer/xfer-api.git"
+			doGitClone(t.TempDir(), &c)(t)
+		})
+
+		t.Run("and back", func(t *testing.T) {
+			back := fmt.Sprintf("/api/v1/orgs/org17/projects/%d/transfer", group.ID)
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", back, &api.TransferProjectOption{NewOrg: "org3", Confirm: true}).AddTokenAuth(adminToken), http.StatusOK)
+			p := &api.ProjectTransferPreview{}
+			DecodeJSON(t, resp, p)
+			assert.Equal(t, "org3/xfer", p.Project.FullName)
+			assert.Equal(t, org3.ID, reload().OwnerID)
+			// the old path in org3 is the project's again, and org17's now redirects
+			resp = MakeRequest(t, NewRequest(t, "GET", "/org17/xfer"), http.StatusMovedPermanently)
+			assert.Equal(t, "/org3/xfer", resp.Header().Get("Location"))
+			MakeRequest(t, NewRequest(t, "GET", "/org3/xfer"), http.StatusOK)
+		})
+
+		t.Run("legacy layout renames the directory", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageLegacy)()
+			legacy, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-legacy", "")
+			require.NoError(t, err)
+			lrepo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+				Name: "old-api", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: legacy.ID,
+			})
+			require.NoError(t, err)
+			require.True(t, lrepo.IsLegacyStorage())
+			oldPath := lrepo.RepoPath()
+
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/projects/%d/transfer", legacy.ID),
+				&api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusOK)
+			lrepo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: lrepo.ID})
+			assert.Equal(t, "org17/xfer-legacy/old-api", lrepo.FullName())
+			assert.NotEqual(t, oldPath, lrepo.RepoPath())
+			exists, err := util.IsDir(lrepo.RepoPath())
+			require.NoError(t, err)
+			assert.True(t, exists)
+			exists, err = util.IsExist(oldPath)
+			require.NoError(t, err)
+			assert.False(t, exists)
+			c := *u
+			c.Path = "/org17/xfer-legacy/old-api.git"
+			doGitClone(t.TempDir(), &c)(t)
+		})
+
+		t.Run("a stale project object moves the stored names", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageLegacy)()
+			stale, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-stale", "")
+			require.NoError(t, err)
+			lrepo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+				Name: "lr", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: stale.ID,
+			})
+			require.NoError(t, err)
+			// renamed after the caller loaded it
+			fresh := *stale
+			require.NoError(t, repo_service.RenameRepoGroup(ctx, org3, &fresh, "zz-renamed"))
+			require.Equal(t, "xfer-stale", stale.Name)
+
+			require.NoError(t, repo_service.TransferRepoGroup(ctx, admin, stale, org17))
+			assert.Equal(t, "zz-renamed", stale.Name)
+			lrepo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: lrepo.ID})
+			assert.Equal(t, "org17/zz-renamed/lr", lrepo.FullName())
+			exists, err := util.IsDir(lrepo.RepoPath())
+			require.NoError(t, err)
+			assert.True(t, exists)
+			exists, err = util.IsExist(repo_model.GroupPath("org3", "zz-renamed"))
+			require.NoError(t, err)
+			assert.False(t, exists)
+		})
+
+		t.Run("a project moved meanwhile is not found", func(t *testing.T) {
+			gone, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-gone", "")
+			require.NoError(t, err)
+			goneAPI := fmt.Sprintf("/api/v1/orgs/org3/projects/%d/transfer", gone.ID)
+			require.NoError(t, repo_service.TransferRepoGroup(ctx, admin, gone, org17))
+			MakeRequest(t, NewRequestWithJSON(t, "POST", goneAPI, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusNotFound)
+			// the service called with the old organization's object
+			stale := *gone
+			stale.OwnerID = org3.ID
+			require.ErrorIs(t, repo_service.TransferRepoGroup(ctx, admin, &stale, org17), repo_model.ErrRepoGroupNotExist)
+		})
+	})
+}
+
+// A transfer drops the old organization's teams from the repository's own branch and tag rules, and refuses while an
+// approval rule would be left without approvers.
+func TestTransferDropsOldOrgTeams(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "team-rules"})
+	require.NoError(t, err)
+	rule := &git_model.ProtectedBranch{
+		RepoID: repo.ID, RuleName: "main", EnableWhitelist: true, WhitelistTeamIDs: []int64{2},
+		EnableMergeWhitelist: true, MergeWhitelistTeamIDs: []int64{2}, EnableApprovalsWhitelist: true, ApprovalsWhitelistTeamIDs: []int64{2},
+		DeleteAllowlistTeamIDs: []int64{2}, ForcePushAllowlistTeamIDs: []int64{2},
+	}
+	require.NoError(t, db.Insert(ctx, rule))
+	approval := &git_model.ApprovalRule{ProtectedBranchID: rule.ID, Name: "leads", RequiredCount: 1, TeamIDs: []int64{2}}
+	require.NoError(t, db.Insert(ctx, approval))
+	tag := &git_model.ProtectedTag{RepoID: repo.ID, NamePattern: "v*", AllowlistTeamIDs: []int64{2}}
+	require.NoError(t, git_model.InsertProtectedTag(ctx, tag))
+
+	session := loginUser(t, "user1")
+	token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+	transfer := func(status int) {
+		t.Helper()
+		MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/team-rules/transfer", &api.TransferRepoOption{NewOwner: "org17"}).AddTokenAuth(token), status)
+	}
+	transfer(http.StatusUnprocessableEntity)
+	require.ErrorIs(t, repo_service.TransferOwnership(ctx, admin, org17, repo, nil), git_model.ErrApprovalRuleLosesApprovers)
+	assert.Equal(t, org3.ID, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID}).OwnerID)
+
+	approval.UserIDs = []int64{2}
+	_, err = db.GetEngine(ctx).ID(approval.ID).Cols("user_i_ds").Update(approval)
+	require.NoError(t, err)
+	transfer(http.StatusAccepted)
+	assert.Equal(t, org17.ID, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID}).OwnerID)
+	stored := unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedBranch{ID: rule.ID})
+	assert.Empty(t, stored.WhitelistTeamIDs)
+	assert.Empty(t, stored.MergeWhitelistTeamIDs)
+	assert.Empty(t, stored.ApprovalsWhitelistTeamIDs)
+	assert.Empty(t, stored.DeleteAllowlistTeamIDs)
+	assert.Empty(t, stored.ForcePushAllowlistTeamIDs)
+	storedApproval := unittest.AssertExistsAndLoadBean(t, &git_model.ApprovalRule{ID: approval.ID})
+	assert.Empty(t, storedApproval.TeamIDs)
+	assert.Equal(t, []int64{2}, storedApproval.UserIDs)
+	assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedTag{ID: tag.ID}).AllowlistTeamIDs)
+}
