@@ -509,7 +509,11 @@ func (p *purge) exportChains() (*Step, error) {
 	}
 	named := map[string]bool{}
 	for _, b := range bundles {
-		s.Items = append(s.Items, fmt.Sprintf("bundle %d of chain %d (%s)", b.ID, b.ChainID(), b.CreatedUnix.AsTime().UTC().Format(time.RFC3339)))
+		item := fmt.Sprintf("bundle %d of chain %d (%s)", b.ID, b.ChainID(), b.CreatedUnix.AsTime().UTC().Format(time.RFC3339))
+		if b.OffClusterUnix != 0 {
+			item += ", copied off-cluster"
+		}
+		s.Items = append(s.Items, item)
 		named[b.Path] = true
 	}
 	// a file whose row was never written (a failed export that couldn't remove it)
@@ -536,7 +540,9 @@ func (p *purge) exportChains() (*Step, error) {
 	}
 	n, err := repobundle.DeleteBundles(p.ctx, bundles)
 	p.bundlesDeleted = n
-	if err != nil {
+	var held repobundle.ErrOffClusterHeld
+	isHeld := errors.As(err, &held)
+	if err != nil && !isHeld {
 		log.Error("Purge of repository %d: %v", p.repo.ID, err)
 		s.Note = fmt.Sprintf("%d of %d bundles could not be deleted: run again", len(bundles)-n, len(bundles))
 		p.left = true
@@ -549,6 +555,16 @@ func (p *purge) exportChains() (*Step, error) {
 			p.left = true
 			return s, nil
 		}
+	}
+	if isHeld {
+		if held.Until == 0 {
+			s.Note = "bundles were copied off-cluster, but [backups_offcluster] is off: turn it on and run again to delete the copies"
+		} else {
+			s.Note = "the off-cluster copies of some bundles are held by their immutability policy until " +
+				held.Until.AsTime().UTC().Format(time.RFC3339) + ": their local files are deleted, run again after that date"
+		}
+		p.left = true
+		return s, nil
 	}
 	s.Done = true
 	s.Note = "the next scheduled export writes a new full bundle"

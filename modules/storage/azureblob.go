@@ -102,6 +102,7 @@ type AzureBlobStorage struct {
 	ctx       context.Context
 	client    *azblob.Client
 	sharedKey *azblob.SharedKeyCredential // nil when using the default azure credential
+	immutable bool                        // the container has version-level immutability (off-cluster bundles)
 
 	udcMu     sync.Mutex
 	udc       *service.UserDelegationCredential
@@ -122,18 +123,37 @@ func convertAzureBlobErr(err error) error {
 	return err
 }
 
-// newAzureBlobCredential returns a shared key credential if an account key is set, otherwise the default azure credential (managed identity, workload identity, ...)
-func newAzureBlobCredential(cfg setting.AzureBlobStorageConfig) (azcore.TokenCredential, *azblob.SharedKeyCredential, error) {
+// newAzureBlobCredential returns a shared key credential if an account key is set, otherwise the default azure
+// credential (managed identity, workload identity, ...). With identityOnly it is workload identity, then managed
+// identity: the default credential also signs in with a client secret, a certificate or a password from the
+// environment, or with a cached Azure CLI token.
+func newAzureBlobCredential(cfg setting.AzureBlobStorageConfig, identityOnly bool) (azcore.TokenCredential, *azblob.SharedKeyCredential, error) {
 	if cfg.AccountKey != "" {
 		cred, err := azblob.NewSharedKeyCredential(cfg.AccountName, cfg.AccountKey)
 		return nil, cred, err
 	}
-	cred, err := azidentity.NewDefaultAzureCredential(nil)
+	if !identityOnly {
+		cred, err := azidentity.NewDefaultAzureCredential(nil)
+		return cred, nil, err
+	}
+	var creds []azcore.TokenCredential
+	if wi, err := azidentity.NewWorkloadIdentityCredential(nil); err == nil { // fails without its environment
+		creds = append(creds, wi)
+	}
+	mi, err := azidentity.NewManagedIdentityCredential(nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	cred, err := azidentity.NewChainedTokenCredential(append(creds, mi), nil)
 	return cred, nil, err
 }
 
 // NewAzureBlobStorage returns an azure blob storage
 func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStorage, error) {
+	return newAzureBlobStorage(ctx, cfg, false)
+}
+
+func newAzureBlobStorage(ctx context.Context, cfg *setting.Storage, identityOnly bool) (*AzureBlobStorage, error) {
 	initCtx, cancel := context.WithTimeout(ctx, initializationTimeout)
 	defer cancel()
 
@@ -141,7 +161,7 @@ func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStora
 
 	log.Info("Creating Azure Blob storage at %s:%s with base path %s", config.Endpoint, config.Container, config.BasePath)
 
-	tokenCred, sharedKey, err := newAzureBlobCredential(config)
+	tokenCred, sharedKey, err := newAzureBlobCredential(config, identityOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +173,7 @@ func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStora
 		log.Info("Azure Blob storage uses a shared key credential")
 		client, err = azblob.NewClientWithSharedKeyCredential(config.Endpoint, sharedKey, opts)
 	} else {
-		log.Info("Azure Blob storage uses the default Azure credential")
+		log.Info("Azure Blob storage uses the default Azure credential (identity only: %t)", identityOnly)
 		client, err = azblob.NewClient(config.Endpoint, tokenCred, opts)
 	}
 	if err != nil {
@@ -385,4 +405,76 @@ func (a *AzureBlobStorage) IterateObjects(dirName string, fn func(path string, o
 
 func init() {
 	RegisterStorageType(setting.AzureBlobStorageType, NewAzureBlobStorage)
+}
+
+// VersionLevelImmutable reports whether the container has version-level immutability, which Azure allows only with
+// blob versioning on: every blob version can then carry its own time-based retention policy.
+func (a *AzureBlobStorage) VersionLevelImmutable(ctx context.Context) (bool, error) {
+	props, err := a.client.ServiceClient().NewContainerClient(a.cfg.Container).GetProperties(ctx, nil)
+	if err != nil {
+		return false, convertAzureBlobErr(err)
+	}
+	return props.IsImmutableStorageWithVersioningEnabled != nil && *props.IsImmutableStorageWithVersioningEnabled, nil
+}
+
+// RetainUntil makes sure the blob at path can't be changed or deleted before until and returns the time its
+// retention ends: the container's default policy when that lasts long enough, else a policy set on the blob. On a
+// container without version-level immutability nothing holds the blob and the zero time is returned; an until that
+// has passed needs no policy (Azure takes only future dates) and is returned as it is.
+func (a *AzureBlobStorage) RetainUntil(ctx context.Context, path string, until time.Time) (time.Time, error) {
+	if !a.immutable {
+		return time.Time{}, nil
+	}
+	if !until.After(time.Now()) {
+		return until, nil
+	}
+	client := a.getBlobClient(a.buildAzureBlobPath(path))
+	props, err := client.GetProperties(ctx, nil)
+	if err != nil {
+		return time.Time{}, convertAzureBlobErr(err)
+	}
+	if props.ImmutabilityPolicyExpiresOn != nil && !props.ImmutabilityPolicyExpiresOn.Before(until) {
+		return *props.ImmutabilityPolicyExpiresOn, nil
+	}
+	if _, err := client.SetImmutabilityPolicy(ctx, until, nil); err != nil {
+		return time.Time{}, err
+	}
+	return until, nil
+}
+
+// Immutable reports whether the container had version-level immutability when the storage was opened.
+func (a *AzureBlobStorage) Immutable() bool {
+	return a.immutable
+}
+
+// DeleteAllVersions deletes the blob at path and every earlier version of it, which blob versioning keeps after a
+// delete or an overwrite. A version that an immutability policy still holds can't be deleted: Azure refuses it.
+func (a *AzureBlobStorage) DeleteAllVersions(ctx context.Context, path string) error {
+	name := a.buildAzureBlobPath(path)
+	client := a.getBlobClient(name)
+	if _, err := client.Delete(ctx, nil); err != nil && !errors.Is(convertAzureBlobErr(err), os.ErrNotExist) {
+		return err
+	}
+	pager := a.client.NewListBlobsFlatPager(a.cfg.Container, &container.ListBlobsFlatOptions{
+		Prefix: &name, Include: container.ListBlobsInclude{Versions: true},
+	})
+	for pager.More() {
+		resp, err := pager.NextPage(ctx)
+		if err != nil {
+			return convertAzureBlobErr(err)
+		}
+		for _, item := range resp.Segment.BlobItems {
+			if item.Name == nil || *item.Name != name || item.VersionID == nil {
+				continue // another blob with this prefix
+			}
+			version, err := client.WithVersionID(*item.VersionID)
+			if err != nil {
+				return err
+			}
+			if _, err := version.Delete(ctx, nil); err != nil && !errors.Is(convertAzureBlobErr(err), os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }

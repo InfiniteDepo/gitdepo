@@ -47,7 +47,12 @@ func ListRepoBundles(ctx *context.APIContext) {
 	for i, b := range bundles {
 		res[i] = &api.RepoBundle{
 			ID: b.ID, RepoID: b.RepoID, RepoName: b.RepoName, FullID: b.FullID, DefaultBranch: b.DefaultBranch,
-			Refs: b.Refs, Size: b.Size, SHA256: b.SHA256, Created: b.CreatedUnix.AsTime(),
+			Refs: b.Refs, Size: b.Size, SHA256: b.SHA256, Created: b.CreatedUnix.AsTime(), LocalGone: b.LocalGone,
+			OffClusterAttempts: b.OffClusterAttempts, OffClusterError: b.OffClusterError,
+		}
+		if b.OffClusterUnix != 0 {
+			copied := b.OffClusterUnix.AsTime()
+			res[i].OffClusterCopied = &copied
 		}
 	}
 	ctx.JSON(http.StatusOK, res)

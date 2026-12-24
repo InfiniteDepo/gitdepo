@@ -106,6 +106,9 @@ var (
 	// Backups represents the storage of repository bundles (see services/repobundle)
 	Backups ObjectStorage = UninitializedStorage
 
+	// BackupsOffCluster is the off-cluster copy of the repository bundles, nil unless [backups_offcluster] is on
+	BackupsOffCluster *AzureBlobStorage
+
 	// Packages represents packages storage
 	Packages ObjectStorage = UninitializedStorage
 
@@ -192,8 +195,36 @@ func initBackups() (err error) {
 		return nil
 	}
 	log.Info("Initialising Backups storage with type: %s", setting.Backups.Storage.Type)
-	Backups, err = NewStorage(setting.Backups.Storage.Type, setting.Backups.Storage)
+	if Backups, err = NewStorage(setting.Backups.Storage.Type, setting.Backups.Storage); err != nil {
+		return err
+	}
+	BackupsOffCluster = nil
+	if !setting.Backups.OffCluster.Enabled {
+		return nil
+	}
+	BackupsOffCluster, err = NewBackupsOffCluster(context.Background(), setting.Backups.OffCluster.Storage, setting.Backups.OffCluster.AllowMutable)
 	return err
+}
+
+// NewBackupsOffCluster opens the off-cluster bundle store, signed in with workload or managed identity only, and refuses a container without version-level immutability
+// (WORM with blob versioning), unless allowMutable, which only warns.
+func NewBackupsOffCluster(ctx context.Context, cfg *setting.Storage, allowMutable bool) (*AzureBlobStorage, error) {
+	a, err := newAzureBlobStorage(ctx, cfg, true)
+	if err != nil {
+		return nil, err
+	}
+	immutable, err := a.VersionLevelImmutable(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !immutable {
+		if !allowMutable {
+			return nil, fmt.Errorf("the off-cluster bundle container %q has no version-level immutability: enable blob versioning and version-level immutability on it, or set [backups_offcluster] ALLOW_MUTABLE_CONTAINER", cfg.AzureBlobConfig.Container)
+		}
+		log.Warn("The off-cluster bundle container %q has no version-level immutability: its copies can be changed or deleted", cfg.AzureBlobConfig.Container)
+	}
+	a.immutable = immutable
+	return a, nil
 }
 
 func initPackages() (err error) {

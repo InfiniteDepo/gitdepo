@@ -176,7 +176,7 @@ var Fields = map[string][]string{
 		"interval", "enable_prune", "branch_filter", "tag_filter", "lfs", "lfs_endpoint", "address", "url_changed",
 		"credentials_changed", "development_branch", "release_prefixes", "production_branch", "merge_forward", "merge_forward_allow_bypass", "merge_forward_anyone_may_skip", "types", "default_pr_target", "require_branch_type", "branch_exceptions", "exempt_user_ids", "exempt_team_ids", "inherit", "mode", "model_sha256",
 		"dependency_graph", "secret_scanning", "refused",
-		"cleanup_days", "cleanup_inherit", "bundle_id", "source_repo_id", "forced",
+		"cleanup_days", "cleanup_inherit", "bundle_id", "source_repo_id", "forced", "attempts", "reason",
 		"move_id", "from_share", "to_share", "rollback_of", "rounds", "read_only",
 		"objects", "dry_run", "complete",
 	},

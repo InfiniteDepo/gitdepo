@@ -392,5 +392,46 @@ func TestSecretPurgeBundles(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(backups, stray))
 			assert.NoFileExists(t, filepath.Join(backups, full.Path))
 		})
+
+		t.Run("off-cluster copies", func(t *testing.T) {
+			_, blob := leak("offcluster")
+			b, err := repobundle.Export(ctx, repo)
+			require.NoError(t, err)
+			require.NotEmpty(t, b.Path)
+			gitInput(t, dir, "", "update-ref", "-d", "refs/heads/offcluster")
+			until := timeutil.TimeStampNow().Add(3600)
+			_, err = db.GetEngine(ctx).Exec("UPDATE repo_bundle SET off_cluster_unix = 1, off_cluster_until = ? WHERE id = ?", until, b.ID)
+			require.NoError(t, err)
+			localGone := func() bool {
+				return unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: b.ID}).LocalGone
+			}
+
+			// [backups_offcluster] is off: the copy can't be deleted, the local file can
+			report := purge(blob)
+			require.NotNil(t, report)
+			assert.False(t, report.Complete)
+			assert.Contains(t, stepOf(t, report, "export_chains").Note, "[backups_offcluster] is off")
+			assert.Contains(t, stepOf(t, report, "export_chains").Items[0], "copied off-cluster")
+			assert.NoFileExists(t, filepath.Join(backups, b.Path))
+			assert.True(t, localGone(), "the row stays for the copy")
+
+			// an immutability policy holds the copy: nothing is sent, the purge names the date
+			requests := fakeImmutableOffCluster(t)
+			report = purge(blob)
+			require.NotNil(t, report)
+			assert.False(t, report.Complete)
+			assert.Contains(t, stepOf(t, report, "export_chains").Note, until.AsTime().UTC().Format(time.RFC3339))
+			assert.Empty(t, requests())
+			assert.True(t, localGone())
+
+			// once it ended, the blob and each of its versions are deleted, then the row
+			_, err = db.GetEngine(ctx).Exec("UPDATE repo_bundle SET off_cluster_until = ? WHERE id = ?", timeutil.TimeStampNow()-1, b.ID)
+			require.NoError(t, err)
+			report = purge(blob)
+			require.NotNil(t, report)
+			assert.True(t, report.Complete)
+			assert.Equal(t, []string{"DELETE " + b.Path, "DELETE " + b.Path + " v1", "DELETE " + b.Path + " v2"}, requests())
+			unittest.AssertNotExistsBean(t, &repo_model.RepoBundle{ID: b.ID})
+		})
 	})
 }

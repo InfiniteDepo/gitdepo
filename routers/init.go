@@ -62,6 +62,7 @@ import (
 	mirror_service "forgejo.org/services/mirror"
 	pull_service "forgejo.org/services/pull"
 	release_service "forgejo.org/services/release"
+	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/services/repository/archiver"
@@ -184,6 +185,7 @@ func InitWebInstalled(ctx context.Context) {
 	mustInit(secretscan_service.Init)
 	app_context.SecretScanningEnabled = secretscan_service.Enabled
 	mustInit(vulnerability_service.Init)
+	mustInit(repobundle.Init)
 	mustInit(task.Init)
 	mustInit(migrations_allowlist.Init)
 	eventsource.GetManager().Init()

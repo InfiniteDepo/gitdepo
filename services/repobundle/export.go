@@ -65,6 +65,9 @@ func Run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if err := queueMissingCopies(ctx); err != nil {
+		return err
+	}
 	return DeleteExpired(ctx)
 }
 
@@ -154,6 +157,7 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 		}
 		return nil, err
 	}
+	queueCopy(b)
 	return b, nil
 }
 
@@ -281,7 +285,8 @@ func upload(file, path string) (string, int64, error) {
 }
 
 // DeleteExpired deletes the chains none of whose bundles is younger than [backups] RETENTION_WEEKS and that a newer
-// chain replaced (or whose repository is gone): their files, then their rows.
+// chain replaced (or whose repository is gone): their files, then their rows. With an off-cluster copy the rows stay
+// until the copies are past [backups_offcluster] RETENTION_WEEKS and their immutability.
 func DeleteExpired(ctx context.Context) error {
 	cutoff := timeutil.TimeStampNow().AddDuration(-time.Duration(setting.Backups.RetentionWeeks) * 7 * 24 * time.Hour)
 	fulls, err := repo_model.FindExpiredRepoBundleChains(ctx, cutoff)
@@ -293,23 +298,54 @@ func DeleteExpired(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return deleteExpiredOffCluster(ctx)
 }
 
 func deleteChain(ctx context.Context, full *repo_model.RepoBundle) error {
-	chain, err := repo_model.FindRepoBundles(ctx, full.RepoID)
+	if OffClusterStore() == nil {
+		if err := deleteChainFiles(ctx, full, Store()); err != nil {
+			return err
+		}
+		return repo_model.DeleteRepoBundleChain(ctx, full.ID)
+	}
+	// with an off-cluster copy, the rows stay until the copies expire, and the local files go only once every file
+	// of the chain is copied
+	chain, err := chainOf(ctx, full)
 	if err != nil {
 		return err
 	}
 	for _, b := range chain {
-		if b.ChainID() != full.ID || b.Path == "" {
+		if b.Path != "" && b.OffClusterUnix == 0 {
+			log.Warn("Bundle chain %d of repository %d is past the local retention but bundle %d isn't copied off-cluster yet: it is kept", full.ID, full.RepoID, b.ID)
+			return nil
+		}
+	}
+	if err := deleteChainFiles(ctx, full, Store()); err != nil {
+		return err
+	}
+	return repo_model.MarkRepoBundleChainLocalGone(ctx, full.ID)
+}
+
+func chainOf(ctx context.Context, full *repo_model.RepoBundle) ([]*repo_model.RepoBundle, error) {
+	bundles, err := repo_model.FindRepoBundles(ctx, full.RepoID)
+	return slices.DeleteFunc(bundles, func(b *repo_model.RepoBundle) bool { return b.ChainID() != full.ID }), err
+}
+
+// deleteChainFiles deletes the files of a chain from store; its rows stay.
+func deleteChainFiles(ctx context.Context, full *repo_model.RepoBundle, store storage.ObjectStorage) error {
+	chain, err := chainOf(ctx, full)
+	if err != nil {
+		return err
+	}
+	for _, b := range chain {
+		if b.Path == "" {
 			continue
 		}
-		if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := store.Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("delete bundle %d: %w", b.ID, err) // its rows stay, the next run tries again
 		}
 	}
-	return repo_model.DeleteRepoBundleChain(ctx, full.ID)
+	return nil
 }
 
 // LockKey is the global lock a repository's bundle is written under, from reading the last bundle to writing the
@@ -318,20 +354,63 @@ func LockKey(repoID int64) string {
 	return fmt.Sprintf("repo_bundle_%d", repoID)
 }
 
-// DeleteBundles deletes bundles, file then row, newest first, and returns how many it deleted. It stops at the first
-// file it can't delete; that bundle keeps its row, and so do the older ones, so what stays is the start of a chain.
+// ErrOffClusterHeld is returned by DeleteBundles for a bundle whose off-cluster copy can't be deleted yet: an
+// immutability policy holds it, or [backups_offcluster] is off.
+type ErrOffClusterHeld struct {
+	Until timeutil.TimeStamp // when the policy ends; 0 if the store is off
+}
+
+func (e ErrOffClusterHeld) Error() string {
+	if e.Until == 0 {
+		return "bundles were copied off-cluster, but [backups_offcluster] is off"
+	}
+	return "an off-cluster bundle copy is held by its immutability policy until " + e.Until.AsTime().UTC().Format(time.RFC3339)
+}
+
+// DeleteBundles deletes bundles, off-cluster copy (all its blob versions), file, then row, newest first, and returns
+// how many rows it deleted. It stops at the first file or copy it can't delete; that bundle keeps its row, and so do
+// the older ones, so what stays is the start of a chain. A copy that can't be deleted yet (ErrOffClusterHeld) still
+// has the local files of that bundle and the older ones deleted (their rows are marked local_gone).
 func DeleteBundles(ctx context.Context, bundles []*repo_model.RepoBundle) (int, error) {
 	bundles = slices.Clone(bundles)
 	slices.SortFunc(bundles, func(a, b *repo_model.RepoBundle) int { return cmp.Compare(b.ID, a.ID) })
-	for i, b := range bundles {
-		if b.Path != "" {
-			if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return i, fmt.Errorf("delete bundle %d: %w", b.ID, err)
+	off, now := OffClusterStore(), timeutil.TimeStampNow()
+	var held *ErrOffClusterHeld
+	deleted := 0
+	for _, b := range bundles {
+		if held == nil && b.OffClusterUnix != 0 {
+			switch {
+			case off == nil:
+				held = &ErrOffClusterHeld{}
+			case off.Immutable() && b.OffClusterUntil > now:
+				held = &ErrOffClusterHeld{Until: b.OffClusterUntil}
+			default:
+				if err := off.DeleteAllVersions(ctx, b.Path); err != nil {
+					return deleted, fmt.Errorf("delete the off-cluster copy of bundle %d: %w", b.ID, err)
+				}
 			}
 		}
-		if _, err := db.DeleteByID[repo_model.RepoBundle](ctx, b.ID); err != nil {
-			return i, err
+		if held != nil && off != nil && b.OffClusterUnix != 0 && b.OffClusterUntil > held.Until {
+			held.Until = b.OffClusterUntil // the last copy's end, when a new run can delete them all
 		}
+		if b.Path != "" {
+			if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return deleted, fmt.Errorf("delete bundle %d: %w", b.ID, err)
+			}
+		}
+		if held != nil {
+			if err := repo_model.SetRepoBundleLocalGone(ctx, b.ID); err != nil {
+				return deleted, err
+			}
+			continue
+		}
+		if _, err := db.DeleteByID[repo_model.RepoBundle](ctx, b.ID); err != nil {
+			return deleted, err
+		}
+		deleted++
 	}
-	return len(bundles), nil
+	if held != nil {
+		return deleted, *held
+	}
+	return deleted, nil
 }

@@ -45347,6 +45347,27 @@
           "format": "int64",
           "x-go-name": "ID"
         },
+        "local_gone": {
+          "description": "whether the local file is deleted (the local retention passed) while the off-cluster copy is kept",
+          "type": "boolean",
+          "x-go-name": "LocalGone"
+        },
+        "off_cluster_attempts": {
+          "description": "failed off-cluster copy attempts, and the reason of the last one (local, upload, checksum or retention), while\nthe copy isn't done; the details are in the server log",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OffClusterAttempts"
+        },
+        "off_cluster_copied": {
+          "description": "when the file was copied off-cluster; absent if it wasn't (yet)",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "OffClusterCopied"
+        },
+        "off_cluster_error": {
+          "type": "string",
+          "x-go-name": "OffClusterError"
+        },
         "refs": {
           "description": "the branch and tag tips a restore to this bundle sets",
           "type": "object",
