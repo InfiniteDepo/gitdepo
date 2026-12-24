@@ -705,34 +705,37 @@ func TestAPIGetRepoByIDAccessTokenResources(t *testing.T) {
 }
 
 func TestAPIRepoMigrate(t *testing.T) {
-	testCases := []struct {
-		ctxUserID, userID  int64
-		cloneURL, repoName string
-		expectedStatus     int
-	}{
-		{ctxUserID: 1, userID: 2, cloneURL: "https://code.forgejo.org/forgejo/migration-test.git", repoName: "git-admin", expectedStatus: http.StatusCreated},
-		{ctxUserID: 2, userID: 2, cloneURL: "https://code.forgejo.org/forgejo/migration-test.git", repoName: "git-own", expectedStatus: http.StatusCreated},
-		{ctxUserID: 2, userID: 1, cloneURL: "https://code.forgejo.org/forgejo/migration-test.git", repoName: "git-bad", expectedStatus: http.StatusForbidden},
-		{ctxUserID: 2, userID: 3, cloneURL: "https://code.forgejo.org/forgejo/migration-test.git", repoName: "git-org", expectedStatus: http.StatusCreated},
-		{ctxUserID: 2, userID: 6, cloneURL: "https://code.forgejo.org/forgejo/migration-test.git", repoName: "git-bad-org", expectedStatus: http.StatusForbidden},
-		{ctxUserID: 2, userID: 3, cloneURL: "https://localhost:3000/user/test_repo.git", repoName: "private-ip", expectedStatus: http.StatusUnprocessableEntity},
-		{ctxUserID: 2, userID: 3, cloneURL: "https://10.0.0.1/user/test_repo.git", repoName: "private-ip", expectedStatus: http.StatusUnprocessableEntity},
-	}
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		migrate := func(t *testing.T, ctxUserID, userID int64, cloneURL, repoName string, expectedStatus int) string {
+			t.Helper()
+			user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: ctxUserID})
+			session := loginUser(t, user.Name)
+			token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			req := NewRequestWithJSON(t, "POST", "/api/v1/repos/migrate", &api.MigrateRepoOptions{
+				CloneAddr:   cloneURL,
+				RepoOwnerID: userID,
+				RepoName:    repoName,
+				Wiki:        true,
+			}).AddTokenAuth(token)
+			resp := MakeRequest(t, req, NoExpectedStatus)
+			require.Equalf(t, expectedStatus, resp.Code, "unexpected status (may be due to throttling): '%v' on url '%s'", resp.Body.String(), cloneURL)
+			return resp.Body.String()
+		}
 
-	defer tests.PrepareTestEnv(t)()
-	for _, testCase := range testCases {
-		user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: testCase.ctxUserID})
-		session := loginUser(t, user.Name)
-		token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
-		req := NewRequestWithJSON(t, "POST", "/api/v1/repos/migrate", &api.MigrateRepoOptions{
-			CloneAddr:   testCase.cloneURL,
-			RepoOwnerID: testCase.userID,
-			RepoName:    testCase.repoName,
-			Wiki:        true,
-		}).AddTokenAuth(token)
-		resp := MakeRequest(t, req, NoExpectedStatus)
-		require.Equalf(t, testCase.expectedStatus, resp.Code, "unexpected status (may be due to throttling): '%v' on url '%s'", resp.Body.String(), testCase.cloneURL)
-	}
+		// with the default policy, local networks are refused before any clone
+		for _, cloneURL := range []string{"https://localhost:3000/user/test_repo.git", "https://10.0.0.1/user/test_repo.git"} {
+			body := migrate(t, 2, 3, cloneURL, "private-ip", http.StatusUnprocessableEntity)
+			assert.Contains(t, body, "You can not import from disallowed hosts.")
+		}
+
+		allowMigrationsFrom(t, u.Hostname())
+		cloneURL := u.JoinPath("user2/repo1.git").String()
+		migrate(t, 1, 2, cloneURL, "git-admin", http.StatusCreated)
+		migrate(t, 2, 2, cloneURL, "git-own", http.StatusCreated)
+		migrate(t, 2, 1, cloneURL, "git-bad", http.StatusForbidden)
+		migrate(t, 2, 3, cloneURL, "git-org", http.StatusCreated)
+		migrate(t, 2, 6, cloneURL, "git-bad-org", http.StatusForbidden)
+	})
 }
 
 func TestAPIRepoMigrateConflict(t *testing.T) {
@@ -740,6 +743,8 @@ func TestAPIRepoMigrateConflict(t *testing.T) {
 }
 
 func testAPIRepoMigrateConflict(t *testing.T, u *url.URL) {
+	allowMigrationsFrom(t, u.Hostname())
+	cloneURL := u.JoinPath("user2/repo1.git").String()
 	username := "user2"
 	baseAPITestContext := NewAPITestContext(t, username, "repo1", auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser)
 
@@ -754,8 +759,6 @@ func testAPIRepoMigrateConflict(t *testing.T, u *url.URL) {
 		user, err := user_model.GetUserByName(db.DefaultContext, httpContext.Username)
 		require.NoError(t, err)
 		userID := user.ID
-
-		cloneURL := "https://code.forgejo.org/forgejo/migration-test.git"
 
 		req := NewRequestWithJSON(t, "POST", "/api/v1/repos/migrate",
 			&api.MigrateRepoOptions{
