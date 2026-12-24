@@ -17,6 +17,7 @@ import (
 	audit_service "forgejo.org/services/audit"
 	"forgejo.org/services/auth"
 	automerge_service "forgejo.org/services/automerge"
+	"forgejo.org/services/azurestorage"
 	dependency_service "forgejo.org/services/dependency"
 	logshipping_service "forgejo.org/services/logshipping"
 	"forgejo.org/services/mailer"
@@ -80,6 +81,16 @@ func registerRepoMoves() {
 		Schedule:   "@every 1m",
 	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
 		return repomove.CronCheck(ctx)
+	})
+}
+
+func registerAzureStorageProvision() {
+	RegisterTaskFatal("azure_storage_provision", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: true,
+		Schedule:   "@every 1m",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return azurestorage.ResumeAll(ctx)
 	})
 }
 
@@ -321,6 +332,9 @@ func initBasicTasks() {
 	registerCheckRepoStats()
 	registerArchiveCleanup()
 	registerRepoMoves()
+	if setting.RepoStorage.Provider == "azure" {
+		registerAzureStorageProvision()
+	}
 	registerSyncExternalUsers()
 	registerDeletedBranchesCleanup()
 	if !setting.Repository.DisableMigrations {

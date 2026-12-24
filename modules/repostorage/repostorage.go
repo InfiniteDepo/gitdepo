@@ -7,6 +7,7 @@ package repostorage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -22,14 +23,42 @@ import (
 const LegacyShare = ""
 
 // Provider creates and measures the shares repositories live on. The legacy share is not the provider's: it is
-// always the repository root.
+// always the repository root. Every share is at SharePath, whatever the provider: a directory, or where the share is
+// mounted.
 type Provider interface {
-	// CreateShare makes a share ready for repositories; creating one that exists is no error.
+	// CreateShare makes a share ready for repositories; creating one that exists is no error. A provider that
+	// prepares the share in the background returns ErrShareNotReady until it is ready.
 	CreateShare(ctx context.Context, share string) error
-	// SharePath returns the directory the share is mounted at.
-	SharePath(share string) string
 	// Usage returns the bytes the share holds.
 	Usage(ctx context.Context, share string) (int64, error)
+}
+
+// ShareNotReadyMessage is what a change answers when its share is still being prepared: web pages, the API (503 with
+// Retry-After) and git's own output.
+const ShareNotReadyMessage = "Storage for this repository is being prepared, try again in a minute"
+
+// ShareNotReadyRetryAfter is the Retry-After, in seconds, of a refusal with ShareNotReadyMessage.
+const ShareNotReadyRetryAfter = 30
+
+// ErrShareNotReady is a share its provider is still preparing (a new Azure storage account takes minutes).
+type ErrShareNotReady struct {
+	Share string
+}
+
+func (err ErrShareNotReady) Error() string {
+	return ShareNotReadyMessage
+}
+
+// IsErrShareNotReady reports whether err is or wraps an ErrShareNotReady.
+func IsErrShareNotReady(err error) bool {
+	return errors.As(err, &ErrShareNotReady{})
+}
+
+var providers = map[string]Provider{"local": localProvider{}}
+
+// RegisterProvider makes a provider available under the name [repository] STORAGE_PROVIDER takes.
+func RegisterProvider(name string, p Provider) {
+	providers[name] = p
 }
 
 var shareNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
@@ -48,14 +77,22 @@ func ValidFolder(folder string) bool {
 
 // GetProvider returns the configured provider.
 func GetProvider() Provider {
-	return localProvider{}
+	if p, ok := providers[setting.RepoStorage.Provider]; ok {
+		return p
+	}
+	return missingProvider(setting.RepoStorage.Provider)
+}
+
+// SharePath returns the directory of a share: <shares root>/<share>.
+func SharePath(share string) string {
+	return filepath.Join(setting.RepoSharesRoot(), share)
 }
 
 // Path returns the directory of a folder on a share.
 func Path(share, folder string) string {
 	root := setting.RepoRootPath
 	if share != LegacyShare {
-		root = GetProvider().SharePath(share)
+		root = SharePath(share)
 	}
 	return filepath.Join(root, filepath.FromSlash(folder))
 }
@@ -86,17 +123,13 @@ func (localProvider) CreateShare(_ context.Context, share string) error {
 	if share == LegacyShare || !ValidShare(share) {
 		return fmt.Errorf("invalid share name %q", share)
 	}
-	return os.MkdirAll(filepath.Join(setting.RepoSharesRoot(), share), os.ModePerm)
+	return os.MkdirAll(SharePath(share), os.ModePerm)
 }
 
-func (localProvider) SharePath(share string) string {
-	return filepath.Join(setting.RepoSharesRoot(), share)
-}
-
-func (p localProvider) Usage(_ context.Context, share string) (int64, error) {
+func (localProvider) Usage(_ context.Context, share string) (int64, error) {
 	dir := setting.RepoRootPath
 	if share != LegacyShare {
-		dir = p.SharePath(share)
+		dir = SharePath(share)
 	}
 	var size int64
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
@@ -118,4 +151,15 @@ func (p localProvider) Usage(_ context.Context, share string) (int64, error) {
 		return nil
 	}) // a share that doesn't exist yet holds 0 bytes
 	return size, err
+}
+
+// missingProvider is a configured provider this binary doesn't register: it creates and measures nothing.
+type missingProvider string
+
+func (p missingProvider) CreateShare(context.Context, string) error {
+	return fmt.Errorf("storage provider %q is not available", string(p))
+}
+
+func (p missingProvider) Usage(context.Context, string) (int64, error) {
+	return 0, fmt.Errorf("storage provider %q is not available", string(p))
 }

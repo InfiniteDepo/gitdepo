@@ -235,18 +235,33 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 		u.RawQuery = query.Encode()
 	}
 
-	req, err := http.NewRequestWithContext(d.ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return err
-	}
-	if d.token != "" {
-		req.Header.Set("Authorization", "Bearer "+d.token)
-	}
-	req.Header.Set("Accept", "application/json")
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(d.ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return err
+		}
+		if d.token != "" {
+			req.Header.Set("Authorization", "Bearer "+d.token)
+		}
+		req.Header.Set("Accept", "application/json")
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return err
+		if resp, err = d.client.Do(req); err != nil {
+			return err
+		}
+		if (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) || attempt == bitbucketMaxRetries {
+			break
+		}
+		// Bitbucket's rate limit, or a server that is starting or busy: wait as it asks
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // so the connection can be reused
+		resp.Body.Close()
+		timer := time.NewTimer(bitbucketRetryWait(resp.Header.Get("Retry-After"), attempt))
+		select {
+		case <-d.ctx.Done():
+			timer.Stop()
+			return d.ctx.Err()
+		case <-timer.C:
+		}
 	}
 	defer resp.Body.Close()
 
@@ -260,6 +275,28 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 		return fmt.Errorf("GET %s: unexpected status %d", endpoint, resp.StatusCode)
 	}
 	return json.NewDecoder(resp.Body).Decode(result)
+}
+
+const (
+	bitbucketMaxRetries   = 8               // a request answered 429 or 503 is sent again at most this often
+	bitbucketMaxRetryWait = 5 * time.Minute // the longest wait between two tries
+)
+
+// bitbucketRetryBase is the first wait of the exponential backoff when an answer has no usable Retry-After.
+var bitbucketRetryBase = time.Second
+
+// bitbucketRetryWait returns how long to wait before trying a request again: its Retry-After (seconds or a date),
+// else a backoff doubling from bitbucketRetryBase, never more than bitbucketMaxRetryWait.
+func bitbucketRetryWait(retryAfter string, attempt int) time.Duration {
+	wait := bitbucketRetryBase << min(attempt, 20)
+	if secs, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); errors.Is(err, strconv.ErrRange) && secs > 0 {
+		wait = bitbucketMaxRetryWait // more digits than an int64 holds
+	} else if err == nil && secs >= 0 {
+		wait = time.Duration(min(secs, int64(bitbucketMaxRetryWait/time.Second))) * time.Second
+	} else if at, err := http.ParseTime(retryAfter); err == nil {
+		wait = max(time.Until(at), 0)
+	}
+	return min(wait, bitbucketMaxRetryWait)
 }
 
 // archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later): the only write the
@@ -476,8 +513,8 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		}
 		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
 		result.Context = prCtx
-		if prCtx.tasks > 0 || prCtx.outdated > 0 {
-			notes = append(notes, bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
+		if prCtx.outdated > 0 {
+			notes = append(notes, bitbucketPRNote{Number: pr.ID, Outdated: prCtx.outdated})
 		}
 
 		prs = append(prs, result)
@@ -503,7 +540,6 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 type bitbucketPRContext struct {
 	comments []*base.Comment
 	reviews  []*base.Review
-	tasks    int // tasks (blocker comments), imported as plain comments
 	outdated int // inline comments Bitbucket marks outdated (orphaned)
 }
 
@@ -559,7 +595,20 @@ type bitbucketComment struct {
 	CreatedDate int64              `json:"createdDate"`
 	UpdatedDate int64              `json:"updatedDate"`
 	Severity    string             `json:"severity"` // BLOCKER for a task
+	State       string             `json:"state"`    // a task's OPEN or RESOLVED
 	Comments    []bitbucketComment `json:"comments"`
+}
+
+// task returns the state of a comment that is a task, "" for any other comment.
+func (c bitbucketComment) task() string {
+	switch {
+	case c.Severity != "BLOCKER":
+		return ""
+	case c.State == "RESOLVED":
+		return base.TaskDone
+	default:
+		return base.TaskOpen
+	}
 }
 
 // addCommentThread flattens a comment and its replies into plain comments; replies carry
@@ -567,9 +616,6 @@ type bitbucketComment struct {
 func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, replyTo int64, seen map[int64]bool) {
 	if !seen[c.ID] {
 		seen[c.ID] = true
-		if c.Severity == "BLOCKER" {
-			p.tasks++
-		}
 		comment := &base.Comment{
 			IssueIndex:  prID,
 			Index:       c.ID,
@@ -579,6 +625,7 @@ func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, re
 			Created:     time.UnixMilli(c.CreatedDate),
 			Updated:     time.UnixMilli(c.UpdatedDate),
 			Content:     c.Text,
+			Task:        c.task(),
 		}
 		if replyTo != 0 {
 			comment.Meta = map[string]any{"ReplyTo": replyTo}
@@ -611,9 +658,6 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 	collect = func(cc bitbucketComment) {
 		if !seen[cc.ID] {
 			seen[cc.ID] = true
-			if cc.Severity == "BLOCKER" {
-				p.tasks++
-			}
 			review.Comments = append(review.Comments, &base.ReviewComment{
 				ID:              cc.ID,
 				Content:         cc.Text,
@@ -627,6 +671,7 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 				PosterName:      cc.Author.Name,
 				CreatedAt:       time.UnixMilli(cc.CreatedDate),
 				UpdatedAt:       time.UnixMilli(cc.UpdatedDate),
+				Task:            cc.task(),
 			})
 		}
 		for _, child := range cc.Comments {

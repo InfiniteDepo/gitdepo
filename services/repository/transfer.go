@@ -207,6 +207,73 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		return fmt.Errorf("update project: %w", err)
 	}
 
+	if err := moveRepoToOwner(ctx, repo, oldOwner, newOwner, oldOrgKeys, counts); err != nil {
+		return err
+	}
+	if err := repo_model.WatchRepoExplicitly(ctx, doer.ID, repo.ID, repo_model.WatchAllSelection); err != nil {
+		return fmt.Errorf("watchRepo: %w", err)
+	}
+
+	if repo.IsLegacyStorage() { // its directories follow the new names
+		dir := user_model.UserPath(newOwner.Name)
+		if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+			return fmt.Errorf("Failed to create dir %s: %w", dir, err)
+		}
+
+		if err := util.Rename(oldRepoPath, repo.RepoPath()); err != nil {
+			return fmt.Errorf("rename repository directory: %w", err)
+		}
+		repoRenamed = true
+		git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
+
+		if isExist, err := util.IsExist(oldWikiPath); err != nil {
+			log.Error("Unable to check if %s exists. Error: %v", oldWikiPath, err)
+			return err
+		} else if isExist {
+			if err := util.Rename(oldWikiPath, repo.WikiPath()); err != nil {
+				return fmt.Errorf("rename repository wiki: %w", err)
+			}
+			wikiRenamed = true
+		}
+	}
+
+	accepted, err := models.DeleteRepositoryTransfer(ctx, repo.ID)
+	if err != nil {
+		return fmt.Errorf("deleteRepositoryTransfer: %w", err)
+	}
+	// scoped to the previous owner, whose repository leaves it
+	action := "repo.repository.transferred"
+	if accepted {
+		action = "repo.transfer.accepted"
+	}
+	if err := audit_model.Record(ctx, audit_model.Event{
+		Action: action, Result: audit_model.ResultSuccess, RepoID: repo.ID, OwnerID: oldOwner.ID, GroupID: oldGroupID, TargetType: "repo", TargetID: repo.ID,
+		TargetName: path.Join(oldOwner.Name, before["group_name"].(string), repo.Name), Data: map[string]any{
+			"before": before, "after": map[string]any{"owner_id": newOwner.ID, "owner_name": newOwner.Name, "group_id": int64(0), "group_name": ""},
+			"counts": counts,
+		},
+	}); err != nil {
+		return err
+	}
+	repo.Status = repo_model.RepositoryReady
+	if err := repo_model.UpdateRepositoryCols(ctx, repo, "status"); err != nil {
+		return err
+	}
+
+	if err := repo_model.NewRedirect(ctx, oldOwner.ID, oldGroupID, repo.ID, repo.Name); err != nil {
+		return fmt.Errorf("repo_model.NewRedirect: %w", err)
+	}
+
+	return committer.Commit()
+}
+
+// moveRepoToOwner changes what follows the owner of a repository whose owner columns already name newOwner, in the
+// transaction of ctx: the old owner's selections, teams, reviewers, watch and labels go, collaborators who are
+// members of the new organization go, its teams that include every repository get it, and the counts move. A
+// transfer and a project's move to another organization share it; oldOrgKeys are the old owner's deploy keys that
+// covered the repository. counts["collaborators"] is increased by the collaborators removed.
+func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner, newOwner *user_model.User, oldOrgKeys []*asymkey_model.OrgDeployKey, counts map[string]int64) error {
+	sess := db.GetEngine(ctx)
 	// Drop the selections, so moving back doesn't restore them, and the old owner's keys from the protection
 	// rules unless the key still writes to the repository (its own deploy key, or a key of the new owner).
 	if err := db.DeleteBeans(ctx, &asymkey_model.OrgDeployKeyRepo{RepoID: repo.ID}); err != nil {
@@ -239,6 +306,17 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		return fmt.Errorf("RemoveReviewers: %w", err)
 	}
 	if err := actions_model.RefuseTwinsOnTransfer(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	}
+	// the old owner's teams leave the repository's own branch and tag rules: they no longer push, merge or approve
+	drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOwner.ID)
+	if err != nil {
+		return err
+	}
+	if err := drop.Err(); err != nil {
+		return err
+	}
+	if counts["rules_teams_dropped"], err = drop.Apply(ctx); err != nil {
 		return err
 	}
 
@@ -309,10 +387,6 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 		return fmt.Errorf("decrease old owner repository count: %w", err)
 	}
 
-	if err := repo_model.WatchRepoExplicitly(ctx, doer.ID, repo.ID, repo_model.WatchAllSelection); err != nil {
-		return fmt.Errorf("watchRepo: %w", err)
-	}
-
 	// Remove watch for organization.
 	if oldOwner.IsOrganization() {
 		if err := repo_model.WatchRepoExplicitly(ctx, oldOwner.ID, repo.ID, repo_model.WatchNoneSelection); err != nil {
@@ -346,58 +420,7 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 			return fmt.Errorf("Unable to remove old org label comments: %w", err)
 		}
 	}
-
-	if repo.IsLegacyStorage() { // its directories follow the new names
-		dir := user_model.UserPath(newOwner.Name)
-		if err := os.MkdirAll(dir, os.ModePerm); err != nil {
-			return fmt.Errorf("Failed to create dir %s: %w", dir, err)
-		}
-
-		if err := util.Rename(oldRepoPath, repo.RepoPath()); err != nil {
-			return fmt.Errorf("rename repository directory: %w", err)
-		}
-		repoRenamed = true
-		git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
-
-		if isExist, err := util.IsExist(oldWikiPath); err != nil {
-			log.Error("Unable to check if %s exists. Error: %v", oldWikiPath, err)
-			return err
-		} else if isExist {
-			if err := util.Rename(oldWikiPath, repo.WikiPath()); err != nil {
-				return fmt.Errorf("rename repository wiki: %w", err)
-			}
-			wikiRenamed = true
-		}
-	}
-
-	accepted, err := models.DeleteRepositoryTransfer(ctx, repo.ID)
-	if err != nil {
-		return fmt.Errorf("deleteRepositoryTransfer: %w", err)
-	}
-	// scoped to the previous owner, whose repository leaves it
-	action := "repo.repository.transferred"
-	if accepted {
-		action = "repo.transfer.accepted"
-	}
-	if err := audit_model.Record(ctx, audit_model.Event{
-		Action: action, Result: audit_model.ResultSuccess, RepoID: repo.ID, OwnerID: oldOwner.ID, GroupID: oldGroupID, TargetType: "repo", TargetID: repo.ID,
-		TargetName: path.Join(oldOwner.Name, before["group_name"].(string), repo.Name), Data: map[string]any{
-			"before": before, "after": map[string]any{"owner_id": newOwner.ID, "owner_name": newOwner.Name, "group_id": int64(0), "group_name": ""},
-			"counts": counts,
-		},
-	}); err != nil {
-		return err
-	}
-	repo.Status = repo_model.RepositoryReady
-	if err := repo_model.UpdateRepositoryCols(ctx, repo, "status"); err != nil {
-		return err
-	}
-
-	if err := repo_model.NewRedirect(ctx, oldOwner.ID, oldGroupID, repo.ID, repo.Name); err != nil {
-		return fmt.Errorf("repo_model.NewRedirect: %w", err)
-	}
-
-	return committer.Commit()
+	return nil
 }
 
 // changeRepositoryName changes all corresponding setting from old repository name to new one.
@@ -551,6 +574,11 @@ func StartRepositoryTransfer(ctx context.Context, doer, newOwner *user_model.Use
 	}
 	// refused already here, so no pending transfer waits that can't be accepted (accepting checks it again)
 	if err := actions_model.RefuseTwinsOnTransfer(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	}
+	if drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	} else if err := drop.Err(); err != nil {
 		return err
 	}
 

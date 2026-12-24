@@ -1,0 +1,47 @@
+# The repositories volume on AKS: an Azure Files NFS share (examples/values-aks.yaml, persistence.storageClassName).
+# gitdepo refuses to start when the repositories are on NFS without hard, lookupcache=positive and NFS 4.1 or later
+# ([repository] STORAGE_MOUNT_CHECK, docs/storage-layout.md); mount options are applied when a pod mounts the volume,
+# so a change reaches running pods only when they restart.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: azurefile-csi-nfs
+provisioner: file.csi.azure.com
+parameters:
+  protocol: nfs
+  skuName: Premium_LRS
+reclaimPolicy: Retain
+allowVolumeExpansion: true
+mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4, noresvport]
+---
+# Or an existing share (persistence.existingClaim: gitdepo-repositories), with the same mount options.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: gitdepo-repositories
+spec:
+  capacity: {storage: 100Gi}
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: azurefile-csi-nfs
+  mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4, noresvport]
+  csi:
+    driver: file.csi.azure.com
+    # unique in the cluster: <resource group>#<storage account>#<share>
+    volumeHandle: gitdepo-rg#gitdepoexample#repositories
+    volumeAttributes:
+      protocol: nfs
+      resourceGroup: gitdepo-rg
+      storageAccount: gitdepoexample
+      shareName: repositories
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitdepo-repositories
+  namespace: gitdepo
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: azurefile-csi-nfs
+  volumeName: gitdepo-repositories
+  resources: {requests: {storage: 100Gi}}

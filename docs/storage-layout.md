@@ -17,8 +17,9 @@ The wiki is next to the repository: `<folder without .git>.wiki.git`, e.g. `345.
 [repository]
 ; legacy (default) or by-id: where new repositories go
 STORAGE_LAYOUT = by-id
-; local is the only provider for now
+; local (default) or azure (Azure Files, see below)
 STORAGE_PROVIDER = local
+; where the shares are: the local provider's directories, or the mount points of Azure Files shares
 ; default: ROOT/.shares, on the repository volume
 STORAGE_SHARES_ROOT =
 ```
@@ -31,7 +32,7 @@ An adopted repository (Site administration → Unadopted repositories) is always
 
 ## Renames and moves
 
-- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share).
+- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share). A project that moves to another organization keeps its `p-<project id>` share, so its repositories stay where they are.
 - **legacy:** as before, the directories follow the names: a rename or transfer moves them on disk, and the recorded folder is updated in the same change.
 
 ## Moving a repository to another share
@@ -79,7 +80,131 @@ While a move runs, every repository page shows signed-in users a banner ("moving
 
 - `local`: each share is a directory under `STORAGE_SHARES_ROOT`, created with the first repository that goes there. The default, `ROOT/.shares`, is on the same volume as the repositories (a user name can't start with a dot, so it can't collide with an owner's directory). A `STORAGE_SHARES_ROOT` that is the repository root, or inside it under a directory not starting with a dot, stops the server at start: renaming or deleting an owner of that name would move or remove every share. On Kubernetes (the Helm chart, kind) that is the `ReadWriteMany` persistence volume every instance mounts; set `config.repository.STORAGE_LAYOUT: by-id` to use it.
 
-Further providers (one Azure Files share per project) come in later steps of #651.
+- `azure`: each share is an Azure Files NFS share, see [Azure Files](#azure-files). The share is mounted at `<STORAGE_SHARES_ROOT>/<share>` (for example `/mnt/shares/p-12`); mounting the shares into the pods is not part of gitdepo yet, only the convention.
+
+## Azure Files
+
+With `STORAGE_PROVIDER = azure`, gitdepo creates the Azure resources a share needs, in the background, with the first repository that goes there (see the storage layout of [#651](https://github.com/InfiniteDepo/gitdepo/issues/651)):
+
+| Azure | Created | Name |
+|---|---|---|
+| Storage account (premium FileStorage, NFS) | one per organization, with its first repository; one for every user's personal repositories | `gd<install id><org id><random>`, `gd<install id>users<random>`: 4 to 6 random letters and digits (as many as fit in 24 characters), chosen once and stored in `azure_storage_account`, so nobody can take the name in advance; the organization's ID (never its name) in the tag `gitdepo-owner-id` |
+| Private endpoint (`file`) | one per account it creates | `pe-<account>`, tagged `gitdepo-install` |
+| Private DNS A record | one per account it creates, in the `privatelink.file.core.windows.net` zone | `<account>` |
+| File share (NFS, no root squash) | one per share: project, organization's repositories outside projects, user | `p-<project id>`, `o-<org id>-direct`, `u-<user id>` |
+
+Every account is created with `Premium_ZRS` (or `Premium_LRS`), public network access disabled, shared-key access disabled, minimum TLS 1.2, blob public access disabled and the network rules denying by default; it is reachable only through its private endpoint. Secure transfer (HTTPS only) is off on the account because Azure Files refuses NFS shares otherwise: NFS 4.1 has no encryption in transit. The account is still closed to everything but its private endpoint: public network access is off, the network rules deny by default and shared-key access is off, so NFS traffic only travels inside the virtual network. An account of the same name that doesn't carry this installation's `gitdepo-install` tag, or that has other settings (kind, SKU, public network access, shared-key access, blob public access, minimum TLS, network rules not denying by default), is never used: the preparation stops with an error. The same holds for a private endpoint `pe-<account>` without the tag, connected to anything but the account's `file` service, or whose connection is not `Approved`, and for a share without the metadata `gitdepoinstall=<install id>`. In a pool account, which several installations may share, a share is named `<install id>-<share>` (for example `prod-p-12`); it is still mounted at `<STORAGE_SHARES_ROOT>/<share>`.
+
+**Until a share is ready, creating a repository in it answers with a retryable refusal:** `503 Service Unavailable` with `Retry-After: 30` and "Storage for this repository is being prepared, try again in a minute" on the web and the API, the same text in git's output for a push that creates a repository, and the SSH equivalent. A new organization's first repository usually waits 1 to 3 minutes (the account, its endpoint and DNS record); a new project's first repository a few seconds (the share). A push that creates a repository in the pusher's own namespace is checked when git first asks for the references, so git shows the message before it sends anything; elsewhere the refusal comes with the push. A [move](#moving-a-repository-to-another-share) to a share that isn't ready waits and goes on once it is.
+
+The preparation runs one step at a time: account, private endpoint, DNS record, share. Each step is recorded in the database (`azure_storage_account`, `azure_storage_share`) once Azure says it succeeded, so a preparation interrupted by a crash, a restart or an Azure error goes on from there; the cron task `azure_storage_provision` (every minute) resumes them. Each step first reads what exists in Azure, so a resource created just before a crash is not created again. gitdepo follows Azure's long-running operations (202 and `Azure-AsyncOperation`/`Location` polling), retries 429 and 5xx answers after their `Retry-After`, and treats an "already exists" conflict as success once it has read the resource back. A preparation started by a repository creation takes at most 30 minutes, and the cron task gives each share at most 5 minutes per run, so one stuck share doesn't hold up the others; the next run continues it.
+
+A failed try is recorded on the share (`azure_storage_share`: `attempts`, `last_error`, `next_attempt`), and the share is not tried again before its next try is due: 1 minute after the first failure, doubling up to an hour; a new repository in it is refused meanwhile without starting a try. After 5 failed tries, or at once for an error that trying again won't fix by itself (an Azure policy or permission refusal, a name taken, a resource of someone else, missing settings), one administrator notice (Site administration → System notices) names the share and the error. A share whose project or owner was deleted before it was ready is marked abandoned and never tried again. Site administration → Storage lists the shares that are not ready with their state, failed tries, next try and last error.
+
+Every Azure change is recorded in the audit log (category Administration): `admin.azure_storage.account_created`, `admin.azure_storage.endpoint_created`, `admin.azure_storage.dns_record_created`, `admin.azure_storage.share_created`, next to Azure's own activity log.
+
+**gitdepo never deletes anything in Azure.** Its HTTP client refuses every `DELETE` before it is sent. Deleting an organization or a project leaves its account and shares; an administrator removes them, but only once nothing uses them any more: a repository transferred to another owner keeps its share (and so the old owner's account), and a [move](#moving-a-repository-to-another-share) keeps its old copy for a while. This lists the shares of an account that are still in use (replace `gdprod3abcd` with the account's name); delete the account (its private endpoint `pe-<account>` and DNS record `<account>` with it) only when it lists nothing, and delete its row in `azure_storage_account` and its shares' rows in `azure_storage_share` afterwards:
+
+```sql
+SELECT s.share FROM azure_storage_share s
+WHERE s.account = 'gdprod3abcd'
+  AND (EXISTS (SELECT 1 FROM repository r WHERE r.storage_share = s.share)
+    OR EXISTS (SELECT 1 FROM repo_move m WHERE (m.target_share = s.share AND m.state NOT IN ('done', 'failed', 'cancelled'))
+                                         OR (m.source_share = s.share AND m.retain_until > 0)));
+```
+
+Repositories in the trash still have their row in `repository`, so their shares count as in use until they are purged.
+
+### Settings
+
+```ini
+[repository]
+STORAGE_LAYOUT = by-id
+STORAGE_PROVIDER = azure
+STORAGE_SHARES_ROOT = /mnt/shares
+
+[repository.azure]
+SUBSCRIPTION_ID = 00000000-0000-0000-0000-000000000000
+; the resource group of this installation, created by the operator
+RESOURCE_GROUP = gitdepo-prod
+LOCATION = eastus2
+; 1 to 10 lowercase letters and digits, starting and ending with a letter: account names are
+; gd<install id><org id><4 to 6 random characters> (at most 24), so a short install ID leaves room for larger
+; organization IDs (with 10 characters, IDs up to 8 digits). Pool shares are named <install id>-<share>
+INSTALL_ID = prod
+; true (default): one storage account per organization, one for personal repositories.
+; false: every share goes to the POOL_ACCOUNTS (the one holding the fewest shares), accounts the operator created
+; with their own private endpoints and DNS records; gitdepo only creates shares in them, never an endpoint or record.
+; With ACCOUNT_PER_ORG, POOL_ACCOUNTS (if set) take the shares of owners whose account would be new once
+; ACCOUNT_LIMIT is reached
+ACCOUNT_PER_ORG = true
+POOL_ACCOUNTS =
+; storage accounts gitdepo may create: an administrator notice (Site administration -> System notices) and a
+; warning in the log for each new account from 80%. At 100% no new account is created and one notice says so (again
+; only after the limit was raised and reached anew): new organizations go to POOL_ACCOUNTS if set, else they wait. Azure's default is 250 per region and subscription.
+ACCOUNT_LIMIT = 250
+; Premium_ZRS (default) or Premium_LRS
+SKU = Premium_ZRS
+; provisioned size of a new share, in GiB: 100 (the minimum of these SKUs) to 102400
+SHARE_QUOTA_GIB = 100
+; required with ACCOUNT_PER_ORG: the subnet of the private endpoints, and the privatelink.file.core.windows.net zone
+PRIVATE_ENDPOINT_SUBNET_ID = /subscriptions/.../resourceGroups/network/providers/Microsoft.Network/virtualNetworks/aks/subnets/storage-endpoints
+PRIVATE_DNS_ZONE_ID = /subscriptions/.../resourceGroups/network/providers/Microsoft.Network/privateDnsZones/privatelink.file.core.windows.net
+; Azure Resource Manager; empty is the public cloud (https://management.azure.com)
+RESOURCE_MANAGER_ENDPOINT =
+; how often a long-running Azure operation is polled when Azure doesn't say (at least 1s)
+POLL_INTERVAL = 10s
+```
+
+An invalid or missing setting stops the server at start.
+
+### Identity and rights
+
+gitdepo authenticates with the pods' **workload identity** (`azidentity`'s default credential: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`, set by the AKS workload identity webhook); no key is ever stored. Give the identity a custom role, scoped to the installation's resource group and to the resource group of the virtual network and DNS zone (often another one, shared with the cluster's network), with no delete action:
+
+```json
+{
+  "Name": "gitdepo storage provisioner",
+  "Actions": [
+    "Microsoft.Storage/storageAccounts/read",
+    "Microsoft.Storage/storageAccounts/write",
+    "Microsoft.Storage/storageAccounts/fileServices/read",
+    "Microsoft.Storage/storageAccounts/fileServices/shares/read",
+    "Microsoft.Storage/storageAccounts/fileServices/shares/write",
+    "Microsoft.Storage/locations/asyncoperations/read",
+    "Microsoft.Storage/storageAccounts/PrivateEndpointConnectionsApproval/action",
+    "Microsoft.Network/privateEndpoints/read",
+    "Microsoft.Network/privateEndpoints/write",
+    "Microsoft.Network/locations/operations/read",
+    "Microsoft.Network/virtualNetworks/subnets/join/action",
+    "Microsoft.Network/privateDnsZones/read",
+    "Microsoft.Network/privateDnsZones/A/read",
+    "Microsoft.Network/privateDnsZones/A/write"
+  ],
+  "NotActions": [],
+  "AssignableScopes": ["/subscriptions/<subscription>/resourceGroups/gitdepo-prod", "/subscriptions/<subscription>/resourceGroups/network"]
+}
+```
+
+Recommended guardrails on the resource group: an Azure Policy that allows only `FileStorage` accounts with `Premium_ZRS`, the configured region, public network access and shared-key access disabled and minimum TLS 1.2; and a `CanNotDelete` lock. The Helm example [`values-aks.yaml`](../helm/gitdepo/examples/values-aks.yaml) has the settings.
+
+## Git on NFS
+
+Several instances share the repositories on an NFS volume (Azure Files NFS on AKS, see `helm/gitdepo/examples/storage-azurefile-nfs.yaml`). Git is safe there only with these mount options:
+
+- `hard`: a `soft` (or `softerr`) mount returns an error when the server doesn't answer in time, in the middle of writing an object, a pack or a ref, and leaves it corrupt;
+- `lookupcache=positive` (or `none`): with the default `all`, a client caches "no such file" answers, so an instance can miss a ref, a lock file or an object another instance just wrote;
+- NFS 4.1 or later (`nfsvers=4.1`): sessions give exactly-once replies, so a create or rename the client sends again after a lost reply isn't applied twice.
+
+At start, each instance reads `/proc/self/mountinfo` and checks the mount of the repository root, of the shares root and of every mount inside them. If one is NFS without these options, the server refuses to start and names the mount and the missing options:
+
+```ini
+[repository]
+; refuse (default) stops the server; warn only logs the same message
+STORAGE_MOUNT_CHECK = refuse
+```
+
+Mount options apply when a volume is mounted: after changing a StorageClass or PersistentVolume, restart the pods. Other systems than Linux have no mountinfo and aren't checked. `contrib/ha/kind-smoke.sh` with `NFS=1` runs the multi-instance smoke test on a real NFSv4.1 mount (the kernel NFS server and csi-driver-nfs in kind) with these options.
 
 ## Backups
 
