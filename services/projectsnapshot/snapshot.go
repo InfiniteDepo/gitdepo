@@ -30,6 +30,15 @@ var ErrNoSnapshots = util.NewInvalidArgumentErrorf("this storage provider takes 
 // ErrNoRepos is a project with no repository on its share: there is nothing to snapshot.
 var ErrNoRepos = util.NewInvalidArgumentErrorf("the project has no repository on its share")
 
+// ErrReadOnly refuses a change of snapshots in read-only maintenance mode.
+var ErrReadOnly = util.NewPermissionDeniedErrorf("the instance is in maintenance mode")
+
+// LockShare holds the snapshots of a share: Take holds it while a snapshot is taken and recorded, the secret purge
+// while it lists and flags them, so no snapshot is taken unseen by a purge that runs meanwhile.
+func LockShare(ctx context.Context, share string) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, "project_snapshot_share_"+share)
+}
+
 // shareRepos returns the repositories of the project that live on share, trashed ones too.
 func shareRepos(ctx context.Context, groupID int64, share string) ([]*repo_model.Repository, error) {
 	var repos []*repo_model.Repository
@@ -39,6 +48,9 @@ func shareRepos(ctx context.Context, groupID int64, share string) ([]*repo_model
 // Take takes a snapshot of the project's share and records it, with the repositories it holds. The snapshot is
 // crash-consistent: pushes go on while it is taken, and git writes objects before the refs that name them.
 func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*repo_model.ProjectSnapshot, error) {
+	if setting.GetMaintenance(ctx).ReadOnly() {
+		return nil, ErrReadOnly
+	}
 	snapshotter := repostorage.GetSnapshotter()
 	if snapshotter == nil {
 		return nil, ErrNoSnapshots
@@ -53,6 +65,12 @@ func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*rep
 	ctx = held
 
 	share := group.StorageShare()
+	held, releaseShare, err := LockShare(ctx, share)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseShare()
+	ctx = held
 	repos, err := shareRepos(ctx, group.ID, share)
 	if err != nil {
 		return nil, err
@@ -60,13 +78,20 @@ func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*rep
 	if len(repos) == 0 {
 		return nil, ErrNoRepos
 	}
+	// Azure keeps at most 200 per share; the cap leaves room for the operator's own
+	if existing, err := snapshotter.ListSnapshots(ctx, share); err != nil {
+		return nil, err
+	} else if len(existing) >= setting.MaxProjectSnapshots {
+		return nil, util.NewInvalidArgumentErrorf("share %s has %d snapshots, gitdepo takes none past %d: delete some first", share, len(existing), setting.MaxProjectSnapshots)
+	}
+	// the clock retention counts with, read before the snapshot: a purge that ended later may not be in it
+	started := timeutil.TimeStampNow()
 	snap, err := snapshotter.CreateSnapshot(ctx, share)
 	if err != nil {
 		return nil, err
 	}
 	row := &repo_model.ProjectSnapshot{
-		GroupID: group.ID, OwnerID: group.OwnerID, Share: share, SnapshotID: snap.ID,
-		CreatedUnix: timeutil.TimeStampNow(), // the clock retention counts with; Azure's time is in SnapshotID
+		GroupID: group.ID, OwnerID: group.OwnerID, Share: share, SnapshotID: snap.ID, CreatedUnix: started,
 	}
 	for _, r := range repos {
 		row.Repos = append(row.Repos, repo_model.ProjectSnapshotRepo{
@@ -92,6 +117,9 @@ func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*rep
 
 // Delete deletes a snapshot gitdepo took, and then its row, recorded with reason (retention, purge, manual).
 func Delete(ctx context.Context, s *repo_model.ProjectSnapshot, reason string) error {
+	if setting.GetMaintenance(ctx).ReadOnly() {
+		return ErrReadOnly
+	}
 	snapshotter := repostorage.GetSnapshotter()
 	if snapshotter == nil {
 		return ErrNoSnapshots
@@ -116,6 +144,10 @@ func Delete(ctx context.Context, s *repo_model.ProjectSnapshot, reason string) e
 // snapshots.
 func Run(ctx context.Context) error {
 	if !setting.Backups.ProjectSnapshots || repostorage.GetSnapshotter() == nil {
+		return nil
+	}
+	if setting.GetMaintenance(ctx).ReadOnly() {
+		log.Info("Project snapshots: skipped in maintenance mode")
 		return nil
 	}
 	ctx = audit_model.WithSystem(ctx, "project_snapshots")
@@ -181,38 +213,51 @@ type Held struct {
 	Created time.Time
 	// Row is the snapshot's row; nil for a snapshot of the share gitdepo didn't take.
 	Row *repo_model.ProjectSnapshot
+	// RepoIDs are the entries of Row that hold the repository: itself, or a repository it was restored from.
+	RepoIDs []int64
 }
 
-// HoldingRepo returns the snapshots that hold the repository: the ones gitdepo took (of any share it was on), and
-// the share's snapshots gitdepo didn't take.
+// HoldingRepo returns the snapshots that hold the repository or one it was restored from: the ones gitdepo took (of
+// any share they were on), and the share's snapshots gitdepo didn't take.
 func HoldingRepo(ctx context.Context, repo *repo_model.Repository) ([]Held, error) {
-	var rows []*repo_model.ProjectSnapshot
-	// the JSON is written by Go's encoder, so an entry starts with {"id":<id>,
-	if err := db.GetEngine(ctx).Where("repos LIKE ?", fmt.Sprintf(`%%{"id":%d,%%`, repo.ID)).Asc("created_unix", "id").Find(&rows); err != nil {
+	ids, err := repo_model.ProjectSnapshotSources(ctx, repo.ID)
+	if err != nil {
 		return nil, err
 	}
 	var out []Held
+	byRow := map[int64]int{}
 	known := map[string]bool{}
-	for _, r := range rows {
-		if r.Repo(repo.ID) == nil {
-			continue
+	for _, id := range ids {
+		var rows []*repo_model.ProjectSnapshot
+		// the JSON is written by Go's encoder, so an entry starts with {"id":<id>,
+		if err := db.GetEngine(ctx).Where("repos LIKE ?", fmt.Sprintf(`%%{"id":%d,%%`, id)).Asc("created_unix", "id").Find(&rows); err != nil {
+			return nil, err
 		}
-		out = append(out, Held{ID: r.SnapshotID, Created: r.CreatedUnix.AsTime(), Row: r})
-		known[r.Share+"/"+r.SnapshotID] = true
+		for _, r := range rows {
+			if r.Repo(id) == nil {
+				continue
+			}
+			if i, ok := byRow[r.ID]; ok {
+				out[i].RepoIDs = append(out[i].RepoIDs, id)
+				continue
+			}
+			byRow[r.ID] = len(out)
+			out = append(out, Held{ID: r.SnapshotID, Created: r.CreatedUnix.AsTime(), Row: r, RepoIDs: []int64{id}})
+			known[r.Share+"/"+r.SnapshotID] = true
+		}
 	}
 	snapshotter := repostorage.GetSnapshotter()
-	if snapshotter == nil || repo.StorageShare == repostorage.LegacyShare {
-		return out, nil
-	}
-	others, err := snapshotter.ListSnapshots(ctx, repo.StorageShare)
-	if err != nil {
-		return out, err
-	}
-	for _, o := range others {
-		if !known[repo.StorageShare+"/"+o.ID] {
-			out = append(out, Held{ID: o.ID, Created: o.Created})
+	if snapshotter != nil && repo.StorageShare != repostorage.LegacyShare {
+		others, err := snapshotter.ListSnapshots(ctx, repo.StorageShare)
+		if err != nil {
+			return out, err
+		}
+		for _, o := range others {
+			if !known[repo.StorageShare+"/"+o.ID] {
+				out = append(out, Held{ID: o.ID, Created: o.Created})
+			}
 		}
 	}
-	slices.SortFunc(out, func(a, b Held) int { return a.Created.Compare(b.Created) })
+	slices.SortStableFunc(out, func(a, b Held) int { return a.Created.Compare(b.Created) })
 	return out, nil
 }

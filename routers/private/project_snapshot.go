@@ -59,17 +59,7 @@ func ProjectSnapshot(ctx *app_context.PrivateContext) {
 		if report, err = projectsnapshot.Restore(auditCtx, doer, projectsnapshot.RestoreOptions{
 			SnapshotID: params.SnapshotID, NewProject: params.NewProject,
 		}); err == nil {
-			lines := []string{fmt.Sprintf("Restored snapshot %d into project %d:", params.SnapshotID, report.GroupID)}
-			for _, o := range report.Repos {
-				line := fmt.Sprintf("  %s (%d): %s", o.Name, o.RepoID, o.Result)
-				if o.Reason != "" {
-					line += ", " + o.Reason
-				}
-				if o.NewRepoID != 0 && o.NewRepoID != o.RepoID {
-					line += fmt.Sprintf(", now repository %d", o.NewRepoID)
-				}
-				lines = append(lines, line)
-			}
+			lines := append([]string{fmt.Sprintf("Restored snapshot %d into project %d:", params.SnapshotID, report.GroupID)}, report.Lines()...)
 			text = strings.Join(lines, "\n")
 		}
 	default:

@@ -30,6 +30,7 @@ import (
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/projectsnapshot"
 	"forgejo.org/services/repobundle"
@@ -186,6 +187,10 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 		return nil, err
 	}
 	if !opts.DryRun {
+		// a snapshot started before now may hold the objects: a restore skips the repository in it, flagged or not
+		if err := repo_model.RecordProjectSnapshotPurge(ctx, repo.ID, timeutil.TimeStampNow()); err != nil {
+			return nil, err
+		}
 		// the objects are gone already: a failure to record the outcome is only logged
 		if err := repo_model.RecordRepo(ctx, "repo.objects.purge_finished", repo, map[string]any{
 			"objects": objects, "complete": p.report.Complete, "counts": map[string]any{"bundles_deleted": p.bundlesDeleted},
@@ -465,13 +470,19 @@ func (p *purge) archives() (*Step, error) {
 	return s, nil
 }
 
-// snapshots lists the snapshots that hold the repository: each of them, taken before the history was rewritten, may
+// snapshots lists the snapshots that hold the repository (or one it was restored from): each of them, taken before the history was rewritten, may
 // hold the objects. A real run flags the repository in the snapshots gitdepo took, so a project restore never brings
 // it back from them; they still hold the bytes until retention deletes them (or `gitdepo admin project-snapshot
 // delete`), so the purge is not complete while one is left, nor while the share has snapshots gitdepo didn't take.
 func (p *purge) snapshots() (*Step, error) {
 	s := &Step{Name: "snapshots", Items: []string{}}
-	held, err := projectsnapshot.HoldingRepo(p.ctx, p.repo)
+	// no snapshot of the share is taken meanwhile: one taken before is listed, one taken after has no objects
+	ctx, release, err := projectsnapshot.LockShare(p.ctx, p.repo.StorageShare)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	held, err := projectsnapshot.HoldingRepo(ctx, p.repo)
 	if err != nil {
 		return nil, err
 	}
@@ -482,8 +493,10 @@ func (p *purge) snapshots() (*Step, error) {
 		} else {
 			item = fmt.Sprintf("snapshot %d: ", h.Row.ID) + item
 			if !p.opts.DryRun {
-				if err := repo_model.MarkProjectSnapshotPurged(p.ctx, h.Row.ID, p.repo.ID); err != nil {
-					return nil, err
+				for _, id := range h.RepoIDs {
+					if err := repo_model.MarkProjectSnapshotPurged(ctx, h.Row.ID, id); err != nil {
+						return nil, err
+					}
 				}
 				s.Done = true
 			}

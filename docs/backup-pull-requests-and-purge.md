@@ -58,8 +58,9 @@ gitdepo keeps them, in this order:
 7. `archives`: the stored archives are deleted, and built again when asked for;
 8. `snapshots`: the snapshots that hold the repository are listed (see [project snapshots](backups.md#project-snapshots)):
    the ones gitdepo took, of any share the repository was on, and the share's snapshots taken by someone else. A real
-   run flags the repository in every snapshot gitdepo took, so a project restore skips it there and never brings the
-   objects back. They still hold the bytes until retention deletes them, or `gitdepo admin project-snapshot delete`
+   run flags the repository in every snapshot gitdepo took (and, for a repository a restore created, the repository it
+   was restored from), so a project restore skips it there and never brings the objects back. No snapshot of the share
+   is taken while this step runs. They still hold the bytes until retention deletes them, or `gitdepo admin project-snapshot delete`
    does, so the purge is not complete while one is left, nor while the share has snapshots gitdepo didn't take (delete
    those in Azure). Without a provider that takes snapshots the step says to check the volume's own snapshots;
 9. `export_chains`: the repository's bundles (see [backups](backups.md)) are listed; any of them may hold the

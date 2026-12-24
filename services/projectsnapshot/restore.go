@@ -7,8 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"forgejo.org/models/db"
@@ -50,6 +51,26 @@ type Report struct {
 	Repos   []*Outcome `json:"repos"`
 }
 
+// Lines writes the report as text, one line per repository; one the restore didn't get to is "not restored".
+func (r *Report) Lines() []string {
+	var lines []string
+	for _, o := range r.Repos {
+		result := o.Result
+		if result == "" {
+			result = "not restored"
+		}
+		line := fmt.Sprintf("  %s (%d): %s", o.Name, o.RepoID, result)
+		if o.Reason != "" {
+			line += ", " + o.Reason
+		}
+		if o.NewRepoID != 0 && o.NewRepoID != o.RepoID {
+			line += fmt.Sprintf(", now repository %d", o.NewRepoID)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
 // checked is a repository of the snapshot that passed the checks, with what the restore does with it.
 type checked struct {
 	entry  repo_model.ProjectSnapshotRepo
@@ -61,13 +82,14 @@ type checked struct {
 // Restore restores a project's repositories from a snapshot: in place, or into a new project of its organization.
 // Every repository of the snapshot is checked first (git fsck --connectivity-only of its copy in the snapshot), so a
 // damaged snapshot changes nothing. In place, a repository still in the project gets its branches and tags back
-// (forced), one deleted since is created again under its name; one added since is left as it is, and one that moved
-// out of the project, is in the trash or was flagged by a secret purge is skipped. The repositories being restored
-// are read-only meanwhile: their write locks are held exclusively for the whole restore. Git data only: the wiki,
-// LFS objects, issues and pull requests stay as they are (pull requests: services/pullexport).
+// (forced), one deleted since is created again under its name; one added since is left as it is. In both modes one
+// that moved to another organization (in place: out of the project), is in the trash, is a mirror, or was purged
+// since the snapshot was started is skipped. The repositories being restored are read-only meanwhile: their write
+// locks are held exclusively for the whole restore, and every check runs again once they are held. Git data only:
+// the wiki, LFS objects, issues and pull requests stay as they are (pull requests: services/pullexport).
 func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*Report, error) {
 	if setting.GetMaintenance(ctx).ReadOnly() {
-		return nil, util.NewPermissionDeniedErrorf("the instance is in maintenance mode")
+		return nil, ErrReadOnly
 	}
 	snapshotter := repostorage.GetSnapshotter()
 	if snapshotter == nil {
@@ -81,9 +103,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	var group *repo_model.RepoGroup
+	var inPlace *repo_model.RepoGroup
 	if opts.NewProject == "" {
-		if group, err = repo_model.GetRepoGroupByID(ctx, s.OwnerID, s.GroupID); err != nil {
+		if inPlace, err = repo_model.GetRepoGroupByID(ctx, s.OwnerID, s.GroupID); err != nil {
 			return nil, fmt.Errorf("the snapshot's project is gone, restore it into a new project: %w", err)
 		}
 	} else if err := repo_model.IsUsableGroupName(opts.NewProject); err != nil {
@@ -91,7 +113,8 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	}
 
 	root := snapshotter.SnapshotPath(s.Share, s.SnapshotID)
-	if _, err := os.Stat(root); err != nil {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
 		return nil, fmt.Errorf("snapshot %s of share %s can't be read at %s: %w", s.SnapshotID, s.Share, root, err)
 	}
 	report := &Report{}
@@ -99,33 +122,24 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	inSnapshot := map[int64]bool{}
 	for _, e := range s.Repos {
 		inSnapshot[e.ID] = true
-		out := &Outcome{RepoID: e.ID, Name: e.Name}
-		report.Repos = append(report.Repos, out)
-		if s.IsPurged(e.ID) {
-			out.Result, out.Reason = "skipped", "purged"
+		c := &checked{entry: e, out: &Outcome{RepoID: e.ID, Name: e.Name}}
+		report.Repos = append(report.Repos, c.out)
+		if skip, err := check(ctx, s, c, inPlace); err != nil {
+			return nil, err
+		} else if skip {
 			continue
 		}
-		c := &checked{entry: e, out: out}
-		if !repostorage.ValidFolder(e.Folder) {
-			return nil, fmt.Errorf("snapshot %d names an invalid folder for repository %d", s.ID, e.ID)
+		if c.src, err = snapshotCopy(realRoot, e.Folder); err != nil {
+			return nil, fmt.Errorf("snapshot %d, repository %d: %w", s.ID, e.ID, err)
 		}
-		c.src = filepath.Join(root, filepath.FromSlash(e.Folder))
 		if _, stderr, err := git.NewCommand(ctx, "fsck", "--connectivity-only", "--no-dangling").RunStdString(&git.RunOpts{Dir: c.src}); err != nil {
 			return nil, fmt.Errorf("repository %d (%s) in snapshot %d is damaged: %w", e.ID, e.Name, s.ID, git.ConcatenateError(err, stderr))
 		}
-		if group != nil {
-			if c.out.Reason, err = checkInPlace(ctx, c, group); err != nil {
-				return nil, err
-			}
-			if c.out.Reason != "" {
-				c.out.Result = "skipped"
-				continue
-			}
-		}
 		todo = append(todo, c)
 	}
-	if group != nil {
-		now, err := shareRepos(ctx, group.ID, group.StorageShare())
+	group := inPlace
+	if inPlace != nil {
+		now, err := shareRepos(ctx, inPlace.ID, inPlace.StorageShare())
 		if err != nil {
 			return nil, err
 		}
@@ -134,7 +148,7 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 				report.Repos = append(report.Repos, &Outcome{Name: r.Name, NewRepoID: r.ID, Result: "skipped", Reason: "added"})
 			}
 		}
-	} else if group, err = newProject(ctx, owner, opts.NewProject); err != nil {
+	} else if group, err = newProject(ctx, s, owner, opts.NewProject); err != nil {
 		return nil, err
 	}
 	report.GroupID = group.ID
@@ -153,6 +167,7 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 
 	// read-only from here: every existing target's write lock, by ascending ID (the order of s.Repos)
 	held := ctx
+	locked := map[int64]bool{}
 	for _, c := range todo {
 		if c.target == nil {
 			continue
@@ -163,23 +178,67 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		}
 		defer release()
 		held = lockCtx
+		locked[c.target.ID] = true
 	}
+	// a purge, move or delete that held a lock meanwhile has ended: decide again on the rows as they are now
+	if s, err = repo_model.GetProjectSnapshot(held, s.ID); err != nil {
+		return report, err
+	}
+	var run []*checked
 	for _, c := range todo {
+		if skip, err := check(held, s, c, inPlace); err != nil {
+			return report, err
+		} else if skip {
+			continue
+		}
+		if c.target != nil && !locked[c.target.ID] {
+			return report, fmt.Errorf("repository %d changed while the restore started: run it again", c.target.ID)
+		}
+		run = append(run, c)
+	}
+	for _, c := range run {
 		if err := restoreOne(held, doer, owner, group, s, c); err != nil {
-			return report, fmt.Errorf("repository %d (%s): %w", c.entry.ID, c.entry.Name, err)
+			c.out.Result = ""
+			return report, fmt.Errorf("repository %d (%s): %w; so far:\n%s", c.entry.ID, c.entry.Name, err, strings.Join(report.Lines(), "\n"))
 		}
 	}
 	return report, nil
 }
 
-// newProject creates the project a restore goes to, or takes an empty one of that name: a run refused while the new
-// project's share was being prepared is run again with the same name.
-func newProject(ctx context.Context, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
+// snapshotCopy returns the directory of a repository in the snapshot at root (symlinks resolved): it must be inside
+// the snapshot, so a symlink in the share can't point a restore at other files.
+func snapshotCopy(root, folder string) (string, error) {
+	if !repostorage.ValidFolder(folder) {
+		return "", errors.New("the snapshot names an invalid folder")
+	}
+	src, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(folder)))
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(root, src); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("%s is outside the snapshot", folder)
+	}
+	return src, nil
+}
+
+// newProject creates the project a restore goes to. A project of that name is taken only if a restore of this
+// snapshot created it and it is still empty: a run refused while the new project's share was prepared is run again
+// with the same name.
+func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
 	group, err := repo_model.GetRepoGroupByName(ctx, owner.ID, name)
 	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
-		return repo_model.CreateRepoGroup(ctx, owner, name, "")
+		err = db.WithTx(ctx, func(ctx context.Context) error {
+			if group, err = repo_model.CreateRepoGroup(ctx, owner, name, ""); err != nil {
+				return err
+			}
+			return repo_model.AddProjectSnapshotRestoredGroup(ctx, s.ID, group.ID)
+		})
+		return group, err
 	} else if err != nil {
 		return nil, err
+	}
+	if !slices.Contains(s.RestoredGroupIDs, group.ID) {
+		return nil, util.NewAlreadyExistErrorf("project %s exists: name a new project", name)
 	}
 	n, err := db.GetEngine(ctx).Where("group_id = ?", group.ID).Count(new(repo_model.Repository))
 	if err != nil {
@@ -190,12 +249,41 @@ func newProject(ctx context.Context, owner *user_model.User, name string) (*repo
 	return group, nil
 }
 
-// checkInPlace decides an in-place restore of a repository: the reason to skip it, or "" with c.target set (nil to
-// create it again).
-func checkInPlace(ctx context.Context, c *checked, group *repo_model.RepoGroup) (string, error) {
+// check decides what the restore does with a repository of the snapshot: skip (c.out says why), or restore it into
+// c.target (nil: create it). inPlace is the snapshot's project for an in-place restore, nil for a new project.
+func check(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPlace *repo_model.RepoGroup) (bool, error) {
+	c.target = nil
+	reason, err := checkReason(ctx, s, c, inPlace)
+	if err != nil {
+		return false, err
+	}
+	if reason != "" {
+		c.target = nil
+		c.out.Result, c.out.Reason = "skipped", reason
+		return true, nil
+	}
+	c.out.Result, c.out.Reason = "", ""
+	return false, nil
+}
+
+func checkReason(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPlace *repo_model.RepoGroup) (string, error) {
+	if s.IsPurged(c.entry.ID) {
+		return "purged", nil
+	}
+	// flagged or not: a purge of the repository, or of one restored from it, that ended after the snapshot started
+	ids, err := repo_model.ProjectSnapshotDescendants(ctx, c.entry.ID)
+	if err != nil {
+		return "", err
+	}
+	if purged, err := repo_model.PurgedSince(ctx, ids, s.CreatedUnix); err != nil || purged {
+		return "purged", err
+	}
 	repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, c.entry.ID)
 	if repo_model.IsErrRepoNotExist(err) {
-		taken, err := repo_model.IsNameTaken(ctx, group.OwnerID, group.ID, c.entry.Name)
+		if inPlace == nil {
+			return "", nil
+		}
+		taken, err := repo_model.IsNameTaken(ctx, inPlace.OwnerID, inPlace.ID, c.entry.Name)
 		if err != nil || taken {
 			return "name_taken", err
 		}
@@ -204,12 +292,14 @@ func checkInPlace(ctx context.Context, c *checked, group *repo_model.RepoGroup) 
 		return "", err
 	}
 	switch {
-	case repo.OwnerID != group.OwnerID || repo.GroupID != group.ID:
+	case repo.OwnerID != s.OwnerID, inPlace != nil && repo.GroupID != inPlace.ID:
 		return "moved", nil
 	case repo.IsTrashed():
 		return "trashed", nil
 	case repo.IsMirror:
 		return "mirror", nil
+	case inPlace == nil:
+		return "", nil // copied into the new project
 	case repo.IsArchived:
 		return "archived", nil
 	case repo.Status != repo_model.RepositoryReady:
@@ -235,15 +325,21 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 		return err
 	}
 	c.out.Result, c.out.NewRepoID = "recreated", repo.ID
-	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
-		return repobundle.Fill(ctx, doer, repo, c.src, c.entry.DefaultBranch, false, "repo.repository.restored_from_snapshot", data)
-	}); err != nil {
+	// a purge of the new repository flags the snapshots that hold its source too
+	err = repo_model.InsertProjectSnapshotLineage(ctx, repo.ID, c.entry.ID, s.ID)
+	if err == nil {
+		err = repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
+			return repobundle.Fill(ctx, doer, repo, c.src, c.entry.DefaultBranch, false, "repo.repository.restored_from_snapshot", data)
+		})
+	}
+	if err != nil {
 		// the request may be gone: the cleanup must not stop with it
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 		defer cancel()
 		if err := repo_service.DeleteRepositoryDirectly(cleanupCtx, repo.ID, repo_service.DeleteRepositoryOpts{}); err != nil {
 			log.Error("Delete repository %d after a failed restore: %v", repo.ID, err)
 		}
+		c.out.NewRepoID = 0
 		return err
 	}
 	return nil

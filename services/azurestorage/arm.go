@@ -46,23 +46,32 @@ type armClient struct {
 // Azure resources.
 var errDeleteRefused = errors.New("azure storage: DELETE requests are only sent for share snapshots")
 
-// noDeletePolicy refuses every DELETE before it leaves the process, but the deletion of one share snapshot (a share
-// path with an x-ms-snapshot header): without that header the same request deletes the share and all its snapshots.
+// noDeletePolicy refuses every DELETE before it leaves the process, but the deletion of one share snapshot: a share
+// path, exactly one x-ms-snapshot header holding a snapshot time and no query but api-version. Without that header,
+// or with one Go sends empty (" " is trimmed), the same request deletes the share and all its snapshots.
 type noDeletePolicy struct{}
 
 func (noDeletePolicy) Do(req *policy.Request) (*http.Response, error) {
-	if r := req.Raw(); r.Method == http.MethodDelete && (snapshotHeader(r.Header) == "" || !shareResourcePath.MatchString(r.URL.Path)) {
+	if r := req.Raw(); r.Method == http.MethodDelete && !isSnapshotDelete(r) {
 		return nil, errDeleteRefused
 	}
 	return req.Next()
 }
 
-// snapshotHeader reads x-ms-snapshot, which the SDK sets without canonicalizing its name.
-func snapshotHeader(h http.Header) string {
-	if v := h["x-ms-snapshot"]; len(v) > 0 { //nolint:staticcheck // the SDK sets it without canonicalizing
-		return v[0]
+func isSnapshotDelete(r *http.Request) bool {
+	// the SDK sets x-ms-snapshot without canonicalizing its name: read both spellings
+	values := append(slices.Clone(r.Header["x-ms-snapshot"]), r.Header.Values("x-ms-snapshot")...) //nolint:staticcheck // see above
+	if len(values) != 1 {
+		return false
 	}
-	return h.Get("x-ms-snapshot")
+	if _, err := time.Parse(snapshotTimeLayout, values[0]); err != nil {
+		return false
+	}
+	query := r.URL.Query()
+	if len(query) != 1 || len(query["api-version"]) != 1 {
+		return false
+	}
+	return shareResourcePath.MatchString(r.URL.Path)
 }
 
 var shareResourcePath = regexp.MustCompile(`^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Storage/storageAccounts/[^/]+/fileServices/default/shares/[^/]+$`)
