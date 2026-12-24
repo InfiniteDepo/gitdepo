@@ -401,6 +401,9 @@ func TestRepoGroupTransferShare(t *testing.T) {
 			return nil
 		})()
 		defer test.MockVariableValue(&repomove.AfterStep, nil)()
+		// the old copies are kept read-only: none, so the cleanup removes them before the test's directories go
+		defer test.MockVariableValue(&setting.RepoStorage.MoveRetention, 0)()
+		t.Cleanup(func() { require.NoError(t, repomove.Cleanup(db.DefaultContext)) })
 		ctx := audit_model.WithSystem(db.DefaultContext, "test")
 		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
 		org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
@@ -518,6 +521,7 @@ func TestRepoGroupTransferShare(t *testing.T) {
 			repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repos[0].ID})
 			_, err := repomove.Start(ctx, nil, repo, oldShare, false)
 			require.ErrorAs(t, err, &repomove.ErrMoveRefused{})
+			assert.Equal(t, "unknown share", err.Error())
 		})
 	})
 }
