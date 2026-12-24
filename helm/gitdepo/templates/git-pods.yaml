@@ -84,13 +84,17 @@ spec:
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
     {{- if .Values.gitPods.persistentVolumes }}
         (has(object.spec.storageClassName) && object.spec.storageClassName == '' &&
-        has(object.spec.volumeName) && object.spec.volumeName == {{ printf "%s-" .Release.Namespace | quote }} + variables.share &&
+        has(object.spec.volumeName) && object.spec.volumeName == {{ printf "%s-" .Release.Namespace | quote }} + variables.name &&
         object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource))
-      message: PVCs only of the PersistentVolume {{ .Release.Namespace }}-<share>, ReadWriteMany, without StorageClass
+      message: PVCs only of the PersistentVolume {{ .Release.Namespace }}-<their name>, ReadWriteMany, without StorageClass
     {{- else }}
         (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith({{ printf "%s-" .Release.Namespace | quote }}) &&
-        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.volumeName) && !has(object.spec.dataSource))
-      message: PVCs only of StorageClasses named {{ .Release.Namespace }}-..., ReadWriteMany, never bound to an existing volume
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource) &&
+        (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) &&
+        object.spec.volumeName == oldObject.spec.volumeName)))
+      message: >-
+        PVCs only of StorageClasses named {{ .Release.Namespace }}-..., ReadWriteMany, never created bound to an existing
+        volume (an update keeps the volume the binder chose)
     {{- end }}
     - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
       message: Services only of type ClusterIP
@@ -109,7 +113,7 @@ spec:
         variables.pod.containers.all(c, c.image == {{ $image | quote }} &&
           (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
           (!has(c.envFrom)) &&
-          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || e.valueFrom.secretKeyRef.name == variables.name)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == variables.name))) &&
           c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
           c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
       message: >-

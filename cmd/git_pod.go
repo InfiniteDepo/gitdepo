@@ -40,6 +40,17 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 	ctx, cancel := installSignals(ctx)
 	defer cancel()
 	setupConsoleLogger(log.INFO, false, os.Stderr)
+	// The pod's container runs this command directly, not the image's entrypoint: its config file, which git and the
+	// hooks can read, is written here from the GITEA__ variables, and the share key is only in this process.
+	key := os.Getenv(gitpod.ShareKeyEnv)
+	if err := os.Unsetenv(gitpod.ShareKeyEnv); err != nil {
+		return err
+	}
+	if err := writeGitPodConfig(setting.CustomConf, os.Environ()); err != nil {
+		return err
+	}
+	setting.InitWorkPathAndCommonConfig(os.Getenv, setting.ArgWorkPathAndCustomConf{CustomConf: setting.CustomConf})
+	setting.GitPods.ShareKey = key
 	setting.MustInstalled()
 
 	share := c.String("share")
@@ -47,7 +58,7 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("--share %q is not a project share", share)
 	}
 	if len(setting.GitPods.ShareKey) < 32 || setting.GitPods.MainURL == "" {
-		return errors.New("a Git pod needs [git_pods] SHARE_KEY (at least 32 characters) and MAIN_URL")
+		return fmt.Errorf("a Git pod needs %s (at least 32 characters) and [git_pods] MAIN_URL", gitpod.ShareKeyEnv)
 	}
 	if setting.GitPods.TokenKey != "" {
 		return errors.New("a Git pod must not have [git_pods] TOKEN_KEY: only its share's SHARE_KEY")
@@ -96,4 +107,21 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 		_ = s.Shutdown(context.Background())
 	}
 	return nil
+}
+
+// writeGitPodConfig writes a Git pod's config file afresh from the GITEA__ variables, as the image's entrypoint
+// would, and refuses any key in it: git and the hooks run as the same user and can read the file.
+func writeGitPodConfig(file string, environ []string) error {
+	if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err // an earlier start of the container on the same emptyDir
+	}
+	cfg, err := setting.NewConfigProviderFromFile(file)
+	if err != nil {
+		return err
+	}
+	setting.EnvironmentToConfig(cfg, environ)
+	if sec := cfg.Section("git_pods"); sec.HasKey("TOKEN_KEY") || sec.HasKey("SHARE_KEY") {
+		return errors.New("a Git pod's config must hold no [git_pods] TOKEN_KEY or SHARE_KEY")
+	}
+	return cfg.Save()
 }

@@ -78,7 +78,7 @@ gitPods:
   # PVC is named after its share and must reach the directory the instances have at STORAGE_SHARES_ROOT/<share>; see
   # examples/storage-git-pods-azurefile-nfs.yaml.
   storageClassName: ""
-  # Instead of a StorageClass: bind each PVC to a PersistentVolume <release namespace>-<share> the operator creates
+  # Instead of a StorageClass: bind each PVC to a PersistentVolume <release namespace>-<release>-git-<share> the operator creates
   # (`gitdepo admin git-pods pv-manifests`), e.g. for Azure Files shares of an organization's account. A share without
   # its PV gets no Git pods; git for it keeps running on the instances. Leave storageClassName empty.
   persistentVolumes: false

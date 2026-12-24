@@ -362,8 +362,12 @@ spec:
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
         (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith("gitdepo-") &&
-        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.volumeName) && !has(object.spec.dataSource))
-      message: PVCs only of StorageClasses named gitdepo-..., ReadWriteMany, never bound to an existing volume
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource) &&
+        (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) &&
+        object.spec.volumeName == oldObject.spec.volumeName)))
+      message: >-
+        PVCs only of StorageClasses named gitdepo-..., ReadWriteMany, never created bound to an existing
+        volume (an update keeps the volume the binder chose)
     - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
       message: Services only of type ClusterIP
     - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
@@ -381,7 +385,7 @@ spec:
         variables.pod.containers.all(c, c.image == "ghcr.io/infinitedepo/gitdepo:261018.09.04" &&
           (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
           (!has(c.envFrom)) &&
-          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || e.valueFrom.secretKeyRef.name == variables.name)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == variables.name))) &&
           c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
           c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
       message: >-

@@ -20,7 +20,7 @@ import (
 )
 
 func verify(token, share, folder, service, env string, now time.Time) error {
-	_, err := VerifyToken(token, share, folder, service, env, now)
+	_, _, err := VerifyToken(token, share, folder, service, env, now)
 	return err
 }
 
@@ -120,11 +120,13 @@ func TestShareKey(t *testing.T) {
 func TestUsedTokens(t *testing.T) {
 	u := &usedTokens{ids: map[string]time.Time{}}
 	now := time.Unix(1_800_000_000, 0)
-	assert.True(t, u.use("a", now))
-	assert.False(t, u.use("a", now.Add(TokenLifetime)), "a token is good for one request")
-	assert.True(t, u.use("b", now))
-	u.use("c", now.Add(TokenLifetime+clockSkew+time.Second))
-	assert.Len(t, u.ids, 1, "expired IDs are forgotten")
+	exp := now.Add(TokenLifetime)
+	assert.True(t, u.use("a", exp, now.Add(TokenLifetime/2)))
+	assert.False(t, u.use("a", exp, exp.Add(clockSkew)), "a token is good for one request, until it expires")
+	assert.True(t, u.use("b", exp.Add(time.Minute), now))
+	u.use("c", exp.Add(time.Hour), exp.Add(clockSkew+time.Second))
+	assert.Len(t, u.ids, 2, "IDs are forgotten once their token expired, not a lifetime after first use")
+	assert.Contains(t, u.ids, "b")
 }
 
 func TestRelayToken(t *testing.T) {

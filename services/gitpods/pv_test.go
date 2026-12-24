@@ -48,14 +48,14 @@ func TestPVManifests(t *testing.T) {
 		require.NoError(t, PVManifests(ctx, &out, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))
 		pvs := decodePVs(t, out.String())
 		require.Len(t, pvs, 2)
-		spec := pvs["gitdepo-p-1"]["spec"].(map[string]any)
+		spec := pvs["gitdepo-gitdepo-git-p-1"]["spec"].(map[string]any)
 		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "gitdepo-git-p-1"}, spec["claimRef"], "only the share's PVC binds it")
 		assert.Equal(t, "Retain", spec["persistentVolumeReclaimPolicy"])
 		assert.Empty(t, spec["storageClassName"])
 		assert.Contains(t, spec["mountOptions"], "hard")
 		assert.Equal(t, map[string]any{"server": "nfs.example", "share": "/export/shares", "subDir": "p-1"},
 			spec["csi"].(map[string]any)["volumeAttributes"])
-		assert.Contains(t, pvs, "gitdepo-p-2")
+		assert.Contains(t, pvs, "gitdepo-gitdepo-git-p-2")
 	})
 
 	t.Run("azure", func(t *testing.T) {
@@ -69,7 +69,7 @@ func TestPVManifests(t *testing.T) {
 		assert.Contains(t, out.String(), "# p-2: not ready in Azure yet")
 		pvs := decodePVs(t, out.String())
 		require.Len(t, pvs, 1)
-		csi := pvs["gitdepo-p-1"]["spec"].(map[string]any)["csi"].(map[string]any)
+		csi := pvs["gitdepo-gitdepo-git-p-1"]["spec"].(map[string]any)["csi"].(map[string]any)
 		assert.Equal(t, "file.csi.azure.com", csi["driver"])
 		assert.Equal(t, map[string]any{"resourceGroup": "rg-git", "storageAccount": "gdorg1abcd", "shareName": "p-1", "protocol": "nfs"},
 			csi["volumeAttributes"])

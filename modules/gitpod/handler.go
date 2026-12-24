@@ -46,7 +46,7 @@ func Handler(share string) http.Handler {
 func gitEnv() []string {
 	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return strings.HasPrefix(k, "GITEA__GIT_PODS__")
+		return strings.HasPrefix(k, "GITEA__GIT_PODS__") || k == ShareKeyEnv
 	})
 }
 
@@ -60,8 +60,8 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	encoded := r.Header.Get(envHeader)
 	now := time.Now()
-	id, err := VerifyToken(token, share, folder, service, encoded, now)
-	if err == nil && !used.use(id, now) {
+	id, expires, err := VerifyToken(token, share, folder, service, encoded, now)
+	if err == nil && !used.use(id, expires, now) {
 		err = errors.New("token used before")
 	}
 	if err != nil {

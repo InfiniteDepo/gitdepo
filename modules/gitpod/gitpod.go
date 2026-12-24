@@ -35,6 +35,10 @@ import (
 // TokenLifetime is how long a token is valid: it is checked once, when its request starts.
 const TokenLifetime = time.Minute
 
+// ShareKeyEnv carries a Git pod's share key from its Secret. It is no GITEA__ variable, so nothing writes it to an
+// ini file; `gitdepo git-pod` reads it and removes it from its environment before anything runs git.
+const ShareKeyEnv = "GITDEPO_GIT_POD_SHARE_KEY"
+
 // UnavailableMessage is what a git request answers while the Git pod of its project can't be reached.
 const UnavailableMessage = "This project's Git server is starting, try again in a moment"
 
@@ -98,7 +102,7 @@ func ShareKey(share string) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// signingKey is the key of share's tokens: from TOKEN_KEY in the main instances, from [git_pods] SHARE_KEY in its
+// signingKey is the key of share's tokens: from TOKEN_KEY in the main instances, from ShareKeyEnv in its
 // Git pod.
 func signingKey(share string) ([]byte, error) {
 	key := setting.GitPods.ShareKey
@@ -109,7 +113,7 @@ func signingKey(share string) ([]byte, error) {
 		}
 	}
 	if key == "" {
-		return nil, errors.New("git pods need [git_pods] TOKEN_KEY or SHARE_KEY")
+		return nil, errors.New("git pods need [git_pods] TOKEN_KEY or a share key")
 	}
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte("gitdepo git pod token v2"))
@@ -162,15 +166,15 @@ func NewToken(share, folder, service, env string, now time.Time) (string, error)
 
 // VerifyToken checks that token was signed for exactly this share, folder, service and encoded environment and is
 // valid at now, and returns its ID.
-func VerifyToken(token, share, folder, service, env string, now time.Time) (string, error) {
+func VerifyToken(token, share, folder, service, env string, now time.Time) (id string, expires time.Time, err error) {
 	c, err := verifyToken(token, gitAudience, now)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if c.Subject != share || c.Folder != folder || c.Service != service || c.Env != envHash(env) {
-		return "", errors.New("token is for another share, repository, service or environment")
+		return "", time.Time{}, errors.New("token is for another share, repository, service or environment")
 	}
-	return c.ID, nil
+	return c.ID, c.ExpiresAt.Time, nil
 }
 
 // usedTokens are the IDs of the tokens a Git pod took, until they expire: each is good for one request.
@@ -179,8 +183,8 @@ type usedTokens struct {
 	ids map[string]time.Time
 }
 
-// use records id and reports whether it was new.
-func (u *usedTokens) use(id string, now time.Time) bool {
+// use records id, kept until its token's expiry (plus the skew a check allows), and reports whether it was new.
+func (u *usedTokens) use(id string, expires, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for k, exp := range u.ids {
@@ -191,7 +195,7 @@ func (u *usedTokens) use(id string, now time.Time) bool {
 	if _, ok := u.ids[id]; ok {
 		return false
 	}
-	u.ids[id] = now.Add(TokenLifetime + clockSkew)
+	u.ids[id] = expires.Add(clockSkew)
 	return true
 }
 

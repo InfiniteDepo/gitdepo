@@ -261,9 +261,10 @@ func applyPods(ctx context.Context, c Client, share string) error {
 }
 
 // PVName is the PersistentVolume a share's PVC is bound to with [git_pods] PERSISTENT_VOLUMES: the operator creates
-// it (`gitdepo admin git-pods pv-manifests`), the controller only claims it.
+// it (`gitdepo admin git-pods pv-manifests`), the controller only claims it. PVs are cluster-wide, so the name holds
+// the namespace and the instance; a PV name may be a DNS subdomain of up to 253 characters, so it needs no cut.
 func PVName(share string) string {
-	return gitpod.Namespace() + "-" + share
+	return gitpod.Namespace() + "-" + gitpod.ServiceName(share)
 }
 
 func selector() string {
@@ -346,7 +347,7 @@ func gitEnv() []any {
 
 // deployment runs the share's Git pod: `gitdepo git-pod`, non-root and within the Restricted Pod Security Standard,
 // with the share at the path the main instances have it and every path the hooks need (the repository root, the
-// config file) on emptyDirs, so the config the image's entrypoint writes from the environment is where hooks look.
+// config file, which `git-pod` writes from the GITEA__ variables) on emptyDirs.
 func deployment(share string) Object {
 	podLabels := labels(share)
 	delete(podLabels, labelManagedBy)
@@ -370,9 +371,10 @@ func deployment(share string) Object {
 						"seccompProfile": map[string]any{"type": "RuntimeDefault"},
 					},
 					"containers": []any{map[string]any{
-						"name":      "git",
-						"image":     setting.GitPods.Image,
-						"args":      []string{"/usr/local/bin/gitea", "git-pod", "--share", share, "--listen", ":" + port},
+						"name":  "git",
+						"image": setting.GitPods.Image,
+						// not the image's entrypoint: it would write every GITEA__ variable to the config file
+						"command":   []string{"/usr/bin/dumb-init", "--", "/usr/local/bin/gitea", "git-pod", "--share", share, "--listen", ":" + port},
 						"resources": setting.GitPods.Resources,
 						"env": append([]any{
 							env("GITEA_APP_INI", setting.CustomConf),
@@ -382,7 +384,7 @@ func deployment(share string) Object {
 							env("GITEA__REPOSITORY__STORAGE_SHARES_ROOT", sharesRoot),
 							env("GITEA__REPOSITORY__STORAGE_MOUNT_CHECK", setting.RepoStorage.MountCheck),
 							env("GITEA__GIT_PODS__MAIN_URL", setting.GitPods.MainURL),
-							map[string]any{"name": "GITEA__GIT_PODS__SHARE_KEY", "valueFrom": map[string]any{
+							map[string]any{"name": gitpod.ShareKeyEnv, "valueFrom": map[string]any{
 								"secretKeyRef": map[string]any{"name": gitpod.ServiceName(share), "key": "SHARE_KEY"},
 							}},
 						}, gitEnv()...),

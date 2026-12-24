@@ -216,11 +216,11 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 	ctx := t.Context()
 	setShare(t, 1, "p-1")
 	setShare(t, 3, "p-2")
-	kube.setPV("gitdepo-p-1", true)
+	kube.setPV("gitdepo-gitdepo-git-p-1", true)
 
 	require.NoError(t, Reconcile(ctx, kube))
 	spec := kube.objs[PVCs]["gitdepo-git-p-1"]["spec"].(map[string]any)
-	assert.Equal(t, "gitdepo-p-1", spec["volumeName"], "bound to the operator's PV of the share")
+	assert.Equal(t, "gitdepo-gitdepo-git-p-1", spec["volumeName"], "bound to the operator's PV of the share")
 	assert.Empty(t, spec["storageClassName"], "never provisioned by a StorageClass")
 	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(PVCs), "the claim waits for its PV")
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Deployments), "no Git pod without a bound volume")
@@ -236,23 +236,23 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 	assert.Empty(t, changed)
 	logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.WARN)
 	defer cleanup()
-	logChecker.Filter("PersistentVolume gitdepo-p-2")
+	logChecker.Filter("PersistentVolume gitdepo-gitdepo-git-p-2")
 	require.NoError(t, Reconcile(ctx, kube))
 	filtered, _ := logChecker.Check(time.Second)
 	assert.False(t, filtered[0], "logged once")
 
 	t.Run("PV created", func(t *testing.T) {
-		kube.setPV("gitdepo-p-2", true)
+		kube.setPV("gitdepo-gitdepo-git-p-2", true)
 		require.NoError(t, Reconcile(ctx, kube))
 		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(Deployments))
 		assert.Equal(t, repo_model.GitPodReady, gitPodStates(t)["p-2"])
 	})
 
 	t.Run("PV lost", func(t *testing.T) {
-		kube.setPV("gitdepo-p-1", false)
+		kube.setPV("gitdepo-gitdepo-git-p-1", false)
 		logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.WARN)
 		defer cleanup()
-		logChecker.Filter("PersistentVolume gitdepo-p-1")
+		logChecker.Filter("PersistentVolume gitdepo-gitdepo-git-p-1")
 		require.NoError(t, Reconcile(ctx, kube))
 		filtered, _ := logChecker.Check(time.Second)
 		assert.True(t, filtered[0], "the lost volume is logged")
@@ -393,7 +393,7 @@ func TestDeploymentShape(t *testing.T) {
 	sec := c["securityContext"].(map[string]any)
 	assert.Equal(t, false, sec["allowPrivilegeEscalation"])
 	assert.Equal(t, []string{"ALL"}, sec["capabilities"].(map[string]any)["drop"])
-	assert.Equal(t, []string{"/usr/local/bin/gitea", "git-pod", "--share", "p-7", "--listen", ":3000"}, c["args"])
+	assert.Equal(t, []string{"/usr/bin/dumb-init", "--", "/usr/local/bin/gitea", "git-pod", "--share", "p-7", "--listen", ":3000"}, c["command"])
 	assert.Contains(t, c["volumeMounts"], map[string]any{"name": "share", "mountPath": setting.RepoSharesRoot() + "/p-7"})
 	assert.Contains(t, spec["volumes"], map[string]any{"name": "share", "persistentVolumeClaim": map[string]any{"claimName": "gitdepo-git-p-7"}})
 	for _, v := range spec["volumes"].([]any) {
@@ -401,7 +401,13 @@ func TestDeploymentShape(t *testing.T) {
 		assert.True(t, v["emptyDir"] != nil || v["persistentVolumeClaim"] != nil, "only volume types of the Restricted standard")
 	}
 	// the pod gets only its share's key, from its own Secret, never TOKEN_KEY
-	assert.Contains(t, c["env"], map[string]any{"name": "GITEA__GIT_PODS__SHARE_KEY", "valueFrom": map[string]any{
+	assert.NotContains(t, c, "args", "the command replaces the image's entrypoint, which writes the env to the ini")
+	for _, e := range c["env"].([]any) {
+		if name := e.(map[string]any)["name"].(string); strings.HasPrefix(name, "GITEA__") {
+			assert.NotContains(t, name, "_KEY", "a key in a GITEA__ variable would end up in the ini")
+		}
+	}
+	assert.Contains(t, c["env"], map[string]any{"name": gitpod.ShareKeyEnv, "valueFrom": map[string]any{
 		"secretKeyRef": map[string]any{"name": "gitdepo-git-p-7", "key": "SHARE_KEY"},
 	}})
 	assert.NotContains(t, fmt.Sprint(c["env"]), "TOKEN_KEY")

@@ -29,7 +29,7 @@ var GitPods = struct {
 	Port              int
 	MainURL           string // LOCAL_ROOT_URL of the Git pods: where their hooks reach the internal API
 	TokenKey          string // main instances only: the keys of every share's Git pods derive from it (modules/gitpod)
-	ShareKey          string // a Git pod only: the key of its own share, from the Secret the controller made
+	ShareKey          string // a Git pod only: the key of its own share, from gitpod.ShareKeyEnv (never from an ini file)
 	ReconcileInterval time.Duration
 	// Resources of a Git pod's container, as Kubernetes takes them: {"requests": {"cpu": "100m"}, "limits": {...}}
 	Resources map[string]map[string]string
@@ -55,7 +55,6 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	GitPods.Port = sec.Key("PORT").MustInt(3000)
 	GitPods.MainURL = sec.Key("MAIN_URL").String()
 	GitPods.TokenKey = sec.Key("TOKEN_KEY").String()
-	GitPods.ShareKey = sec.Key("SHARE_KEY").String()
 	var err error
 	if GitPods.ReconcileInterval, err = sec.Key("RECONCILE_INTERVAL").MustDuration(30 * time.Second); err != nil {
 		return fmt.Errorf("[git_pods] RECONCILE_INTERVAL: %w", err)
