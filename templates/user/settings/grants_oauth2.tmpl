@@ -12,7 +12,7 @@
 					{{svg "octicon-key" 32}}
 				</div>
 				<div class="flex-item-main">
-					<div class="flex-item-title">{{.Application.Name}}</div>
+					<div class="flex-item-title">{{.Application.Name}}{{if .Resource}} <span class="ui basic label">{{ctx.Locale.Tr "settings.oauth2_grant_mcp"}}</span>{{end}}</div>
 					<div class="flex-item-body">
 						<p>{{ctx.Locale.Tr "settings.added_on" (DateUtils.AbsoluteShort .CreatedUnix)}}</p>
 					</div>

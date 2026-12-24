@@ -18,7 +18,8 @@ type FindOAuth2ApplicationsOptions struct {
 }
 
 func (opts FindOAuth2ApplicationsOptions) ToConds() builder.Cond {
-	conds := builder.NewCond()
+	// clients named by a metadata document URL are no one's registered application: never listed
+	conds := builder.Expr("client_id NOT LIKE ?", "https://%")
 	if opts.IsGlobal {
 		conds = conds.And(builder.Eq{"uid": 0})
 	} else if opts.OwnerID != 0 {

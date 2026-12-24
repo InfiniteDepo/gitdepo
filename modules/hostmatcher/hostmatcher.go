@@ -111,7 +111,7 @@ func (hl *HostMatchList) checkIP(ip net.IP) bool {
 	for _, builtin := range hl.builtins {
 		switch builtin {
 		case MatchBuiltinExternal:
-			if ip.IsGlobalUnicast() && !isPrivate(ip) {
+			if isExternal(ip) {
 				return true
 			}
 		case MatchBuiltinPrivate:
@@ -133,7 +133,52 @@ func (hl *HostMatchList) checkIP(ip net.IP) bool {
 }
 
 func isPrivate(ip net.IP) bool {
-	return ip.IsPrivate() || cgNAT.Contains(ip)
+	if v4 := embeddedIPv4(ip); v4 != nil {
+		return isPrivate(v4)
+	}
+	return ip.IsPrivate() || cgNAT.Contains(ip) || nat64Local.Contains(ip)
+}
+
+// isExternal reports whether ip is a public unicast address; an IPv6 address that carries an IPv4 one (6to4, NAT64,
+// IPv4-compatible) is as external as the IPv4 address it reaches.
+func isExternal(ip net.IP) bool {
+	if v4 := embeddedIPv4(ip); v4 != nil {
+		return isExternal(v4)
+	}
+	return ip.IsGlobalUnicast() && !isPrivate(ip)
+}
+
+// NAT64 local-use prefix (RFC 8215), 64:ff9b:1::/48: the IPv4 address it reaches is placed by the operator, so it
+// can't be decoded; it is never external.
+var nat64Local = net.IPNet{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)}
+
+// embeddedIPv4 returns the IPv4 address an IPv6 address carries by a transition mechanism, or nil: 6to4 2002::/16
+// (RFC 3056), the NAT64 well-known prefix 64:ff9b::/96 (RFC 6052) and IPv4-compatible ::/96 (RFC 4291, other than ::
+// and ::1). IPv4-mapped addresses (::ffff:0:0/96) are IPv4 to the net package already.
+func embeddedIPv4(ip net.IP) net.IP {
+	if len(ip) != net.IPv6len || ip.To4() != nil {
+		return nil
+	}
+	switch {
+	case ip[0] == 0x20 && ip[1] == 0x02:
+		return net.IPv4(ip[2], ip[3], ip[4], ip[5])
+	case nat64WellKnown.Contains(ip):
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	case isZero(ip[:12]) && !ip.IsUnspecified() && !ip.IsLoopback():
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	}
+	return nil
+}
+
+var nat64WellKnown = net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)}
+
+func isZero(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // MatchHostName checks if the host matches an allow/deny(block) list

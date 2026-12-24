@@ -122,7 +122,7 @@ func (oa *OAuth2CommonHandlers) EditShow(ctx *context.Context) {
 		ctx.ServerError("GetOAuth2ApplicationByID", err)
 		return
 	}
-	if app.UID != oa.OwnerID {
+	if app.UID != oa.OwnerID || app.IsMetadataDocumentClient() {
 		ctx.NotFound("Application not found", nil)
 		return
 	}
@@ -147,7 +147,7 @@ func (oa *OAuth2CommonHandlers) EditSave(ctx *context.Context) {
 			ctx.ServerError("GetOAuth2ApplicationByID", err)
 			return
 		}
-		if app.UID != oa.OwnerID {
+		if app.UID != oa.OwnerID || app.IsMetadataDocumentClient() {
 			ctx.NotFound("Application not found", nil)
 			return
 		}
@@ -183,7 +183,7 @@ func (oa *OAuth2CommonHandlers) RegenerateSecret(ctx *context.Context) {
 		ctx.ServerError("GetOAuth2ApplicationByID", err)
 		return
 	}
-	if app.UID != oa.OwnerID {
+	if app.UID != oa.OwnerID || app.IsMetadataDocumentClient() {
 		ctx.NotFound("Application not found", nil)
 		return
 	}

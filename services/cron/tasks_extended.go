@@ -15,6 +15,7 @@ import (
 	issue_indexer "forgejo.org/modules/indexer/issues"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/updatechecker"
+	"forgejo.org/services/auth/clientmetadata"
 	moderation_service "forgejo.org/services/moderation"
 	repo_service "forgejo.org/services/repository"
 	archiver_service "forgejo.org/services/repository/archiver"
@@ -142,6 +143,20 @@ func registerRemoveRandomAvatars() {
 		Schedule:   "@every 72h",
 	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
 		return repo_service.RemoveRandomAvatars(ctx)
+	})
+}
+
+func registerCleanupOAuth2MetadataClients() {
+	RegisterTaskFatal("cleanup_oauth2_metadata_clients", &OlderThanConfig{
+		BaseConfig: BaseConfig{
+			Enabled:    true,
+			RunAtStart: false,
+			Schedule:   "@every 24h",
+		},
+		OlderThan: 24 * time.Hour,
+	}, func(ctx context.Context, _ *user_model.User, config Config) error {
+		_, err := clientmetadata.DeleteUnused(ctx, config.(*OlderThanConfig).OlderThan)
+		return err
 	})
 }
 
@@ -277,6 +292,7 @@ func initExtendedTasks() {
 	registerDeleteMissingRepositories()
 	registerRemoveRandomAvatars()
 	registerDeleteOldActions()
+	registerCleanupOAuth2MetadataClients()
 	registerUpdateGiteaChecker()
 	registerDeleteOldSystemNotices()
 	registerGCLFS()

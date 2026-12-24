@@ -8,7 +8,41 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestEmbeddedIPv4(t *testing.T) {
+	external := ParseHostMatchList("", "external")
+	private := ParseHostMatchList("", "private")
+	for addr, want := range map[string]struct{ external, private bool }{
+		"2002:7f00:1::":        {false, false}, // 6to4 of 127.0.0.1
+		"2002:a00:1::1":        {false, true},  // 6to4 of 10.0.0.1
+		"2002:a9fe:a9fe::":     {false, false}, // 6to4 of 169.254.169.254
+		"2002:808:808::":       {true, false},  // 6to4 of 8.8.8.8
+		"64:ff9b::7f00:1":      {false, false}, // NAT64 of 127.0.0.1
+		"64:ff9b::c0a8:101":    {false, true},  // NAT64 of 192.168.1.1
+		"64:ff9b::a9fe:a9fe":   {false, false}, // NAT64 of 169.254.169.254
+		"64:ff9b::808:808":     {true, false},  // NAT64 of 8.8.8.8
+		"64:ff9b:1::808:808":   {false, true},  // NAT64 local-use: never external
+		"::7f00:1":             {false, false}, // IPv4-compatible 127.0.0.1
+		"::a00:1":              {false, true},  // IPv4-compatible 10.0.0.1
+		"::808:808":            {true, false},  // IPv4-compatible 8.8.8.8
+		"::ffff:10.0.0.1":      {false, true},  // IPv4-mapped
+		"::1":                  {false, false},
+		"::":                   {false, false},
+		"2001:4860:4860::8888": {true, false},
+		"2002:6440:1::":        {false, true},  // 6to4 of 100.64.0.1 (CGNAT)
+		"64:ff9b::6440:1":      {false, true},  // NAT64 of 100.64.0.1
+		"2002:e000:1::":        {false, false}, // 6to4 of 224.0.0.1 (multicast)
+		"64:ff9b::ffff:ffff":   {false, false}, // NAT64 of 255.255.255.255
+	} {
+		ip := net.ParseIP(addr)
+		require.NotNil(t, ip, addr)
+		assert.Equal(t, want.external, external.MatchIPAddr(ip), "external %s", addr)
+		assert.Equal(t, want.private, private.MatchIPAddr(ip), "private %s", addr)
+		assert.Equal(t, want.external, external.MatchHostName(addr), "external host %s", addr)
+	}
+}
 
 func TestHostOrIPMatchesList(t *testing.T) {
 	type tc struct {
