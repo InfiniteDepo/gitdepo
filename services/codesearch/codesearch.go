@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	code_indexer "forgejo.org/modules/indexer/code"
+	"forgejo.org/services/authz"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
 	"xorm.io/builder"
@@ -37,14 +38,19 @@ const maxCachedIDs = 10000
 var ReadableCache = expirable.NewLRU[readableKey, []int64](128, nil, readableTTL)
 
 // ReadableRepoIDs returns the repositories (of ownerID, every owner if 0) whose code doer (nil: anonymous) may read:
-// not trashed, with a Code unit the site and the organization allow, readable as GetUserRepoPermission decides.
-func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) ([]int64, error) {
-	key := readableKey{ownerID: ownerID}
-	if doer != nil {
-		key.doerID, key.admin, key.restricted = doer.ID, doer.IsAdmin, doer.IsRestricted
+// not trashed, with a Code unit the site and the organization allow, readable as GetUserRepoPermission decides, and
+// narrowed by reducer (nil: none) as GetUserRepoPermissionWithReducer does. Only unnarrowed sets are cached.
+func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer) ([]int64, error) {
+	key := readableFor(doer, ownerID, reducer)
+	var filter builder.Cond
+	if reducer != nil {
+		filter = reducer.RepoReadAccessFilter()
 	}
-	if ids, ok := ReadableCache.Get(key); ok {
-		return ids, nil
+	cached := filter == nil || !filter.IsValid()
+	if cached {
+		if ids, ok := ReadableCache.Get(key); ok {
+			return ids, nil
+		}
 	}
 	var cond builder.Cond
 	switch {
@@ -56,29 +62,34 @@ func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) 
 	default:
 		return nil, nil // the Actions user and other system identities read through their task, never by user
 	}
+	if !cached {
+		cond = cond.And(filter)
+	}
 	ids, err := repo_model.SearchRepositoryIDsByCondition(ctx, cond)
 	if err != nil {
 		return nil, err
 	}
-	if len(ids) <= maxCachedIDs {
+	if cached && len(ids) <= maxCachedIDs {
 		ReadableCache.Add(key, ids)
 	}
 	return ids, nil
 }
 
-func forgetReadable(doer *user_model.User, ownerID int64) {
+// readableFor is the cache key of a set; a reducer without admin override takes the admin's override away.
+func readableFor(doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer) readableKey {
 	key := readableKey{ownerID: ownerID}
 	if doer != nil {
-		key.doerID, key.admin, key.restricted = doer.ID, doer.IsAdmin, doer.IsRestricted
+		key.doerID, key.admin, key.restricted = doer.ID, doer.IsAdmin && (reducer == nil || reducer.AllowAdminOverride()), doer.IsRestricted
 	}
-	ReadableCache.Remove(key)
+	return key
 }
 
-// Search searches the code of the repositories of ownerID (every owner if 0) that doer may read; opts.RepoIDs is
-// set here. The returned map holds the repository of every result.
-func Search(ctx context.Context, doer *user_model.User, ownerID int64, opts *code_indexer.SearchOptions) (int, code_indexer.Results, []*code_indexer.SearchResultLanguages, map[int64]*repo_model.Repository, error) {
+// Search searches the code of the repositories of ownerID (every owner if 0) that doer may read, narrowed by reducer
+// (nil for the web; the API passes the token's); opts.RepoIDs is set here. The returned map holds the repository of
+// every result.
+func Search(ctx context.Context, doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer, opts *code_indexer.SearchOptions) (int, code_indexer.Results, []*code_indexer.SearchResultLanguages, map[int64]*repo_model.Repository, error) {
 	for retry := true; ; retry = false {
-		ids, err := ReadableRepoIDs(ctx, doer, ownerID)
+		ids, err := ReadableRepoIDs(ctx, doer, ownerID, reducer)
 		if err != nil {
 			return 0, nil, nil, nil, err
 		}
@@ -87,13 +98,13 @@ func Search(ctx context.Context, doer *user_model.User, ownerID int64, opts *cod
 		if err != nil {
 			return 0, nil, nil, nil, err
 		}
-		repos, dropped, err := liveReadable(ctx, doer, results.RepoIDs())
+		repos, dropped, err := liveReadable(ctx, doer, reducer, results.RepoIDs())
 		if err != nil {
 			return 0, nil, nil, nil, err
 		}
 		if dropped && retry {
 			// the cached set is stale: search again with a fresh one, so the totals don't count the repository
-			forgetReadable(doer, ownerID)
+			ReadableCache.Remove(readableFor(doer, ownerID, reducer))
 			continue
 		}
 		kept := results[:0]
@@ -107,14 +118,19 @@ func Search(ctx context.Context, doer *user_model.User, ownerID int64, opts *cod
 }
 
 // liveReadable loads the repositories and keeps those whose code doer may read now; dropped tells if any wasn't.
-func liveReadable(ctx context.Context, doer *user_model.User, ids []int64) (map[int64]*repo_model.Repository, bool, error) {
+func liveReadable(ctx context.Context, doer *user_model.User, reducer authz.AuthorizationReducer, ids []int64) (map[int64]*repo_model.Repository, bool, error) {
 	repos, err := repo_model.GetRepositoriesMapByIDs(ctx, ids)
 	if err != nil {
 		return nil, false, err
 	}
 	dropped := len(repos) != len(ids)
 	for id, repo := range repos {
-		perm, err := access_model.GetUserRepoPermission(ctx, repo, doer)
+		var perm access_model.Permission
+		if reducer == nil {
+			perm, err = access_model.GetUserRepoPermission(ctx, repo, doer)
+		} else {
+			perm, err = access_model.GetUserRepoPermissionWithReducer(ctx, repo, doer, reducer)
+		}
 		if err != nil {
 			return nil, false, err
 		}

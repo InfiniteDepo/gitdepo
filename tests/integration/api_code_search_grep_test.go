@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/test"
 	"forgejo.org/routers"
 	api_repo "forgejo.org/routers/api/v1/repo"
+	"forgejo.org/services/codesearch"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
@@ -198,6 +199,8 @@ func TestRepoSearchAtRef(t *testing.T) {
 func TestAPISearchCodeAll(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	codesearch.ReadableCache.Purge() // a set an earlier test cached may miss a repository
+	t.Cleanup(codesearch.ReadableCache.Purge)
 
 	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	for _, name := range []string{"repo1", "repo2"} { // public, private
@@ -253,6 +256,29 @@ func TestAPISearchCodeAll(t *testing.T) {
 	assert.Len(t, page, 1)
 	assert.Equal(t, 2, totalCount(t, resp.Header().Get("X-Total-Count")))
 	assert.NotContains(t, resp.Header().Get("Link"), `rel="next"`)
+
+	t.Run("token limited to repositories", func(t *testing.T) {
+		scope, err := auth_model.AccessTokenScope("read:repository").Normalize()
+		require.NoError(t, err)
+		specific := &auth_model.AccessToken{Name: "cs-specific", UID: 2, Scope: scope}
+		resources := []*auth_model.AccessTokenResourceRepo{{RepoID: 1}} // user2/repo1, the public one
+		require.NoError(t, auth_model.NewAccessToken(audit_model.WithSystem(t.Context(), "test"), specific, resources))
+		t.Cleanup(func() {
+			unittest.AssertSuccessfulDelete(t, &auth_model.AccessTokenResourceRepo{ID: resources[0].ID})
+			unittest.AssertSuccessfulDelete(t, &auth_model.AccessToken{ID: specific.ID})
+		})
+		repos, total := search(specific.Token, "CrossRepoNeedle", http.StatusOK)
+		assert.Equal(t, []string{"user2/repo1"}, repos)
+		assert.Equal(t, 1, total)
+
+		// a site admin reads every repository, but not through a public-only token
+		repos, total = search(getUserToken(t, "user1", auth_model.AccessTokenScopeReadRepository), "CrossRepoNeedle", http.StatusOK)
+		assert.ElementsMatch(t, []string{"user2/repo1", "user2/repo2"}, repos)
+		assert.Equal(t, 2, total)
+		repos, total = search(getUserToken(t, "user1", auth_model.AccessTokenScopePublicOnly, auth_model.AccessTokenScopeReadRepository), "CrossRepoNeedle", http.StatusOK)
+		assert.Equal(t, []string{"user2/repo1"}, repos)
+		assert.Equal(t, 1, total)
+	})
 
 	t.Run("tokens of a repository, project, organization or job", func(t *testing.T) {
 		repoToken := &auth_model.AccessToken{

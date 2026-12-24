@@ -24,6 +24,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	api_repo "forgejo.org/routers/api/v1/repo"
+	"forgejo.org/services/codesearch"
 	"forgejo.org/tests"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -426,6 +427,8 @@ func TestMCP(t *testing.T) {
 func TestMCPCodeSearch(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	codesearch.ReadableCache.Purge() // a set an earlier test cached may miss a repository
+	t.Cleanup(codesearch.ReadableCache.Purge)
 
 	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	for _, name := range []string{"repo1", "repo2"} { // public, private

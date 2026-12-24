@@ -9,17 +9,14 @@ import (
 	"slices"
 	"strings"
 
-	access_model "forgejo.org/models/perm/access"
-	repo_model "forgejo.org/models/repo"
-	"forgejo.org/models/unit"
 	"forgejo.org/modules/git"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/routers/api/v1/utils"
+	"forgejo.org/services/authz"
+	"forgejo.org/services/codesearch"
 	"forgejo.org/services/context"
-
-	"xorm.io/builder"
 )
 
 // SearchCode searches the indexed code of a repository
@@ -238,7 +235,7 @@ func SearchCodeAll(ctx *context.APIContext) {
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 	//   "503":
-	//     description: the code indexer is not available
+	//     description: the code indexer is not available, or code search is busy
 
 	if !setting.Indexer.RepoIndexerEnabled {
 		ctx.Error(http.StatusServiceUnavailable, "", "code search is not enabled")
@@ -255,88 +252,59 @@ func SearchCodeAll(ctx *context.APIContext) {
 	}
 
 	if doer := ctx.Doer(); doer != nil && doer.ID < 0 {
-		// repository, project and organization tokens and job tokens reach repositories outside the rules of
-		// AccessibleRepositoryCondition; they search one repository at a time
+		// repository, project and organization tokens and job tokens search one repository at a time (the search
+		// itself would only give a token identity the repositories its token covers, and the Actions user none)
 		ctx.Error(http.StatusForbidden, "", "this token can only search one repository at a time")
 		return
 	}
 
-	// computed before the query: reading a dynamic setting while a session is being built breaks it
-	unitAvailable := repo_model.AvailableUnitTypeCond(ctx, "`repository`.owner_id", unit.TypeCode)
-	// the total must count only repositories whose code the caller can read, so filter here, not after the search
-	cond := repo_model.AccessibleRepositoryCondition(ctx.Doer(), unit.TypeCode).
-		And(builder.Eq{"`repository`.trashed_unix": 0},
-			builder.In("`repository`.id", builder.Select("repo_id").From("repo_unit").Where(builder.Eq{"type": unit.TypeCode})),
-			unitAvailable,
-			ctx.Reducer().RepoReadAccessFilter())
+	reducer := ctx.Reducer()
 	if ctx.PublicOnly() {
-		cond = cond.And(builder.Eq{"is_private": false})
+		// a public-only scope on top of the token's own reducer: public repositories are in every reducer's set
+		reducer = &authz.PublicReposAuthorizationReducer{}
 	}
-	repoIDs, err := repo_model.SearchRepositoryIDsByCondition(ctx, cond)
-	if err != nil {
+	listOptions := utils.GetListOptions(ctx)
+	// the engine searches only the repositories the caller can read, so the total counts no other one
+	total, results, _, repos, err := codesearch.Search(ctx, ctx.Doer(), 0, reducer, &code_indexer.SearchOptions{
+		Keyword:   keyword,
+		Mode:      mode,
+		Language:  ctx.FormString("language"),
+		Paginator: &listOptions,
+	})
+	if errors.Is(err, code_indexer.ErrInvalidQuery) {
+		ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+		return
+	} else if errors.Is(err, code_indexer.ErrSearchBusy) {
+		ctx.Resp.Header().Set("Retry-After", "5")
+		ctx.Error(http.StatusServiceUnavailable, "", err.Error())
+		return
+	} else if err != nil {
+		if !code_indexer.IsAvailable(ctx) {
+			ctx.Error(http.StatusServiceUnavailable, "", "the code indexer is not available")
+			return
+		}
 		ctx.InternalServerError(err)
 		return
 	}
 
-	listOptions := utils.GetListOptions(ctx)
-	apiResults := []api.CodeSearchResult{}
-	total := 0
-	if len(repoIDs) > 0 {
-		var results code_indexer.Results
-		total, results, _, err = code_indexer.PerformSearch(ctx, &code_indexer.SearchOptions{
-			RepoIDs:   repoIDs,
-			Keyword:   keyword,
-			Mode:      mode,
-			Language:  ctx.FormString("language"),
-			Paginator: &listOptions,
+	apiResults := make([]api.CodeSearchResult, 0, len(results))
+	for _, r := range results {
+		repo := repos[r.RepoID]
+		if r.Branch == "" || r.Branch == "HEAD" {
+			r.Branch = repo.DefaultBranch
+		}
+		lines := make([]int, 0, len(r.Lines))
+		for _, l := range r.Lines {
+			lines = append(lines, l.Num)
+		}
+		apiResults = append(apiResults, api.CodeSearchResult{
+			Repository:  repo.FullName(),
+			Filename:    r.Filename,
+			Branch:      r.Branch,
+			CommitID:    r.CommitID,
+			Language:    r.Language,
+			LineNumbers: lines,
 		})
-		if errors.Is(err, code_indexer.ErrInvalidQuery) {
-			ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
-			return
-		} else if err != nil {
-			if !code_indexer.IsAvailable(ctx) {
-				ctx.Error(http.StatusServiceUnavailable, "", "the code indexer is not available")
-				return
-			}
-			ctx.InternalServerError(err)
-			return
-		}
-
-		repos, err := repo_model.GetRepositoriesMapByIDs(ctx, results.RepoIDs())
-		if err != nil {
-			ctx.InternalServerError(err)
-			return
-		}
-		readable := make(map[int64]bool, len(repos))
-		for id, repo := range repos {
-			perm, err := access_model.GetUserRepoPermissionWithReducer(ctx, repo, ctx.Doer(), ctx.Reducer())
-			if err != nil {
-				ctx.InternalServerError(err)
-				return
-			}
-			readable[id] = perm.CanRead(unit.TypeCode)
-		}
-		for _, r := range results {
-			if !readable[r.RepoID] {
-				continue // the index is behind the database: the repository went away or the caller lost access
-			}
-			repo := repos[r.RepoID]
-			if r.Branch == "" || r.Branch == "HEAD" {
-				r.Branch = repo.DefaultBranch
-			}
-			lines := make([]int, 0, len(r.Lines))
-			for _, l := range r.Lines {
-				lines = append(lines, l.Num)
-			}
-			apiResults = append(apiResults, api.CodeSearchResult{
-				Repository:  repo.FullName(),
-				Filename:    r.Filename,
-				Branch:      r.Branch,
-				CommitID:    r.CommitID,
-				Language:    r.Language,
-				LineNumbers: lines,
-			})
-		}
 	}
 
 	ctx.SetTotalCountHeader(int64(total))

@@ -76,7 +76,7 @@ func TestCodeSearchPermissions(t *testing.T) {
 
 	search := func(t *testing.T, doer *user_model.User, ownerID int64, mode code_indexer.SearchMode, keyword string) []int64 {
 		t.Helper()
-		total, results, langs, repos, err := codesearch.Search(t.Context(), doer, ownerID, &code_indexer.SearchOptions{
+		total, results, langs, repos, err := codesearch.Search(t.Context(), doer, ownerID, nil, &code_indexer.SearchOptions{
 			Keyword:   keyword,
 			Mode:      mode,
 			Paginator: &db.ListOptions{Page: 1, PageSize: 50},

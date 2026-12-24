@@ -49,7 +49,7 @@ func Code(ctx *context.Context) {
 		page = 1
 	}
 
-	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, 0, &code_indexer.SearchOptions{
+	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, 0, nil, &code_indexer.SearchOptions{
 		Keyword:  opts.Keyword,
 		Mode:     mode,
 		Language: opts.Language,
