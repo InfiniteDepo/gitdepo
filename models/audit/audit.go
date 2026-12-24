@@ -188,6 +188,7 @@ var Fields = map[string][]string{
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},
 	"cron_task":          {"name"},
 	"id_token_key":       {"kid", "previous_kid", "retire_at"},
+	"azure_storage":      {"account", "share", "resource_id", "location", "sku", "private_endpoint", "record", "quota_gib"},
 	"logger":             {"op", "logger", "writer", "mode", "on"},
 	"oauth2_app":         {"name", "redirect_uris", "confidential", "secret_expires", "counts"},
 	"oauth2_grant":       {"app_id", "app_name", "scopes"},
