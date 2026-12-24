@@ -70,6 +70,8 @@ type ReviewComment struct {
 	Reactions  []*Reaction
 	CreatedAt  time.Time `yaml:"created_at"`
 	UpdatedAt  time.Time `yaml:"updated_at"`
+	// Task makes the comment also a task: TaskOpen or TaskDone
+	Task string `yaml:"task,omitempty"`
 }
 
 // GetExternalName ExternalUserMigrated interface

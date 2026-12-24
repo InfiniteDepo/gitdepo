@@ -99,7 +99,7 @@ expect() {
 }
 expect '^repository +created +PRJ/api -> imported/platform-team/api'
 expect '^repository +created +OPS/deploy -> imported/operations/deploy'
-expect '^pull_request +partial +PRJ/api #1 .*1 task\(s\) imported as comments.*1 outdated inline comment\(s\)'
+expect '^pull_request +partial +PRJ/api #1 .*1 outdated inline comment\(s\), shown as outdated'
 # mapped onto the branch rules, merge styles and commit statuses, with what was left out in the reason
 expect '^default_reviewers +partial +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\) -> main .*: reviewers dropped: carol \(created by this run\)$'
 expect '^default_reviewers +partial +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: alice, dave, 0 approval\(s\) -> \{release/\*,\*\*/release/\*\} .*: reviewers dropped: dave \(created by this run\)$'
@@ -107,9 +107,12 @@ expect '^required_builds +created +PRJ/api required builds [0-9]+: ci-build on b
 expect '^required_builds +skipped +PRJ/api required builds [0-9]+: release-build on branch release/1.0 .*: unmapped: the branch rule \{release/\*,\*\*/release/\*\} could match the same branches'
 expect '^merge_strategies +partial +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash -> merge styles merge, rebase-merge, squash, default squash .*: unmapped: the merge strategy "ff" is not supported'
 expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-only, default rebase-ff-only \(from the project\) -> merge styles rebase, default rebase .*: unmapped: the merge strategy "ff" is not supported'
-expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
+expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, hotfix/\*\*, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
 expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
-expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
+# a branch type of Bitbucket's default branching model, which PRJ/api keeps: a rule on its prefix, combined with the
+# repository's other rules since it is a pattern
+expect '^rule +partial +PRJ/api HOTFIX -> hotfix/\*\* on imported/platform-team/api: .*the branch type HOTFIX \(hotfix/\) of the branching model as it is now'
+expect '^rule +partial +PRJ/api HOTFIX -> hotfix/\*\* on imported/platform-team/api: .*stricter than Bitbucket \(overlapping restrictions\)'
 # --import-users: Bitbucket 10.2 lets the seeded personal token list its users but refuses their SSH keys (401): the
 # users are matched or created, the keys skipped, and the import goes on
 expect '^user +reused +alice -> alice: matched by email$'
@@ -147,6 +150,11 @@ outdated = db.execute(f"SELECT tree_path FROM comment WHERE type = 21 AND invali
 print("outdated code comments:", outdated)
 if outdated != [("old.txt",)]:
     errors.append("the outdated comment on old.txt")
+tasks = db.execute(f"""SELECT pull_task.content, pull_task.is_done, comment.content FROM pull_task
+                       JOIN comment ON comment.id = pull_task.comment_id WHERE pull_task.issue_id = ({pr})""").fetchall()
+print("tasks:", tasks)
+if tasks != [("Add tests before merging.", 0, "Add tests before merging.")]:
+    errors.append("the open task, made from its comment")
 if errors:
     print("::error::missing in the imported pull request: " + ", ".join(errors))
     sys.exit(1)
