@@ -27,9 +27,12 @@ import (
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/projectsnapshot"
 	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 )
@@ -38,25 +41,11 @@ import (
 const MaxObjects = 1000
 
 // ErrBusy is returned when a push or another change of the repository's git data didn't end in time for a purge.
-var ErrBusy = errors.New("the repository is being changed: try again later")
+var ErrBusy = repo_module.ErrWriteBusy
 
 // ErrMoving is returned for a purge of a repository whose storage move runs: the move copies objects to its target
 // without the write lock, so a purge would miss that copy.
 var ErrMoving = errors.New("the repository is being moved to other storage: purge once the move ended")
-
-// Copy is a stored copy of a repository's data, taken before the purge, that may still hold the objects.
-type Copy struct {
-	ID      string    `json:"id"`
-	Created time.Time `json:"created"`
-}
-
-// CopyStore lists the stored copies of a repository.
-type CopyStore interface {
-	List(ctx context.Context, repo *repo_model.Repository) ([]Copy, error)
-}
-
-// Snapshots is set by the service that keeps snapshots; nil means this instance keeps no list of them.
-var Snapshots CopyStore
 
 // Options choose what Purge does. Without DryRun = false it only reports.
 type Options struct {
@@ -127,6 +116,8 @@ type purge struct {
 	// left is set when a copy that may hold the objects (an old copy of a storage move, a bundle) remains
 	left           bool
 	bundlesDeleted int
+	// pruning is set once a real run starts to remove objects
+	pruning bool
 }
 
 func (p *purge) exec(cmd *git.Command) (string, error) {
@@ -166,7 +157,7 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 			return nil, err
 		}
 		defer releaseBundle()
-		held, release, err := lockExclusive(bundleCtx, repo.ID)
+		held, release, err := repo_module.LockWriteExclusive(bundleCtx, repo.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -195,9 +186,19 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 	}
 	p.report.Steps = append(p.report.Steps, move)
 	if err := p.run(); err != nil {
+		if p.pruning {
+			// objects may be gone already: a snapshot started before now must not bring them back
+			if recErr := repo_model.RecordProjectSnapshotPurge(context.WithoutCancel(ctx), repo.ID, timeutil.TimeStampNow()); recErr != nil {
+				log.Error("Recording the purge of repository %d: %v", repo.ID, recErr)
+			}
+		}
 		return nil, err
 	}
 	if !opts.DryRun {
+		// a snapshot started before now may hold the objects: a restore skips the repository in it, flagged or not
+		if err := repo_model.RecordProjectSnapshotPurge(ctx, repo.ID, timeutil.TimeStampNow()); err != nil {
+			return nil, err
+		}
 		// the objects are gone already: a failure to record the outcome is only logged
 		if err := repo_model.RecordRepo(ctx, "repo.objects.purge_finished", repo, map[string]any{
 			"objects": objects, "complete": p.report.Complete, "counts": map[string]any{"bundles_deleted": p.bundlesDeleted},
@@ -340,10 +341,27 @@ func (p *purge) deleteTrialRefs(refs map[string]bool) (*Step, error) {
 	return s, nil
 }
 
+// BeforePrune runs in a real run with the repository's write lock held, before anything is removed; tests use it to
+// act at that moment.
+var BeforePrune = func(context.Context, *repo_model.Repository) {}
+
+// startPruning records the purge before a real run removes objects: a snapshot started before then may hold them,
+// whether or not the run ends.
+func (p *purge) startPruning() error {
+	BeforePrune(p.ctx, p.repo)
+	p.pruning = true
+	return repo_model.RecordProjectSnapshotPurge(p.ctx, p.repo.ID, timeutil.TimeStampNow())
+}
+
 // prunePacks finds the packs and loose files that hold the objects, removes the keep files of those packs (a kept
 // pack is never repacked), then runs `git gc --prune=now`, which drops every unreachable object, cruft packs
 // included.
 func (p *purge) prunePacks() (*Step, error) {
+	if !p.opts.DryRun {
+		if err := p.startPruning(); err != nil {
+			return nil, err
+		}
+	}
 	s := &Step{Name: "retired_packs", Items: []string{}}
 	objectsDir := filepath.Join(p.dir, "objects")
 	want := map[string]bool{}
@@ -477,25 +495,64 @@ func (p *purge) archives() (*Step, error) {
 	return s, nil
 }
 
-// snapshots reports the snapshots taken before now: they may hold the objects, and gitdepo doesn't delete them.
+// snapshots lists the snapshots that hold the repository (or one it was restored from): each of them, taken before the history was rewritten, may
+// hold the objects. A real run flags the repository in the snapshots gitdepo took, so a project restore never brings
+// it back from them; they still hold the bytes until retention deletes them (or `gitdepo admin project-snapshot
+// delete`), so the purge is not complete while one is left, nor while the share has snapshots gitdepo didn't take.
 func (p *purge) snapshots() (*Step, error) {
 	s := &Step{Name: "snapshots", Items: []string{}}
-	if Snapshots == nil {
+	// no snapshot of the share is taken meanwhile: one taken before is listed, one taken after has no objects
+	ctx, release, err := projectsnapshot.LockShare(p.ctx, p.repo.StorageShare)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	held, err := projectsnapshot.HoldingRepo(ctx, p.repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		item := fmt.Sprintf("%s (%s)", h.ID, h.Created.UTC().Format(time.RFC3339))
+		if h.Row == nil {
+			item += ", not taken by gitdepo: delete it in Azure"
+		} else {
+			item = fmt.Sprintf("snapshot %d: ", h.Row.ID) + item
+			if !p.opts.DryRun {
+				for _, id := range h.RepoIDs {
+					if err := repo_model.MarkProjectSnapshotPurged(ctx, h.Row.ID, id); err != nil {
+						return nil, err
+					}
+				}
+				s.Done = true
+			}
+		}
+		s.Items = append(s.Items, item)
+	}
+	// a repository restored from a snapshot of this one holds its old objects too: it has its own purge
+	restored, err := repo_model.ProjectSnapshotDescendants(ctx, p.repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range restored[1:] {
+		if _, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, id); repo_model.IsErrRepoNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		s.Items = append(s.Items, fmt.Sprintf("repository %d was restored from a snapshot that holds this repository: purge it too", id))
+		p.left = true
+	}
+	if len(held) > 0 {
+		p.left = true
+		s.Note = "these snapshots may still hold the objects: a real run flags the repository in them, so a restore skips it; delete them or let retention delete them"
+	} else if repostorage.GetSnapshotter() == nil {
 		share := p.repo.StorageShare
 		if share == "" {
 			share = "the repository root (" + setting.RepoRootPath + ")"
 		}
-		s.Note = "this instance keeps no list of snapshots: check the snapshots of " + share
-		return s, nil
+		s.Note = "this storage provider takes no snapshots: check the volume snapshots of " + share
 	}
-	copies, err := Snapshots.List(p.ctx, p.repo)
-	for _, c := range copies {
-		s.Items = append(s.Items, fmt.Sprintf("%s (%s)", c.ID, c.Created.UTC().Format(time.RFC3339)))
-	}
-	if len(s.Items) > 0 {
-		s.Note = "these snapshots may still hold the objects: delete them or let them expire"
-	}
-	return s, err
+	return s, nil
 }
 
 // exportChains lists the repository's bundles ([backups]): any of them, written before the history was rewritten,
@@ -569,30 +626,4 @@ func (p *purge) exportChains() (*Step, error) {
 	s.Done = true
 	s.Note = "the next scheduled export writes a new full bundle"
 	return s, nil
-}
-
-// lockExclusive holds the repository's write lock exclusively: every change of git data, a push included, waits.
-// It waits at most [repository] STORAGE_MOVE_LOCK_TIMEOUT for running changes to end.
-func lockExclusive(ctx context.Context, repoID int64) (context.Context, func(), error) {
-	lockCtx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(setting.RepoStorage.MoveLockTimeout, cancel)
-	held, release, err := globallock.WLock(lockCtx, repo_module.WriteLockKey(repoID))
-	if !timer.Stop() {
-		if err == nil {
-			release()
-		}
-		cancel()
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, ErrBusy
-	}
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
-	return context.WithValue(held, repo_module.WriteHeldKey(repoID), true), func() {
-		release()
-		cancel()
-	}, nil
 }

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"forgejo.org/modules/setting"
 )
@@ -31,6 +32,31 @@ type Provider interface {
 	CreateShare(ctx context.Context, share string) error
 	// Usage returns the bytes the share holds.
 	Usage(ctx context.Context, share string) (int64, error)
+}
+
+// Snapshot is a point-in-time copy of a whole share, taken by its provider.
+type Snapshot struct {
+	// ID is the provider's name for the snapshot (Azure: its snapshot time as Azure writes it).
+	ID      string
+	Created time.Time
+}
+
+// Snapshotter is a provider that takes snapshots of its shares (Azure Files share snapshots). The local provider
+// takes none: projects there are backed up by their repositories' bundles (see docs/backups.md).
+type Snapshotter interface {
+	CreateSnapshot(ctx context.Context, share string) (Snapshot, error)
+	// ListSnapshots returns every snapshot of the share, also ones gitdepo didn't take.
+	ListSnapshots(ctx context.Context, share string) ([]Snapshot, error)
+	// DeleteSnapshot deletes one snapshot; a snapshot that is gone already is no error.
+	DeleteSnapshot(ctx context.Context, share, id string) error
+	// SnapshotPath is the directory where the files of a snapshot are read, on the share's mount.
+	SnapshotPath(share, id string) string
+}
+
+// GetSnapshotter returns the configured provider when it takes snapshots, else nil. A variable so tests can set one.
+var GetSnapshotter = func() Snapshotter {
+	s, _ := GetProvider().(Snapshotter)
+	return s
 }
 
 // ShareNotReadyMessage is what a change answers when its share is still being prepared: web pages, the API (503 with

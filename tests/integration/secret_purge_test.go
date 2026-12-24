@@ -124,7 +124,7 @@ func TestSecretPurge(t *testing.T) {
 			assert.Contains(t, stepOf(t, report, "reflog").Items, "refs/heads/leak")
 			assert.Equal(t, []string{trialRef}, stepOf(t, report, "trial_merge_refs").Items)
 			assert.Contains(t, stepOf(t, report, "retired_packs").Items, "pack pack-"+packName+" (kept)")
-			assert.Contains(t, stepOf(t, report, "snapshots").Note, "no list of snapshots")
+			assert.Contains(t, stepOf(t, report, "snapshots").Note, "takes no snapshots")
 			for _, s := range report.Steps {
 				assert.False(t, s.Done, s.Name)
 			}

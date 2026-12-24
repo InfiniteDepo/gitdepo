@@ -77,6 +77,8 @@ type RepoStorageAzureConfig struct {
 	ResourceManagerEndpoint string
 	// PollInterval is how often a long-running Azure operation is polled when Azure doesn't say (Retry-After).
 	PollInterval time.Duration
+	// SnapshotDir is the directory, at the root of a mounted share, where its snapshots are read (NFS: .snapshot).
+	SnapshotDir string
 }
 
 var (
@@ -150,10 +152,14 @@ func loadRepoStorageAzure(sec ConfigSection) (RepoStorageAzureConfig, error) {
 		PrivateEndpointSubnetID: sec.Key("PRIVATE_ENDPOINT_SUBNET_ID").String(),
 		PrivateDNSZoneID:        sec.Key("PRIVATE_DNS_ZONE_ID").String(),
 		ResourceManagerEndpoint: sec.Key("RESOURCE_MANAGER_ENDPOINT").String(),
+		SnapshotDir:             sec.Key("SNAPSHOT_DIR").MustString(".snapshot"),
 	}
 	var err error
 	if c.PollInterval, err = sec.Key("POLL_INTERVAL").MustDuration(10 * time.Second); err != nil || c.PollInterval < time.Second {
 		return c, fmt.Errorf("POLL_INTERVAL must be a duration of at least 1s")
+	}
+	if c.SnapshotDir == "" || filepath.IsAbs(c.SnapshotDir) || filepath.Clean(c.SnapshotDir) != c.SnapshotDir || strings.HasPrefix(c.SnapshotDir, "..") {
+		return c, fmt.Errorf("SNAPSHOT_DIR must be a relative path inside the share")
 	}
 	if c.SubscriptionID == "" || c.ResourceGroup == "" || c.Location == "" {
 		return c, fmt.Errorf("SUBSCRIPTION_ID, RESOURCE_GROUP and LOCATION are required")

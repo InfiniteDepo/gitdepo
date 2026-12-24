@@ -129,7 +129,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	}
 
 	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
-		return fill(ctx, doer, repo, staging, b, opts.Force)
+		return Fill(ctx, doer, repo, staging, b.DefaultBranch, opts.Force, "repo.repository.restored_from_bundle", map[string]any{
+			"bundle_id": b.ID, "source_repo_id": b.RepoID,
+		})
 	}); err != nil {
 		if created { // the request may be gone: the cleanup must not stop with it
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
@@ -231,14 +233,21 @@ func download(b *repo_model.RepoBundle, file string) error {
 	return f.Close()
 }
 
-// AfterEmptyCheck runs in fill right after the target's refs were read, with the write lock held; tests use it to
+// AfterEmptyCheck runs in Fill right after the target's refs were read, with the write lock held; tests use it to
 // change the target at that moment.
 var AfterEmptyCheck = func(context.Context, *repo_model.Repository) {}
 
-// fill replaces the branches and tags of repo with the ones of staging; ctx holds repo's write lock.
-func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, staging string, b *repo_model.RepoBundle, force bool) error {
+// Fill replaces the branches and tags of repo with the ones of the git repository at src (a restore's staging
+// repository, or a repository in a snapshot), whose default branch was defaultBranch; ctx holds repo's write lock.
+// Without force, a repo that has branches or tags is refused (ErrNotEmpty). It records action in the audit log, with
+// data plus "forced" and "default_branch".
+func Fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, src, defaultBranch string, force bool, action string, data map[string]any) error {
 	repoPath := repo.RepoPath()
 	existing, err := readRefs(ctx, repoPath)
+	if err != nil {
+		return err
+	}
+	srcRefs, err := readRefs(ctx, src)
 	if err != nil {
 		return err
 	}
@@ -250,9 +259,9 @@ func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repositor
 	// otherwise the fetch is atomic and refuses to move any ref that appeared meanwhile (fast-forwards aside)
 	cmd := git.NewCommand(ctx, "fetch", "--atomic", "--no-tags", "--no-write-fetch-head")
 	if force {
-		cmd.AddArguments("--prune", "--force").AddDynamicArguments(staging).AddArguments("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+		cmd.AddArguments("--prune", "--force").AddDynamicArguments(src).AddArguments("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 	} else {
-		cmd.AddDynamicArguments(staging).AddArguments("refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
+		cmd.AddDynamicArguments(src).AddArguments("refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
 	}
 	if _, stderr, err := cmd.RunStdString(&git.RunOpts{Dir: repoPath}); err != nil {
 		return git.ConcatenateError(err, stderr)
@@ -270,10 +279,10 @@ func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repositor
 		return err
 	}
 
-	branch := b.DefaultBranch
-	if _, ok := b.Refs[git.BranchPrefix+branch]; !ok {
+	branch := defaultBranch
+	if _, ok := srcRefs[git.BranchPrefix+branch]; !ok {
 		branch = ""
-		for _, ref := range slices.Sorted(maps.Keys(b.Refs)) {
+		for _, ref := range slices.Sorted(maps.Keys(srcRefs)) {
 			if name, ok := strings.CutPrefix(ref, git.BranchPrefix); ok {
 				branch = name
 				break
@@ -281,9 +290,8 @@ func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repositor
 		}
 	}
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
-		if err := repo_model.RecordRepo(ctx, "repo.repository.restored_from_bundle", repo, map[string]any{
-			"bundle_id": b.ID, "source_repo_id": b.RepoID, "forced": len(existing) > 0, "default_branch": branch,
-		}); err != nil {
+		data["forced"], data["default_branch"] = len(existing) > 0, branch
+		if err := repo_model.RecordRepo(ctx, action, repo, data); err != nil {
 			return err
 		}
 		if branch == "" {

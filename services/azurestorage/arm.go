@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -41,19 +42,39 @@ type armClient struct {
 	zoneName  string
 }
 
-// errDeleteRefused is any DELETE the provider would send: it never deletes Azure resources.
-var errDeleteRefused = errors.New("azure storage: DELETE requests are never sent")
+// errDeleteRefused is any DELETE the provider would send but the one of a share snapshot: it never deletes other
+// Azure resources.
+var errDeleteRefused = errors.New("azure storage: DELETE requests are only sent for share snapshots")
 
-// noDeletePolicy refuses every DELETE before it leaves the process: the provider's Azure role has no delete actions,
-// and its code must not need any.
+// noDeletePolicy refuses every DELETE before it leaves the process, but the deletion of one share snapshot: a share
+// path, exactly one x-ms-snapshot header holding a snapshot time and no query but api-version. Without that header,
+// or with one Go sends empty (" " is trimmed), the same request deletes the share and all its snapshots.
 type noDeletePolicy struct{}
 
 func (noDeletePolicy) Do(req *policy.Request) (*http.Response, error) {
-	if req.Raw().Method == http.MethodDelete {
+	if r := req.Raw(); r.Method == http.MethodDelete && !isSnapshotDelete(r) {
 		return nil, errDeleteRefused
 	}
 	return req.Next()
 }
+
+func isSnapshotDelete(r *http.Request) bool {
+	// the SDK sets x-ms-snapshot without canonicalizing its name: read both spellings
+	values := append(slices.Clone(r.Header["x-ms-snapshot"]), r.Header.Values("x-ms-snapshot")...) //nolint:staticcheck // see above
+	if len(values) != 1 {
+		return false
+	}
+	if _, err := time.Parse(snapshotTimeLayout, values[0]); err != nil {
+		return false
+	}
+	query := r.URL.Query()
+	if len(query) != 1 || len(query["api-version"]) != 1 {
+		return false
+	}
+	return shareResourcePath.MatchString(r.URL.Path)
+}
+
+var shareResourcePath = regexp.MustCompile(`^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Storage/storageAccounts/[^/]+/fileServices/default/shares/[^/]+$`)
 
 func newARMClient(cfg setting.RepoStorageAzureConfig, cred azcore.TokenCredential, opts arm.ClientOptions) (*armClient, error) {
 	if cfg.ResourceManagerEndpoint != "" {

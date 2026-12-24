@@ -35,11 +35,17 @@ type fakeARM struct {
 	endpoints map[string]map[string]any
 	records   map[string]map[string]any
 	shares    map[string]map[string]any // "<account>/<share>"
-	ops       map[string]*fakeOp
-	created   map[string]int // resource kind and name -> times it went from absent to present
-	usage     int64
-	faults    []*fault
-	nextOp    int
+	snapshots map[string][]string       // "<account>/<share>" -> snapshot times, oldest first
+	// onSnapshot runs when a snapshot is taken, to make its files appear as Azure would on the mount
+	onSnapshot func(account, share, snapshot string)
+	// unsafeDeletes counts DELETE requests that would delete more than one share snapshot
+	unsafeDeletes int
+	nextSnap      time.Time
+	ops           map[string]*fakeOp
+	created       map[string]int // resource kind and name -> times it went from absent to present
+	usage         int64
+	faults        []*fault
+	nextOp        int
 	// pollsBeforeDone is how many polls of an operation answer "in progress" first.
 	pollsBeforeDone int
 }
@@ -75,6 +81,7 @@ const (
 
 var (
 	reAccount = regexp.MustCompile(`^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Storage/storageAccounts/([^/]+)$`)
+	reShares  = regexp.MustCompile(`^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Storage/storageAccounts/([^/]+)/fileServices/default/shares$`)
 	reShare   = regexp.MustCompile(`^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.Storage/storageAccounts/([^/]+)/fileServices/default/shares/([^/]+)$`)
 	reStoreOp = regexp.MustCompile(`^/subscriptions/([^/]+)/providers/Microsoft\.Storage/locations/([^/]+)/asyncoperations/([^/]+)$`)
 	reNetOp   = regexp.MustCompile(`^/subscriptions/([^/]+)/providers/Microsoft\.Network/locations/([^/]+)/operations/([^/]+)$`)
@@ -86,14 +93,13 @@ func newFakeARM(t *testing.T) *fakeARM {
 	f := &fakeARM{
 		t: t, accounts: map[string]map[string]any{}, endpoints: map[string]map[string]any{}, records: map[string]map[string]any{},
 		shares: map[string]map[string]any{}, ops: map[string]*fakeOp{}, created: map[string]int{}, pollsBeforeDone: 2,
+		snapshots: map[string][]string{}, nextSnap: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
 	}
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
 		f.srv.Close()
-		for _, r := range f.requests {
-			if strings.HasPrefix(r, http.MethodDelete+" ") {
-				t.Errorf("the provider sent %s", r)
-			}
+		if f.unsafeDeletes > 0 {
+			t.Errorf("the provider sent %d DELETE requests that weren't of one share snapshot", f.unsafeDeletes)
 		}
 	})
 	return f
@@ -196,7 +202,12 @@ func (f *fakeARM) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := r.URL.Path
+	if r.Method == http.MethodDelete && (r.Header.Get("x-ms-snapshot") == "" || !reShare.MatchString(p)) {
+		f.unsafeDeletes++
+	}
 	switch {
+	case reShares.MatchString(p):
+		f.serveShareList(w, r, reShares.FindStringSubmatch(p)[3])
 	case reShare.MatchString(p):
 		m := reShare.FindStringSubmatch(p)
 		f.serveShare(w, r, m[3], m[4], body)
@@ -481,6 +492,14 @@ func (f *fakeARM) serveShare(w http.ResponseWriter, r *http.Request, account, sh
 	}
 	key := account + "/" + share
 	sh, has := f.shares[key]
+	if r.Method == http.MethodPut && r.URL.Query().Get("$expand") == "snapshots" {
+		f.takeSnapshot(w, account, share, has)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		f.deleteSnapshot(w, key, r.Header.Get("x-ms-snapshot"))
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if !has {
@@ -513,4 +532,61 @@ func (f *fakeARM) serveShare(w http.ResponseWriter, r *http.Request, account, sh
 	default:
 		armError(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The requested method is not allowed.")
 	}
+}
+
+// takeSnapshot answers a snapshot creation (PUT on the share with $expand=snapshots): 201 with the share and its
+// snapshotTime. Each snapshot is a second after the previous one.
+func (f *fakeARM) takeSnapshot(w http.ResponseWriter, account, share string, has bool) {
+	if !has {
+		armError(w, http.StatusNotFound, "ShareNotFound", "The specified share does not exist.")
+		return
+	}
+	key := account + "/" + share
+	f.nextSnap = f.nextSnap.Add(time.Second)
+	at := f.nextSnap.Format(snapshotTimeLayout)
+	f.snapshots[key] = append(f.snapshots[key], at)
+	if f.onSnapshot != nil {
+		f.onSnapshot(account, share, at)
+	}
+	body := f.shareBody(account, share, f.shares[key]["properties"].(map[string]any)["shareQuota"], nil)
+	body["properties"].(map[string]any)["snapshotTime"] = at
+	writeJSON(w, http.StatusCreated, body)
+}
+
+// deleteSnapshot answers the deletion of a share snapshot; 404 for one that doesn't exist.
+func (f *fakeARM) deleteSnapshot(w http.ResponseWriter, key, at string) {
+	for i, s := range f.snapshots[key] {
+		if s == at {
+			f.snapshots[key] = append(f.snapshots[key][:i], f.snapshots[key][i+1:]...)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
+	armError(w, http.StatusNotFound, "ShareSnapshotNotFound", "The specified share snapshot does not exist.")
+}
+
+// serveShareList lists the shares of an account whose name starts with $filter, with their snapshots when $expand
+// says so.
+func (f *fakeARM) serveShareList(w http.ResponseWriter, r *http.Request, account string) {
+	if r.Method != http.MethodGet {
+		armError(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The requested method is not allowed.")
+		return
+	}
+	value := []any{}
+	for key, sh := range f.shares {
+		acc, name, _ := strings.Cut(key, "/")
+		if acc != account || !strings.HasPrefix(name, r.URL.Query().Get("$filter")) {
+			continue
+		}
+		value = append(value, sh)
+		if r.URL.Query().Get("$expand") != "snapshots" {
+			continue
+		}
+		for _, at := range f.snapshots[key] {
+			snap := f.shareBody(account, name, sh["properties"].(map[string]any)["shareQuota"], nil)
+			snap["properties"].(map[string]any)["snapshotTime"] = at
+			value = append(value, snap)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"value": value})
 }
