@@ -218,10 +218,11 @@ func ProjectMoveBytesSince(ctx context.Context, since timeutil.TimeStamp) (int64
 	))).SumInt(new(RepoMove), "bytes_copied")
 }
 
-// NextWaitingRepoMove returns the oldest waiting move, nil if none waits.
-func NextWaitingRepoMove(ctx context.Context) (*RepoMove, error) {
+// NextWaitingRepoMove returns the oldest waiting move to a share not in skipShares, nil if none waits.
+func NextWaitingRepoMove(ctx context.Context, skipShares []string) (*RepoMove, error) {
 	m := new(RepoMove)
-	if has, err := db.GetEngine(ctx).Where("state = ?", RepoMoveWaiting).OrderBy("id").Get(m); err != nil || !has {
+	cond := builder.Eq{"state": RepoMoveWaiting}.And(builder.NotIn("target_share", skipShares))
+	if has, err := db.GetEngine(ctx).Where(cond).OrderBy("id").Get(m); err != nil || !has {
 		return nil, err
 	}
 	return m, nil

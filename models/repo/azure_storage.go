@@ -5,6 +5,8 @@ package repo
 
 import (
 	"context"
+	"strconv"
+	"strings"
 
 	"forgejo.org/models/db"
 	"forgejo.org/modules/timeutil"
@@ -42,8 +44,9 @@ type AzureStorageShare struct {
 	Abandoned   bool               `xorm:"NOT NULL DEFAULT false"`
 	Attempts    int                `xorm:"NOT NULL DEFAULT 0"` // failed tries since the last success
 	LastError   string             `xorm:"TEXT"`
-	NextAttempt timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"` // no try before
-	Notified    bool               `xorm:"NOT NULL DEFAULT false"`   // an administrator notice was posted for its failures
+	NextAttempt timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`       // no try before
+	Notified    bool               `xorm:"NOT NULL DEFAULT false"`         // an administrator notice was posted for its failures
+	QuotaGiB    int32              `xorm:"'quota_gib' NOT NULL DEFAULT 0"` // provisioned size, as Azure reported it when ready
 	Created     timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
 	Updated     timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
@@ -132,10 +135,10 @@ func SetAzureStorageShareAccount(ctx context.Context, id int64, account string) 
 	return err
 }
 
-// MarkAzureStorageShareReady records that the share is ready for repositories.
-func MarkAzureStorageShareReady(ctx context.Context, id int64) error {
-	_, err := db.GetEngine(ctx).ID(id).Cols("ready", "attempts", "last_error", "next_attempt", "notified").
-		Update(&AzureStorageShare{Ready: true})
+// MarkAzureStorageShareReady records that the share is ready for repositories, with its provisioned size.
+func MarkAzureStorageShareReady(ctx context.Context, id int64, quotaGiB int32) error {
+	_, err := db.GetEngine(ctx).ID(id).Cols("ready", "attempts", "last_error", "next_attempt", "notified", "quota_gib").
+		Update(&AzureStorageShare{Ready: true, QuotaGiB: quotaGiB})
 	return err
 }
 
@@ -144,4 +147,73 @@ func MarkAzureStorageShareReady(ctx context.Context, id int64) error {
 func RecordAzureStorageShareFailure(ctx context.Context, s *AzureStorageShare) error {
 	_, err := db.GetEngine(ctx).ID(s.ID).Cols("attempts", "last_error", "next_attempt", "notified", "abandoned").Update(s)
 	return err
+}
+
+// UnusedAzureShare is a project share that is no longer its project's share (the project moved to another
+// organization, or was deleted) and holds no repository. It is never deleted by gitdepo; an administrator deletes it
+// once the old copies kept on it are gone (KeptUntil, 0 = none).
+type UnusedAzureShare struct {
+	*AzureStorageShare
+	KeptUntil timeutil.TimeStamp
+}
+
+// FindUnusedAzureProjectShares lists the ready project shares (p-…) that no project has as its share and no
+// repository is on.
+func FindUnusedAzureProjectShares(ctx context.Context) ([]*UnusedAzureShare, error) {
+	var shares []*AzureStorageShare
+	onIt := builder.Select("1").From("repository").Where(builder.Expr("repository.storage_share = azure_storage_share.share"))
+	if err := db.GetEngine(ctx).Where(builder.Eq{"ready": true}.And(builder.Like{"share", "p-%"}, builder.NotExists(onIt))).
+		OrderBy("share").Find(&shares); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(shares))
+	for _, s := range shares {
+		if id, ok := shareProjectID(s.Share); ok {
+			ids = append(ids, id)
+		}
+	}
+	groups := make(map[int64]*RepoGroup, len(ids))
+	if err := db.GetEngine(ctx).In("id", ids).Find(&groups); err != nil {
+		return nil, err
+	}
+	unused := make([]*UnusedAzureShare, 0, len(shares))
+	names := make([]string, 0, len(shares))
+	for _, s := range shares {
+		id, _ := shareProjectID(s.Share)
+		if g := groups[id]; g != nil && g.StorageShare() == s.Share {
+			continue // the project's current share, also while it is empty
+		}
+		unused = append(unused, &UnusedAzureShare{AzureStorageShare: s})
+		names = append(names, s.Share)
+	}
+	if len(unused) == 0 {
+		return unused, nil
+	}
+	var kept []struct {
+		SourceShare string
+		Until       timeutil.TimeStamp
+	}
+	if err := db.GetEngine(ctx).Table("repo_move").Select("source_share, MAX(retain_until) AS until").
+		Where(builder.In("source_share", names).And(builder.Gt{"retain_until": 0})).GroupBy("source_share").Find(&kept); err != nil {
+		return nil, err
+	}
+	for _, k := range kept {
+		for _, u := range unused {
+			if u.Share == k.SourceShare {
+				u.KeptUntil = k.Until
+			}
+		}
+	}
+	return unused, nil
+}
+
+// shareProjectID returns the project of a project share name, p-<project>[-o<org>].
+func shareProjectID(share string) (int64, bool) {
+	rest, ok := strings.CutPrefix(share, "p-")
+	if !ok {
+		return 0, false
+	}
+	rest, _, _ = strings.Cut(rest, "-")
+	id, err := strconv.ParseInt(rest, 10, 64)
+	return id, err == nil
 }

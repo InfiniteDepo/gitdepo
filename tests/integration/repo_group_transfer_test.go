@@ -551,6 +551,16 @@ func TestRepoGroupTransferKeepsShare(t *testing.T) {
 	repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "kept", GroupID: group.ID})
 	require.NoError(t, err)
 
+	// nor with Azure Files in pool-only mode: every share is in the pool whatever its organization
+	t.Run("Azure pool only", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
+		defer test.MockVariableValue(&setting.RepoStorage.Azure.AccountPerOrg, false)()
+		p, err := repo_service.PreviewRepoGroupTransfer(ctx, admin, group, org17)
+		require.NoError(t, err)
+		assert.Empty(t, p.NewShare)
+		assert.Empty(t, p.StorageMoves)
+	})
+
 	n, err := repo_service.TransferRepoGroup(ctx, admin, group, org17)
 	require.NoError(t, err)
 	assert.Zero(t, n)
@@ -695,4 +705,75 @@ func TestRepoGroupTransferWaitingMoves(t *testing.T) {
 		require.NoError(t, repomove.Run(t.Context(), m.ID))
 		cancelled(t, repos[0], "the repository left the project")
 	})
+}
+
+// notReadyProvider is the local provider with some shares still being prepared, as a new Azure account would be.
+type notReadyProvider struct {
+	repostorage.Provider
+	notReady map[string]bool
+}
+
+func (p notReadyProvider) CreateShare(ctx context.Context, share string) error {
+	if p.notReady[share] {
+		return repostorage.ErrShareNotReady{Share: share}
+	}
+	return p.Provider.CreateShare(ctx, share)
+}
+
+// A project's moves take a slot only once their target share is ready: while one project's new share is being
+// prepared, its moves wait and another project's moves get the slot.
+func TestRepoGroupTransferShareNotReady(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+	defer test.MockVariableValue(&repostorage.ProjectShareFollowsOwner, func() bool { return true })()
+	defer test.MockVariableValue(&setting.RepoStorage.ProjectMoveConcurrency, 1)()
+	var enqueued []int64
+	defer test.MockVariableValue(&repomove.Enqueue, func(_ context.Context, id int64) error {
+		enqueued = append(enqueued, id)
+		return nil
+	})()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	moveOf := func(t *testing.T, repo *repo_model.Repository) *repo_model.RepoMove {
+		t.Helper()
+		m := new(repo_model.RepoMove)
+		has, err := db.GetEngine(ctx).Where("repo_id = ?", repo.ID).OrderBy("id DESC").Get(m)
+		require.NoError(t, err)
+		require.True(t, has)
+		return m
+	}
+	var repos []*repo_model.Repository
+	var shares []string
+	for _, name := range []string{"slow", "fast"} {
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-"+name, "")
+		require.NoError(t, err)
+		repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: name, GroupID: group.ID})
+		require.NoError(t, err)
+		_, err = repo_service.TransferRepoGroup(ctx, admin, group, org17)
+		require.NoError(t, err)
+		repos = append(repos, repo)
+		shares = append(shares, fmt.Sprintf("p-%d-o%d", group.ID, org17.ID))
+	}
+
+	p := notReadyProvider{Provider: repostorage.GetProvider(), notReady: map[string]bool{shares[0]: true}}
+	repostorage.RegisterProvider("test-not-ready", p)
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "test-not-ready")()
+
+	require.NoError(t, repomove.Dispatch(ctx))
+	assert.Equal(t, repo_model.RepoMoveWaiting, moveOf(t, repos[0]).State, "its share isn't ready: it takes no slot")
+	assert.Equal(t, []int64{moveOf(t, repos[1]).ID}, enqueued, "the other project's move gets the slot")
+	assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, repos[1]).State)
+
+	// once the share is ready, the next pass starts it (here after the other move ended)
+	p.notReady[shares[0]] = false
+	m := moveOf(t, repos[1])
+	_, err := repomove.Cancel(ctx, repos[1], m.ID)
+	require.NoError(t, err)
+	require.NoError(t, repomove.Run(t.Context(), m.ID))
+	enqueued = nil
+	require.NoError(t, repomove.Dispatch(ctx))
+	assert.Equal(t, []int64{moveOf(t, repos[0]).ID}, enqueued)
+	assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, repos[0]).State)
 }

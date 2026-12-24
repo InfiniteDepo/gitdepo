@@ -121,6 +121,10 @@ func Storage(ctx *context.Context) {
 			ctx.ServerError("FindUnreadyAzureStorageShares", err)
 			return
 		}
+		if ctx.Data["UnusedAzureShares"], err = repo_model.FindUnusedAzureProjectShares(ctx); err != nil {
+			ctx.ServerError("FindUnusedAzureProjectShares", err)
+			return
+		}
 	}
 	ctx.Data["Total"] = count
 	ctx.Data["Owners"] = owners

@@ -218,9 +218,10 @@ func azureShareName(managed bool, share string) string {
 // provider is the repostorage.Provider of Azure Files. A share is mounted at <shares root>/<share>.
 type provider struct{}
 
-// ProjectShareFollowsOwner: a project's share is in its organization's storage account, so a project moved to
-// another organization gets a share there (p-<project>-o<org>).
-func (provider) ProjectShareFollowsOwner() bool { return true }
+// ProjectShareFollowsOwner: with an account per organization a project's share is in its organization's account, so
+// a project moved to another organization gets a share there (p-<project>-o<org>). In pool-only mode every share is
+// in the pool whatever its owner, so a move would copy for nothing: the project keeps its share.
+func (provider) ProjectShareFollowsOwner() bool { return setting.RepoStorage.Azure.AccountPerOrg }
 
 // CreateShare answers whether the share is ready. It never waits for Azure (a new account takes minutes, and it runs
 // inside the transaction that creates a repository): it starts the preparation in the background, unless a failed
@@ -355,15 +356,16 @@ func prepare(ctx context.Context, row *repo_model.AzureStorageShare, t *target) 
 		}
 	}
 	name := azureShareName(acc != nil, row.Share)
-	if err := c.ensureShare(ctx, row.Account, name); err != nil {
+	quota, err := c.ensureShare(ctx, row.Account, name)
+	if err != nil {
 		return fmt.Errorf("share %s in %s: %w", name, row.Account, err)
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
-		if err := repo_model.MarkAzureStorageShareReady(ctx, row.ID); err != nil {
+		if err := repo_model.MarkAzureStorageShareReady(ctx, row.ID, quota); err != nil {
 			return err
 		}
 		return record(ctx, "admin.azure_storage.share_created", t, row.Share, map[string]any{
-			"account": row.Account, "share": name, "quota_gib": setting.RepoStorage.Azure.ShareQuotaGiB,
+			"account": row.Account, "share": name, "quota_gib": quota,
 		})
 	})
 }

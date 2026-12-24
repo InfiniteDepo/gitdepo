@@ -127,6 +127,7 @@ func TestProvisionHappyPath(t *testing.T) {
 	assert.Equal(t, []any{map[string]any{"ipv4Address": fakeEndpointIP}},
 		f.records[fakeNetGroup+"/"+fakeZone+"/"+orgAcct]["properties"].(map[string]any)["aRecords"])
 	assert.EqualValues(t, 100, f.shares[orgAcct+"/"+orgShare]["properties"].(map[string]any)["shareQuota"])
+	assert.EqualValues(t, 100, shareRow(t, orgShare).QuotaGiB, "the provisioned size is stored, for the unused shares list")
 
 	// 202 polling: the account's monitor URL and the endpoint's operation were polled until done
 	assert.Equal(t, 3, f.count(http.MethodGet, pathStoreOp.String()))
@@ -693,6 +694,10 @@ func TestProjectMovedShare(t *testing.T) {
 	f := setup(t)
 	defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
 	assert.True(t, repostorage.ProjectShareFollowsOwner())
+	t.Run("pool only", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.RepoStorage.Azure.AccountPerOrg, false)()
+		assert.False(t, repostorage.ProjectShareFollowsOwner(), "every share is in the pool: a move would copy for nothing")
+	})
 
 	group := &repo_model.RepoGroup{OwnerID: 3, Name: "moving", LowerName: "moving"}
 	require.NoError(t, db.Insert(db.DefaultContext, group))
@@ -718,10 +723,15 @@ func TestProjectMovedShare(t *testing.T) {
 	require.NoError(t, Provision(t.Context(), "p-"+id+"-o3", time.Minute)) // and back
 	assertReady(t, "p-"+id+"-o3", orgAcct)
 
-	// the organization must be one: a user's ID gets no account
-	require.ErrorContains(t, Provision(t.Context(), "p-"+id+"-o2", time.Minute), "not of the kind")
-	assert.Zero(t, unittest.GetCount(t, &repo_model.AzureStorageShare{Share: "p-" + id + "-o2"}), "refused before anything is stored")
-	// nor a project or organization that doesn't exist
-	require.Error(t, Provision(t.Context(), "p-"+id+"-o999999", time.Minute))
-	require.Error(t, Provision(t.Context(), "p-999999-o17", time.Minute))
+	// refused before anything is stored or asked of Azure: a user's ID, a missing organization or project
+	requests := f.requestCount()
+	err = Provision(t.Context(), "p-"+id+"-o2", time.Minute)
+	require.ErrorContains(t, err, "not of the kind")
+	assert.True(t, isPermanent(err))
+	require.ErrorIs(t, Provision(t.Context(), "p-"+id+"-o999999", time.Minute), errOwnerGone)
+	require.ErrorIs(t, Provision(t.Context(), "p-999999-o17", time.Minute), errOwnerGone)
+	for _, share := range []string{"p-" + id + "-o2", "p-" + id + "-o999999", "p-999999-o17"} {
+		assert.Zero(t, unittest.GetCount(t, &repo_model.AzureStorageShare{Share: share}), share)
+	}
+	assert.Equal(t, requests, f.requestCount(), "no ARM request")
 }
