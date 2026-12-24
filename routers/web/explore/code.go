@@ -5,15 +5,14 @@
 package explore
 
 import (
-	"errors"
 	"net/http"
 
 	"forgejo.org/models/db"
-	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	"forgejo.org/routers/common"
+	"forgejo.org/services/codesearch"
 	"forgejo.org/services/context"
 )
 
@@ -50,75 +49,20 @@ func Code(ctx *context.Context) {
 		page = 1
 	}
 
-	var (
-		repoIDs []int64
-		err     error
-		isAdmin bool
-	)
-	if ctx.Doer != nil {
-		isAdmin = ctx.Doer.IsAdmin
+	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, 0, &code_indexer.SearchOptions{
+		Keyword:  opts.Keyword,
+		Mode:     mode,
+		Language: opts.Language,
+		Filename: opts.Path,
+		Paginator: &db.ListOptions{
+			Page:     page,
+			PageSize: setting.UI.RepoSearchPagingNum,
+		},
+	})
+	if !common.CodeSearchError(ctx, err) {
+		return
 	}
-
-	// guest user or non-admin user
-	if ctx.Doer == nil || !isAdmin {
-		repoIDs, err = repo_model.FindUserCodeAccessibleRepoIDs(ctx, ctx.Doer)
-		if err != nil {
-			ctx.ServerError("FindUserCodeAccessibleRepoIDs", err)
-			return
-		}
-	}
-
-	var (
-		total                 int
-		searchResults         code_indexer.Results
-		searchResultLanguages []*code_indexer.SearchResultLanguages
-	)
-
-	if (len(repoIDs) > 0) || isAdmin {
-		total, searchResults, searchResultLanguages, err = code_indexer.PerformSearch(ctx, &code_indexer.SearchOptions{
-			RepoIDs:  repoIDs,
-			Keyword:  opts.Keyword,
-			Mode:     mode,
-			Language: opts.Language,
-			Filename: opts.Path,
-			Paginator: &db.ListOptions{
-				Page:     page,
-				PageSize: setting.UI.RepoSearchPagingNum,
-			},
-		})
-		if errors.Is(err, code_indexer.ErrInvalidQuery) {
-			ctx.Data["CodeSearchError"] = err.Error()
-		} else if err != nil {
-			if code_indexer.IsAvailable(ctx) {
-				ctx.ServerError("SearchResults", err)
-				return
-			}
-			ctx.Data["CodeIndexerUnavailable"] = true
-		} else {
-			ctx.Data["CodeIndexerUnavailable"] = !code_indexer.IsAvailable(ctx)
-		}
-
-		loadRepoIDs := searchResults.RepoIDs()
-		repoMaps, err := repo_model.GetRepositoriesMapByIDs(ctx, loadRepoIDs)
-		if err != nil {
-			ctx.ServerError("GetRepositoriesMapByIDs", err)
-			return
-		}
-
-		ctx.Data["RepoMaps"] = repoMaps
-
-		if len(loadRepoIDs) != len(repoMaps) {
-			// Remove deleted repos from search results
-			cleanedSearchResults := make([]*code_indexer.Result, 0, len(repoMaps))
-			for _, sr := range searchResults {
-				if _, found := repoMaps[sr.RepoID]; found {
-					cleanedSearchResults = append(cleanedSearchResults, sr)
-				}
-			}
-
-			searchResults = cleanedSearchResults
-		}
-	}
+	ctx.Data["RepoMaps"] = repoMaps
 
 	ctx.Data["SearchResults"] = searchResults
 	ctx.Data["SearchResultLanguages"] = searchResultLanguages

@@ -4,6 +4,8 @@
 package common
 
 import (
+	"errors"
+
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
@@ -54,4 +56,23 @@ func CodeSearchIndexerMode(ctx *context.Context) (mode code_indexer.SearchMode) 
 	ctx.Data["CodeSearchMode"] = mode.String()
 
 	return mode
+}
+
+// CodeSearchError shows a code search error on the page: a refused query or a busy search as a message, an
+// unavailable indexer as such. It is false when it answered the request with a server error.
+func CodeSearchError(ctx *context.Context, err error) bool {
+	switch {
+	case err == nil:
+		ctx.Data["CodeIndexerUnavailable"] = !code_indexer.IsAvailable(ctx)
+	case errors.Is(err, code_indexer.ErrInvalidQuery):
+		ctx.Data["CodeSearchError"] = err.Error()
+	case errors.Is(err, code_indexer.ErrSearchBusy):
+		ctx.Data["CodeSearchError"] = ctx.Locale.TrString("search.code_search_busy")
+	case code_indexer.IsAvailable(ctx):
+		ctx.ServerError("SearchResults", err)
+		return false
+	default:
+		ctx.Data["CodeIndexerUnavailable"] = true
+	}
+	return true
 }

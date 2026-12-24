@@ -5,16 +5,15 @@
 package user
 
 import (
-	"errors"
 	"net/http"
 
 	"forgejo.org/models/db"
-	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	"forgejo.org/routers/common"
 	shared_user "forgejo.org/routers/web/shared/user"
+	"forgejo.org/services/codesearch"
 	"forgejo.org/services/context"
 )
 
@@ -49,61 +48,25 @@ func CodeSearch(ctx *context.Context) {
 		return
 	}
 
-	var (
-		repoIDs []int64
-		err     error
-	)
-
 	page := ctx.FormInt("page")
 	if page <= 0 {
 		page = 1
 	}
 
-	repoIDs, err = repo_model.FindUserCodeAccessibleOwnerRepoIDs(ctx, ctx.ContextUser.ID, ctx.Doer)
-	if err != nil {
-		ctx.ServerError("FindUserCodeAccessibleOwnerRepoIDs", err)
+	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, ctx.ContextUser.ID, &code_indexer.SearchOptions{
+		Keyword:  opts.Keyword,
+		Mode:     mode,
+		Language: opts.Language,
+		Filename: opts.Path,
+		Paginator: &db.ListOptions{
+			Page:     page,
+			PageSize: setting.UI.RepoSearchPagingNum,
+		},
+	})
+	if !common.CodeSearchError(ctx, err) {
 		return
 	}
-
-	var (
-		total                 int
-		searchResults         code_indexer.Results
-		searchResultLanguages []*code_indexer.SearchResultLanguages
-	)
-
-	if len(repoIDs) > 0 {
-		total, searchResults, searchResultLanguages, err = code_indexer.PerformSearch(ctx, &code_indexer.SearchOptions{
-			RepoIDs:  repoIDs,
-			Keyword:  opts.Keyword,
-			Mode:     mode,
-			Language: opts.Language,
-			Filename: opts.Path,
-			Paginator: &db.ListOptions{
-				Page:     page,
-				PageSize: setting.UI.RepoSearchPagingNum,
-			},
-		})
-		if errors.Is(err, code_indexer.ErrInvalidQuery) {
-			ctx.Data["CodeSearchError"] = err.Error()
-		} else if err != nil {
-			if code_indexer.IsAvailable(ctx) {
-				ctx.ServerError("SearchResults", err)
-				return
-			}
-			ctx.Data["CodeIndexerUnavailable"] = true
-		} else {
-			ctx.Data["CodeIndexerUnavailable"] = !code_indexer.IsAvailable(ctx)
-		}
-
-		loadRepoIDs := searchResults.RepoIDs()
-		repoMaps, err := repo_model.GetRepositoriesMapByIDs(ctx, loadRepoIDs)
-		if err != nil {
-			ctx.ServerError("GetRepositoriesMapByIDs", err)
-			return
-		}
-
-		ctx.Data["RepoMaps"] = repoMaps
-	}
+	ctx.Data["RepoMaps"] = repoMaps
 	ctx.Data["SearchResults"] = searchResults
 	ctx.Data["SearchResultLanguages"] = searchResultLanguages
 

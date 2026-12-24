@@ -6,9 +6,13 @@ package code
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"regexp/syntax"
+	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"forgejo.org/models/db"
 	"forgejo.org/modules/indexer/code/internal"
@@ -43,11 +47,98 @@ func SupportsRegex() bool {
 	return ok && r.SupportsRegex()
 }
 
+// MinRegexLiteral is the shortest literal a regular expression must hold to search more than MaxRegexRepos
+// repositories: zoekt narrows a regex to the files holding a trigram of it, and a regex without one reads every file.
+const (
+	MinRegexLiteral = 3
+	MaxRegexRepos   = 100
+)
+
+var (
+	// ErrRegexTooBroad is returned for a regex without a literal of MinRegexLiteral characters over more than MaxRegexRepos repositories.
+	ErrRegexTooBroad = fmt.Errorf("%w: a regular expression needs a literal of at least %d characters, or a search of at most %d repositories", internal.ErrInvalidQuery, MinRegexLiteral, MaxRegexRepos)
+	// ErrSearchBusy is returned when every search slot of the process stays taken: the caller may retry later.
+	ErrSearchBusy = errors.New("code search is busy, try again later")
+
+	// searchSlots bounds the searches that run at once in this process (2×CPU): a backend builds every match of a
+	// file before the display caps apply.
+	searchSlots     = make(chan struct{}, 2*runtime.GOMAXPROCS(0))
+	searchQueueWait = 5 * time.Second
+)
+
+// requiredLiteral is the length in characters of the longest run of literal characters every match of re holds.
+func requiredLiteral(re *syntax.Regexp) int {
+	switch re.Op {
+	case syntax.OpLiteral:
+		return len(re.Rune)
+	case syntax.OpCapture, syntax.OpPlus:
+		return requiredLiteral(re.Sub[0])
+	case syntax.OpRepeat:
+		if re.Min > 0 {
+			return requiredLiteral(re.Sub[0])
+		}
+	case syntax.OpConcat:
+		best, run := 0, 0
+		for _, sub := range re.Sub {
+			switch sub.Op {
+			case syntax.OpLiteral:
+				run += len(sub.Rune)
+				best = max(best, run)
+			case syntax.OpEmptyMatch, syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText,
+				syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+				run = 0 // zero-width
+			default:
+				run = 0
+				best = max(best, requiredLiteral(sub))
+			}
+		}
+		return best
+	case syntax.OpAlternate:
+		least := -1
+		for _, sub := range re.Sub {
+			if n := requiredLiteral(sub); least < 0 || n < least {
+				least = n
+			}
+		}
+		return max(least, 0)
+	}
+	return 0
+}
+
+// checkRegex refuses a regex that isn't RE2 syntax, and one too broad for the repositories it searches.
+func checkRegex(opts *SearchOptions) error {
+	re, err := syntax.Parse(opts.Keyword, syntax.Perl)
+	if err != nil {
+		return fmt.Errorf("%w: %w", internal.ErrInvalidQuery, err)
+	}
+	if len(opts.RepoIDs) > MaxRegexRepos && requiredLiteral(re.Simplify()) < MinRegexLiteral {
+		return ErrRegexTooBroad
+	}
+	return nil
+}
+
+// takeSearchSlot waits up to searchQueueWait for a search slot; release gives it back.
+func takeSearchSlot(ctx context.Context) (release func(), err error) {
+	wait := time.NewTimer(searchQueueWait)
+	defer wait.Stop()
+	select {
+	case searchSlots <- struct{}{}:
+		return func() { <-searchSlots }, nil
+	case <-wait.C:
+		return nil, ErrSearchBusy
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, ErrSearchBusy
+		}
+		return nil, ctx.Err()
+	}
+}
+
 type Results []*Result
 
 // Get the set of repo IDs from a list of search results
 func (res Results) RepoIDs() []int64 {
-	ids := make([]int64, len(res))
+	ids := make([]int64, 0, len(res))
 	for _, r := range res {
 		if !slices.Contains(ids, r.RepoID) {
 			ids = append(ids, r.RepoID)
@@ -135,16 +226,21 @@ func searchResultCommon(result *internal.SearchResult, startIndex, endIndex int)
 	}, nil
 }
 
-// PerformSearch perform a search on a repository
+// PerformSearch searches the repositories opts.RepoIDs (none: nothing is searched), which the caller may read.
 func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*SearchResultLanguages, error) {
-	if opts == nil || len(opts.Keyword) == 0 {
+	if opts == nil || len(opts.Keyword) == 0 || len(opts.RepoIDs) == 0 {
 		return 0, nil, nil, nil
 	}
 	if len(opts.Keyword) > internal.MaxKeywordLength || len(opts.Filename) > internal.MaxKeywordLength {
 		return 0, nil, nil, fmt.Errorf("%w: longer than %d characters", internal.ErrInvalidQuery, internal.MaxKeywordLength)
 	}
-	if opts.Mode == SearchModeRegex && !SupportsRegex() {
-		return 0, nil, nil, internal.ErrRegexNotSupported
+	if opts.Mode == SearchModeRegex {
+		if !SupportsRegex() {
+			return 0, nil, nil, internal.ErrRegexNotSupported
+		}
+		if err := checkRegex(opts); err != nil {
+			return 0, nil, nil, err
+		}
 	}
 	if opts.Paginator != nil {
 		skip, take := opts.GetSkipTake()
@@ -156,7 +252,12 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 		}
 	}
 
+	release, err := takeSearchSlot(ctx)
+	if err != nil {
+		return 0, nil, nil, err
+	}
 	total, results, resultLanguages, err := (*globalIndexer.Load()).Search(ctx, opts)
+	release()
 	if err != nil {
 		return 0, nil, nil, err
 	}

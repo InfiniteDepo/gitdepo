@@ -68,7 +68,7 @@ func SearchCode(ctx *context.APIContext) {
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 	//   "503":
-	//     description: the code indexer is not available
+	//     description: the code indexer is not available, or code search is busy
 
 	if !setting.Indexer.RepoIndexerEnabled {
 		ctx.Error(http.StatusServiceUnavailable, "", "code search is not enabled")
@@ -133,6 +133,10 @@ func SearchCode(ctx *context.APIContext) {
 	})
 	if errors.Is(err, code_indexer.ErrInvalidQuery) {
 		ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+		return
+	} else if errors.Is(err, code_indexer.ErrSearchBusy) {
+		ctx.Resp.Header().Set("Retry-After", "5")
+		ctx.Error(http.StatusServiceUnavailable, "", err.Error())
 		return
 	} else if err != nil {
 		if !code_indexer.IsAvailable(ctx) {
