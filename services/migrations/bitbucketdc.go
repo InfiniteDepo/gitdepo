@@ -253,11 +253,14 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 			break
 		}
 		// Bitbucket's rate limit, or a server that is starting or busy: wait as it asks
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10)) // so the connection can be reused
 		resp.Body.Close()
+		timer := time.NewTimer(bitbucketRetryWait(resp.Header.Get("Retry-After"), attempt))
 		select {
 		case <-d.ctx.Done():
+			timer.Stop()
 			return d.ctx.Err()
-		case <-time.After(bitbucketRetryWait(resp.Header.Get("Retry-After"), attempt)):
+		case <-timer.C:
 		}
 	}
 	defer resp.Body.Close()
@@ -286,7 +289,9 @@ var bitbucketRetryBase = time.Second
 // else a backoff doubling from bitbucketRetryBase, never more than bitbucketMaxRetryWait.
 func bitbucketRetryWait(retryAfter string, attempt int) time.Duration {
 	wait := bitbucketRetryBase << min(attempt, 20)
-	if secs, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); err == nil && secs >= 0 {
+	if secs, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); errors.Is(err, strconv.ErrRange) && secs > 0 {
+		wait = bitbucketMaxRetryWait // more digits than an int64 holds
+	} else if err == nil && secs >= 0 {
 		wait = time.Duration(min(secs, int64(bitbucketMaxRetryWait/time.Second))) * time.Second
 	} else if at, err := http.ParseTime(retryAfter); err == nil {
 		wait = max(time.Until(at), 0)

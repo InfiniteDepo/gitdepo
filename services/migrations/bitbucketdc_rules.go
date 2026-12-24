@@ -132,18 +132,16 @@ func (p *bitbucketPlanner) planRules(owner *BitbucketImportItem, path string, se
 		}
 		known := slices.Contains([]string{"read-only", "pull-request-only", "no-deletes", "fast-forward-only"}, r.Type)
 		item := &BitbucketImportItem{Kind: "rule", Bitbucket: util.StripControl(owner.Bitbucket + " " + r.Type + " " + r.Matcher.ID), Target: owner.Name}
-		why := ""
 		if !ok || !known {
-			why = "unmapped"
-		} else if _, err := linearglob.CompileExact(name, '/'); err != nil || strings.ContainsFunc(r.Matcher.ID, unicode.IsControl) {
-			why = "unmapped: the pattern doesn't translate"
-		}
-		if why != "" {
 			if p.skipUnmapped {
-				p.add(item, BitbucketSkipped, why)
+				p.add(item, BitbucketSkipped, "unmapped")
 			} else {
-				p.add(item, BitbucketConflict, why+"; pass --skip-unmapped to import without it")
+				p.add(item, BitbucketConflict, "unmapped: pass --skip-unmapped to import without it")
 			}
+			continue
+		}
+		if _, err := linearglob.CompileExact(name, '/'); err != nil || strings.ContainsFunc(r.Matcher.ID, unicode.IsControl) {
+			p.add(item, BitbucketConflict, "the pattern doesn't translate")
 			continue
 		}
 		m := byName[name]

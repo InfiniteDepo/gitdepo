@@ -1034,18 +1034,21 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 		if pr.MergeBase == "" {
 			// No mergebase -> no basis for any patches
 			log.Warn("PR #%d in %s/%s: does not have a merge base, all review comments will be ignored", pr.Index, g.repoOwner, g.repoName)
+			noteDroppedOpenTasks(g.ctx, pr.Index, review.Comments...)
 			continue
 		}
 
 		headCommitID, err := g.gitRepo.GetRefCommitID(pr.GetGitRefName())
 		if err != nil {
 			log.Warn("PR #%d GetRefCommitID[%s] in %s/%s: %v, all review comments will be ignored", pr.Index, pr.GetGitRefName(), g.repoOwner, g.repoName, err)
+			noteDroppedOpenTasks(g.ctx, pr.Index, review.Comments...)
 			continue
 		}
 
 		for _, comment := range review.Comments {
 			// Skip code comment if it doesn't have a diff it is commenting on.
 			if comment.DiffHunk == "" {
+				noteDroppedOpenTasks(g.ctx, pr.Index, comment)
 				continue
 			}
 

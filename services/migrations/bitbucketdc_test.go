@@ -561,6 +561,8 @@ func TestBitbucketRetryWait(t *testing.T) {
 		{"0", 5, 0},
 		{" 7 ", 0, 7 * time.Second},
 		{"86400", 0, bitbucketMaxRetryWait},
+		{"99999999999999999999", 0, bitbucketMaxRetryWait},
+		{"-99999999999999999999", 0, time.Second},
 		{"-3", 0, time.Second},
 		{time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0, 0},
 		{time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 0, bitbucketMaxRetryWait},
