@@ -3266,8 +3266,26 @@
 	"repo.pulls.stack.changed": "the stack changed since you opened this page.",
 	"repo.pulls.stack.head_changed": "the stack changed since you opened this page (%s got new commits). Review it and try again.",
 	"repo.pulls.stack.too_long": "the stack is too long to merge at once.",
-	"repo.pulls.stack.merge_queue": "Merge stack isn't available because %s requires the merge queue. Add the pull requests to the queue from the bottom up.",
-	"repo.pulls.stack.merge_queue_refused": "the target branch requires the merge queue. Add the pull requests to the queue from the bottom up.",
+	"repo.pulls.stack.merge_queue_gone": "the target branch no longer requires the merge queue. Open the pull request again to merge the stack.",
+	"repo.pulls.stack.in_merge_queue": "This pull request is in the merge queue of %s. Its timeline shows when it merges, or why it left the queue.",
+	"repo.pulls.stack.queue_button": {
+		"one": "Add stack (%d pull request) to the merge queue of %s",
+		"other": "Add stack (%d pull requests) to the merge queue of %s"
+	},
+	"repo.pulls.stack.queue_confirm_title": {
+		"one": "Add %d pull request to the merge queue of %s?",
+		"other": "Add %d pull requests to the merge queue of %s?"
+	},
+	"repo.pulls.stack.queue_confirm_text": "They join the merge queue of %s one after the other, in this order. Each is tested on top of the ones ahead of it, with only its own commits when the one below it is squash- or rebase-merged, and moves onto %s when the one below it merges. If one leaves the queue without merging, the ones above it leave too.",
+	"repo.pulls.stack.queue_confirm_button": {
+		"one": "Add %d pull request to the merge queue",
+		"other": "Add %d pull requests to the merge queue"
+	},
+	"repo.pulls.stack.queued": {
+		"one": "Added %d pull request to the merge queue.",
+		"other": "Added %d pull requests to the merge queue."
+	},
+	"repo.pulls.stack.nothing_queued": "Nothing was added to the merge queue: %s",
 	"repo.pulls.stack.base_is_head": "the target branch is the head branch of a pull request of the stack.",
 	"repo.pulls.stack.already_exists": "a pull request from its branch to the target branch already exists.",
 	"repo.pulls.stack.branch_kept": "#%d: %s",
@@ -3482,10 +3500,13 @@
 	"repo.pulls.merge_queue.reason.branch_missing": "The target branch no longer exists.",
 	"repo.pulls.merge_queue.reason.empty": "The pull request changes nothing on top of the branch and the pull requests ahead of it.",
 	"repo.pulls.merge_queue.reason.build_failed": "The queue failed to build its test commit three times in a row, for example because the head repository is gone or the pull request changes nothing.",
+	"repo.pulls.merge_queue.reason.stack_parent": "The pull request below it in the stack left the merge queue without merging:",
+	"repo.pulls.merge_queue.reason.stack_retarget": "It could not be moved onto the target branch after the pull request below it in the stack merged.",
 	"repo.pulls.merge_queue.reason.merge_failed": "The merge failed. Add the pull request to the queue again, or ask a repository admin.",
 	"repo.pulls.merge_queue.added": "The pull request was added to the merge queue.",
 	"repo.pulls.merge_queue.removed": "The pull request was removed from the merge queue.",
 	"repo.pulls.merge_queue.already_queued": "The pull request is already in the merge queue.",
+	"repo.pulls.merge_queue.merge_refused": "The pull request is in the merge queue: it merges only through the queue. Remove it from the queue first.",
 	"repo.pulls.merge_queue.not_queued": "The pull request is not in the merge queue.",
 	"repo.pulls.merge_queue.no_permission": "You may not remove this pull request from the merge queue.",
 	"repo.settings.merge_queue.invalid.merge_style": "Merge queue: choose merge, rebase, rebase-merge or squash as the merge method, or the one chosen when adding.",
@@ -4986,5 +5007,6 @@
 	"repo.pulls.veto.dependencies": "An open dependency blocks the pull request.",
 	"repo.pulls.veto.rules_file": "The rules file of the target branch is invalid.",
 	"repo.pulls.veto.rules_file_change": "This pull request changes the rules file to an invalid one.",
+	"repo.pulls.veto.merge_queue": "This pull request is in the merge queue: it merges only through the queue.",
 	"repo.pulls.veto.other": "Another check blocks the merge."
 }

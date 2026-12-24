@@ -378,17 +378,27 @@ func TestPullStackWeb(t *testing.T) {
 				assert.Equal(t, prs[i].HeadBranch, pr.BaseBranch)
 			}
 
-			// the page says so and has no button or dialog
+			// the page offers to add the stack to the queue instead
 			doc := stackPage(t, owner, repo, prs[2])
-			assert.Equal(t, "Merge stack isn't available because main requires the merge queue. Add the pull requests to the queue from the bottom up.",
-				strings.Join(strings.Fields(doc.Find("#merge-stack-queue").Text()), " "))
-			assert.Zero(t, doc.Find("#pull-stack-merge button").Length())
-			assert.Zero(t, doc.Find("#merge-stack").Length())
+			assert.Equal(t, "Add stack (3 pull requests) to the merge queue of main",
+				strings.Join(strings.Fields(doc.Find("#pull-stack-merge button").Text()), " "))
+			assert.Equal(t, "Add 3 pull requests to the merge queue of main?",
+				strings.Join(strings.Fields(doc.Find("#merge-stack-title").Text()), " "))
+			assert.Zero(t, doc.Find(`#merge-stack-style option[value="fast-forward-only"]`).Length())
+			assert.Equal(t, formHeads, stackFormHeads(doc))
 
-			// a stale page posts anyway
+			// the queue requires no checks here: the stack merges at once, each retargeted after the one below
 			flash := postMergeStack(t, owner, repo, prs[2], stackValues(formHeads, false))
-			assert.Equal(t, "Nothing was merged: the target branch requires the merge queue. Add the pull requests to the queue from the bottom up.", flash)
-			assertMerged(t, false, prs...)
+			assert.Equal(t, "Added 3 pull requests to the merge queue.", flash)
+			settleMergeQueues(t)
+			assertMerged(t, true, prs...)
+			for _, pr := range prs {
+				assert.Equal(t, "main", unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID}).BaseBranch)
+			}
+
+			// a stale page posts again
+			flash = postMergeStack(t, owner, repo, prs[2], stackValues(formHeads, false))
+			assert.Equal(t, "Nothing was merged: the stack changed since you opened this page.", flash)
 		})
 
 		t.Run("MarksQueries", func(t *testing.T) {

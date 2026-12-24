@@ -118,6 +118,8 @@ type swaggerParameterBodies struct {
 	EditPullRequestOption api.EditPullRequestOption
 	// in:body
 	MergePullRequestOption forms.MergePullRequestForm
+	// in:body
+	AddStackToMergeQueueOption api.AddStackToMergeQueueOption
 
 	// in:body
 	CreateReleaseOption api.CreateReleaseOption

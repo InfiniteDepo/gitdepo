@@ -23859,6 +23859,76 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/pulls/{index}/stack/merge-queue": {
+      "post": {
+        "description": "The base branch of the stack must have a branch protection rule that requires a merge queue. The pull requests join the queue one after the other, in order, after the same checks as Merge stack. Each but the bottom one keeps targeting the head branch of the one below it until that one merges, is tested with only its own commits when that one is squash- or rebase-merged, and leaves the queue when that one leaves it unmerged. Either all of them are added or none.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Add the pull requests of a stack, from the bottom up to this one, to the merge queue",
+        "operationId": "repoAddStackToMergeQueue",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "index of the top pull request to add",
+            "name": "index",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/AddStackToMergeQueueOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/MergeQueueEntryList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "405": {
+            "$ref": "#/responses/error"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "413": {
+            "$ref": "#/responses/quotaExceeded"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/pulls/{index}/tasks": {
       "get": {
         "produces": [
@@ -34376,6 +34446,36 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "AddStackToMergeQueueOption": {
+      "description": "AddStackToMergeQueueOption adds the pull requests of a stack, from the bottom up to the one of the request, to the\nmerge queue of the stack's base branch",
+      "type": "object",
+      "properties": {
+        "Do": {
+          "description": "merge style; the merge queue rule's style wins when it sets one",
+          "type": "string",
+          "enum": [
+            "merge",
+            "rebase",
+            "rebase-merge",
+            "squash"
+          ]
+        },
+        "delete_branch_after_merge": {
+          "description": "delete the head branch of each pull request after it merged",
+          "type": "boolean",
+          "x-go-name": "DeleteBranchAfterMerge"
+        },
+        "pull_requests": {
+          "description": "the pull requests from the bottom of the stack up to the one of the request, each with the head it must still\nhave (see GET /repos/{owner}/{repo}/pulls/{index}/stack)",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/StackHeadOption"
+          },
+          "x-go-name": "PullRequests"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "AddTimeOption": {
       "description": "AddTimeOption options for adding time to an issue",
       "type": "object",
@@ -43445,7 +43545,8 @@
             "signing",
             "dependencies",
             "rules_file",
-            "rules_file_change"
+            "rules_file_change",
+            "merge_queue"
           ],
           "x-go-name": "Check"
         },
@@ -45744,6 +45845,22 @@
         "path": {
           "type": "string",
           "x-go-name": "Path"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "StackHeadOption": {
+      "description": "StackHeadOption is a pull request of a stack and the head commit it must still have",
+      "type": "object",
+      "properties": {
+        "head_sha": {
+          "type": "string",
+          "x-go-name": "HeadSHA"
+        },
+        "number": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Number"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
