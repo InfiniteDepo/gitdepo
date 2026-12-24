@@ -2590,7 +2590,7 @@
     },
     "/admin/repo-bundles/restore": {
       "post": {
-        "description": "Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "description": "Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set, and a mirror, an archived repository or one that is not ready is refused. A forced restore leaves the merge state of open pull requests to their next check. LFS objects, the wiki, issues and pull requests are not in the bundles.",
         "consumes": [
           "application/json"
         ],

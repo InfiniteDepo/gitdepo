@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
@@ -24,6 +25,7 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	repo_service "forgejo.org/services/repository"
@@ -77,9 +79,21 @@ func Target(ctx context.Context, opts RestoreOptions) (*repo_model.RepoBundle, e
 // changes nothing; then the target is filled under its write lock. A missing target is created (private), owned by
 // opts.OwnerName. Git data only: LFS objects, the wiki, issues and pull requests are not in the bundles.
 func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*repo_model.Repository, *repo_model.RepoBundle, error) {
+	if setting.GetMaintenance(ctx).ReadOnly() {
+		return nil, nil, util.NewPermissionDeniedErrorf("the instance is in maintenance mode")
+	}
 	b, err := Target(ctx, opts)
 	if err != nil {
 		return nil, nil, err
+	}
+	repo, err := repo_model.GetRepositoryByOwnerAndName(ctx, opts.OwnerName, opts.RepoName)
+	if err != nil && !repo_model.IsErrRepoNotExist(err) {
+		return nil, nil, err
+	}
+	if repo != nil {
+		if err := checkTarget(repo, b); err != nil {
+			return nil, nil, err
+		}
 	}
 	chain, err := repo_model.GetRepoBundleChain(ctx, b)
 	if err != nil {
@@ -100,9 +114,8 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		return nil, nil, err
 	}
 
-	repo, err := repo_model.GetRepositoryByOwnerAndName(ctx, opts.OwnerName, opts.RepoName)
-	created := false
-	if repo_model.IsErrRepoNotExist(err) {
+	created := repo == nil
+	if created {
 		owner, err := user_model.GetUserByName(ctx, opts.OwnerName)
 		if err != nil {
 			return nil, nil, err
@@ -112,25 +125,37 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		}); err != nil {
 			return nil, nil, err
 		}
-		created = true
-	} else if err != nil {
-		return nil, nil, err
-	}
-	if repo.ObjectFormatName != b.ObjectFormat {
-		return nil, nil, util.NewInvalidArgumentErrorf("the target repository uses %s, the bundles %s", repo.ObjectFormatName, b.ObjectFormat)
 	}
 
 	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
 		return fill(ctx, doer, repo, staging, b, opts.Force)
 	}); err != nil {
-		if created {
-			if err := repo_service.DeleteRepositoryDirectly(ctx, repo.ID, repo_service.DeleteRepositoryOpts{}); err != nil {
+		if created { // the request may be gone: the cleanup must not stop with it
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+			defer cancel()
+			if err := repo_service.DeleteRepositoryDirectly(cleanupCtx, repo.ID, repo_service.DeleteRepositoryOpts{}); err != nil {
 				log.Error("Delete repository %d after a failed restore: %v", repo.ID, err)
 			}
 		}
 		return nil, nil, err
 	}
 	return repo, b, nil
+}
+
+// checkTarget refuses an existing target a restore must not write into: a mirror (its next sync would undo the
+// restore), an archived repository, one that isn't ready (being migrated or created), or one of another object format.
+func checkTarget(repo *repo_model.Repository, b *repo_model.RepoBundle) error {
+	switch {
+	case repo.IsMirror:
+		return util.NewInvalidArgumentErrorf("the target repository is a mirror")
+	case repo.IsArchived:
+		return util.NewInvalidArgumentErrorf("the target repository is archived")
+	case repo.Status != repo_model.RepositoryReady:
+		return util.NewInvalidArgumentErrorf("the target repository is not ready")
+	case repo.ObjectFormatName != b.ObjectFormat:
+		return util.NewInvalidArgumentErrorf("the target repository uses %s, the bundles %s", repo.ObjectFormatName, b.ObjectFormat)
+	}
+	return nil
 }
 
 // prepare checks every bundle of chain and applies it to a new repository at staging, then sets the refs of b there.
@@ -196,6 +221,10 @@ func download(b *repo_model.RepoBundle, file string) error {
 	return f.Close()
 }
 
+// AfterEmptyCheck runs in fill right after the target's refs were read, with the write lock held; tests use it to
+// change the target at that moment.
+var AfterEmptyCheck = func(context.Context, *repo_model.Repository) {}
+
 // fill replaces the branches and tags of repo with the ones of staging; ctx holds repo's write lock.
 func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, staging string, b *repo_model.RepoBundle, force bool) error {
 	repoPath := repo.RepoPath()
@@ -206,9 +235,16 @@ func fill(ctx context.Context, doer *user_model.User, repo *repo_model.Repositor
 	if len(existing) > 0 && !force {
 		return ErrNotEmpty
 	}
-	if _, stderr, err := git.NewCommand(ctx, "fetch", "--prune", "--force", "--no-tags", "--no-write-fetch-head").
-		AddDynamicArguments(staging).AddArguments("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*").
-		RunStdString(&git.RunOpts{Dir: repoPath}); err != nil {
+	AfterEmptyCheck(ctx, repo)
+	// the lock is shared, so a push can land after the check: only a forced restore replaces and removes refs;
+	// otherwise the fetch is atomic and refuses to move any ref that appeared meanwhile (fast-forwards aside)
+	cmd := git.NewCommand(ctx, "fetch", "--atomic", "--no-tags", "--no-write-fetch-head")
+	if force {
+		cmd.AddArguments("--prune", "--force").AddDynamicArguments(staging).AddArguments("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+	} else {
+		cmd.AddDynamicArguments(staging).AddArguments("refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
+	}
+	if _, stderr, err := cmd.RunStdString(&git.RunOpts{Dir: repoPath}); err != nil {
 		return git.ConcatenateError(err, stderr)
 	}
 

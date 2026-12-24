@@ -58,7 +58,7 @@ func RestoreRepoBundle(ctx *context.APIContext) {
 	// swagger:operation POST /admin/repo-bundles/restore admin adminRestoreRepoBundle
 	// ---
 	// summary: Restore the branches and tags of a repository from its backup bundles
-	// description: Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set. LFS objects, the wiki, issues and pull requests are not in the bundles.
+	// description: Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set, and a mirror, an archived repository or one that is not ready is refused. A forced restore leaves the merge state of open pull requests to their next check. LFS objects, the wiki, issues and pull requests are not in the bundles.
 	// consumes:
 	// - application/json
 	// produces:
@@ -97,6 +97,8 @@ func RestoreRepoBundle(ctx *context.APIContext) {
 		ctx.JSON(http.StatusCreated, convert.ToRepo(ctx, repo, access_model.Permission{AccessMode: perm.AccessModeOwner}))
 	case errors.Is(err, repobundle.ErrNotEmpty), repo_model.IsErrRepoAlreadyExist(err):
 		ctx.Error(http.StatusConflict, "", err)
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden, "", err)
 	case errors.Is(err, util.ErrNotExist):
 		ctx.NotFound(err)
 	case errors.Is(err, util.ErrInvalidArgument), repobundle.IsErrCorrupt(err):

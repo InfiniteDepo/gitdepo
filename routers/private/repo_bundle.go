@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 
+	audit_model "forgejo.org/models/audit"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
@@ -31,13 +32,20 @@ func RestoreRepoBundle(ctx *app_context.PrivateContext) {
 		ctx.JSON(http.StatusForbidden, private.Response{UserMsg: "--doer must be a site administrator"})
 		return
 	}
-	repo, b, err := repobundle.Restore(ctx, doer, repobundle.RestoreOptions{
+	// a command line run: its entries name the admin it runs as (data.task)
+	auditCtx := audit_model.WithActor(ctx, &audit_model.Actor{
+		Type: audit_model.ActorCLI, Credential: audit_model.Credential{Type: audit_model.CredentialCLI},
+		Task: fmt.Sprintf("repo_bundle_restore:%s(%d)", doer.Name, doer.ID),
+	})
+	repo, b, err := repobundle.Restore(auditCtx, doer, repobundle.RestoreOptions{
 		SourceRepoID: params.SourceRepoID, BundleID: params.BundleID, At: timeutil.TimeStamp(params.At),
 		OwnerName: params.Owner, RepoName: params.Name, Force: params.Force,
 	})
 	if err != nil {
 		status := http.StatusInternalServerError
 		switch {
+		case errors.Is(err, util.ErrPermissionDenied):
+			status = http.StatusForbidden
 		case errors.Is(err, util.ErrNotExist):
 			status = http.StatusNotFound
 		case errors.Is(err, util.ErrInvalidArgument), repobundle.IsErrCorrupt(err), repo_model.IsErrRepoAlreadyExist(err):

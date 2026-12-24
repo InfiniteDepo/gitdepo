@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/optional"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	api "forgejo.org/modules/structs"
@@ -55,8 +57,9 @@ func bundleRefs(t *testing.T, repoPath string) map[string]string {
 	require.NoError(t, err)
 	refs := map[string]string{}
 	for line := range strings.SplitSeq(strings.TrimSpace(stdout), "\n") {
-		sha, ref, _ := strings.Cut(line, " ")
-		refs[ref] = sha
+		if sha, ref, ok := strings.Cut(line, " "); ok {
+			refs[ref] = sha
+		}
 	}
 	return refs
 }
@@ -334,4 +337,88 @@ func TestRepoBundleRetention(t *testing.T) {
 	unittest.AssertNotExistsBean(t, &repo_model.RepoBundle{ID: fulls[2].ID})
 	unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: fulls[3].ID})
 	assert.FileExists(t, filepath.Join(dir, fulls[3].Path))
+}
+
+func TestRepoBundleRestoreGuards(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		mockBackups(t)
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		repo := forgery.CreateRepository(t, user2, &forgery.CreateRepositoryOptions{Files: forgery.FilesInit{Readme: "Default"}})
+		b, err := repobundle.Export(db.DefaultContext, repo)
+		require.NoError(t, err)
+		restore := func(name string, force bool) error {
+			_, _, err := repobundle.Restore(ctx, admin, repobundle.RestoreOptions{
+				SourceRepoID: repo.ID, OwnerName: user2.Name, RepoName: name, Force: force,
+			})
+			return err
+		}
+		// commitIn makes a commit in a bare repository and returns it
+		commitIn := func(dir string) string {
+			tree := gitIn(t, dir, "mktree")
+			return gitIn(t, dir, "commit-tree", tree, "-m", "pushed meanwhile")
+		}
+
+		t.Run("a ref pushed after the emptiness check is kept", func(t *testing.T) {
+			target := forgery.CreateRepository(t, user2, nil)
+			var pushed string
+			defer test.MockVariableValue(&repobundle.AfterEmptyCheck, func(_ context.Context, r *repo_model.Repository) {
+				pushed = commitIn(r.RepoPath())
+				gitIn(t, r.RepoPath(), "update-ref", "refs/heads/intruder", pushed)
+			})()
+			require.NoError(t, restore(target.Name, false))
+			refs := bundleRefs(t, target.RepoPath())
+			assert.Equal(t, pushed, refs["refs/heads/intruder"])
+			assert.Equal(t, b.Refs["refs/heads/main"], refs["refs/heads/main"])
+		})
+
+		t.Run("a ref pushed after the emptiness check is not overwritten", func(t *testing.T) {
+			target := forgery.CreateRepository(t, user2, nil)
+			var pushed string
+			defer test.MockVariableValue(&repobundle.AfterEmptyCheck, func(_ context.Context, r *repo_model.Repository) {
+				pushed = commitIn(r.RepoPath())
+				gitIn(t, r.RepoPath(), "update-ref", "refs/heads/main", pushed)
+			})()
+			require.Error(t, restore(target.Name, false))
+			assert.Equal(t, map[string]string{"refs/heads/main": pushed}, bundleRefs(t, target.RepoPath()))
+		})
+
+		t.Run("refused in read-only maintenance mode", func(t *testing.T) {
+			defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+			require.ErrorIs(t, restore("restored-maintenance", false), util.ErrPermissionDenied)
+			_, extra := private.RestoreRepoBundle(t.Context(), private.RepoBundleRestoreParams{
+				Doer: admin.Name, SourceRepoID: repo.ID, Owner: user2.Name, Name: "restored-maintenance",
+			})
+			require.True(t, extra.HasError())
+			unittest.AssertNotExistsBean(t, &repo_model.Repository{OwnerID: user2.ID, LowerName: "restored-maintenance"})
+		})
+
+		t.Run("refused into a mirror, an archived or a migrating repository", func(t *testing.T) {
+			for _, change := range []func(*repo_model.Repository) string{
+				func(r *repo_model.Repository) string { r.IsMirror = true; return "is_mirror" },
+				func(r *repo_model.Repository) string { r.IsArchived = true; return "is_archived" },
+				func(r *repo_model.Repository) string { r.Status = repo_model.RepositoryBeingMigrated; return "status" },
+			} {
+				target := forgery.CreateRepository(t, user2, nil)
+				col := change(target)
+				_, err := db.GetEngine(db.DefaultContext).ID(target.ID).Cols(col).Update(target)
+				require.NoError(t, err)
+				require.ErrorIs(t, restore(target.Name, true), util.ErrInvalidArgument, col)
+				assert.Empty(t, bundleRefs(t, target.RepoPath()), col)
+			}
+		})
+
+		t.Run("the command line restore names its doer in the audit log", func(t *testing.T) {
+			text, extra := private.RestoreRepoBundle(t.Context(), private.RepoBundleRestoreParams{
+				Doer: admin.Name, SourceRepoID: repo.ID, Owner: user2.Name, Name: "restored-cli",
+			})
+			require.False(t, extra.HasError(), extra.UserMsg)
+			assert.Contains(t, text, "restored-cli")
+			restored := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: user2.ID, LowerName: "restored-cli"})
+			e := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.repository.restored_from_bundle", RepoID: restored.ID})
+			assert.Equal(t, "cli", e.ActorType)
+			assert.Equal(t, fmt.Sprintf("repo_bundle_restore:%s(%d)", admin.Name, admin.ID), auditData(t, e)["task"])
+		})
+	})
 }

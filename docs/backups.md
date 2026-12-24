@@ -21,8 +21,8 @@ Not in the bundles: LFS objects, the wiki, pull request refs, issues, pull reque
 
 `gitdepo admin repo-bundle list --repo-id N` lists the bundles. `gitdepo admin repo-bundle restore --repo-id N --doer <admin> --owner <owner> --name <name> [--bundle ID | --at 2026-03-04]` (or `POST /api/v1/admin/repo-bundles/restore`, site admins) restores the branches and tags of a point: the given bundle, or the newest one written at or before `--at` (a date is the end of that day, UTC), or else the newest one.
 
-Every bundle of the chain is downloaded and checked first, its checksum and then `git bundle verify`, and applied to a temporary repository; a corrupt chain changes nothing. The target is created (private) if it doesn't exist; an existing one must have no branches or tags, unless `--force` (`force`), which replaces them. The restore is recorded in the audit log as `repo.repository.restored_from_bundle`.
+Every bundle of the chain is downloaded and checked first, its checksum and then `git bundle verify`, and applied to a temporary repository; a corrupt chain changes nothing. The target is created (private) if it doesn't exist; an existing one must have no branches or tags, unless `--force` (`force`), which replaces them (and removes the ones the backup doesn't have). Without force the refs are written in one atomic fetch that never replaces a ref pushed meanwhile. A mirror, an archived repository and one that isn't ready are refused, and so is every restore in read-only maintenance mode. A forced restore leaves the merge state of open pull requests to their next check. The restore is recorded in the audit log as `repo.repository.restored_from_bundle`; a command line restore names its `--doer` (`data.task`).
 
-## Open question
+## Off-cluster copy (next slice)
 
-An off-cluster recovery copy for critical repositories (a bundle to Blob or S3 after each push, a push mirror, or documentation only) is not decided yet.
+Decided, not built yet: an opt-in copy, per organization or repository, of a bundle after each push to a separate Azure Blob storage account (ideally in another subscription or region, with versioning and immutability), authenticated with workload identity, with no stored keys. Every bundle read and write goes through `repobundle.Store`, so that slice adds the second target there.

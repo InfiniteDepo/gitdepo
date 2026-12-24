@@ -129,6 +129,9 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 	if err != nil {
 		return nil, err
 	}
+	if err := settleRefs(ctx, repoPath, file, empty, refs, exclude); err != nil {
+		return nil, err
+	}
 	if !empty { // no new object (a branch created at a known commit): only the refs are recorded
 		b.Path = fmt.Sprintf("%d/%d-%s.bundle", repo.ID, now, util.CryptoRandomString(util.RandomStringLow))
 		if b.SHA256, b.Size, err = upload(file, b.Path); err != nil {
@@ -202,6 +205,51 @@ func createBundle(ctx context.Context, repoPath, file string, refs map[string]st
 		return true, nil
 	}
 	return false, git.ConcatenateError(err, stderr.String())
+}
+
+// settleRefs makes refs the tips the bundle holds: a ref can move between reading the refs and writing the bundle
+// (git resolves the names again), so the header's tips replace the ones read. A ref the header leaves out must be
+// reachable from exclude (the earlier bundles); else it moved meanwhile to a commit in no bundle, and the bundle is
+// refused (the next run writes it).
+func settleRefs(ctx context.Context, repoPath, file string, empty bool, refs map[string]string, exclude []string) error {
+	listed := map[string]bool{}
+	if !empty {
+		stdout, stderr, err := git.NewCommand(ctx, "bundle", "list-heads").AddDynamicArguments(file).RunStdString(&git.RunOpts{Dir: repoPath})
+		if err != nil {
+			return git.ConcatenateError(err, stderr)
+		}
+		for line := range strings.SplitSeq(strings.TrimSpace(stdout), "\n") {
+			if sha, ref, ok := strings.Cut(line, " "); ok {
+				refs[ref], listed[ref] = sha, true
+			}
+		}
+	}
+	var revs strings.Builder
+	for ref, sha := range refs {
+		if !listed[ref] {
+			revs.WriteString(sha + "\n")
+		}
+	}
+	if revs.Len() == 0 {
+		return nil
+	}
+	if len(exclude) == 0 {
+		return errors.New("a ref moved while the bundle was written")
+	}
+	for _, id := range exclude {
+		revs.WriteString("^" + id + "\n")
+	}
+	stdout := new(bytes.Buffer)
+	stderr := new(bytes.Buffer)
+	if err := git.NewCommand(ctx, "rev-list", "-n1", "--stdin").Run(&git.RunOpts{
+		Dir: repoPath, Stdin: strings.NewReader(revs.String()), Stdout: stdout, Stderr: stderr,
+	}); err != nil {
+		return git.ConcatenateError(err, stderr.String())
+	}
+	if stdout.Len() > 0 {
+		return errors.New("a ref moved while the bundle was written")
+	}
+	return nil
 }
 
 // upload saves file in the bundle store and returns its checksum and size.
