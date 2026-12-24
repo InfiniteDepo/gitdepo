@@ -31,10 +31,12 @@ var ErrMergeQueueEmptyBuild = errors.New("the pull request changes nothing on to
 var ErrMergeQueueNotRecorded = errors.New("the push of the build was not recorded as its merge")
 
 // BuildMergeQueueCommit merges pr, at expectedHeadCommitID, with mergeStyle and the default message on top of the
-// commit onto of the base repository, as doer. It calls start with the new commit, and if start reports true it pushes
+// commit onto of the base repository, as doer. When upstream is set (the head of the pull request of a stack that pr is
+// stacked on) and onto lacks it, only the commits of pr that upstream lacks are merged: they are rebased onto onto
+// first (restacked). It calls start with the new commit, and if start reports true it pushes
 // the commit to branch of the base repository without running the hooks. It returns the new commit, "" when start
 // reported false.
-func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, mergeStyle repo_model.MergeStyle, expectedHeadCommitID, onto, branch string, start func(sha string) (bool, error)) (string, error) {
+func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, mergeStyle repo_model.MergeStyle, expectedHeadCommitID, onto, upstream, branch string, start func(sha string) (bool, error)) (string, error) {
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return "", err
 	}
@@ -67,6 +69,11 @@ func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, do
 		message += "\n\n" + body
 	}
 
+	if upstream != "" {
+		if err := restackTracking(mergeCtx, upstream); err != nil {
+			return "", err
+		}
+	}
 	if err := doMergeStyle(mergeCtx, mergeStyle, message); err != nil {
 		return "", err
 	}
@@ -98,6 +105,34 @@ func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, do
 		return "", fmt.Errorf("git push of the merge queue build of %v: %w\n%s", pr, err, mergeCtx.errbuf.String())
 	}
 	return mergeCommitID, nil
+}
+
+// restackTracking rebases the commits of the tracking branch that upstream lacks onto the base branch and makes the
+// result the tracking branch, unless the base branch has upstream (the pull request below was merged with its commits).
+func restackTracking(ctx *mergeContext, upstream string) error {
+	err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(upstream, baseBranch).Run(ctx.RunOpts())
+	ctx.outbuf.Reset()
+	ctx.errbuf.Reset()
+	if err == nil {
+		return nil
+	} else if !git.IsErrorExitCode(err, 1) {
+		return fmt.Errorf("git merge-base --is-ancestor in the temporary repository for %v: %w", ctx.pr, err)
+	}
+	if err := rebaseTrackingOnToBase(ctx, repo_model.MergeStyleRebaseUpdate, upstream); err != nil {
+		return err
+	}
+	for _, cmd := range []*git.Command{
+		git.NewCommand(ctx, "checkout").AddDynamicArguments(baseBranch),
+		git.NewCommand(ctx, "branch", "-f").AddDynamicArguments(trackingBranch, stagingBranch),
+		git.NewCommand(ctx, "branch", "-D").AddDynamicArguments(stagingBranch),
+	} {
+		if err := cmd.Run(ctx.RunOpts()); err != nil {
+			return fmt.Errorf("restack of %v in the temporary repository: %w\n%s", ctx.pr, err, ctx.errbuf.String())
+		}
+		ctx.outbuf.Reset()
+		ctx.errbuf.Reset()
+	}
+	return nil
 }
 
 // MergeQueued fast-forwards base, the base branch of pr, from expectedOld to sha, a tested merge queue build that has pr

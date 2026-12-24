@@ -1569,6 +1569,7 @@ type AutoMergeInfo struct {
 	New    int64  `json:"new,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	SHA    string `json:"sha,omitempty"`
+	Parent int64  `json:"parent,omitempty"` // the index of the pull request below it in a stack, for reason stack_parent
 }
 
 // AutoMergeInfo decodes Content; comments without data (older ones) give the zero value.

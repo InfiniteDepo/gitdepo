@@ -161,7 +161,7 @@ type PullMergeCheck struct {
 // PullMergeVeto is a check that blocks the merge of a pull request
 type PullMergeVeto struct {
 	// Check names the check
-	// enum: merged,closed,permission,work_in_progress,title_rule,merge_style,not_mergeable,checking,status_checks,head_branch_missing,approvals,approval_rules,requested_changes,review_requests,outdated_branch,unresolved_conversations,incomplete_tasks,protected_files,signing,dependencies,rules_file,rules_file_change
+	// enum: merged,closed,permission,work_in_progress,title_rule,merge_style,not_mergeable,checking,status_checks,head_branch_missing,approvals,approval_rules,requested_changes,review_requests,outdated_branch,unresolved_conversations,incomplete_tasks,protected_files,signing,dependencies,rules_file,rules_file_change,merge_queue
 	Check string `json:"check"`
 	// Message says why, in English
 	Message string `json:"message"`
@@ -175,6 +175,25 @@ type PullRequestStack struct {
 	// Truncated is true when the stack has more pull requests than are listed
 	Truncated    bool                  `json:"truncated"`
 	PullRequests []*StackedPullRequest `json:"pull_requests"`
+}
+
+// AddStackToMergeQueueOption adds the pull requests of a stack, from the bottom up to the one of the request, to the
+// merge queue of the stack's base branch
+type AddStackToMergeQueueOption struct {
+	// merge style; the merge queue rule's style wins when it sets one
+	// enum: merge,rebase,rebase-merge,squash
+	Do string `json:"Do" binding:"Required;In(merge,rebase,rebase-merge,squash)"`
+	// the pull requests from the bottom of the stack up to the one of the request, each with the head it must still
+	// have (see GET /repos/{owner}/{repo}/pulls/{index}/stack)
+	PullRequests []StackHeadOption `json:"pull_requests" binding:"Required"`
+	// delete the head branch of each pull request after it merged
+	DeleteBranchAfterMerge bool `json:"delete_branch_after_merge"`
+}
+
+// StackHeadOption is a pull request of a stack and the head commit it must still have
+type StackHeadOption struct {
+	Number  int64  `json:"number"`
+	HeadSHA string `json:"head_sha"`
 }
 
 // StackedPullRequest is a pull request of a stack
