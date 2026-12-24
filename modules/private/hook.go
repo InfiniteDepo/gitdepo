@@ -58,6 +58,8 @@ type HookPostReceiveResult struct {
 	Results      []HookPostReceiveBranchResult
 	RepoWasEmpty bool
 	Err          string
+	// Notice is shown in git's output after the push (a storage move of the repository runs)
+	Notice string `json:",omitempty"`
 }
 
 // HookPostReceiveBranchResult represents an individual branch result from PostReceive
