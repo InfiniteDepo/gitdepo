@@ -218,15 +218,44 @@ func TestGrepLimits(t *testing.T) {
 	assert.True(t, utf8.ValidString(res[0].LineCodes[0]))
 	assert.LessOrEqual(t, len(res[0].LineCodes[0]), grepMaxLineBytes)
 
-	res, err = GrepSearch(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 3})
+	res, incomplete, err := GrepSearchLimited(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 3})
 	require.NoError(t, err)
 	assert.Len(t, res, 3)
+	assert.True(t, incomplete)
+
+	res, incomplete, err = GrepSearchLimited(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 20})
+	require.NoError(t, err)
+	assert.Len(t, res, 20)
+	assert.False(t, incomplete, "exactly the limit is complete")
 
 	// the output limit stops reading early
-	res, err = GrepSearch(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 100, MatchesPerFile: 100, MaxOutputBytes: 2000})
+	res, incomplete, err = GrepSearchLimited(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 100, MatchesPerFile: 100, MaxOutputBytes: 2000})
 	require.NoError(t, err)
 	assert.NotEmpty(t, res)
 	assert.Less(t, len(res), 20)
+	assert.True(t, incomplete)
+}
+
+func TestGrepAmbiguousRef(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(DefaultContext, tmpDir, false, Sha1ObjectFormat.Name()))
+	gitRepo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	require.NoError(t, os.WriteFile(path.Join(tmpDir, "README"), []byte("first\n"), 0o666))
+	require.NoError(t, AddChanges(tmpDir, true))
+	require.NoError(t, CommitChanges(tmpDir, CommitChangesOptions{Message: "first"}))
+	require.NoError(t, gitRepo.CreateTag("amb", "HEAD"))
+	require.NoError(t, os.WriteFile(path.Join(tmpDir, "README"), []byte("second\n"), 0o666))
+	require.NoError(t, AddChanges(tmpDir, true))
+	require.NoError(t, CommitChanges(tmpDir, CommitChangesOptions{Message: "second"}))
+	require.NoError(t, gitRepo.CreateBranch("amb", "HEAD"))
+
+	// git warns that the name is ambiguous: no match is still no match, not an error
+	res, err := GrepSearch(t.Context(), gitRepo, "nothing", GrepOptions{RefName: "amb"})
+	require.NoError(t, err)
+	assert.Empty(t, res)
 }
 
 func TestGrepNoOptionInjection(t *testing.T) {

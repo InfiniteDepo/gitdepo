@@ -4,15 +4,20 @@
 package integration
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
+	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	perm_model "forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
@@ -21,6 +26,8 @@ import (
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	"forgejo.org/routers"
+	api_repo "forgejo.org/routers/api/v1/repo"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -130,6 +137,16 @@ func TestAPIRepoCodeSearchAtRef(t *testing.T) {
 		assert.Equal(t, all[1].Filename, page[0].Filename)
 	})
 
+	t.Run("incomplete", func(t *testing.T) {
+		req := NewRequest(t, "GET", "/api/v1/repos/user2/repo1/search/code?q=e&ref=grepdev").AddTokenAuth(token)
+		assert.Empty(t, MakeRequest(t, req, http.StatusOK).Header().Get("X-Search-Incomplete"))
+
+		defer test.MockVariableValue(&api_repo.GrepMaxFiles, 1)()
+		resp := MakeRequest(t, req, http.StatusOK)
+		assert.Equal(t, "true", resp.Header().Get("X-Search-Incomplete"))
+		assert.Equal(t, 1, totalCount(t, resp.Header().Get("X-Total-Count")))
+	})
+
 	t.Run("private repository", func(t *testing.T) {
 		v := url.Values{"q": {"a"}, "ref": {"master"}}
 		grepSearch(t, token, "user2/repo2", v, http.StatusOK)
@@ -162,7 +179,17 @@ func TestRepoSearchAtRef(t *testing.T) {
 		resp := MakeRequest(t, NewRequest(t, "GET", "/user2/repo1"+p+"?q=OnlyOnGrepDev"), http.StatusOK)
 		assert.Contains(t, resp.Body.String(), "grep_only.go", p)
 	}
-	resp := MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/search/branch/grepdev?q=(&mode=regexp"), http.StatusOK)
+
+	// a branch and a tag of the same name: the branch page searches the branch's commit
+	newBranchFile(t, user, repo, repo.DefaultBranch, "amb", "amb_branch.go", "func OnlyOnAmbBranch() {}")
+	require.NoError(t, gitRepo.CreateTag("amb", repo.DefaultBranch))
+	for q, want := range map[string]bool{"OnlyOnAmbBranch": true, "NothingAnywhere": false} {
+		resp := MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/search/branch/amb?q="+q), http.StatusOK)
+		assert.Equal(t, want, strings.Contains(resp.Body.String(), "amb_branch.go"), q)
+	}
+	resp := MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/search/tag/amb?q=OnlyOnAmbBranch"), http.StatusOK)
+	assert.NotContains(t, resp.Body.String(), "amb_branch.go")
+	resp = MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/search/branch/grepdev?q=(&mode=regexp"), http.StatusOK)
 	assert.Contains(t, resp.Body.String(), "not a valid regular expression")
 	MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/search/branch/nosuchbranch?q=a"), http.StatusNotFound)
 	MakeRequest(t, NewRequest(t, "GET", "/user2/repo2/search/branch/master?q=a"), http.StatusNotFound)
@@ -217,6 +244,50 @@ func TestAPISearchCodeAll(t *testing.T) {
 	}
 
 	MakeRequest(t, NewRequest(t, "GET", "/api/v1/search/code?q=a").AddTokenAuth(getUserToken(t, "user2", auth_model.AccessTokenScopeReadUser)), http.StatusForbidden)
+
+	// the total and the pages count only what is returned
+	req := NewRequest(t, "GET", "/api/v1/search/code?q=CrossRepoNeedle&limit=1&page=2").AddTokenAuth(owner)
+	resp := MakeRequest(t, req, http.StatusOK)
+	var page []api.CodeSearchResult
+	DecodeJSON(t, resp, &page)
+	assert.Len(t, page, 1)
+	assert.Equal(t, 2, totalCount(t, resp.Header().Get("X-Total-Count")))
+	assert.NotContains(t, resp.Header().Get("Link"), `rel="next"`)
+
+	t.Run("tokens of a repository, project, organization or job", func(t *testing.T) {
+		repoToken := &auth_model.AccessToken{
+			Name: "cs-token", OwnerType: auth_model.AccessTokenOwnerRepo, OwnerID: 2, Mode: perm_model.AccessModeRead,
+			Scope: "read:repository", ResourceAllRepos: true, CreatorID: 2,
+		}
+		require.NoError(t, auth_model.NewAccessToken(audit_model.WithSystem(db.DefaultContext, "test"), repoToken, nil))
+
+		task := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+		original := *task
+		t.Cleanup(func() {
+			require.NoError(t, actions_model.UpdateTask(context.Background(), &original, "token_salt", "token_hash", "token_last_eight"))
+		})
+		task.GenerateToken()
+		require.NoError(t, actions_model.UpdateTask(t.Context(), task, "token", "token_salt", "token_hash", "token_last_eight"))
+
+		for _, token := range []string{repoToken.Token, task.Token} {
+			MakeRequest(t, NewRequest(t, "GET", "/api/v1/search/code?q=CrossRepoNeedle").AddTokenAuth(token), http.StatusForbidden)
+		}
+		// one repository at a time still works: repository 2 is the private user2/repo2
+		MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/user2/repo2/search/code?q=CrossRepoNeedle&ref=master").AddTokenAuth(repoToken.Token), http.StatusOK)
+	})
+
+	t.Run("code unit off", func(t *testing.T) {
+		repo1, err := repo_model.GetRepositoryByOwnerAndName(db.DefaultContext, "user2", "repo1")
+		require.NoError(t, err)
+		require.NoError(t, repo_service.UpdateRepositoryUnits(db.DefaultContext, repo1, nil, []unit.Type{unit.TypeCode}))
+		// the index still holds the file; neither the results nor the count reveal it
+		repos, total := search("", "CrossRepoNeedle", http.StatusOK)
+		assert.Empty(t, repos)
+		assert.Zero(t, total)
+		repos, total = search(owner, "CrossRepoNeedle", http.StatusOK)
+		assert.Equal(t, []string{"user2/repo2"}, repos)
+		assert.Equal(t, 1, total)
+	})
 	search(owner, "", http.StatusUnprocessableEntity)
 	MakeRequest(t, NewRequest(t, "GET", "/api/v1/search/code?q=a&mode=bogus").AddTokenAuth(owner), http.StatusUnprocessableEntity)
 

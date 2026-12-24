@@ -23,6 +23,7 @@ import (
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	api_repo "forgejo.org/routers/api/v1/repo"
 	"forgejo.org/tests"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -483,6 +484,32 @@ func TestMCPCodeSearch(t *testing.T) {
 		out, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo2", "query": "McpNeedle", "ref": "master"})
 		require.Empty(t, errText)
 		assert.Equal(t, []string{"needle.go"}, files(out))
+	})
+
+	t.Run("structured content and pages", func(t *testing.T) {
+		res, err := owner.CallTool(t.Context(), &mcp.CallToolParams{Name: "code_search", Arguments: map[string]any{"query": "McpNeedle", "limit": 1}})
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		raw, err := json.Marshal(res.StructuredContent)
+		require.NoError(t, err)
+		var first struct {
+			Items    []map[string]any `json:"items"`
+			NextPage int              `json:"next_page"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &first), string(raw)) // an object, not a list
+		assert.Len(t, first.Items, 1)
+		assert.Equal(t, 2, first.NextPage)
+
+		out, errText := mcpCall(t, owner, "code_search", map[string]any{"query": "McpNeedle", "limit": 1, "page": 2})
+		require.Empty(t, errText)
+		assert.Len(t, out["items"], 1)
+		assert.EqualValues(t, 0, out["next_page"], "no empty page after the last result")
+		assert.NotContains(t, out, "incomplete")
+
+		defer test.MockVariableValue(&api_repo.GrepMaxFiles, 1)()
+		out, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "e", "ref": "master"})
+		require.Empty(t, errText)
+		assert.Equal(t, true, out["incomplete"])
 	})
 
 	t.Run("one repository from the index", func(t *testing.T) {

@@ -176,7 +176,7 @@ func Search(ctx *context.Context) {
 
 		res, err := git.GrepSearch(ctx, ctx.Repo.GitRepo, opts.Keyword, git.GrepOptions{
 			ContextLineNumber: 1,
-			RefName:           ctx.Repo.RefName,
+			RefName:           ctx.Repo.CommitID, // never a name: a branch and a tag can share one
 			Filename:          opts.Path,
 			Mode:              m,
 		})

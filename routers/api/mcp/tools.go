@@ -321,7 +321,7 @@ func newServer(c *caller) *mcp.Server {
 		}
 		return k.repoObject(in.repoRef, "/compare/"+escapePath(in.Base)+"..."+escapePath(in.Head), nil)
 	})
-	add(s, c, "code_search", "Search code: the index of every repository the token can read, the index of one repository, or one repository at any branch, tag or commit.", repoScope, func(k *call, in searchIn) (any, error) {
+	add(s, c, "code_search", "Search code: the index of every repository the token can read, the index of one repository, or one repository at any branch, tag or commit (incomplete is true when a limit cut that search short).", repoScope, func(k *call, in searchIn) (any, error) {
 		q := url.Values{"q": {in.Query}}
 		for key, v := range map[string]string{"branch": in.Branch, "ref": in.Ref, "mode": in.Mode} {
 			if v != "" {

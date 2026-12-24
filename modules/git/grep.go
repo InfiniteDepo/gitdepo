@@ -100,9 +100,16 @@ func hasPrefixFold(s, t string) bool {
 }
 
 func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepOptions) ([]*GrepResult, error) {
+	results, _, err := GrepSearchLimited(ctx, repo, search, opts)
+	return results, err
+}
+
+// GrepSearchLimited is GrepSearch, and tells whether a limit cut the search short: MaxResultLimit files found
+// with more to come, MaxOutputBytes read, or the git grep timeout.
+func GrepSearchLimited(ctx context.Context, repo *Repository, search string, opts GrepOptions) (_ []*GrepResult, incomplete bool, _ error) {
 	stdoutReader, stdoutWriter, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("unable to create os pipe to grep: %w", err)
+		return nil, false, fmt.Errorf("unable to create os pipe to grep: %w", err)
 	}
 	defer func() {
 		_ = stdoutReader.Close()
@@ -208,6 +215,7 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 			read := 0
 			for {
 				if read > opts.MaxOutputBytes {
+					incomplete = true
 					cancel()
 					break
 				}
@@ -221,6 +229,11 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 
 				if !isInBlock {
 					if _ /* ref */, filename, ok := strings.Cut(line, ":"); ok {
+						if len(results) >= opts.MaxResultLimit {
+							incomplete = true
+							cancel()
+							break
+						}
 						isInBlock = true
 						res = &GrepResult{Filename: filename}
 						results = append(results, res)
@@ -228,10 +241,6 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 					continue
 				}
 				if line == "" {
-					if len(results) >= opts.MaxResultLimit {
-						cancel()
-						break
-					}
 					isInBlock = false
 					continue
 				}
@@ -266,18 +275,17 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 			return nil
 		},
 	})
-	// git grep exits by cancel (killed), usually it is caused by the limit of results
-	if IsErrorExitCode(err, -1) && stderr.Len() == 0 {
-		return results, nil
+	switch {
+	case errors.Is(err, context.DeadlineExceeded): // the timeout: keep what was found
+		return results, true, nil
+	case incomplete && IsErrorExitCode(err, -1): // killed by a limit above
+		return results, true, nil
+	case IsErrorExitCode(err, 1): // no match; stderr may hold a warning (an ambiguous ref name)
+		return nil, false, nil
+	case err != nil && !errors.Is(err, context.Canceled):
+		return nil, false, fmt.Errorf("unable to run git grep: %w, stderr: %s", err, stderr.String())
 	}
-	// git grep exits with 1 if no results are found
-	if IsErrorExitCode(err, 1) && stderr.Len() == 0 {
-		return nil, nil
-	}
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return nil, fmt.Errorf("unable to run git grep: %w, stderr: %s", err, stderr.String())
-	}
-	return results, nil
+	return results, incomplete, nil
 }
 
 // GrepRefCommit resolves the branch, tag or commit ID a search runs at. Anything else (revision syntax,

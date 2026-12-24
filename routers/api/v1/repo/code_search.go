@@ -30,7 +30,8 @@ func SearchCode(ctx *context.APIContext) {
 	// description: Only the default branch and the branches repo admins chose for code search are indexed.
 	//   With `ref`, the search runs on that branch, tag or commit with git grep instead of the index; it
 	//   finds at most 500 files and 20 lines per file, stops after 4 MiB of output or the git grep timeout, and
-	//   `regex` means POSIX extended expressions.
+	//   `regex` means POSIX extended expressions. When a limit cut the search short, the answer sets the header
+	//   `X-Search-Incomplete` to `true` and holds what was found until then.
 	// produces:
 	// - application/json
 	// parameters:
@@ -198,6 +199,7 @@ func SearchCodeAll(ctx *context.APIContext) {
 	// summary: Search the code of every repository the caller can read
 	// description: Searches the default branch of each repository in the code index. Repositories the caller
 	//   (or the token's repository restriction) can't read are left out, also from the total count.
+	//   Repository, project, organization and job tokens get 403, as they search one repository at a time.
 	// produces:
 	// - application/json
 	// parameters:
@@ -227,6 +229,8 @@ func SearchCodeAll(ctx *context.APIContext) {
 	// responses:
 	//   "200":
 	//     "$ref": "#/responses/CodeSearchResults"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 	//   "503":
@@ -246,8 +250,21 @@ func SearchCodeAll(ctx *context.APIContext) {
 		return
 	}
 
+	if doer := ctx.Doer(); doer != nil && doer.ID < 0 {
+		// repository, project and organization tokens and job tokens reach repositories outside the rules of
+		// AccessibleRepositoryCondition; they search one repository at a time
+		ctx.Error(http.StatusForbidden, "", "this token can only search one repository at a time")
+		return
+	}
+
+	// computed before the query: reading a dynamic setting while a session is being built breaks it
+	unitAvailable := repo_model.AvailableUnitTypeCond(ctx, "`repository`.owner_id", unit.TypeCode)
+	// the total must count only repositories whose code the caller can read, so filter here, not after the search
 	cond := repo_model.AccessibleRepositoryCondition(ctx.Doer(), unit.TypeCode).
-		And(builder.Eq{"trashed_unix": 0}, ctx.Reducer().RepoReadAccessFilter())
+		And(builder.Eq{"`repository`.trashed_unix": 0},
+			builder.In("`repository`.id", builder.Select("repo_id").From("repo_unit").Where(builder.Eq{"type": unit.TypeCode})),
+			unitAvailable,
+			ctx.Reducer().RepoReadAccessFilter())
 	if ctx.PublicOnly() {
 		cond = cond.And(builder.Eq{"is_private": false})
 	}
@@ -323,8 +340,8 @@ func SearchCodeAll(ctx *context.APIContext) {
 	ctx.JSON(http.StatusOK, apiResults)
 }
 
-// grepMaxFiles is the most files a search at a ref finds.
-const grepMaxFiles = 500
+// GrepMaxFiles is the most files a search at a ref finds (a variable for tests).
+var GrepMaxFiles = 500
 
 // grepSearchCode searches the repository at the ref of the request with git grep.
 func grepSearchCode(ctx *context.APIContext, keyword string) {
@@ -362,9 +379,9 @@ func grepSearchCode(ctx *context.APIContext, keyword string) {
 		return
 	}
 
-	res, err := git.GrepSearch(ctx, ctx.Repo().GitRepo, keyword, git.GrepOptions{
+	res, incomplete, err := git.GrepSearchLimited(ctx, ctx.Repo().GitRepo, keyword, git.GrepOptions{
 		RefName:        commit.ID.String(),
-		MaxResultLimit: grepMaxFiles,
+		MaxResultLimit: GrepMaxFiles,
 		Mode:           mode,
 	})
 	if err != nil {
@@ -390,6 +407,10 @@ func grepSearchCode(ctx *context.APIContext, keyword string) {
 		})
 	}
 
+	if incomplete {
+		ctx.RespHeader().Set("X-Search-Incomplete", "true")
+		ctx.AppendAccessControlExposeHeaders("X-Search-Incomplete")
+	}
 	ctx.SetTotalCountHeader(int64(len(res)))
 	ctx.SetLinkHeader(len(res), listOptions.PageSize)
 	ctx.JSON(http.StatusOK, apiResults)
