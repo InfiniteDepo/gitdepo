@@ -114,6 +114,15 @@ func testPurge(t *testing.T, indexer internal.Indexer) {
 		_, err := db.GetEngine(t.Context()).Exec("UPDATE repository SET trashed_unix = ? WHERE id = ?", trashed, repoID)
 		require.NoError(t, err)
 	}
+	// trashed right after it was indexed: Elasticsearch has not refreshed the documents yet, and a purge must still
+	// take them (the ledger row goes with it, so nothing could find them later)
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
+	setTrashed(1)
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
+	require.Eventually(t, found(0), 5*time.Second, 50*time.Millisecond, "trashed at once")
+	require.Never(t, found(1), 2*time.Second, 100*time.Millisecond, "documents of the last bulk stayed")
+	setTrashed(0)
+
 	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
 	require.Eventually(t, found(1), 5*time.Second, 50*time.Millisecond, "indexed")
 

@@ -259,25 +259,22 @@ func updateIndexerStatus(ctx context.Context, repo *repo_model.Repository, sha s
 		return err
 	}
 	log.Warn("Code indexer: the status of repo %d changed while it was indexed, indexing it again", repo.ID)
-	if err := ResetRepoIndexer(ctx, repo); err != nil {
+	if err := resetRepoIndexer(ctx, repo); err != nil {
 		return err
 	}
 	return errIndexReset
 }
 
-// ResetRepoIndexer drops everything indexed of a repo and indexes it again, for changes
-// that make the stored documents wrong as a whole, like another default branch.
-func ResetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
+// resetRepoIndexer drops everything indexed of a repo and queues it to be indexed again. The caller holds the repo's
+// lock (code_indexer_<id>), so no run writes documents meanwhile; anyone else queues ReindexRepo.
+func resetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return nil
 	}
 	if err := (*globalIndexer.Load()).Delete(ctx, repo.ID); err != nil {
 		return err
 	}
-	if err := repo_model.DeleteIndexerBranches(ctx, repo.ID); err != nil {
-		return err
-	}
-	if _, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repo.ID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus)); err != nil {
+	if err := repo_model.DeleteCodeIndexerRows(ctx, repo.ID); err != nil {
 		return err
 	}
 	repo.CodeIndexerStatus = nil

@@ -49,7 +49,7 @@ func resultFilenames(t testing.TB, doc *HTMLDoc) []string {
 // (TestChangeDefaultBranch) would otherwise leave documents that make every hit appear twice.
 func resetRepoIndexer(t *testing.T, repo *repo_model.Repository) {
 	t.Helper()
-	require.NoError(t, code_indexer.ResetRepoIndexer(t.Context(), repo))
+	require.NoError(t, code_indexer.ReindexRepo(repo.ID))
 }
 
 func TestSearchRepoIndexer(t *testing.T) {

@@ -267,6 +267,10 @@ func (b *Indexer) DeleteBranch(ctx context.Context, repoID int64, branch string)
 }
 
 func (b *Indexer) deleteWithRetry(ctx context.Context, repoID int64, branch string) error {
+	// delete-by-query only sees refreshed documents: without a refresh, those of a bulk sent just before would stay
+	if err := b.refreshIndex(ctx); err != nil {
+		return err
+	}
 	if err := b.doDelete(ctx, repoID, branch); err != nil {
 		// Maybe there is a conflict during the delete operation, so we should retry after a refresh
 		log.Warn("Deletion of entries of repo %v within index %v was erroneous. Trying to refresh index before trying again", repoID, b.inner.VersionedIndexName(), err)
@@ -296,10 +300,16 @@ func (b *Indexer) doDelete(ctx context.Context, repoID int64, branch string) err
 	if branch != "" {
 		query = query.Filter(elastic.NewTermQuery("branch", branch))
 	}
-	_, err := b.inner.Client.DeleteByQuery(b.inner.VersionedIndexName()).
+	resp, err := b.inner.Client.DeleteByQuery(b.inner.VersionedIndexName()).
 		Query(query).
 		Do(ctx)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(resp.Failures) > 0 || resp.TimedOut {
+		return fmt.Errorf("delete by query: %d failures, timed out %v", len(resp.Failures), resp.TimedOut)
+	}
+	return nil
 }
 
 // indexPos find words positions for start and the following end on content. It will
