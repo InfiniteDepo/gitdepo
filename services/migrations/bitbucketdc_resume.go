@@ -32,6 +32,7 @@ type bitbucketResume struct {
 	ctx    context.Context // not cancelled with the run, so a completed batch is always recorded
 	cursor *repo_model.BitbucketImportCursor
 	last   int64 // the highest pull request ID the downloader handed out
+	listed int64 // the cursor of this run's pull request listing (bitbucketListedSince)
 	err    error // a cursor update failed: the migration stops at the next page
 }
 
@@ -67,6 +68,9 @@ func (r *bitbucketResume) messenger(key string, _ ...any) {
 func (r *bitbucketResume) move(phase string, pr int64) {
 	old := *r.cursor
 	r.cursor.Phase, r.cursor.PullRequest = phase, pr
+	if r.cursor.PullUpdated == 0 { // of the first run that stored pull requests: they changed after it if at all
+		r.cursor.PullUpdated = r.listed
+	}
 	if r.err = repo_model.UpdateBitbucketImportCursor(r.ctx, r.cursor); r.err != nil {
 		*r.cursor = old
 	}
@@ -183,7 +187,7 @@ func importBitbucketRepository(ctx context.Context, doer *user_model.User, org *
 
 	resume := &bitbucketResume{ctx: context.WithoutCancel(ctx), cursor: cursor}
 	notes := &bitbucketNotes{}
-	rctx := withBitbucketResume(withBitbucketNotes(ctx, notes), resume)
+	rctx := withBitbucketRecord(withBitbucketResume(withBitbucketNotes(ctx, notes), resume))
 	migrateOpts := base.MigrateOptions{
 		CloneAddr:       ritem.OldHTTP,
 		OriginalURL:     ritem.OldWeb,
@@ -264,6 +268,9 @@ func deleteBitbucketPartialPullRequests(ctx context.Context, doer *user_model.Us
 		issue.Repo = repo
 		if err := issue_service.DeleteIssue(ctx, doer, gitRepo, issue); err != nil {
 			return fmt.Errorf("deleting the partly imported pull request #%d: %w", issue.Index, err)
+		}
+		if err := repo_model.DeleteBitbucketImportedOfIssue(ctx, issue.ID); err != nil {
+			return err
 		}
 	}
 	return nil

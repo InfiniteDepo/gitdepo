@@ -28,6 +28,7 @@ type BitbucketOrigin struct {
 	OwnerID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	RepoID      int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	GroupID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
+	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // of a repository: the delta cursor (Bitbucket ms), the server time less a minute of the last listing read whole
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 
@@ -42,6 +43,12 @@ func GetBitbucketOrigin(ctx context.Context, repoID int64) (*BitbucketOrigin, er
 		return nil, err
 	}
 	return o, nil
+}
+
+// SetBitbucketPullUpdated moves the delta cursor of the repository's origin.
+func SetBitbucketPullUpdated(ctx context.Context, repoID, updated int64) error {
+	_, err := db.GetEngine(ctx).Where("repo_id = ?", repoID).Cols("pull_updated").Update(&BitbucketOrigin{PullUpdated: updated})
+	return err
 }
 
 // GetBitbucketProjectOrigin returns the origin of the owner's project, or nil if it has none.

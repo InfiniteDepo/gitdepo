@@ -11,17 +11,18 @@ import (
 
 // BitbucketImportParams are the parameters of a Bitbucket import run by the server.
 type BitbucketImportParams struct {
-	Doer          string
-	Org           string
-	Server        string
-	Token         string
-	Projects      []string
-	DryRun        bool
-	PullRequests  bool
-	KeyExpiry     string
-	SkipUnmapped  bool
-	ArchiveSource bool
-	ImportUsers   bool
+	Doer              string
+	Org               string
+	Server            string
+	Token             string
+	Projects          []string
+	DryRun            bool
+	PullRequests      bool
+	KeyExpiry         string
+	SkipUnmapped      bool
+	ArchiveSource     bool
+	ImportUsers       bool
+	RequestsPerSecond float64
 }
 
 // String never prints the token.
