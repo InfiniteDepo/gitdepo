@@ -45,7 +45,8 @@ func TestRepoMountProblems(t *testing.T) {
 
 func TestParseMountInfo(t *testing.T) {
 	mounts, err := parseMountInfo(strings.NewReader(
-		"36 35 98:0 /mnt1 /mnt\\0402 rw,noatime master:1 shared:2 - nfs4 srv:/a rw,vers=4.2,hard,lookupcache=pos\n"))
+		"36 35 98:0 /mnt1 /mnt\\0402 rw,noatime master:1 shared:2 - nfs4 srv:/a rw,vers=4.2,hard,lookupcache=pos\n",
+	))
 	require.NoError(t, err)
 	require.Len(t, mounts, 1)
 	assert.Equal(t, "/mnt 2", mounts[0].mountPoint)
