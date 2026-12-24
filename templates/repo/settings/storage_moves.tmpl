@@ -1,0 +1,47 @@
+{{if .Moves}}
+	<table class="ui very basic table">
+		<thead>
+			<tr>
+				<th>{{ctx.Locale.Tr "repo.settings.storage.moves.state"}}</th>
+				<th>{{ctx.Locale.Tr "repo.settings.storage.moves.shares"}}</th>
+				<th>{{ctx.Locale.Tr "repo.settings.storage.moves.progress"}}</th>
+				<th>{{ctx.Locale.Tr "repo.settings.storage.moves.started"}}</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody>
+			{{range .Moves}}
+				<tr id="storage-move-{{.ID}}">
+					<td>
+						{{ctx.Locale.Tr (print "repo.settings.storage.state." .State)}}
+						{{if .ReadOnly}}<span class="ui small label">{{ctx.Locale.Tr "repo.settings.storage.moves.read_only"}}</span>{{end}}
+						{{if .RollbackOf}}<span class="ui small label">{{ctx.Locale.Tr "repo.settings.storage.moves.rollback"}}</span>{{end}}
+						{{if .Error}}<div class="help">{{.Error}}</div>{{end}}
+					</td>
+					<td>{{or .SourceShare (ctx.Locale.Tr "repo.settings.storage.legacy")}} → {{or .TargetShare (ctx.Locale.Tr "repo.settings.storage.legacy")}}</td>
+					<td>
+						{{ctx.Locale.Tr "repo.settings.storage.moves.copied" (ctx.Locale.TrSize .BytesCopied) (ctx.Locale.TrSize $.RepoBytes) .Rounds}}
+					</td>
+					<td>
+						{{DateUtils.TimeSince .Created}}
+						{{if .Finished}}<div class="help">{{ctx.Locale.Tr "repo.settings.storage.moves.finished" (DateUtils.TimeSince .Finished)}}</div>{{end}}
+						{{if .RetainUntil}}<div class="help">{{ctx.Locale.Tr "repo.settings.storage.moves.retained" (DateUtils.AbsoluteShort .RetainUntil)}}</div>{{end}}
+					</td>
+					<td>
+						{{if or (eq .State "queued") (eq .State "copying")}}
+							<form method="post" action="{{$.RepoLink}}/settings/storage/{{.ID}}/cancel">
+								<button class="ui small button">{{ctx.Locale.Tr "repo.settings.storage.cancel"}}</button>
+							</form>
+						{{else if and (eq .State "done") .RetainUntil (not $.MoveActive)}}
+							<form method="post" action="{{$.RepoLink}}/settings/storage/{{.ID}}/rollback">
+								<button class="ui small button">{{ctx.Locale.Tr "repo.settings.storage.rollback"}}</button>
+							</form>
+						{{end}}
+					</td>
+				</tr>
+			{{end}}
+		</tbody>
+	</table>
+{{else}}
+	<p>{{ctx.Locale.Tr "repo.settings.storage.moves.none"}}</p>
+{{end}}

@@ -6,6 +6,7 @@ package hook
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -434,6 +435,7 @@ Forgejo or set your environment appropriately.`, "")
 	count := 0
 	total := 0
 	wasEmpty := false
+	notice := ""
 	masterPushed := false
 	results := make([]private.HookPostReceiveBranchResult, 0)
 
@@ -475,6 +477,7 @@ Forgejo or set your environment appropriately.`, "")
 			}
 			wasEmpty = wasEmpty || resp.RepoWasEmpty
 			results = append(results, resp.Results...)
+			notice = cmp.Or(resp.Notice, notice)
 			count = 0
 		}
 	}
@@ -511,6 +514,7 @@ Forgejo or set your environment appropriately.`, "")
 		fmt.Fprintf(out, "Processed %d references in total\n", total)
 
 		hookPrintResults(results)
+		hookPrintNotice(notice)
 		return nil
 	}
 
@@ -527,6 +531,7 @@ Forgejo or set your environment appropriately.`, "")
 	}
 	wasEmpty = wasEmpty || resp.RepoWasEmpty
 	results = append(results, resp.Results...)
+	notice = cmp.Or(resp.Notice, notice)
 
 	fmt.Fprintf(out, "Processed %d references in total\n", total)
 
@@ -539,7 +544,17 @@ Forgejo or set your environment appropriately.`, "")
 	}
 
 	hookPrintResults(results)
+	hookPrintNotice(notice)
 	return nil
+}
+
+// hookPrintNotice shows a notice of the server (a storage move runs) after the push.
+func hookPrintNotice(notice string) {
+	if notice == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\n%s\n\n", notice)
+	_ = os.Stderr.Sync()
 }
 
 // setHookAudit sets who pushes, for the audit log, from the environment the server set for the push.

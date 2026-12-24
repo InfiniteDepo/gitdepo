@@ -1,0 +1,46 @@
+{{template "repo/settings/layout_head" (dict "ctxData" . "pageClass" "repository settings storage")}}
+	<div class="repo-setting-content">
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "repo.settings.storage"}}
+		</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "repo.settings.storage.desc"}}</p>
+			<p id="storage-location">{{ctx.Locale.Tr "repo.settings.storage.location" (or .Repository.StorageShare (ctx.Locale.Tr "repo.settings.storage.legacy"))}}</p>
+		</div>
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "repo.settings.storage.move"}}
+		</h4>
+		<div class="ui attached segment">
+			{{if .MoveActive}}
+				<p>{{ctx.Locale.Tr "repo.settings.storage.move_running"}}</p>
+			{{else if .Shares}}
+				<form class="ui form" id="storage-move-form" action="{{.Link}}" method="post">
+					<div class="field">
+						<label for="target_share">{{ctx.Locale.Tr "repo.settings.storage.target"}}</label>
+						<select id="target_share" name="target_share" required>
+							{{range .Shares}}
+								<option value="{{.ID}}">{{if .Project}}{{ctx.Locale.Tr "repo.settings.storage.project_share" .Project .ID}}{{else}}{{.ID}}{{end}}</option>
+							{{end}}
+						</select>
+					</div>
+					<div class="field">
+						<div class="ui checkbox">
+							<input id="read_only" name="read_only" type="checkbox">
+							<label for="read_only">{{ctx.Locale.Tr "repo.settings.storage.read_only"}}</label>
+						</div>
+						<p class="help">{{ctx.Locale.Tr "repo.settings.storage.read_only_desc"}}</p>
+					</div>
+					<button class="ui primary button">{{ctx.Locale.Tr "repo.settings.storage.start"}}</button>
+				</form>
+			{{else}}
+				<p>{{ctx.Locale.Tr "repo.settings.storage.no_target"}}</p>
+			{{end}}
+		</div>
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "repo.settings.storage.moves"}}
+		</h4>
+		<div class="ui attached segment" id="storage-moves"{{if .MoveActive}} hx-get="{{.Link}}?list_inner=true" hx-swap="morph:innerHTML" hx-trigger="every 5s"{{end}}>
+			{{template "repo/settings/storage_moves" .}}
+		</div>
+	</div>
+{{template "repo/settings/layout_footer" .}}

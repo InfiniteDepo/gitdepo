@@ -1,0 +1,45 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "admin.repo_moves"}}
+		</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.repo_moves.desc"}}</p>
+			{{if .Moves}}
+				<table class="ui very basic table" id="repo-moves">
+					<thead>
+						<tr>
+							<th>{{ctx.Locale.Tr "admin.repos.name"}}</th>
+							<th>{{ctx.Locale.Tr "repo.settings.storage.moves.state"}}</th>
+							<th>{{ctx.Locale.Tr "repo.settings.storage.moves.shares"}}</th>
+							<th>{{ctx.Locale.Tr "repo.settings.storage.moves.copied_short"}}</th>
+							<th>{{ctx.Locale.Tr "repo.settings.storage.moves.started"}}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{{range .Moves}}
+							<tr>
+								<td>
+									{{with index $.Repos .RepoID}}
+										<a href="{{.Link}}/settings/storage">{{.FullName}}</a>
+									{{else}}
+										{{ctx.Locale.Tr "admin.repo_moves.repo_gone" .RepoID}}
+									{{end}}
+								</td>
+								<td>
+									{{ctx.Locale.Tr (print "repo.settings.storage.state." .State)}}
+									{{if .ReadOnly}}<span class="ui small label">{{ctx.Locale.Tr "repo.settings.storage.moves.read_only"}}</span>{{end}}
+								</td>
+								<td>{{or .SourceShare (ctx.Locale.Tr "repo.settings.storage.legacy")}} → {{or .TargetShare (ctx.Locale.Tr "repo.settings.storage.legacy")}}</td>
+								<td>{{ctx.Locale.TrSize .BytesCopied}}</td>
+								<td>{{DateUtils.TimeSince .Created}}</td>
+							</tr>
+						{{end}}
+					</tbody>
+				</table>
+			{{else}}
+				<p>{{ctx.Locale.Tr "repo.settings.storage.moves.none"}}</p>
+			{{end}}
+		</div>
+	</div>
+{{template "admin/layout_footer" .}}

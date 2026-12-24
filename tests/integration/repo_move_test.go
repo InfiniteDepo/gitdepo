@@ -737,6 +737,98 @@ func TestRepoMove(t *testing.T) {
 			assert.Contains(t, repoOne(t, since, "repo.storage.move_started", repo).Data, `"read_only":true`)
 		})
 
+		t.Run("progress page", func(t *testing.T) {
+			repo := newRepo(t, "move-page")
+			page := fmt.Sprintf("/user2/%s/settings/storage", repo.Name)
+			htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, `#target_share option[value="u-2"]`, true)
+			htmlDoc.AssertElement(t, "#storage-moves[hx-get]", false)
+
+			// start a move from the page: it shows on every page of the repository, and the admin list has it
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", page, map[string]string{"target_share": "u-2"}), http.StatusSeeOther)
+			moves, err := repo_model.FindRepoMoves(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			require.Len(t, moves, 1)
+			m := moves[0]
+			assert.Equal(t, repo_model.RepoMoveQueued, m.State)
+			assert.False(t, m.ReadOnly)
+			htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, "#storage-move-form", false)
+			htmlDoc.AssertElement(t, "#storage-moves[hx-get]", true)
+			htmlDoc.AssertElement(t, fmt.Sprintf(`form[action$="/settings/storage/%d/cancel"]`, m.ID), true)
+			inner := session.MakeRequest(t, NewRequest(t, "GET", page+"?list_inner=true"), http.StatusOK).Body.String()
+			assert.Contains(t, inner, fmt.Sprintf("storage-move-%d", m.ID))
+			assert.NotContains(t, inner, "<html")
+			htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, "#repo-move-banner", true)
+			htmlDoc.AssertElement(t, "#repo-move-badge", false)
+			admin := loginUser(t, "user1")
+			assert.Contains(t, admin.MakeRequest(t, NewRequest(t, "GET", "/admin/storage/moves"), http.StatusOK).Body.String(), repo.FullName())
+			session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage/moves"), http.StatusForbidden)
+
+			// a second move is refused with the service's reason
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", page, map[string]string{"target_share": "u-2"}), http.StatusSeeOther)
+			assert.Contains(t, bwFlash(session), "being moved already")
+
+			// cancel from the page
+			session.MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("%s/%d/cancel", page, m.ID)), http.StatusSeeOther)
+			require.NoError(t, repomove.Run(t.Context(), m.ID))
+			assert.Equal(t, repo_model.RepoMoveCancelled, moveOf(m.ID).State)
+			htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, "#repo-move-banner", false)
+
+			// while it copies, a push says so in git's output; during the switch the pages show the badge
+			dir := clone(t, repo)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", page, map[string]string{"target_share": "u-2"}), http.StatusSeeOther)
+			moves, err = repo_model.FindRepoMoves(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			m = moves[0]
+			pushed, badge := false, false
+			func() {
+				defer test.MockVariableValue(&repomove.AfterStep, func(_ *repo_model.RepoMove, step string) error {
+					switch {
+					case step == repomove.StepFetched && !pushed:
+						pushed = true
+						_, err := gitIn(t, dir, "commit", "--allow-empty", "-m", "during the copy")
+						require.NoError(t, err)
+						out, err := gitIn(t, dir, "push", "origin", "HEAD:refs/heads/main")
+						require.NoError(t, err, out)
+						assert.Contains(t, out, repo_model.MoveRunningMessage)
+					case step == repomove.StepReadOnly:
+						badge = true
+						htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name+"/issues"), http.StatusOK).Body)
+						htmlDoc.AssertElement(t, "#repo-move-badge", true)
+					}
+					return nil
+				})()
+				require.NoError(t, repomove.Run(t.Context(), m.ID))
+			}()
+			require.True(t, badge)
+			require.True(t, pushed)
+			done := moveOf(m.ID)
+			assert.Equal(t, repo_model.RepoMoveDone, done.State)
+			assert.Positive(t, done.BytesCopied)
+			checkMoved(t, repo, "u-2")
+
+			// after it, the page offers the rollback, and a push says nothing more
+			_, err = gitIn(t, dir, "commit", "--allow-empty", "-m", "after the move")
+			require.NoError(t, err)
+			out, err := gitIn(t, dir, "push", "origin", "HEAD:refs/heads/main")
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, repo_model.MoveRunningMessage)
+			htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, fmt.Sprintf(`form[action$="/settings/storage/%d/rollback"]`, done.ID), true)
+			session.MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("%s/%d/rollback", page, done.ID)), http.StatusSeeOther)
+			moves, err = repo_model.FindRepoMoves(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			assert.Equal(t, done.ID, moves[0].RollbackOf)
+			require.NoError(t, repomove.Run(t.Context(), moves[0].ID))
+			checkMoved(t, repo, repostorage.LegacyShare)
+
+			// another repository's move is not found through this one
+			session.MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/user2/%s/settings/storage/%d/cancel", newRepo(t, "move-page-other").Name, done.ID)), http.StatusNotFound)
+		})
+
 		t.Run("permissions", func(t *testing.T) {
 			repo := newRepo(t, "move-perm")
 			// shares where user2 may not create repositories, ones gitdepo never makes, the legacy share

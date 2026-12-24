@@ -306,6 +306,7 @@ func HookPostReceive(ctx *app_context.PrivateContext) {
 					// We can stop there's no need to go any further
 					ctx.JSON(http.StatusOK, private.HookPostReceiveResult{
 						RepoWasEmpty: wasEmpty,
+						Notice:       moveNotice(ctx, repo.ID),
 					})
 					return
 				}
@@ -403,7 +404,20 @@ func HookPostReceive(ctx *app_context.PrivateContext) {
 	ctx.JSON(http.StatusOK, private.HookPostReceiveResult{
 		Results:      results,
 		RepoWasEmpty: wasEmpty,
+		Notice:       moveNotice(ctx, ctx.ParamsInt64(":repoid")),
 	})
+}
+
+// moveNotice is what git shows after a push to a repository whose storage move runs.
+func moveNotice(ctx context.Context, repoID int64) string {
+	move, err := repo_model.GetActiveRepoMove(ctx, repoID)
+	if err != nil {
+		log.Error("GetActiveRepoMove: %v", err)
+	}
+	if move == nil {
+		return ""
+	}
+	return repo_model.MoveRunningMessage
 }
 
 func loadContextCacheUser(ctx context.Context, id int64) (*user_model.User, error) {

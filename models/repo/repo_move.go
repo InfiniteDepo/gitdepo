@@ -17,6 +17,8 @@ import (
 
 // States of a RepoMove (see docs/storage-layout.md). Queued, copying, cancelling and cutover are active: a
 // repository has at most one active move.
+//
+// llu:TrKeysSuffix repo.settings.storage.state.
 const (
 	RepoMoveQueued     = "queued"     // created, nothing copied yet
 	RepoMoveCopying    = "copying"    // filling the target with fetches, without a lock
@@ -46,9 +48,11 @@ type RepoMove struct { //revive:disable-line:exported
 	// RollbackOf is the move this one reverses: its target is that move's kept source, which it fills again.
 	RollbackOf int64 `xorm:"NOT NULL DEFAULT 0"`
 	// ReadOnly makes the repository refuse changes of its git data until the move ends (see IsReadOnlyForMove).
-	ReadOnly bool   `xorm:"NOT NULL DEFAULT false"`
-	Rounds   int    `xorm:"NOT NULL DEFAULT 0"` // fetches into the target so far
-	Error    string `xorm:"TEXT"`
+	ReadOnly bool `xorm:"NOT NULL DEFAULT false"`
+	Rounds   int  `xorm:"NOT NULL DEFAULT 0"` // fetches into the target so far
+	// BytesCopied is the size of the target (with its wiki) after the last fetch
+	BytesCopied int64  `xorm:"NOT NULL DEFAULT 0"`
+	Error       string `xorm:"TEXT"`
 	// RetainUntil is when the kept source of a done move is removed; 0 once it is (or for a move that never switched).
 	RetainUntil timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 	Created     timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
@@ -144,6 +148,21 @@ func FindActiveRepoMoveIDs(ctx context.Context) ([]int64, error) {
 // HasActiveRepoMove reports whether the repository is being moved, for maintenance that skips it meanwhile.
 func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
 	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
+}
+
+// GetActiveRepoMove returns the move of the repository that runs, nil if none does.
+func GetActiveRepoMove(ctx context.Context, repoID int64) (*RepoMove, error) {
+	m := new(RepoMove)
+	if has, err := db.GetEngine(ctx).Where("active = ?", repoID).Get(m); err != nil || !has {
+		return nil, err
+	}
+	return m, nil
+}
+
+// FindRecentRepoMoves lists the moves of every repository: the ones that run first, then the newest, at most limit.
+func FindRecentRepoMoves(ctx context.Context, limit int) ([]*RepoMove, error) {
+	moves := make([]*RepoMove, 0, limit)
+	return moves, db.GetEngine(ctx).OrderBy("active > 0 DESC, id DESC").Limit(limit).Find(&moves)
 }
 
 // IsReadOnlyForMove reports whether the repository refuses changes of its git data because a move asked for it: from

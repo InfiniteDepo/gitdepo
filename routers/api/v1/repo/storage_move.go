@@ -18,7 +18,7 @@ import (
 func toRepoStorageMove(m *repo_model.RepoMove) *api.RepoStorageMove {
 	r := &api.RepoStorageMove{
 		ID: m.ID, State: m.State, SourceShare: m.SourceShare, TargetShare: m.TargetShare, RollbackOf: m.RollbackOf, ReadOnly: m.ReadOnly,
-		Rounds: m.Rounds, Error: m.Error, Created: m.Created.AsTime(), Updated: m.Updated.AsTime(),
+		Rounds: m.Rounds, BytesCopied: m.BytesCopied, Error: m.Error, Created: m.Created.AsTime(), Updated: m.Updated.AsTime(),
 	}
 	if m.Finished != 0 {
 		t := m.Finished.AsTime()
