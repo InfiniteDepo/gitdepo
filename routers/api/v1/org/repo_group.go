@@ -12,6 +12,7 @@ import (
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -20,6 +21,7 @@ import (
 	"forgejo.org/services/auth"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
+	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 
 	"xorm.io/builder"
@@ -470,7 +472,7 @@ func TransferProject(ctx *context.APIContext) {
 		ctx.JSON(http.StatusOK, toProjectTransferPreview(preview))
 		return
 	}
-	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer(), group, newOrg); repo_service.IsErrGroupTransferConflict(err) {
+	if _, err := repo_service.TransferRepoGroup(ctx, ctx.Doer(), group, newOrg); repo_service.IsErrGroupTransferConflict(err) {
 		// something changed since the preview: list the conflicts as they are now
 		if preview, err = repo_service.PreviewRepoGroupTransfer(ctx, ctx.Doer(), group, newOrg); err != nil {
 			projectTransferError(ctx, err)
@@ -481,6 +483,9 @@ func TransferProject(ctx *context.APIContext) {
 	} else if err != nil {
 		projectTransferError(ctx, err)
 		return
+	}
+	if err := repomove.Dispatch(ctx); err != nil { // the cron task starts them otherwise
+		log.Error("Starting the storage moves of project %d: %v", group.ID, err)
 	}
 	ctx.JSON(http.StatusOK, toProjectTransferPreview(preview))
 }
@@ -505,7 +510,7 @@ func toProjectTransferPreview(p *repo_service.GroupTransferPreview) *api.Project
 		Project: convert.ToProject(p.Group, p.To.Name), From: p.From.Name, To: p.To.Name,
 		Repositories: p.Repositories, LinkedTeams: p.LinkedTeams, RevokedTokens: p.RevokedTokens,
 		DeletedRepoTokens: p.DeletedRepoTokens, RemovedCollaborators: p.RemovedCollaborators,
-		OldOrgCounts: p.OldOrg, MovedCounts: p.Moved,
+		OldOrgCounts: p.OldOrg, MovedCounts: p.Moved, NewShare: p.NewShare, StorageMoves: p.StorageMoves,
 		BranchRules: []*api.ProjectTransferRule{}, Conflicts: []*api.ProjectTransferConflict{},
 	}
 	for _, r := range p.Rules {

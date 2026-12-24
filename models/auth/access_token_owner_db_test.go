@@ -110,3 +110,55 @@ func TestRotateAndRevokeOwnedAccessToken(t *testing.T) {
 	again := &auth_model.AccessToken{Name: "rotate-me", OwnerType: auth_model.AccessTokenOwnerRepo, OwnerID: 1, Mode: perm.AccessModeRead, Scope: "read:repository", ResourceAllRepos: true}
 	require.NoError(t, auth_model.NewAccessToken(ctx, again, nil))
 }
+
+// CoversRepoCond selects exactly the repositories CoversRepo covers, and none for a token that isn't usable.
+func TestCoversRepoCondMatchesCoversRepo(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	_, err := db.Exec(ctx, "UPDATE repository SET group_id = 7 WHERE id IN (3, 32)")
+	require.NoError(t, err)
+
+	type row struct{ ID, OwnerID, GroupID int64 }
+	var repos []row
+	require.NoError(t, db.GetEngine(ctx).Table("repository").Cols("id", "owner_id", "group_id").Find(&repos))
+	require.NotEmpty(t, repos)
+
+	n := 0
+	token := func(ownerType auth_model.AccessTokenOwnerType, ownerID, groupID int64, all bool, repoIDs ...int64) *auth_model.AccessToken {
+		tok := &auth_model.AccessToken{OwnerType: ownerType, OwnerID: ownerID, GroupID: groupID, ResourceAllRepos: all, TokenHash: fmt.Sprintf("covers-%d", n)}
+		n++
+		require.NoError(t, db.Insert(ctx, tok))
+		for _, repoID := range repoIDs {
+			require.NoError(t, db.Insert(ctx, &auth_model.AccessTokenResourceRepo{TokenID: tok.ID, RepoID: repoID}))
+		}
+		return tok
+	}
+	expired := token(auth_model.AccessTokenOwnerOrg, 3, 0, true)
+	expired.ExpiresUnix = timeutil.TimeStampNow() - 10
+	for _, tok := range []*auth_model.AccessToken{
+		token(auth_model.AccessTokenOwnerOrg, 3, 0, true),
+		token(auth_model.AccessTokenOwnerOrg, 3, 0, false, 5, 1), // repo 1 isn't org 3's
+		token(auth_model.AccessTokenOwnerProject, 3, 7, false),
+		token(auth_model.AccessTokenOwnerProject, 3, 0, false),
+		token(auth_model.AccessTokenOwnerRepo, 2, 0, false),
+		token(auth_model.AccessTokenOwnerUser, 2, 0, true),
+		expired,
+	} {
+		var got []int64
+		require.NoError(t, db.GetEngine(ctx).Table("repository").Cols("id").Where(tok.CoversRepoCond()).Find(&got))
+		var want []int64
+		for _, r := range repos {
+			covers, err := tok.CoversRepo(ctx, r.ID, r.OwnerID, r.GroupID)
+			require.NoError(t, err)
+			if covers && tok.IsUsable() {
+				want = append(want, r.ID)
+			}
+		}
+		assert.ElementsMatch(t, want, got, "token %d type %v owner %d group %d", tok.ID, tok.OwnerType, tok.OwnerID, tok.GroupID)
+	}
+	assert.Empty(t, func() []int64 {
+		var got []int64
+		require.NoError(t, db.GetEngine(ctx).Table("repository").Cols("id").Where(expired.CoversRepoCond()).Find(&got))
+		return got
+	}(), "an expired token covers nothing")
+}

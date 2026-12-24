@@ -133,6 +133,9 @@ func trashRepositoryRows(ctx context.Context, doer *user_model.User, repo *repo_
 	if _, err := models.DeleteRepositoryTransfer(ctx, repo.ID); err != nil {
 		return err
 	}
+	if err := repo_model.CancelWaitingRepoMove(ctx, repo, "the repository went to the trash"); err != nil {
+		return err
+	}
 	// forget what was indexed, so that a restore indexes the code again
 	if _, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repo.ID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus)); err != nil {
 		return err

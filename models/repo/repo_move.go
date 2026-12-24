@@ -15,11 +15,12 @@ import (
 	"xorm.io/builder"
 )
 
-// States of a RepoMove (see docs/storage-layout.md). Queued, copying, cancelling and cutover are active: a
+// States of a RepoMove (see docs/storage-layout.md). Waiting, queued, copying, cancelling and cutover are active: a
 // repository has at most one active move.
 //
 // llu:TrKeysSuffix repo.settings.storage.state.
 const (
+	RepoMoveWaiting    = "waiting"    // one of a project's moves, waiting for a slot (see repomove.Dispatch)
 	RepoMoveQueued     = "queued"     // created, nothing copied yet
 	RepoMoveCopying    = "copying"    // filling the target with fetches, without a lock
 	RepoMoveCancelling = "cancelling" // asked to stop before cutover: the target is removed
@@ -31,7 +32,7 @@ const (
 )
 
 // RepoMoveActiveStates are the states of a move that still runs.
-var RepoMoveActiveStates = []string{RepoMoveQueued, RepoMoveCopying, RepoMoveCancelling, RepoMoveCutover}
+var RepoMoveActiveStates = []string{RepoMoveWaiting, RepoMoveQueued, RepoMoveCopying, RepoMoveCancelling, RepoMoveCutover}
 
 // RepoMove copies one repository to another storage location and switches it there.
 type RepoMove struct { //revive:disable-line:exported
@@ -47,6 +48,9 @@ type RepoMove struct { //revive:disable-line:exported
 	TargetFolder string `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
 	// RollbackOf is the move this one reverses: its target is that move's kept source, which it fills again.
 	RollbackOf int64 `xorm:"NOT NULL DEFAULT 0"`
+	// GroupID is the project whose move to another organization queued this move (it waits for a slot); 0 for a move
+	// someone started for the repository alone.
+	GroupID int64 `xorm:"INDEX NOT NULL DEFAULT 0"`
 	// ReadOnly makes the repository refuse changes of its git data until the move ends (see IsReadOnlyForMove).
 	ReadOnly bool `xorm:"NOT NULL DEFAULT false"`
 	Rounds   int  `xorm:"NOT NULL DEFAULT 0"` // fetches into the target so far
@@ -86,9 +90,13 @@ func locationPath(share, folder string) string {
 // ErrRepoMoveActive refuses a second active move of a repository.
 var ErrRepoMoveActive = util.NewInvalidArgumentErrorf("the repository is being moved already")
 
-// InsertRepoMove stores a new queued move, refusing it while the repository has an active one.
+// InsertRepoMove stores a new queued move (waiting, for one of a project's moves), refusing it while the repository
+// has an active one.
 func InsertRepoMove(ctx context.Context, m *RepoMove) error {
 	m.State, m.Active = RepoMoveQueued, m.RepoID
+	if m.GroupID != 0 {
+		m.State = RepoMoveWaiting
+	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		has, err := db.GetEngine(ctx).Where("active = ?", m.RepoID).Exist(new(RepoMove))
 		if err != nil {
@@ -139,30 +147,84 @@ func FindRepoMoves(ctx context.Context, repoID int64) ([]*RepoMove, error) {
 	return moves, db.GetEngine(ctx).Where("repo_id = ?", repoID).Desc("id").Find(&moves)
 }
 
-// FindActiveRepoMoveIDs lists the moves that still run, to resume them.
+// FindActiveRepoMoveIDs lists the moves that still run, to resume them; waiting moves start only by
+// repomove.Dispatch.
 func FindActiveRepoMoveIDs(ctx context.Context) ([]int64, error) {
 	var ids []int64
-	return ids, db.GetEngine(ctx).Table("repo_move").In("state", RepoMoveActiveStates).Cols("id").Find(&ids)
+	return ids, db.GetEngine(ctx).Table("repo_move").In("state", repoMoveRunningStates).Cols("id").Find(&ids)
 }
 
-// HasActiveRepoMove reports whether the repository is being moved, for maintenance that skips it meanwhile.
-func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
-	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
+// HasRunningRepoMove reports whether the repository is being copied or switched: a move waiting for a slot touches
+// nothing yet, so maintenance and pushes go on.
+func HasRunningRepoMove(ctx context.Context, repoID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("active = ? AND state <> ?", repoID, RepoMoveWaiting).Exist(new(RepoMove))
 }
 
-// GetActiveRepoMove returns the move of the repository that runs, nil if none does.
-func GetActiveRepoMove(ctx context.Context, repoID int64) (*RepoMove, error) {
+// GetRunningRepoMove returns the move of the repository that is being copied or switched, nil if none is.
+func GetRunningRepoMove(ctx context.Context, repoID int64) (*RepoMove, error) {
 	m := new(RepoMove)
-	if has, err := db.GetEngine(ctx).Where("active = ?", repoID).Get(m); err != nil || !has {
+	if has, err := db.GetEngine(ctx).Where("active = ? AND state <> ?", repoID, RepoMoveWaiting).Get(m); err != nil || !has {
 		return nil, err
 	}
 	return m, nil
 }
 
-// FindRecentRepoMoves lists the moves of every repository: the ones that run first, then the newest, at most limit.
-func FindRecentRepoMoves(ctx context.Context, limit int) ([]*RepoMove, error) {
+// CancelWaitingRepoMove cancels the move of repo that waits for a slot, if there is one, in the transaction of ctx:
+// a repository that leaves its project (a root move, a transfer, the trash) no longer goes to the project's share.
+func CancelWaitingRepoMove(ctx context.Context, repo *Repository, reason string) error {
+	m := new(RepoMove)
+	if has, err := db.GetEngine(ctx).Where("active = ? AND state = ?", repo.ID, RepoMoveWaiting).Get(m); err != nil || !has {
+		return err
+	}
+	m.State, m.Error, m.Finished = RepoMoveCancelled, reason, timeutil.TimeStampNow()
+	if err := UpdateRepoMove(ctx, m, []string{RepoMoveWaiting}, "error", "finished"); err != nil {
+		return err
+	}
+	return RecordRepo(ctx, "repo.storage.move_cancelled", repo, map[string]any{
+		"move_id": m.ID, "from_share": m.SourceShare, "to_share": m.TargetShare, "reason": reason,
+	})
+}
+
+// HasActiveRepoMove reports whether the repository has a move that hasn't ended, one waiting for a slot included.
+func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
+}
+
+// FindRecentRepoMoves lists the moves of every repository (of the moves a project's move to another organization
+// queued, if groupID isn't 0): the ones that run first, then the newest, at most limit.
+func FindRecentRepoMoves(ctx context.Context, groupID int64, limit int) ([]*RepoMove, error) {
 	moves := make([]*RepoMove, 0, limit)
-	return moves, db.GetEngine(ctx).OrderBy("active > 0 DESC, id DESC").Limit(limit).Find(&moves)
+	sess := db.GetEngine(ctx).OrderBy("active > 0 DESC, id DESC").Limit(limit)
+	if groupID != 0 {
+		sess = sess.Where("group_id = ?", groupID)
+	}
+	return moves, sess.Find(&moves)
+}
+
+// repoMoveRunningStates are the states of a move that is being copied or switched (a project's one took a slot).
+var repoMoveRunningStates = []string{RepoMoveQueued, RepoMoveCopying, RepoMoveCancelling, RepoMoveCutover}
+
+// CountRunningProjectMoves counts the moves queued by projects' moves that took a slot and still run.
+func CountRunningProjectMoves(ctx context.Context) (int64, error) {
+	return db.GetEngine(ctx).Where(builder.Neq{"group_id": 0}.And(builder.In("state", repoMoveRunningStates))).Count(new(RepoMove))
+}
+
+// ProjectMoveBytesSince sums what the moves queued by projects' moves copied, of those that still run or finished
+// since the given time. A move counts with all it copied, also before that time, so a long move throttles more than
+// its share of the window: the limit is never exceeded, only reached early.
+func ProjectMoveBytesSince(ctx context.Context, since timeutil.TimeStamp) (int64, error) {
+	return db.GetEngine(ctx).Where(builder.Neq{"group_id": 0}.And(builder.Or(
+		builder.In("state", repoMoveRunningStates), builder.Gte{"finished": since},
+	))).SumInt(new(RepoMove), "bytes_copied")
+}
+
+// NextWaitingRepoMove returns the oldest waiting move, nil if none waits.
+func NextWaitingRepoMove(ctx context.Context) (*RepoMove, error) {
+	m := new(RepoMove)
+	if has, err := db.GetEngine(ctx).Where("state = ?", RepoMoveWaiting).OrderBy("id").Get(m); err != nil || !has {
+		return nil, err
+	}
+	return m, nil
 }
 
 // IsReadOnlyForMove reports whether the repository refuses changes of its git data because a move asked for it: from

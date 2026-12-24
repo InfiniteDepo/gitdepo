@@ -152,6 +152,32 @@ func (t *AccessToken) CoversRepo(ctx context.Context, repoID, ownerID, groupID i
 	}
 }
 
+// CoversRepoCond is CoversRepo as a condition on the repository table, for usable tokens only (no repository
+// otherwise). TestCoversRepoCondMatchesCoversRepo keeps the two in step.
+func (t *AccessToken) CoversRepoCond() builder.Cond {
+	none := builder.Expr("1 = 0")
+	if !t.IsUsable() {
+		return none
+	}
+	switch t.OwnerType {
+	case AccessTokenOwnerRepo:
+		return builder.Eq{"`repository`.id": t.OwnerID}
+	case AccessTokenOwnerProject:
+		if t.GroupID == 0 {
+			return none
+		}
+		return builder.Eq{"`repository`.owner_id": t.OwnerID, "`repository`.group_id": t.GroupID}
+	case AccessTokenOwnerOrg:
+		cond := builder.Eq{"`repository`.owner_id": t.OwnerID}
+		if t.ResourceAllRepos {
+			return cond
+		}
+		return cond.And(builder.In("`repository`.id", builder.Select("repo_id").From("access_token_resource_repo").Where(builder.Eq{"token_id": t.ID})))
+	default:
+		return none
+	}
+}
+
 // FindOwnedAccessTokensOptions lists the tokens of one owner: an organization's own (GroupID 0), one project's or one
 // repository's. Without an owner it matches nothing.
 type FindOwnedAccessTokensOptions struct {

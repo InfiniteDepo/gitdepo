@@ -65,9 +65,10 @@ func TestRepoPathOfInvalidLocation(t *testing.T) {
 func TestByIDShare(t *testing.T) {
 	org := &user_model.User{ID: 3, Type: user_model.UserTypeOrganization}
 	user := &user_model.User{ID: 2}
-	assert.Equal(t, "p-9", repo_model.ByIDShare(org, 9))
-	assert.Equal(t, "o-3-direct", repo_model.ByIDShare(org, 0))
-	assert.Equal(t, "u-2", repo_model.ByIDShare(user, 0))
+	assert.Equal(t, "p-9", repo_model.ByIDShare(org, &repo_model.RepoGroup{ID: 9}))
+	assert.Equal(t, "p-9-o3", repo_model.ByIDShare(org, &repo_model.RepoGroup{ID: 9, Share: "p-9-o3"}))
+	assert.Equal(t, "o-3-direct", repo_model.ByIDShare(org, nil))
+	assert.Equal(t, "u-2", repo_model.ByIDShare(user, nil))
 }
 
 func TestAssignStorageLocation(t *testing.T) {

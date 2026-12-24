@@ -2630,6 +2630,142 @@
         }
       }
     },
+    "/admin/repos/{id}/pulls/export": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Export the pull requests of a repository, with their comments, reviews, tasks and head refs",
+        "operationId": "adminExportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullExportDocument"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/pulls/import": {
+      "post": {
+        "description": "Numbers the repository already uses are skipped. Users are matched by ID and name, then by name; the others become the ghost user, with their name kept as the original author.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the pull requests of an export into a restored repository, with their numbers",
+        "operationId": "adminImportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "description": "the document GET /admin/repos/{id}/pulls/export returned",
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullImportReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/secret-purge": {
+      "post": {
+        "description": "Only reports what it would do unless dry_run is false. The report lists the refs that still reach each object, the snapshots and export chains that may hold them, and whether every object is gone.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove objects rewritten out of a repository's history from its reflogs, trial-merge refs and packs",
+        "operationId": "adminPurgeObjects",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SecretPurgeOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/SecretPurgeReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/roles/org-admin/exclusions": {
       "get": {
         "produces": [
@@ -25572,7 +25708,7 @@
             "$ref": "#/responses/validationError"
           },
           "503": {
-            "description": "the code indexer is not available"
+            "description": "the code indexer is not available, or code search is busy"
           }
         }
       }
@@ -28650,7 +28786,7 @@
             "$ref": "#/responses/validationError"
           },
           "503": {
-            "description": "the code indexer is not available"
+            "description": "the code indexer is not available, or code search is busy"
           }
         }
       }
@@ -43621,7 +43757,7 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "name_taken, repo_busy, approval_rule or quota",
+          "description": "name_taken, repo_busy, approval_rule, quota or storage_taken",
           "type": "string",
           "x-go-name": "Kind"
         },
@@ -43680,6 +43816,11 @@
           },
           "x-go-name": "MovedCounts"
         },
+        "new_share": {
+          "description": "the project's storage share in the new organization; empty when it keeps its share",
+          "type": "string",
+          "x-go-name": "NewShare"
+        },
         "old_org_counts": {
           "description": "what the old organization defines for all its repositories, which stops applying to these",
           "type": "object",
@@ -43715,6 +43856,14 @@
             "type": "string"
           },
           "x-go-name": "RevokedTokens"
+        },
+        "storage_moves": {
+          "description": "repositories whose git data is copied to the new share after the move, a few at a time",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "StorageMoves"
         },
         "to": {
           "type": "string",
@@ -45175,6 +45324,12 @@
           "format": "int64",
           "x-go-name": "ID"
         },
+        "project_id": {
+          "description": "the project whose move to another organization queued this move (it waits for a slot first)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
         "read_only": {
           "description": "the repository refuses changes of its git data until the move ends",
           "type": "boolean",
@@ -45203,7 +45358,7 @@
           "x-go-name": "SourceShare"
         },
         "state": {
-          "description": "queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back",
+          "description": "waiting, queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back",
           "type": "string",
           "x-go-name": "State"
         },
@@ -45965,6 +46120,34 @@
           "description": "the secret's name",
           "type": "string",
           "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "SecretPurgeOption": {
+      "description": "SecretPurgeOption options for removing objects rewritten out of a repository's history",
+      "type": "object",
+      "required": [
+        "objects"
+      ],
+      "properties": {
+        "drop_export_chains": {
+          "description": "Also drop the repository's export chains",
+          "type": "boolean",
+          "x-go-name": "DropExportChains"
+        },
+        "dry_run": {
+          "description": "Only report what the purge would do. Defaults to true: set it to false to purge.",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "objects": {
+          "description": "Full IDs of the commits or blobs to remove; at most 1000",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Objects"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -49128,6 +49311,20 @@
         }
       }
     },
+    "PullExportDocument": {
+      "description": "PullExportDocument is a versioned JSON document of a repository's pull requests (format gitdepo.pull-requests)",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
+    "PullImportReport": {
+      "description": "PullImportReport says which pull requests were restored, which numbers were skipped and which users became ghosts",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
     "PullMergeCheck": {
       "description": "PullMergeCheck",
       "schema": {
@@ -49536,6 +49733,13 @@
           "format": "int64",
           "description": "The total number of secrets"
         }
+      }
+    },
+    "SecretPurgeReport": {
+      "description": "SecretPurgeReport lists each step of a purge and whether every object is gone",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
       }
     },
     "SecretScanningAlert": {

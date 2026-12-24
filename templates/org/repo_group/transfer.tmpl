@@ -17,6 +17,7 @@
 					<li>
 						{{if eq .Kind "name_taken"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.name_taken" .Name}}
 						{{else if eq .Kind "repo_busy"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.repo_busy" .Name}}
+						{{else if eq .Kind "storage_taken"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.storage_taken" .Name $.Preview.NewShare}}
 						{{else if eq .Kind "quota"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.quota" .Name}}
 						{{else}}{{ctx.Locale.Tr "repo_group.transfer.conflict.approval_rule" .Name}}{{end}}
 					</li>
@@ -34,6 +35,10 @@
 				<li>{{ctx.Locale.Tr "repo_group.transfer.count.variables" (index .Moved "variables")}}</li>
 				<li>{{ctx.Locale.Tr "repo_group.transfer.count.deploy_keys" (index .Moved "deploy_keys")}}</li>
 			</ul>
+			{{if .NewShare}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.storage" .NewShare}}</h5>
+			<ul id="project-transfer-storage">{{range .StorageMoves}}<li>{{.}}</li>{{end}}</ul>
+			{{end}}
 			{{if .LinkedTeams}}
 			<h5>{{ctx.Locale.Tr "repo_group.transfer.linked_teams"}}</h5>
 			<ul>{{range .LinkedTeams}}<li>{{.}}</li>{{end}}</ul>

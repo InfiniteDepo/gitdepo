@@ -80,7 +80,7 @@ A site administrator can move a project, with everything it owns, to another org
 - **Stops applying:** what the old organization defines for all its repositories: its teams, branch rules, deploy keys, environments, secrets, variables and access tokens.
 - **Refused while:** the new organization holds the project's name (a repository, a project, a redirect or a directory), is over its quota for repositories, or a repository of the project is being transferred, migrated or moved to other storage.
 
-Everything in the database changes in one transaction. A project in the legacy storage layout has its directory renamed to follow the new organization's name; on any other layout the data stays where it is (see [storage layout](storage-layout.md)). The names are read again under the project's lock, so a project or organization renamed after the preview moves under its current name. The move is recorded as `org.project.transferred` in both organizations, and each repository as `repo.repository.transferred`.
+Everything in the database changes in one transaction. A project in the legacy storage layout has its directory renamed to follow the new organization's name; on any other layout the data stays where it is, unless the storage provider places shares by organization: then each repository is copied to the project's new share in the background, a few at a time, and the preview lists them (see [storage layout](storage-layout.md)). The names are read again under the project's lock, so a project or organization renamed after the preview moves under its current name. The move is recorded as `org.project.transferred` in both organizations, and each repository as `repo.repository.transferred`.
 
 ## Coming from Bitbucket Data Center or GitLab
 
