@@ -24,17 +24,23 @@ ROOT = /data/repos
 	assert.Equal(t, RepoStorageLegacy, RepoStorage.Layout)
 	assert.Equal(t, "local", RepoStorage.Provider)
 	assert.Equal(t, filepath.Join(RepoRootPath, ".shares"), RepoSharesRoot())
+	assert.Equal(t, 2, RepoStorage.ProjectMoveConcurrency)
+	assert.Zero(t, RepoStorage.ProjectMoveBandwidth)
 
 	cfg, err = NewConfigProviderFromData(`
 [repository]
 ROOT = /data/repos
 STORAGE_LAYOUT = by-id
 STORAGE_SHARES_ROOT = shares
+STORAGE_PROJECT_MOVE_CONCURRENCY = 5
+STORAGE_PROJECT_MOVE_BANDWIDTH = 50MB
 `)
 	require.NoError(t, err)
 	loadRepositoryFrom(cfg)
 	assert.Equal(t, RepoStorageByID, RepoStorage.Layout)
 	assert.Equal(t, filepath.Join(AppWorkPath, "shares"), RepoSharesRoot())
+	assert.Equal(t, 5, RepoStorage.ProjectMoveConcurrency)
+	assert.EqualValues(t, 50_000_000, RepoStorage.ProjectMoveBandwidth)
 }
 
 func TestCheckSharesRoot(t *testing.T) {
