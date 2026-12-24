@@ -59,8 +59,10 @@ gitdepo keeps them, in this order:
 8. `snapshots`: listed only; snapshots that may hold the objects must be deleted by the operator or left to expire;
 9. `export_chains`: the repository's bundles (see [backups](backups.md)) are listed; any of them may hold the
    objects. With `--drop-export-chains` / `"drop_export_chains": true` a real run deletes every one, file and row,
-   and the next scheduled export writes a new full bundle. Without it, or when a bundle can't be deleted, the purge
-   is not complete. The outcome entry counts the deleted bundles (`counts.bundles_deleted`).
+   newest first, and any file in the repository's bundle folder that no bundle names; the next scheduled export
+   writes a new full bundle. A real run waits for a bundle being written and holds new ones back until it ends.
+   Without the flag, or when a bundle can't be deleted, the purge is not complete. The outcome entry counts the
+   deleted bundles (`counts.bundles_deleted`).
 
 It is a dry run unless `--run` (CLI) or `"dry_run": false` (API) is given: the report then says what each step would
 touch. For each object it lists `referenced_by`, the refs other than trial-merge refs that still reach it: the purge

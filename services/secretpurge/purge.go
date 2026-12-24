@@ -159,7 +159,14 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 	}
 	opts.Objects = objects
 	if !opts.DryRun {
-		held, release, err := lockExclusive(ctx, repo.ID)
+		// a bundle being written now may hold the objects: wait for it, and keep new ones out until the purge ends.
+		// Taken first, so pushes don't wait behind the exclusive lock meanwhile.
+		bundleCtx, releaseBundle, err := globallock.Lock(ctx, repobundle.LockKey(repo.ID))
+		if err != nil {
+			return nil, err
+		}
+		defer releaseBundle()
+		held, release, err := lockExclusive(bundleCtx, repo.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -500,10 +507,26 @@ func (p *purge) exportChains() (*Step, error) {
 	if err != nil {
 		return nil, err
 	}
+	named := map[string]bool{}
 	for _, b := range bundles {
 		s.Items = append(s.Items, fmt.Sprintf("bundle %d of chain %d (%s)", b.ID, b.ChainID(), b.CreatedUnix.AsTime().UTC().Format(time.RFC3339)))
+		named[b.Path] = true
 	}
-	if len(bundles) == 0 {
+	// a file whose row was never written (a failed export that couldn't remove it)
+	var strays []string
+	if setting.Backups.Enabled {
+		err := repobundle.Store().IterateObjects(strconv.FormatInt(p.repo.ID, 10), func(path string, _ storage.Object) error {
+			if path = filepath.ToSlash(path); !named[path] {
+				strays = append(strays, path)
+				s.Items = append(s.Items, "file "+path+" (no bundle)")
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	if len(s.Items) == 0 {
 		return s, nil
 	}
 	if p.opts.DryRun || !p.opts.DropExportChains {
@@ -518,6 +541,14 @@ func (p *purge) exportChains() (*Step, error) {
 		s.Note = fmt.Sprintf("%d of %d bundles could not be deleted: run again", len(bundles)-n, len(bundles))
 		p.left = true
 		return s, nil
+	}
+	for _, path := range strays {
+		if err := repobundle.Store().Delete(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			log.Error("Purge of repository %d: delete %s: %v", p.repo.ID, path, err)
+			s.Note = "a bundle file could not be deleted: run again"
+			p.left = true
+			return s, nil
+		}
 	}
 	s.Done = true
 	s.Note = "the next scheduled export writes a new full bundle"

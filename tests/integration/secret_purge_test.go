@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
@@ -260,6 +263,134 @@ func TestSecretPurge(t *testing.T) {
 			data = auditData(t, finished[1])
 			assert.Equal(t, true, data["complete"])
 			assert.Equal(t, map[string]any{"bundles_deleted": float64(1)}, data["counts"])
+		})
+	})
+}
+
+// blockingSave is a bundle store whose Save waits for release once it started.
+type blockingSave struct {
+	storage.ObjectStorage
+	started, release chan struct{}
+}
+
+func (b blockingSave) Save(path string, r io.Reader, size int64) (int64, error) {
+	close(b.started)
+	<-b.release
+	return b.ObjectStorage.Save(path, r, size)
+}
+
+// failingDeleteOf is a bundle store that can't delete one path.
+type failingDeleteOf struct {
+	storage.ObjectStorage
+	path string
+}
+
+func (f failingDeleteOf) Delete(path string) error {
+	if path == f.path {
+		return errors.New("storage down")
+	}
+	return f.ObjectStorage.Delete(path)
+}
+
+func TestSecretPurgeBundles(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
+		ctx := t.Context()
+		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+		dir := repo.RepoPath()
+		backups := mockBackups(t)
+		defer test.MockVariableValue(&setting.Backups.IncrementalInterval, time.Duration(0))()
+		leak := func(name string) (string, string) {
+			blob := gitInput(t, dir, "bundle secret "+name+strings.Repeat("b", 20), "hash-object", "-w", "--stdin")
+			tree := gitInput(t, dir, fmt.Sprintf("100644 blob %s\tleak.txt\n", blob), "mktree")
+			commit := gitInput(t, dir, "", "commit-tree", "-p", "master", "-m", "leak", tree)
+			gitInput(t, dir, "", "update-ref", "refs/heads/"+name, commit)
+			return commit, blob
+		}
+		purge := func(objects ...string) *secretpurge.Report {
+			text, extra := private.SecretPurge(db.DefaultContext, private.SecretPurgeParams{Repo: repo.FullName(), Objects: objects, Run: true, DropExportChains: true})
+			if extra.Error != nil {
+				return nil
+			}
+			report := new(secretpurge.Report)
+			if json.Unmarshal([]byte(text), report) != nil {
+				return nil
+			}
+			return report
+		}
+
+		t.Run("waits for a bundle being written", func(t *testing.T) {
+			commit, blob := leak("waits")
+			s := storage.Backups
+			blocked := blockingSave{s, make(chan struct{}), make(chan struct{})}
+			defer test.MockVariableValue(&repobundle.Store, func() storage.ObjectStorage { return blocked })()
+			release := sync.OnceFunc(func() { close(blocked.release) })
+			defer release() // a failed check must not leave the export holding the bundle lock
+			exported := make(chan error, 1)
+			go func() {
+				_, err := repobundle.Export(db.DefaultContext, repo)
+				exported <- err
+			}()
+			<-blocked.started
+			// the history is rewritten while the bundle is uploaded, then purged
+			gitInput(t, dir, "", "update-ref", "-d", "refs/heads/waits")
+			purged := make(chan *secretpurge.Report, 1)
+			go func() { purged <- purge(commit, blob) }()
+			select {
+			case <-purged:
+				require.Fail(t, "the purge ran while a bundle was written")
+			case <-time.After(500 * time.Millisecond):
+			}
+			release()
+			require.NoError(t, <-exported)
+			report := <-purged
+			require.NotNil(t, report)
+			assert.True(t, report.Complete)
+			bundles, err := repo_model.FindRepoBundles(ctx, repo.ID)
+			require.NoError(t, err)
+			assert.Empty(t, bundles, "the bundle written meanwhile is deleted")
+			assert.False(t, gitHas(dir, blob))
+		})
+
+		t.Run("a bundle that can't be deleted keeps a chain", func(t *testing.T) {
+			_, blob := leak("chain")
+			full, err := repobundle.Export(ctx, repo)
+			require.NoError(t, err)
+			gitInput(t, dir, "", "update-ref", "refs/heads/chain-3", "refs/heads/chain")
+			next := gitInput(t, dir, "", "commit-tree", "-p", "master", "-m", "more", "master^{tree}")
+			gitInput(t, dir, "", "update-ref", "refs/heads/chain-2", next)
+			inc, err := repobundle.Export(ctx, repo)
+			require.NoError(t, err)
+			require.Equal(t, full.ID, inc.FullID)
+			require.NotEmpty(t, inc.Path)
+			// a file no bundle names
+			stray := fmt.Sprintf("%d/stray.bundle", repo.ID)
+			require.NoError(t, os.WriteFile(filepath.Join(backups, stray), []byte("x"), 0o644))
+			gitInput(t, dir, "", "update-ref", "-d", "refs/heads/chain")
+			gitInput(t, dir, "", "update-ref", "-d", "refs/heads/chain-3")
+
+			s := storage.Backups
+			restore := test.MockVariableValue(&repobundle.Store, func() storage.ObjectStorage { return failingDeleteOf{s, inc.Path} })
+			report := purge(blob)
+			restore()
+			require.NotNil(t, report)
+			assert.False(t, report.Complete)
+			// nothing deleted: the incremental bundle goes first, so the chain stays whole
+			unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: full.ID})
+			unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: inc.ID})
+			_, err = repobundle.Export(ctx, repo)
+			if !errors.Is(err, repobundle.ErrNotDue) {
+				require.NoError(t, err, "the chain still works")
+			}
+
+			report = purge(blob)
+			require.NotNil(t, report)
+			assert.True(t, report.Complete)
+			assert.Contains(t, stepOf(t, report, "export_chains").Items, "file "+stray+" (no bundle)")
+			bundles, err := repo_model.FindRepoBundles(ctx, repo.ID)
+			require.NoError(t, err)
+			assert.Empty(t, bundles)
+			assert.NoFileExists(t, filepath.Join(backups, stray))
+			assert.NoFileExists(t, filepath.Join(backups, full.Path))
 		})
 	})
 }
