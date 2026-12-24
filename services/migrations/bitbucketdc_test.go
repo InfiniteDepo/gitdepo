@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	base "forgejo.org/modules/migration"
@@ -259,10 +260,17 @@ func TestBitbucketDataCenterDownloadRepo(t *testing.T) {
 	assert.NotEmpty(t, needsWork.ReviewerName)
 	assert.NotEqual(t, open.PosterName, needsWork.ReviewerName)
 
-	// The merged and declined pull requests carry no discussion.
+	// The merged and declined pull requests carry no discussion; the merge is a timeline entry.
 	comments, _, err = downloader.GetComments(merged)
 	require.NoError(t, err)
-	assert.Empty(t, comments)
+	require.Len(t, comments, 1)
+	assert.Equal(t, issues_model.CommentTypeMergePull.String(), comments[0].CommentType)
+	assert.Negative(t, comments[0].Index, "keyed apart from comment IDs")
+	assert.NotEmpty(t, comments[0].PosterName)
+	comments, _, err = downloader.GetComments(declined)
+	require.NoError(t, err)
+	require.Len(t, comments, 1)
+	assert.Equal(t, issues_model.CommentTypeClose.String(), comments[0].CommentType)
 	reviews, err = downloader.GetReviews(declined)
 	require.NoError(t, err)
 	assert.Empty(t, reviews)

@@ -158,13 +158,23 @@ func (p *bitbucketPeople) classify(a bitbucketAccount) (u *user_model.User, how,
 	case a.Type == "SERVICE":
 		return nil, "", "unmapped: a service account", nil
 	}
-	if u, err := user_model.GetBitbucketImportedUser(p.ctx, p.d.baseURL.String(), a.ID); err != nil && !user_model.IsErrUserNotExist(err) {
+	if u, merged, err := user_model.GetBitbucketImportedUser(p.ctx, p.d.baseURL.String(), a.ID); err != nil && !user_model.IsErrUserNotExist(err) {
 		return nil, "", "", err
-	} else if err == nil {
+	} else if err == nil && merged {
 		if !u.IsActive || u.ProhibitLogin {
 			return nil, "", "inactive", nil
 		}
-		return u, bitbucketCreatedEarlier, "", nil
+		return u, "a placeholder was merged into it", "", nil // an existing user: its keys are never changed
+	} else if err == nil {
+		if placeholder, err := isBitbucketPlaceholder(p.ctx, u); err != nil {
+			return nil, "", "", err
+		} else if placeholder {
+			return u, bitbucketCreatedEarlier, "", nil
+		}
+		if !u.IsActive || u.ProhibitLogin {
+			return nil, "", "inactive", nil
+		}
+		return u, bitbucketCreatedEarlier, "", nil // a placeholder activated since
 	}
 	if a.EmailAddress != "" && p.emails[strings.ToLower(a.EmailAddress)] > 1 {
 		return nil, "", "email_shared", nil
@@ -218,7 +228,7 @@ func (p *bitbucketPeople) account(bu bitbucketAccount) (*BitbucketImportItem, er
 			return p.add(item, BitbucketSkipped, "another Bitbucket user has the same email address"), nil
 		}
 	}
-	return p.add(item, BitbucketPlanned, "created without a password: signs in through SSO or a password reset"), nil
+	return p.add(item, BitbucketPlanned, bitbucketPlaceholderReason), nil
 }
 
 // participants adds the authors, reviewers and participants of a repository's pull requests.
@@ -456,11 +466,11 @@ func (p *bitbucketPeople) apply(ctx context.Context, failure func(*BitbucketImpo
 			status := BitbucketCreated
 			switch kind {
 			case "user":
-				u := &user_model.User{Name: item.Name, Email: item.email, FullName: item.description}
-				// the address is Bitbucket's, never verified: it stays unactivated (a password reset still reaches it,
-				// but it passes no verified-domain gate and links no SSO account by email)
+				// a disabled placeholder: nobody signs in as it until an admin activates it or merges it into the
+				// person's account; the address is Bitbucket's, never verified, so it stays unactivated
+				u := &user_model.User{Name: item.Name, Email: item.email, FullName: item.description, ProhibitLogin: true}
 				if err = db.WithTx(ctx, func(ctx context.Context) error {
-					if err := user_model.AdminCreateUser(ctx, u, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(true)}); err != nil {
+					if err := user_model.AdminCreateUser(ctx, u, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(false)}); err != nil {
 						return err
 					}
 					if _, err := db.GetEngine(ctx).Where("uid = ?", u.ID).Cols("is_activated").Update(&user_model.EmailAddress{IsActivated: false}); err != nil {
@@ -473,7 +483,7 @@ func (p *bitbucketPeople) apply(ctx context.Context, failure func(*BitbucketImpo
 					return db.Insert(ctx, &user_model.BitbucketImportUser{Server: p.d.baseURL.String(), BitbucketID: item.account.ID, Slug: item.account.Slug, UserID: u.ID})
 				}); err == nil {
 					item.user = u
-					log.Info("Bitbucket import: created the user %s without a password", u.Name)
+					log.Info("Bitbucket import: created the disabled placeholder %s", u.Name)
 				}
 			case "user_group":
 				group := &organization.UserGroup{Name: item.Name, Description: "Imported from Bitbucket"}

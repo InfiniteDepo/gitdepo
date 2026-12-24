@@ -21,15 +21,17 @@ import (
 // removed when the repository is purged. A project row has OwnerID and GroupID set and Slug empty; it is removed with
 // the project or its organization.
 type BitbucketOrigin struct {
-	ID          int64              `xorm:"pk autoincr"`
-	ProjectKey  string             `xorm:"UNIQUE(s) NOT NULL"` // upper case
-	Slug        string             `xorm:"UNIQUE(s) NOT NULL"` // lower case
-	Server      string             `xorm:"UNIQUE(s) NOT NULL"` // base URL with a lower-case scheme and host
-	OwnerID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
-	RepoID      int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
-	GroupID     int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
-	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // of a repository: the delta cursor (Bitbucket ms), the server time less a minute of the last listing read whole
-	CreatedUnix timeutil.TimeStamp `xorm:"created"`
+	ID          int64  `xorm:"pk autoincr"`
+	ProjectKey  string `xorm:"UNIQUE(s) NOT NULL"` // upper case
+	Slug        string `xorm:"UNIQUE(s) NOT NULL"` // lower case
+	Server      string `xorm:"UNIQUE(s) NOT NULL"` // base URL with a lower-case scheme and host
+	OwnerID     int64  `xorm:"INDEX NOT NULL DEFAULT 0"`
+	RepoID      int64  `xorm:"INDEX NOT NULL DEFAULT 0"`
+	GroupID     int64  `xorm:"INDEX NOT NULL DEFAULT 0"`
+	PullUpdated int64  `xorm:"NOT NULL DEFAULT 0"` // of a repository: the delta cursor (Bitbucket ms), the server time less a minute of the last listing read whole
+	// of a repository: refs moved, but the branch and release rows aren't in step with them yet
+	RefsSyncOwed bool               `xorm:"NOT NULL DEFAULT false"`
+	CreatedUnix  timeutil.TimeStamp `xorm:"created"`
 }
 
 func init() {

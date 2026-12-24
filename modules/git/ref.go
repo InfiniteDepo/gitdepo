@@ -20,6 +20,8 @@ const (
 	// PullRequestsPrefix holds Bitbucket's names for pull request heads, refs/pull-requests/<n>/from: symbolic refs to
 	// refs/pull/<n>/head, written by the server only.
 	PullRequestsPrefix = "refs/pull-requests/"
+	// BitbucketDeltaPrefix holds what a Bitbucket import fetched and hasn't applied yet; the server only writes it.
+	BitbucketDeltaPrefix = "refs/bitbucket-delta/"
 )
 
 // refNamePatternInvalid is regular expression with unallowed characters in git reference name

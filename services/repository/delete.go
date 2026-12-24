@@ -234,6 +234,7 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&repo_model.BitbucketOrigin{RepoID: repoID},
 			&repo_model.BitbucketImportCursor{RepoID: repoID},
 			&repo_model.BitbucketImported{RepoID: repoID},
+			&repo_model.BitbucketRef{RepoID: repoID},
 			&repo_model.Watch{RepoID: repoID},
 			&user_model.NotificationSetting{RepoID: repoID},
 			&webhook.Webhook{RepoID: repoID},

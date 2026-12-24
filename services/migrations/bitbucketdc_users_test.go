@@ -188,7 +188,7 @@ func TestBitbucketPeople(t *testing.T) {
 	status := func(item *BitbucketImportItem) string { return item.Status + " " + item.Reason }
 	for _, c := range [][2]string{
 		{"alice", "reused matched by email"},
-		{"bob", "planned created without a password: signs in through SSO or a password reset"},
+		{"bob", "planned " + bitbucketPlaceholderReason},
 		{"carol", "skipped bb_inactive"},
 		{"svc", "skipped unmapped: a service account"},
 		{"user5", "skipped name_taken"},
@@ -309,7 +309,8 @@ func TestBitbucketPeople(t *testing.T) {
 	assert.Empty(t, failed)
 	created := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "bob"})
 	assert.False(t, created.IsPasswordSet(), "no password")
-	assert.True(t, created.IsActive)
+	assert.False(t, created.IsActive, "a disabled placeholder")
+	assert.True(t, created.ProhibitLogin)
 	assert.Equal(t, "bob@example.com", created.Email)
 	email := unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: created.ID})
 	assert.False(t, email.IsActivated, "Bitbucket's address is not verified")
@@ -341,6 +342,30 @@ func TestBitbucketPeople(t *testing.T) {
 	assert.Equal(t, "skipped email_not_activated", status(p.users["zed"]))
 	assert.Empty(t, unittest.GetCount(t, &asymkey_model.PublicKey{OwnerID: zed.ID}), "zed gets no keys")
 
+	// merged by an admin into an account of its own (bob's, active now): an existing user, whose keys a plan never adds
+	_, err = db.GetEngine(ctx).Where("user_id = ?", created.ID).Cols("merged").Update(&user_model.BitbucketImportUser{Merged: true})
+	require.NoError(t, err)
+	require.NoError(t, user_model.UpdateUserCols(actx, &user_model.User{ID: created.ID, IsActive: true}, "is_active", "prohibit_login"))
+	_, err = db.GetEngine(ctx).Where("owner_id = ?", created.ID).Delete(new(asymkey_model.PublicKey))
+	require.NoError(t, err)
+	p, err = newBitbucketPeople(ctx, d, org, &BitbucketImportReport{}, 0)
+	require.NoError(t, err)
+	_, err = p.group("newgroup")
+	require.NoError(t, err)
+	require.NoError(t, p.planKeys())
+	assert.Equal(t, "reused a placeholder was merged into it", status(p.users["bob"]))
+	bobKeys := 0
+	for _, item := range p.items {
+		if item.Kind == "ssh_key" && item.Target == "bob" {
+			bobKeys++
+			assert.Equal(t, "skipped existing user: keys not changed", status(item))
+		}
+	}
+	assert.Positive(t, bobKeys)
+	_, err = db.GetEngine(ctx).Where("user_id = ?", created.ID).Cols("merged").Update(&user_model.BitbucketImportUser{Merged: false})
+	require.NoError(t, err)
+	require.NoError(t, user_model.UpdateUserCols(actx, &user_model.User{ID: created.ID, ProhibitLogin: true}, "is_active", "prohibit_login"))
+
 	// a row whose user is gone counts for nothing, and a row of another server is not this one's
 	require.NoError(t, db.Insert(ctx, &user_model.BitbucketImportUser{Server: d.baseURL.String(), BitbucketID: 120, UserID: 999999}))
 	require.NoError(t, db.Insert(ctx, &user_model.BitbucketImportUser{Server: "https://other.example.com", BitbucketID: 120, UserID: zed.ID}))
@@ -355,7 +380,7 @@ func TestBitbucketPeople(t *testing.T) {
 	require.NoError(t, err)
 	item, err = p.account(bitbucketAccount{Name: "bob", Active: true})
 	require.NoError(t, err)
-	assert.Equal(t, "skipped email_not_activated", status(item))
+	assert.Equal(t, "skipped inactive", status(item), "a disabled placeholder is never matched by name")
 }
 
 func TestBitbucketPeopleWithoutAdmin(t *testing.T) {

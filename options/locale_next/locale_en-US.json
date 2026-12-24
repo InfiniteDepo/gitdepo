@@ -2380,6 +2380,7 @@
 	"admin.audit.action.account.user.created": "Created account %s",
 	"admin.audit.action.account.user.updated": "Changed account %s",
 	"admin.audit.action.account.user.renamed": "Renamed account %s",
+	"admin.audit.action.account.user.placeholder_merged": "Merged a Bitbucket placeholder into account %s",
 	"admin.audit.action.account.user.deleted": "Deleted account %s",
 	"admin.audit.action.account.user.purge_started": "Started purging account %s",
 	"admin.audit.action.account.user.activated": "Activated account %s",

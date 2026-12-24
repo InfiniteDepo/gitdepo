@@ -112,6 +112,7 @@ var Actions = map[string]string{
 	"account.user.deleted":                     CategoryAccount,
 	"account.user.must_change_password":        CategoryAccount,
 	"account.user.password_changed":            CategoryAccount,
+	"account.user.placeholder_merged":          CategoryAccount,
 	"account.user.purge_started":               CategoryAccount,
 	"account.user.renamed":                     CategoryAccount,
 	"account.user.role_granted":                CategoryAccount,
