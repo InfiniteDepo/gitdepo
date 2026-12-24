@@ -75,6 +75,31 @@
 		</div>
 		{{end}}
 
+		{{if .GitPodsNoVolume}}
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.git_pods_no_volume"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.storage.git_pods_no_volume.help"}}</p>
+			<table class="ui very basic table git-pods-no-volume">
+				<thead>
+					<tr>
+						<th>{{ctx.Locale.Tr "admin.storage.share"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods_no_volume.pv"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods_no_volume.since"}}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{range .GitPodsNoVolume}}
+						<tr>
+							<td>{{.Share}}</td>
+							<td>{{.PV}}</td>
+							<td>{{DateUtils.FullTime .Since}}</td>
+						</tr>
+					{{end}}
+				</tbody>
+			</table>
+		</div>
+		{{end}}
+
 		{{if .UnusedAzureShares}}
 		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.unused_shares"}}</h4>
 		<div class="ui attached segment">

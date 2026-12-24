@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/eventsource"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/packcache"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/highlight"
 	"forgejo.org/modules/log"
@@ -52,6 +53,7 @@ import (
 	dependency_service "forgejo.org/services/dependency"
 	federation_service "forgejo.org/services/federation"
 	feed_service "forgejo.org/services/feed"
+	"forgejo.org/services/gitpods"
 	indexer_service "forgejo.org/services/indexer"
 	"forgejo.org/services/mailer"
 	mailer_incoming "forgejo.org/services/mailer/incoming"
@@ -181,6 +183,7 @@ func InitWebInstalled(ctx context.Context) {
 	mustInit(mergequeue.Init)
 	mustInit(mergeforward.Init)
 	mustInitCtx(ctx, repomove.Init)
+	mustInitCtx(ctx, gitpods.Init)
 	mustInit(dependency_service.Init)
 	mustInit(secretscan_service.Init)
 	app_context.SecretScanningEnabled = secretscan_service.Enabled
@@ -243,6 +246,8 @@ func NormalRoutes() *web.Route {
 	r.Mount("/rest", apiv1.BitbucketRoutes())
 
 	r.Post("/-/fetch-redirect", common.FetchRedirectDelegate)
+
+	r.Mount(gitpod.RelayPrefix, private.GitPodRelayRoutes())
 
 	if setting.Packages.Enabled {
 		// This implements package support for most package managers

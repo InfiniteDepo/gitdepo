@@ -101,9 +101,13 @@ gitdepo checks the mount at start and refuses to run on NFS without `hard`, `loo
 
 `contrib/ha/kind-smoke.sh` installs the chart with two replicas on a local [kind](https://kind.sigs.k8s.io/) cluster and checks clones and API calls while a pod is deleted and a node drained, and that scheduled tasks run once across the instances. It needs docker, kind, kubectl, helm, jq and openssl; `IMAGE=<tag>` uses an image you built instead of building one, `KEEP=1` keeps the cluster. `NFS=1` puts the volume on a real NFSv4.1 mount instead of a host directory: the kernel NFS server in a pod and csi-driver-nfs with a StorageClass that has the mount options above. It needs a rootful Docker (kind nodes of rootless Docker or Podman can't mount NFS) and the `nfsd`, `nfs` and `nfsv4` kernel modules loaded on the host.
 
+## Project Git pods
+
+`gitPods.enabled: true` runs git over HTTP of repositories in projects in one Git pod per project share, kept by a controller in the instances under a namespaced Role; `gitPods.admissionPolicy.enabled` adds an example ValidatingAdmissionPolicy, and `examples/storage-git-pods-azurefile-nfs.yaml` has StorageClasses for Azure Files NFS. Off by default. See [git-pods.md](../../docs/git-pods.md).
+
 ## Tests
 
-`helm/gitdepo/tests/run.sh` lints the chart and compares `helm template` with HA off, HA on with a shared volume and the AKS example against the files in `tests/golden` (`--update` rewrites them; with HA off the output must not change), and checks that the invalid HA settings are refused.
+`helm/gitdepo/tests/run.sh` lints the chart and compares `helm template` with HA off, HA on with a shared volume, the AKS example and Git pods on against the files in `tests/golden` (`--update` rewrites them; with HA off the output must not change), and checks that the invalid HA settings are refused.
 
 ## Upgrade and uninstall
 
