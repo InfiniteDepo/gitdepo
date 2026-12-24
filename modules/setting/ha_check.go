@@ -80,6 +80,7 @@ func localBackends(rootCfg ConfigProvider) []string {
 		{"repo-avatar", RepoAvatar.Storage, true},
 		{"packages", Packages.Storage, Packages.Enabled},
 		{"repo-archive", RepoArchive.Storage, true},
+		{"backups", Backups.Storage, Backups.Enabled},
 		{"storage.actions_log", Actions.LogStorage, Actions.Enabled},
 		{"actions.artifacts", Actions.ArtifactStorage, Actions.Enabled},
 	} {

@@ -2558,6 +2558,78 @@
         }
       }
     },
+    "/admin/repo-bundles": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup bundles of a repository, oldest first",
+        "operationId": "adminListRepoBundles",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository the bundles are of; it may be deleted",
+            "name": "repo_id",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RepoBundleList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/repo-bundles/restore": {
+      "post": {
+        "description": "Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the branches and tags of a repository from its backup bundles",
+        "operationId": "adminRestoreRepoBundle",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreRepoBundleOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/Repository"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/roles/org-admin/exclusions": {
       "get": {
         "produces": [
@@ -44696,6 +44768,62 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RepoBundle": {
+      "description": "RepoBundle is a backup bundle of a repository: a full one starts a chain, an incremental one holds the commits\nsince the previous bundle of its chain",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "default_branch": {
+          "type": "string",
+          "x-go-name": "DefaultBranch"
+        },
+        "full_id": {
+          "description": "the full bundle of the chain, 0 for a full bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "FullID"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "refs": {
+          "description": "the branch and tag tips a restore to this bundle sets",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Refs"
+        },
+        "repo_id": {
+          "description": "the repository the bundle is of; it may be deleted",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "sha256": {
+          "type": "string",
+          "x-go-name": "SHA256"
+        },
+        "size": {
+          "description": "size of the bundle file in bytes, 0 when only refs changed",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Size"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RepoCollaboratorPermission": {
       "description": "RepoCollaboratorPermission to get repository permission for a collaborator",
       "type": "object",
@@ -45316,6 +45444,51 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreRepoBundleOption": {
+      "description": "RestoreRepoBundleOption names the point to restore and the repository to restore it into",
+      "type": "object",
+      "required": [
+        "source_repo_id",
+        "owner",
+        "name"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore to the newest bundle written at or before this time; the newest bundle when neither is set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "bundle_id": {
+          "description": "restore to this bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "force": {
+          "description": "replace the branches and tags of a target that has some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "name": {
+          "description": "name of the target repository, created (private) if missing",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "owner": {
+          "description": "owner of the target repository",
+          "type": "string",
+          "x-go-name": "Owner"
+        },
+        "source_repo_id": {
+          "description": "the repository the bundles are of (it may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SourceRepoID"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48899,6 +49072,15 @@
       "description": "RepoBranchingModel",
       "schema": {
         "$ref": "#/definitions/RepoBranchingModel"
+      }
+    },
+    "RepoBundleList": {
+      "description": "RepoBundleList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RepoBundle"
+        }
       }
     },
     "RepoCollaboratorPermission": {
