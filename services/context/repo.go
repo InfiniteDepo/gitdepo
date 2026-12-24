@@ -717,10 +717,13 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 		ctx.Repo.PersonalRepoLocked = l.Reached()
 	}
 	if ctx.Doer != nil {
-		if ctx.Repo.ReadOnlyMove, err = repo_model.IsReadOnlyForMove(ctx, repo.ID); err != nil {
-			ctx.ServerError("IsReadOnlyForMove", err)
+		move, err := repo_model.GetActiveRepoMove(ctx, repo.ID)
+		if err != nil {
+			ctx.ServerError("GetActiveRepoMove", err)
 			return nil
 		}
+		ctx.Repo.ReadOnlyMove = move != nil && move.ReadOnly
+		ctx.Data["ActiveRepoMove"] = move
 	}
 	ctx.Data["ReadOnlyMove"] = ctx.Repo.ReadOnlyMove
 	ctx.Data["RepoWritesLocked"] = ctx.Repo.WritesLocked()

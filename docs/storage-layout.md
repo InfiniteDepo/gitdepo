@@ -67,6 +67,12 @@ The refusal is checked in `repo_module.LockWrite` once the shared lock is held (
 
 The lock is a shared/exclusive lock of `modules/globallock` (`RLock`/`WLock`, on Redis with `[global_lock] SERVICE_TYPE = redis`), so it holds across instances; an exclusive waiter stops new shared holders. A change that calls another one passes the context that holds the lock, and the hooks of a push are marked as holding it, so nested changes never wait for a cutover that waits for them.
 
+### Following a move
+
+A repository admin starts, follows, cancels and rolls back moves on the repository's **Settings → Storage** page (the same rules as the API: one move at a time, cancel while queued or copying, rollback while the old copy is kept). It shows the current location, the shares the admin may move it to (the owner's share, for the owner themselves; for an organization, to someone who may create repositories in it, its direct share and the share of each project they can see), and the latest moves with their state, the bytes copied so far (`bytes_copied`, also in the API, measured after each copy round; a round that can't be measured keeps the last value), and when they started, finished and how long the old copy is kept; the list refreshes every 5 seconds while a move runs. The error of a failed move can name paths of the server, so only site admins read it, on the page and in the API; anyone else gets "The move failed. A site administrator can see why." Site admins see the latest moves of every repository at **Site administration → Repository moves** (`/admin/storage/moves`).
+
+While a move runs, every repository page shows signed-in users a banner ("moving", "switching" with a badge during the cutover, or the read-only text above), with a link to the progress page for admins. A push during a move that isn't read-only prints "This repository is moving to another storage location. A push or merge may pause for a few seconds while it switches over." (from post-receive, so a clone or fetch shows nothing).
+
 ## Providers
 
 `modules/repostorage` defines a provider for shares: create a share, the path it is mounted at, and the bytes it holds. The legacy share is always the repository root and belongs to no provider.

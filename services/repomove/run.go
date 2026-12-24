@@ -266,7 +266,13 @@ func copyRounds(ctx context.Context, m *repo_model.RepoMove) error {
 			return err
 		}
 		m.Rounds++
-		if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveCopying}, "rounds"); err != nil {
+		// only for the progress: a failure to measure keeps the last value
+		if n, err := copiedBytes(m); err != nil {
+			log.Warn("Repository move %d: measure the copy: %v", m.ID, err)
+		} else {
+			m.BytesCopied = n
+		}
+		if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveCopying}, "rounds", "bytes_copied"); err != nil {
 			return err
 		}
 		if err := after(m, StepFetched); err != nil {
@@ -277,6 +283,16 @@ func copyRounds(ctx context.Context, m *repo_model.RepoMove) error {
 		}
 	}
 	return nil
+}
+
+// copiedBytes measures the target of m with its wiki, for the move's progress.
+func copiedBytes(m *repo_model.RepoMove) (int64, error) {
+	size, err := repo_module.GetDirectorySize(m.TargetPath())
+	if err != nil {
+		return 0, err
+	}
+	wiki, err := repo_module.GetDirectorySize(repostorage.WikiPath(m.TargetPath()))
+	return size + wiki, err
 }
 
 // prepareTarget creates the target, or makes a rollback's target (the kept old copy) writable.

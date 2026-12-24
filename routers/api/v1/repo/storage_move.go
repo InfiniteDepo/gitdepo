@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	repo_model "forgejo.org/models/repo"
+	user_model "forgejo.org/models/user"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
@@ -15,10 +16,15 @@ import (
 	"forgejo.org/services/repomove"
 )
 
-func toRepoStorageMove(m *repo_model.RepoMove) *api.RepoStorageMove {
+// toRepoStorageMove converts m for doer. The error of a failed move can hold paths of the server, so only site admins
+// read it; anyone else gets repo_model.MoveFailedMessage.
+func toRepoStorageMove(doer *user_model.User, m *repo_model.RepoMove) *api.RepoStorageMove {
 	r := &api.RepoStorageMove{
 		ID: m.ID, State: m.State, SourceShare: m.SourceShare, TargetShare: m.TargetShare, RollbackOf: m.RollbackOf, ReadOnly: m.ReadOnly,
-		Rounds: m.Rounds, Error: m.Error, Created: m.Created.AsTime(), Updated: m.Updated.AsTime(),
+		Rounds: m.Rounds, BytesCopied: m.BytesCopied, Error: m.Error, Created: m.Created.AsTime(), Updated: m.Updated.AsTime(),
+	}
+	if r.Error != "" && !doer.IsAdmin {
+		r.Error = repo_model.MoveFailedMessage
 	}
 	if m.Finished != 0 {
 		t := m.Finished.AsTime()
@@ -75,7 +81,7 @@ func ListStorageMoves(ctx *context.APIContext) {
 	}
 	list := make([]*api.RepoStorageMove, 0, len(moves))
 	for _, m := range moves {
-		list = append(list, toRepoStorageMove(m))
+		list = append(list, toRepoStorageMove(ctx.Doer(), m))
 	}
 	ctx.JSON(http.StatusOK, list)
 }
@@ -116,7 +122,7 @@ func GetStorageMove(ctx *context.APIContext) {
 		storageMoveError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusOK, toRepoStorageMove(m))
+	ctx.JSON(http.StatusOK, toRepoStorageMove(ctx.Doer(), m))
 }
 
 // CreateStorageMove starts moving a repository to another storage location
@@ -164,7 +170,7 @@ func CreateStorageMove(ctx *context.APIContext) {
 		storageMoveError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusAccepted, toRepoStorageMove(m))
+	ctx.JSON(http.StatusAccepted, toRepoStorageMove(ctx.Doer(), m))
 }
 
 // CancelStorageMove cancels a storage move before its switch
@@ -205,7 +211,7 @@ func CancelStorageMove(ctx *context.APIContext) {
 		storageMoveError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusAccepted, toRepoStorageMove(m))
+	ctx.JSON(http.StatusAccepted, toRepoStorageMove(ctx.Doer(), m))
 }
 
 // RollbackStorageMove moves a repository back to where a done move took it from
@@ -246,5 +252,5 @@ func RollbackStorageMove(ctx *context.APIContext) {
 		storageMoveError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusAccepted, toRepoStorageMove(m))
+	ctx.JSON(http.StatusAccepted, toRepoStorageMove(ctx.Doer(), m))
 }

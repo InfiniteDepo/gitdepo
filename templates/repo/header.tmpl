@@ -218,9 +218,19 @@
 		{{end}}
 	</overflow-menu>
 	<div class="ui tabs divider"></div>
-	{{if .ReadOnlyMove}}
+	{{with .ActiveRepoMove}}
 		<div class="ui container">
-			<div class="ui warning message" id="read-only-move-banner">{{ctx.Locale.Tr "repo.read_only_move_banner"}}</div>
+			<div class="ui warning message" id="repo-move-banner">
+				{{if eq .State "cutover"}}<span class="ui small label" id="repo-move-badge">{{ctx.Locale.Tr "repo.move.badge"}}</span>{{end}}
+				{{if .ReadOnly}}
+					<span id="read-only-move-banner">{{ctx.Locale.Tr "repo.read_only_move_banner"}}</span>
+				{{else if eq .State "cutover"}}
+					{{ctx.Locale.Tr "repo.move.switching"}}
+				{{else}}
+					{{ctx.Locale.Tr "repo.move.running"}}
+				{{end}}
+				{{if $.Permission.IsAdmin}}<a href="{{$.RepoLink}}/settings/storage">{{ctx.Locale.Tr "repo.move.see_progress"}}</a>{{end}}
+			</div>
 		</div>
 	{{end}}
 </div>

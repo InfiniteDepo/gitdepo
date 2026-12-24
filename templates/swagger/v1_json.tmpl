@@ -44741,12 +44741,19 @@
       "description": "RepoStorageMove is a move of a repository to another storage location (share)",
       "type": "object",
       "properties": {
+        "bytes_copied": {
+          "description": "size of the copy so far, with the wiki, in bytes",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BytesCopied"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time",
           "x-go-name": "Created"
         },
         "error": {
+          "description": "why the move failed; only site admins get the reason, which can name paths of the server",
           "type": "string",
           "x-go-name": "Error"
         },

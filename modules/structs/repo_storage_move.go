@@ -17,8 +17,11 @@ type RepoStorageMove struct {
 	// the repository refuses changes of its git data until the move ends
 	ReadOnly bool `json:"read_only"`
 	// fetches into the target so far
-	Rounds int    `json:"rounds"`
-	Error  string `json:"error,omitempty"`
+	Rounds int `json:"rounds"`
+	// size of the copy so far, with the wiki, in bytes
+	BytesCopied int64 `json:"bytes_copied"`
+	// why the move failed; only site admins get the reason, which can name paths of the server
+	Error string `json:"error,omitempty"`
 	// swagger:strfmt date-time
 	Created time.Time `json:"created_at"`
 	// swagger:strfmt date-time
