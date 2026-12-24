@@ -3,15 +3,18 @@
 
 // Package gitpod runs git over HTTP in project Git pods (docs/git-pods.md): the main instances call Run for a
 // repository on a project share, and the Git pod of that share (gitdepo git-pod, Handler) runs git on its own volume.
-// Every request carries a token that names the share, the repository folder and the git service, signed with a key
-// derived from [git_pods] TOKEN_KEY and valid for TokenLifetime. The hooks git runs in a Git pod reach the internal
+// Every request carries a token that names the share, the repository folder, the git service and a hash of the
+// forwarded environment, signed with the share's own key (ShareKey: derived from [git_pods] TOKEN_KEY, which only the
+// main instances hold; a Git pod has only its share's key) and valid once for TokenLifetime. The hooks git runs in a Git pod reach the internal
 // API of the main instances through the pod's relay (HookRelay), with a token for the share.
 package gitpod
 
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -47,9 +50,11 @@ func Routed(share string) bool {
 	return setting.GitPods.Enabled && strings.HasPrefix(share, "p-")
 }
 
-// ServiceName is the name of the Service and Deployment of a share's Git pods.
+// ServiceName is the name of the Service, Deployment, PVC and key Secret of a share's Git pods: with INSTANCE in front,
+// so they never collide with other objects of the namespace. INSTANCE is at most 16 characters, so the longest
+// project share (p-<19 digits>-o<19 digits>) gives 63, the limit of a Service name.
 func ServiceName(share string) string {
-	return "git-" + share
+	return setting.GitPods.Instance + "-git-" + share
 }
 
 var namespaceOnce = sync.OnceValue(func() string {
@@ -74,6 +79,7 @@ type claims struct {
 	jwt.RegisteredClaims
 	Folder  string `json:"folder,omitempty"`
 	Service string `json:"svc,omitempty"`
+	Env     string `json:"env,omitempty"` // hash of the forwarded environment (envHeader)
 }
 
 const (
@@ -81,60 +87,112 @@ const (
 	relayAudience = "gitdepo-git-pod-relay" // Git pod -> main instance: a hook's internal API call
 )
 
-func signingKey() ([]byte, error) {
+// ShareKey is the key of one share's Git pods, derived from [git_pods] TOKEN_KEY: the controller gives each pod only
+// its own, so a pod can sign tokens for its share only.
+func ShareKey(share string) (string, error) {
 	if setting.GitPods.TokenKey == "" {
-		return nil, errors.New("git pods need [git_pods] TOKEN_KEY")
+		return "", errors.New("git pods need [git_pods] TOKEN_KEY")
 	}
 	mac := hmac.New(sha256.New, []byte(setting.GitPods.TokenKey))
-	mac.Write([]byte("gitdepo git pod token v1"))
+	mac.Write([]byte("gitpod-share:" + share))
+	return hex.EncodeToString(mac.Sum(nil)), nil
+}
+
+// signingKey is the key of share's tokens: from TOKEN_KEY in the main instances, from [git_pods] SHARE_KEY in its
+// Git pod.
+func signingKey(share string) ([]byte, error) {
+	key := setting.GitPods.ShareKey
+	if setting.GitPods.TokenKey != "" {
+		var err error
+		if key, err = ShareKey(share); err != nil {
+			return nil, err
+		}
+	}
+	if key == "" {
+		return nil, errors.New("git pods need [git_pods] TOKEN_KEY or SHARE_KEY")
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte("gitdepo git pod token v2"))
 	return mac.Sum(nil), nil
 }
 
+// clockSkew is how far ahead of the verifier's clock a token's issue time may be.
+const clockSkew = 5 * time.Second
+
 func newToken(c claims, now time.Time) (string, error) {
-	key, err := signingKey()
+	key, err := signingKey(c.Subject)
 	if err != nil {
 		return "", err
 	}
+	id := make([]byte, 16)
+	_, _ = rand.Read(id)
+	c.ID = hex.EncodeToString(id)
 	c.IssuedAt = jwt.NewNumericDate(now)
 	c.ExpiresAt = jwt.NewNumericDate(now.Add(TokenLifetime))
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, c).SignedString(key)
 }
 
 func verifyToken(token, aud string, now time.Time) (*claims, error) {
-	key, err := signingKey()
-	if err != nil {
-		return nil, err
-	}
 	var c claims
 	if _, err := jwt.NewParser(jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithAudience(aud),
-		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }),
-	).ParseWithClaims(token, &c, func(*jwt.Token) (any, error) { return key, nil }); err != nil {
+		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithLeeway(clockSkew), jwt.WithTimeFunc(func() time.Time { return now }),
+	).ParseWithClaims(token, &c, func(*jwt.Token) (any, error) { return signingKey(c.Subject) }); err != nil {
 		return nil, err
 	}
-	if c.IssuedAt == nil || c.ExpiresAt.Sub(c.IssuedAt.Time) > TokenLifetime {
-		return nil, errors.New("token lives too long")
+	if c.IssuedAt == nil || c.ExpiresAt.Sub(c.IssuedAt.Time) > TokenLifetime || c.ID == "" {
+		return nil, errors.New("token lives too long or has no ID")
 	}
 	return &c, nil
 }
 
-// NewToken returns a token for one git service on one repository folder of share, valid from now for TokenLifetime.
-func NewToken(share, folder, service string, now time.Time) (string, error) {
+// envHash is what a token says about the forwarded environment: the hash of its encoded form.
+func envHash(encoded string) string {
+	sum := sha256.Sum256([]byte(encoded))
+	return hex.EncodeToString(sum[:])
+}
+
+// NewToken returns a token for one git service on one repository folder of share with the encoded forwarded
+// environment env, valid from now for TokenLifetime.
+func NewToken(share, folder, service, env string, now time.Time) (string, error) {
 	return newToken(claims{
 		RegisteredClaims: jwt.RegisteredClaims{Audience: jwt.ClaimStrings{gitAudience}, Subject: share},
-		Folder:           folder, Service: service,
+		Folder:           folder, Service: service, Env: envHash(env),
 	}, now)
 }
 
-// VerifyToken checks that token was signed for exactly this share, folder and service and is valid at now.
-func VerifyToken(token, share, folder, service string, now time.Time) error {
+// VerifyToken checks that token was signed for exactly this share, folder, service and encoded environment and is
+// valid at now, and returns its ID.
+func VerifyToken(token, share, folder, service, env string, now time.Time) (string, error) {
 	c, err := verifyToken(token, gitAudience, now)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if c.Subject != share || c.Folder != folder || c.Service != service {
-		return errors.New("token is for another share, repository or service")
+	if c.Subject != share || c.Folder != folder || c.Service != service || c.Env != envHash(env) {
+		return "", errors.New("token is for another share, repository, service or environment")
 	}
-	return nil
+	return c.ID, nil
+}
+
+// usedTokens are the IDs of the tokens a Git pod took, until they expire: each is good for one request.
+type usedTokens struct {
+	mu  sync.Mutex
+	ids map[string]time.Time
+}
+
+// use records id and reports whether it was new.
+func (u *usedTokens) use(id string, now time.Time) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for k, exp := range u.ids {
+		if now.After(exp) {
+			delete(u.ids, k)
+		}
+	}
+	if _, ok := u.ids[id]; ok {
+		return false
+	}
+	u.ids[id] = now.Add(TokenLifetime + clockSkew)
+	return true
 }
 
 // NewRelayToken returns the token a share's Git pod sends with a hook's internal API call.
@@ -178,7 +236,14 @@ var transport = func() *http.Transport {
 // on a repository folder of share in its Git pod: stdin is sent to git, git's output is copied to stdout. Only the
 // variables of forwardedEnv in env reach git. A pod that can't be reached is ErrUnavailable.
 func Run(ctx context.Context, share, folder, service string, advertise bool, env []string, stdin io.Reader, stdout io.Writer) error {
-	token, err := NewToken(share, folder, service, time.Now())
+	vars := url.Values{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && forwardedEnv[k] {
+			vars.Set(k, v)
+		}
+	}
+	encoded := vars.Encode()
+	token, err := NewToken(share, folder, service, encoded, time.Now())
 	if err != nil {
 		return err
 	}
@@ -193,14 +258,8 @@ func Run(ctx context.Context, share, folder, service string, advertise bool, env
 	if err != nil {
 		return err
 	}
-	vars := url.Values{}
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && forwardedEnv[k] {
-			vars.Set(k, v)
-		}
-	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set(envHeader, vars.Encode())
+	req.Header.Set(envHeader, encoded)
 	resp, err := transport.RoundTrip(req)
 	if err != nil {
 		if ctx.Err() != nil {

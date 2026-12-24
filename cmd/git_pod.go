@@ -46,8 +46,11 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 	if !strings.HasPrefix(share, "p-") || !repostorage.ValidShare(share) {
 		return fmt.Errorf("--share %q is not a project share", share)
 	}
-	if len(setting.GitPods.TokenKey) < 32 || setting.GitPods.MainURL == "" {
-		return errors.New("a Git pod needs [git_pods] TOKEN_KEY (at least 32 characters) and MAIN_URL")
+	if len(setting.GitPods.ShareKey) < 32 || setting.GitPods.MainURL == "" {
+		return errors.New("a Git pod needs [git_pods] SHARE_KEY (at least 32 characters) and MAIN_URL")
+	}
+	if setting.GitPods.TokenKey != "" {
+		return errors.New("a Git pod must not have [git_pods] TOKEN_KEY: only its share's SHARE_KEY")
 	}
 	setting.CheckRepoMounts()
 	if err := git.InitFull(ctx); err != nil {

@@ -60,7 +60,7 @@ metadata:
     app.kubernetes.io/managed-by: Helm
 rules:
   - apiGroups: [""]
-    resources: [persistentvolumeclaims, services]
+    resources: [persistentvolumeclaims, services, secrets]
     verbs: [get, list, create, patch, delete]
   - apiGroups: [apps]
     resources: [deployments]
@@ -213,8 +213,8 @@ spec:
             - {name: GITEA__GIT_PODS__IMAGE, value: "ghcr.io/infinitedepo/gitdepo:261018.09.04"}
             - {name: GITEA__GIT_PODS__PERSISTENT_VOLUMES, value: "true"}
             - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: "100Gi"}
+            - {name: GITEA__GIT_PODS__RESOURCES, value: "{\"limits\":{\"memory\":\"2Gi\"},\"requests\":{\"cpu\":\"100m\",\"memory\":\"256Mi\"}}"}
             - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://gitdepo-http.gitdepo.svc:3000/"}
-            - {name: GITEA__GIT_PODS__SECRET_NAME, value: "gitdepo-git-pods"}
             - name: GITEA__GIT_PODS__TOKEN_KEY
               valueFrom: {secretKeyRef: {name: gitdepo-git-pods, key: TOKEN_KEY}}
             - name: GITEA__REPOSITORY__STORAGE_LAYOUT
@@ -308,10 +308,12 @@ spec:
           emptyDir: {}
 ---
 # Source: gitdepo/templates/git-pods.yaml
-# An example: everything the controller creates or changes must be a labelled Git pod object of this release, PVCs
-# only of StorageClasses named for the release namespace (with persistentVolumes: only of the PersistentVolume named
-# for the release namespace and the PVC, and no StorageClass), Services only ClusterIP, and Deployments only of the
-# release's image, non-root, without host access or a service account token, with emptyDir and PVC volumes only.
+# An example: everything the controller creates, changes or deletes must be a labelled Git pod object of this release
+# named <release>-git-<share> after its gitdepo.io/share label; PVCs only of StorageClasses named for the release
+# namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
+# ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
+# non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
+# volumes only.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -328,18 +330,25 @@ spec:
     resourceRules:
       - apiGroups: [""]
         apiVersions: [v1]
-        operations: [CREATE, UPDATE]
-        resources: [persistentvolumeclaims, services]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, services, secrets]
       - apiGroups: [apps]
         apiVersions: [v1]
-        operations: [CREATE, UPDATE]
+        operations: [CREATE, UPDATE, DELETE]
         resources: [deployments]
   matchConditions:
     - name: the-controller
       expression: request.userInfo.username == "system:serviceaccount:gitdepo:gitdepo"
   variables:
+    # a DELETE has only the old object
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
     - name: labels
-      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: share
+      expression: "'gitdepo.io/share' in variables.labels ? variables.labels['gitdepo.io/share'] : ''"
+    - name: name
+      expression: "'gitdepo-git-' + variables.share"
     - name: pod
       # evaluated only for Deployments: variables are lazy
       expression: object.spec.template.spec
@@ -347,27 +356,38 @@ spec:
     - expression: >-
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&
-        'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod'
-      message: only labelled Git pod objects of this release
+        'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
+        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name
+      message: only labelled Git pod objects of this release, named after their share
     - expression: >-
-        request.resource.resource != 'persistentvolumeclaims' ||
+        request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
         (has(object.spec.storageClassName) && object.spec.storageClassName == '' &&
-        has(object.spec.volumeName) && object.spec.volumeName == "gitdepo-" + object.metadata.name &&
+        has(object.spec.volumeName) && object.spec.volumeName == "gitdepo-" + variables.share &&
         object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource))
-      message: PVCs only of the PersistentVolume gitdepo-<PVC name>, ReadWriteMany, without StorageClass
-    - expression: "request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
+      message: PVCs only of the PersistentVolume gitdepo-<share>, ReadWriteMany, without StorageClass
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
       message: Services only of type ClusterIP
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
+      message: Secrets only of type Opaque
     - expression: >-
-        request.resource.resource != 'deployments' || (
+        request.operation == 'DELETE' || request.resource.resource != 'deployments' || (
         variables.pod.automountServiceAccountToken == false &&
+        (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
+        !has(variables.pod.serviceAccount) &&
         !has(variables.pod.hostNetwork) && !has(variables.pod.hostPID) && !has(variables.pod.hostIPC) &&
         variables.pod.securityContext.runAsNonRoot == true &&
-        variables.pod.volumes.all(v, has(v.emptyDir) || has(v.persistentVolumeClaim)) &&
+        !(has(object.spec.template.metadata.labels) && 'azure.workload.identity/use' in object.spec.template.metadata.labels) &&
+        variables.pod.volumes.all(v, has(v.emptyDir) || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == variables.name)) &&
         !has(variables.pod.initContainers) && !has(variables.pod.ephemeralContainers) &&
         variables.pod.containers.all(c, c.image == "ghcr.io/infinitedepo/gitdepo:261018.09.04" &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          (!has(c.envFrom)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || !has(e.valueFrom.secretKeyRef) || e.valueFrom.secretKeyRef.name == variables.name)) &&
           c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
           c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
-      message: Git pods only of the release image, non-root, without host access, privileges or other volume types
+      message: >-
+        Git pods only of the release image with their own share's PVC and Secret, non-root, without host access or
+        ports, privileges, a service account or workload identity, or other volume types
 ---
 # Source: gitdepo/templates/git-pods.yaml
 apiVersion: admissionregistration.k8s.io/v1

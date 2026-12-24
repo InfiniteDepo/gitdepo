@@ -49,7 +49,7 @@ func TestPVManifests(t *testing.T) {
 		pvs := decodePVs(t, out.String())
 		require.Len(t, pvs, 2)
 		spec := pvs["gitdepo-p-1"]["spec"].(map[string]any)
-		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "p-1"}, spec["claimRef"], "only the share's PVC binds it")
+		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "gitdepo-git-p-1"}, spec["claimRef"], "only the share's PVC binds it")
 		assert.Equal(t, "Retain", spec["persistentVolumeReclaimPolicy"])
 		assert.Empty(t, spec["storageClassName"])
 		assert.Contains(t, spec["mountOptions"], "hard")

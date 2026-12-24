@@ -33,6 +33,7 @@ var (
 	PVCs        = Kind{"api/v1", "persistentvolumeclaims"}
 	Services    = Kind{"api/v1", "services"}
 	Deployments = Kind{"apis/apps/v1", "deployments"}
+	Secrets     = Kind{"api/v1", "secrets"}
 )
 
 // Client is what the controller does in its namespace. Server-side apply makes Apply both a create and an update.

@@ -83,6 +83,10 @@ gitPods:
   # its PV gets no Git pods; git for it keeps running on the instances. Leave storageClassName empty.
   persistentVolumes: false
   storageSize: 100Gi
+  # Requests and limits of each Git pod's container.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 2Gi}
   # An example ValidatingAdmissionPolicy limiting what the controller may create (cluster-scoped: installing it
   # needs cluster-admin rights, so it is off unless asked for).
   admissionPolicy:

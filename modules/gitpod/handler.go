@@ -5,10 +5,12 @@ package gitpod
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,8 +26,10 @@ const errorTrailer = "Gitdepo-Git-Error"
 var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$`)
 
 // Handler serves git for the repositories of one share, the only one this Git pod mounts: POST /git runs git on a
-// folder of share for a request with a valid token (see Run), GET /healthz answers once the share is mounted.
+// folder of share for a request with a valid token not used before (see Run), GET /healthz answers once the share is
+// mounted.
 func Handler(share string) http.Handler {
+	used := &usedTokens{ids: map[string]time.Time{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := os.Stat(repostorage.SharePath(share)); err != nil {
@@ -34,11 +38,19 @@ func Handler(share string) http.Handler {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share) })
+	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share, used) })
 	return mux
 }
 
-func serveGit(w http.ResponseWriter, r *http.Request, share string) {
+// gitEnv is the pod's environment without the variables that carry keys, for git and the hooks it runs.
+func gitEnv() []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(k, "GITEA__GIT_PODS__")
+	})
+}
+
+func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
 	q := r.URL.Query()
 	folder, service := q.Get("folder"), q.Get("service")
 	if (service != "upload-pack" && service != "receive-pack") || !repostorage.ValidFolder(folder) {
@@ -46,7 +58,13 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string) {
 		return
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if err := VerifyToken(token, share, folder, service, time.Now()); err != nil {
+	encoded := r.Header.Get(envHeader)
+	now := time.Now()
+	id, err := VerifyToken(token, share, folder, service, encoded, now)
+	if err == nil && !used.use(id, now) {
+		err = errors.New("token used before")
+	}
+	if err != nil {
 		log.Warn("Git pod %s: refused a request for %s %s: %v", share, service, folder, err)
 		http.Error(w, "invalid token", http.StatusUnauthorized)
 		return
@@ -56,12 +74,12 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string) {
 		http.Error(w, "repository not found", http.StatusNotFound)
 		return
 	}
-	vars, err := url.ParseQuery(r.Header.Get(envHeader))
+	vars, err := url.ParseQuery(encoded)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	env := os.Environ()
+	env := gitEnv()
 	for k, v := range vars {
 		if forwardedEnv[k] && len(v) == 1 && (k != "GIT_PROTOCOL" || safeGitProtocol.MatchString(v[0])) {
 			env = append(env, k+"="+v[0])

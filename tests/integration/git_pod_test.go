@@ -51,11 +51,12 @@ func TestGitPodRouting(t *testing.T) {
 		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
 		var mu sync.Mutex
 		var served []string
+		handler := gitpod.Handler(share)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			served = append(served, r.URL.Query().Get("service")+" "+r.URL.Query().Get("advertise"))
 			mu.Unlock()
-			gitpod.Handler(share).ServeHTTP(w, r)
+			handler.ServeHTTP(w, r)
 		}))
 		defer pod.Close()
 		defer test.MockVariableValue(&gitpod.Address, func(s string) string {
@@ -104,18 +105,28 @@ func TestGitPodRouting(t *testing.T) {
 
 		t.Run("clone again", doGitClone(t.TempDir(), &repoURL))
 
+		advertise := func(token string) int {
+			req, err := http.NewRequest(http.MethodPost, pod.URL+"/git?"+url.Values{"folder": {repo.StorageFolder}, "service": {"upload-pack"}, "advertise": {"1"}}.Encode(), nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			return resp.StatusCode
+		}
 		t.Run("pod refuses another project's token", func(t *testing.T) {
 			for _, other := range []string{share + "-o9", "p-999999"} {
-				token, err := gitpod.NewToken(other, repo.StorageFolder, "upload-pack", time.Now())
+				token, err := gitpod.NewToken(other, repo.StorageFolder, "upload-pack", "", time.Now())
 				require.NoError(t, err)
-				req, err := http.NewRequest(http.MethodPost, pod.URL+"/git?"+url.Values{"folder": {repo.StorageFolder}, "service": {"upload-pack"}, "advertise": {"1"}}.Encode(), nil)
-				require.NoError(t, err)
-				req.Header.Set("Authorization", "Bearer "+token)
-				resp, err := http.DefaultClient.Do(req)
-				require.NoError(t, err)
-				resp.Body.Close()
-				assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, other)
+				assert.Equal(t, http.StatusUnauthorized, advertise(token), other)
 			}
+		})
+		t.Run("pod takes a token once", func(t *testing.T) {
+			token, err := gitpod.NewToken(share, repo.StorageFolder, "upload-pack", "", time.Now())
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, advertise(token))
+			assert.Equal(t, http.StatusUnauthorized, advertise(token), "replayed")
 		})
 
 		t.Run("pod unreachable", func(t *testing.T) {
@@ -154,7 +165,9 @@ func TestGitPodRouting(t *testing.T) {
 			assert.Equal(t, http.StatusForbidden, relay(token, "/hook/push-audit/1"), "a repository on the legacy share")
 			assert.Equal(t, http.StatusForbidden, relay(token, "/ssh/authorized_keys"), "not a hook route")
 			assert.Equal(t, http.StatusForbidden, relay(token, "/hook/foo/hook/push-audit/"+strconv.FormatInt(repo.ID, 10)))
-			gitToken, err := gitpod.NewToken(share, repo.StorageFolder, "receive-pack", time.Now())
+			assert.NotEqual(t, http.StatusForbidden, relay(token, "/hook/set-default-branch/"+strconv.FormatInt(repo.ID, 10)+"/feature%2Fx"),
+				"a branch name with a slash")
+			gitToken, err := gitpod.NewToken(share, repo.StorageFolder, "receive-pack", "", time.Now())
 			require.NoError(t, err)
 			assert.Equal(t, http.StatusUnauthorized, relay(gitToken, hook), "a token of the other direction")
 

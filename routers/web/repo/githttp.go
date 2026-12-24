@@ -849,6 +849,8 @@ func GetInfoRefs(ctx *context.Context) {
 				return
 			} else if err != nil {
 				log.Error("Advertise refs in the Git pod of %s: %v", h.repo.StorageShare, err)
+				ctx.PlainText(http.StatusInternalServerError, "the project's Git server failed")
+				return
 			}
 			refs = out.Bytes()
 		} else {

@@ -79,7 +79,7 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 				"storageClassName":              "",
 				"mountOptions":                  nfsMountOptions,
 				// only the share's PVC can bind it
-				"claimRef": map[string]any{"namespace": gitpod.Namespace(), "name": share},
+				"claimRef": map[string]any{"namespace": gitpod.Namespace(), "name": gitpod.ServiceName(share)},
 				"csi":      csi,
 			},
 		}

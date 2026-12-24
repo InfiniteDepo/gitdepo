@@ -28,8 +28,13 @@ func HookRelay(share string) (http.Handler, error) {
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = target.Scheme, target.Host, target.Host
-			pr.Out.URL.Path = strings.TrimSuffix(target.Path, "/") + RelayPrefix + strings.TrimPrefix(pr.In.URL.Path, "/api/internal")
-			pr.Out.URL.RawPath = ""
+			// from the escaped path, so an escaped "/" (in a branch name) stays escaped
+			escaped := strings.TrimSuffix(target.EscapedPath(), "/") + RelayPrefix + strings.TrimPrefix(pr.In.URL.EscapedPath(), "/api/internal")
+			path, err := url.PathUnescape(escaped)
+			if err != nil {
+				path, escaped = "/", "/"
+			}
+			pr.Out.URL.Path, pr.Out.URL.RawPath = path, escaped
 			token, err := NewRelayToken(share, time.Now())
 			if err != nil {
 				log.Error("Git pod %s: relay token: %v", share, err)

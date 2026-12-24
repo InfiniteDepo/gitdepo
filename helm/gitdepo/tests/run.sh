@@ -59,6 +59,11 @@ refused "gitPods.storageClassName is required" "${pods[@]}" --set gitPods.storag
 refused "gitPods.storageClassName must start with gitdepo- (the release namespace)" "${pods[@]}" --set gitPods.storageClassName=azurefile-csi-nfs
 refused "gitPods.enabled needs persistence.accessModes [ReadWriteMany]" -f "$tests/values-git-pods.yaml"
 refused "gitPods.storageClassName must be empty with gitPods.persistentVolumes" "${pods[@]}" --set gitPods.persistentVolumes=true
+if out=$(helm template gitdepo-with-a-long-name "$chart" -n gitdepo -f "$tests/values-base.yaml" "${pods[@]}" 2>&1) ||
+	! grep -qF "needs a release name of at most 16 characters" <<<"$out"; then
+	echo "FAIL: a long release name with gitPods.enabled should be refused"
+	failed=1
+fi
 
 # an existing claim isn't checked for ReadWriteMany (its access modes aren't known here)
 render "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}' --set persistence.existingClaim=shared >/dev/null

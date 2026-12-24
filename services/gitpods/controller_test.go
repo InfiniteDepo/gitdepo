@@ -5,6 +5,9 @@ package gitpods
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -15,6 +18,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -34,6 +38,7 @@ type fakeKube struct {
 	mu      sync.Mutex
 	objs    map[Kind]map[string]Object
 	pvs     map[string]bool
+	fail    string // Apply refuses objects of this name
 	applies int
 }
 
@@ -44,6 +49,9 @@ func newFakeKube() *fakeKube {
 func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) (Object, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if name == f.fail {
+		return nil, errors.New("refused")
+	}
 	if f.objs[kind] == nil {
 		f.objs[kind] = map[string]Object{}
 	}
@@ -110,7 +118,12 @@ func mockGitPodSettings(t *testing.T) {
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.Image, "ghcr.io/infinitedepo/gitdepo:test"))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.StorageClass, "gitdepo-shares"))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.StorageSize, "100Gi"))
-	t.Cleanup(test.MockVariableValue(&setting.GitPods.SecretName, "gitdepo-git-pods"))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32)))
+	t.Cleanup(test.MockVariableValue(&gcGrace, 0))
+	t.Cleanup(test.MockVariableValue(&gcRounds, 1))
+	unwanted.Lock()
+	clear(unwanted.since)
+	unwanted.Unlock()
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.MainURL, "http://gitdepo:3000/"))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.Port, 3000))
 }
@@ -129,12 +142,12 @@ func TestReconcile(t *testing.T) {
 	// an object of another installation in the namespace is never touched
 	other := deployment("p-99")
 	other["metadata"].(map[string]any)["labels"].(map[string]any)[labelInstance] = "other"
-	_, err := kube.Apply(ctx, Deployments, "git-p-99", other)
+	_, err := kube.Apply(ctx, Deployments, "other-git-p-99", other)
 	require.NoError(t, err)
 
 	require.NoError(t, Reconcile(ctx, kube))
 	assert.Empty(t, kube.names(PVCs), "no repository is on a project share")
-	assert.Equal(t, []string{"git-p-99"}, kube.names(Deployments))
+	assert.Equal(t, []string{"other-git-p-99"}, kube.names(Deployments))
 
 	setShare(t, 1, "p-1")
 	setShare(t, 2, "p-1")
@@ -142,16 +155,16 @@ func TestReconcile(t *testing.T) {
 	setShare(t, 4, "o-3-direct") // only project shares get Git pods
 	setShare(t, 5, "u-2")
 	require.NoError(t, Reconcile(ctx, kube))
-	assert.Equal(t, []string{"p-1", "p-2"}, kube.names(PVCs))
-	assert.Equal(t, []string{"git-p-1", "git-p-2", "git-p-99"}, kube.names(Deployments))
-	assert.Equal(t, []string{"git-p-1", "git-p-2"}, kube.names(Services))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(PVCs))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2", "other-git-p-99"}, kube.names(Deployments))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(Services))
 
 	t.Run("deleted project", func(t *testing.T) {
 		setShare(t, 3, "")
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"p-1"}, kube.names(PVCs))
-		assert.Equal(t, []string{"git-p-1", "git-p-99"}, kube.names(Deployments))
-		assert.Equal(t, []string{"git-p-1"}, kube.names(Services))
+		assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PVCs))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "other-git-p-99"}, kube.names(Deployments))
+		assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Services))
 	})
 
 	t.Run("move", func(t *testing.T) {
@@ -159,28 +172,28 @@ func TestReconcile(t *testing.T) {
 		move := &repo_model.RepoMove{RepoID: 1, Active: 1, State: "copying", SourceShare: "p-1", SourceFolder: "x.git", TargetShare: "p-1-o3", TargetFolder: "1.git"}
 		require.NoError(t, db.Insert(ctx, move))
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"p-1", "p-1-o3"}, kube.names(PVCs), "the target's pod is ready before the switch")
-		assert.Equal(t, []string{"git-p-1", "git-p-1-o3"}, kube.names(Services))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-1-o3"}, kube.names(PVCs), "the target's pod is ready before the switch")
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-1-o3"}, kube.names(Services))
 
 		// the switch of repository 1: the old copy is kept, repository 2 is still on p-1
 		setShare(t, 1, "p-1-o3")
 		_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET active = ?, state = 'done', retain_until = ? WHERE id = ?", -move.ID, timeutil.TimeStampNow()+3600, move.ID)
 		require.NoError(t, err)
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"git-p-1", "git-p-1-o3"}, kube.names(Services))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-1-o3"}, kube.names(Services))
 
 		// repository 2 switched too: p-1 has no repository, its pods go; its volume stays while it keeps old copies
 		setShare(t, 2, "p-1-o3")
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"git-p-1-o3"}, kube.names(Services))
-		assert.Equal(t, []string{"git-p-1-o3", "git-p-99"}, kube.names(Deployments))
-		assert.Equal(t, []string{"p-1", "p-1-o3"}, kube.names(PVCs))
+		assert.Equal(t, []string{"gitdepo-git-p-1-o3"}, kube.names(Services))
+		assert.Equal(t, []string{"gitdepo-git-p-1-o3", "other-git-p-99"}, kube.names(Deployments))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-1-o3"}, kube.names(PVCs))
 
 		// the old copies are removed
 		_, err = db.GetEngine(ctx).Exec("UPDATE repo_move SET retain_until = 0 WHERE id = ?", move.ID)
 		require.NoError(t, err)
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"p-1-o3"}, kube.names(PVCs))
+		assert.Equal(t, []string{"gitdepo-git-p-1-o3"}, kube.names(PVCs))
 	})
 }
 
@@ -206,12 +219,12 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 	kube.setPV("gitdepo-p-1", true)
 
 	require.NoError(t, Reconcile(ctx, kube))
-	spec := kube.objs[PVCs]["p-1"]["spec"].(map[string]any)
+	spec := kube.objs[PVCs]["gitdepo-git-p-1"]["spec"].(map[string]any)
 	assert.Equal(t, "gitdepo-p-1", spec["volumeName"], "bound to the operator's PV of the share")
 	assert.Empty(t, spec["storageClassName"], "never provisioned by a StorageClass")
-	assert.Equal(t, []string{"p-1", "p-2"}, kube.names(PVCs), "the claim waits for its PV")
-	assert.Equal(t, []string{"git-p-1"}, kube.names(Deployments), "no Git pod without a bound volume")
-	assert.Equal(t, []string{"git-p-1"}, kube.names(Services))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(PVCs), "the claim waits for its PV")
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Deployments), "no Git pod without a bound volume")
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Services))
 	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "p-2": repo_model.GitPodNoVolume}, gitPodStates(t))
 	has, err := repo_model.HasGitPod(ctx, "p-2")
 	require.NoError(t, err)
@@ -231,7 +244,7 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 	t.Run("PV created", func(t *testing.T) {
 		kube.setPV("gitdepo-p-2", true)
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Equal(t, []string{"git-p-1", "git-p-2"}, kube.names(Deployments))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(Deployments))
 		assert.Equal(t, repo_model.GitPodReady, gitPodStates(t)["p-2"])
 	})
 
@@ -243,9 +256,9 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 		require.NoError(t, Reconcile(ctx, kube))
 		filtered, _ := logChecker.Check(time.Second)
 		assert.True(t, filtered[0], "the lost volume is logged")
-		assert.Equal(t, []string{"git-p-2"}, kube.names(Deployments), "the pods of a share without volume go")
-		assert.Equal(t, []string{"git-p-2"}, kube.names(Services))
-		assert.Equal(t, []string{"p-1", "p-2"}, kube.names(PVCs), "the claim stays for the PV to come back")
+		assert.Equal(t, []string{"gitdepo-git-p-2"}, kube.names(Deployments), "the pods of a share without volume go")
+		assert.Equal(t, []string{"gitdepo-git-p-2"}, kube.names(Services))
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}, kube.names(PVCs), "the claim stays for the PV to come back")
 		assert.Equal(t, repo_model.GitPodNoVolume, gitPodStates(t)["p-1"])
 	})
 
@@ -253,8 +266,119 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 		setShare(t, 3, "")
 		require.NoError(t, Reconcile(ctx, kube))
 		assert.Equal(t, map[string]string{"p-1": repo_model.GitPodNoVolume}, gitPodStates(t))
-		assert.Equal(t, []string{"p-1"}, kube.names(PVCs))
+		assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PVCs))
 	})
+}
+
+func TestReconcileGrace(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&gcGrace, 10*time.Minute))
+	t.Cleanup(test.MockVariableValue(&gcRounds, 3))
+	clock := time.Unix(1_800_000_000, 0)
+	t.Cleanup(test.MockVariableValue(&now, func() time.Time { return clock }))
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	require.NoError(t, Reconcile(ctx, kube))
+	all := []string{"gitdepo-git-p-1", "gitdepo-git-p-2"}
+	assert.Equal(t, all, kube.names(Secrets))
+
+	setShare(t, 3, "")
+	for range 3 {
+		require.NoError(t, Reconcile(ctx, kube))
+	}
+	assert.Equal(t, all, kube.names(Deployments), "three reconciles alone are not enough")
+	clock = clock.Add(9 * time.Minute)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, all, kube.names(PVCs), "nor nine minutes")
+	// wanted again: the grace starts over
+	setShare(t, 3, "p-2")
+	require.NoError(t, Reconcile(ctx, kube))
+	setShare(t, 3, "")
+	clock = clock.Add(5 * time.Minute)
+	require.NoError(t, Reconcile(ctx, kube))
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, all, kube.names(Deployments))
+	clock = clock.Add(5 * time.Minute)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, all, kube.names(Deployments), "five minutes since it is unwanted again")
+	clock = clock.Add(5 * time.Minute)
+	require.NoError(t, Reconcile(ctx, kube))
+	for _, kind := range []Kind{Deployments, Services, Secrets, PVCs} {
+		assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(kind), kind.Resource)
+	}
+}
+
+// A repository switching to its move's target between the reads of the moves and of the repositories: the target
+// is wanted either way, so its objects are never deleted even without a grace.
+func TestReconcileSwitchDuringRead(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	move := &repo_model.RepoMove{RepoID: 1, Active: 1, State: "copying", SourceShare: "p-1", SourceFolder: "x.git", TargetShare: "p-1-o3", TargetFolder: "1.git"}
+	require.NoError(t, db.Insert(ctx, move))
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-1-o3"}, kube.names(Deployments))
+
+	switched := false
+	t.Cleanup(test.MockVariableValue(&afterMovesRead, func() {
+		if !switched {
+			switched = true
+			setShare(t, 1, "p-1-o3")
+			_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET active = ?, state = 'done', retain_until = ? WHERE id = ?", -move.ID, timeutil.TimeStampNow()+3600, move.ID)
+			require.NoError(t, err)
+		}
+	}))
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.True(t, switched)
+	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-1-o3")
+	assert.Contains(t, kube.names(PVCs), "gitdepo-git-p-1-o3")
+}
+
+// A share failing doesn't stop the others, and nothing is deleted or recorded after a failure.
+func TestReconcileErrors(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	require.NoError(t, Reconcile(ctx, kube))
+	setShare(t, 3, "p-3")
+	kube.fail = "gitdepo-git-p-1"
+	require.ErrorContains(t, Reconcile(ctx, kube), "refused")
+	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-3", "the other shares are applied")
+	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-2", "nothing deleted")
+	assert.NotContains(t, gitPodStates(t), "p-3", "nothing recorded")
+}
+
+// The Git pods get the main instances' git settings, through environment-to-ini as the image's entrypoint applies it.
+func TestGitPodGitSettings(t *testing.T) {
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&setting.GitConfig.Options, map[string]string{
+		"core.logallrefupdates": "true", "receive.fsckobjects": "true", "http.extraheader": "Authorization: x",
+	}))
+	t.Cleanup(test.MockVariableValue(&setting.Git.Timeout.Clone, 123))
+	c := deployment("p-7")["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	var envs []string
+	for _, e := range c["env"].([]any) {
+		e := e.(map[string]any)
+		if v, ok := e["value"].(string); ok {
+			envs = append(envs, e["name"].(string)+"="+v)
+		}
+	}
+	cfg, err := setting.NewConfigProviderFromData("")
+	require.NoError(t, err)
+	setting.EnvironmentToConfig(cfg, envs)
+	assert.Equal(t, "true", cfg.Section("git.config").Key("core.logallrefupdates").String())
+	assert.Equal(t, "true", cfg.Section("git.config").Key("receive.fsckobjects").String())
+	assert.False(t, cfg.Section("git.config").HasKey("http.extraheader"), "outbound settings stay on the main instances")
+	assert.Equal(t, "123", cfg.Section("git.timeout").Key("CLONE").String())
+	assert.Equal(t, setting.GitPods.Resources, c["resources"])
 }
 
 func TestDeploymentShape(t *testing.T) {
@@ -271,15 +395,19 @@ func TestDeploymentShape(t *testing.T) {
 	assert.Equal(t, []string{"ALL"}, sec["capabilities"].(map[string]any)["drop"])
 	assert.Equal(t, []string{"/usr/local/bin/gitea", "git-pod", "--share", "p-7", "--listen", ":3000"}, c["args"])
 	assert.Contains(t, c["volumeMounts"], map[string]any{"name": "share", "mountPath": setting.RepoSharesRoot() + "/p-7"})
-	assert.Contains(t, spec["volumes"], map[string]any{"name": "share", "persistentVolumeClaim": map[string]any{"claimName": "p-7"}})
+	assert.Contains(t, spec["volumes"], map[string]any{"name": "share", "persistentVolumeClaim": map[string]any{"claimName": "gitdepo-git-p-7"}})
 	for _, v := range spec["volumes"].([]any) {
 		v := v.(map[string]any)
 		assert.True(t, v["emptyDir"] != nil || v["persistentVolumeClaim"] != nil, "only volume types of the Restricted standard")
 	}
-	// the token key comes from the Secret, never as a value
-	assert.Contains(t, c["env"], map[string]any{"name": "GITEA__GIT_PODS__TOKEN_KEY", "valueFrom": map[string]any{
-		"secretKeyRef": map[string]any{"name": "gitdepo-git-pods", "key": "TOKEN_KEY"},
+	// the pod gets only its share's key, from its own Secret, never TOKEN_KEY
+	assert.Contains(t, c["env"], map[string]any{"name": "GITEA__GIT_PODS__SHARE_KEY", "valueFrom": map[string]any{
+		"secretKeyRef": map[string]any{"name": "gitdepo-git-p-7", "key": "SHARE_KEY"},
 	}})
+	assert.NotContains(t, fmt.Sprint(c["env"]), "TOKEN_KEY")
+	key, err := gitpod.ShareKey("p-7")
+	require.NoError(t, err)
+	assert.Equal(t, base64.StdEncoding.EncodeToString([]byte(key)), secret("p-7", key)["data"].(map[string]any)["SHARE_KEY"])
 	assert.Equal(t, "gitdepo-shares", pvc("p-7")["spec"].(map[string]any)["storageClassName"])
 }
 
@@ -305,7 +433,7 @@ func TestLeaderHandover(t *testing.T) {
 	stopA()
 	<-doneA
 	assert.Eventually(t, func() bool { return b.applied() > 0 }, 5*time.Second, 10*time.Millisecond)
-	assert.Equal(t, []string{"git-p-1"}, b.names(Deployments))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, b.names(Deployments))
 	stopB()
 	<-doneB
 }

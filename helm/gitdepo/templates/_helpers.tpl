@@ -94,6 +94,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "gitdepo.validateGitPods" -}}
 {{- if .Values.gitPods.enabled }}
 {{- $_ := required "gitPods.existingSecret (TOKEN_KEY) is required with gitPods.enabled" .Values.gitPods.existingSecret }}
+{{- if not (regexMatch "^[a-z]([-a-z0-9]{0,14}[a-z0-9])?$" .Release.Name) }}{{ fail "gitPods.enabled needs a release name of at most 16 characters starting with a letter: it starts the names of the Git pod objects" }}{{ end }}
 {{- if .Values.gitPods.persistentVolumes }}
 {{- if .Values.gitPods.storageClassName }}{{ fail "gitPods.storageClassName must be empty with gitPods.persistentVolumes" }}{{ end }}
 {{- else }}
@@ -115,8 +116,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {name: GITEA__GIT_PODS__STORAGE_CLASS, value: {{ .Values.gitPods.storageClassName | quote }}}
 {{- end }}
 - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: {{ .Values.gitPods.storageSize | quote }}}
+- {name: GITEA__GIT_PODS__RESOURCES, value: {{ .Values.gitPods.resources | toJson | quote }}}
 - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}
-- {name: GITEA__GIT_PODS__SECRET_NAME, value: {{ .Values.gitPods.existingSecret | quote }}}
 - name: GITEA__GIT_PODS__TOKEN_KEY
   valueFrom: {secretKeyRef: {name: {{ .Values.gitPods.existingSecret }}, key: TOKEN_KEY}}
 {{- end -}}

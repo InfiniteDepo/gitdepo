@@ -37,7 +37,8 @@ func GitPodRelayRoutes() *web.Route {
 				http.Error(w, "invalid token", http.StatusUnauthorized)
 				return
 			}
-			_, rest, _ := strings.Cut(req.URL.Path, gitpod.RelayPrefix)
+			// the escaped path: a branch name may hold an escaped "/"
+			_, rest, _ := strings.Cut(req.URL.EscapedPath(), gitpod.RelayPrefix)
 			m := gitPodHookPath.FindStringSubmatch(rest)
 			if m == nil {
 				http.Error(w, "forbidden", http.StatusForbidden)
