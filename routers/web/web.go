@@ -1238,6 +1238,7 @@ func registerRoutes(m *web.Route) {
 		m.Group("/{id}/settings", func() {
 			m.Combo("").Get(org.RepoGroupSettings).Post(web.Bind(forms.RepoGroupForm{}), org.RepoGroupSettingsPost)
 			m.Post("/delete", org.RepoGroupDeletePost)
+			m.Combo("/transfer").Get(org.RepoGroupTransfer).Post(org.RepoGroupTransferPost)
 			m.Combo("/delete_merged").Get(common.RateLimitHeavy, org.RepoGroupDeleteMerged).Post(org.RepoGroupDeleteMergedPost)
 			m.Post("/teams/link", org.RepoGroupTeamLink)
 			m.Post("/teams/unlink", org.RepoGroupTeamUnlink)
@@ -2230,10 +2231,9 @@ func registerRoutes(m *web.Route) {
 		m.Get("/watchers", context.RepoRef(), repo.Watchers)
 		m.Group("/search", func() {
 			m.Get("", context.RepoRef(), repo.Search)
-			if !setting.Indexer.RepoIndexerEnabled {
-				m.Get("/branch/*", context.RepoRefByType(context.RepoRefBranch), repo.Search)
-				m.Get("/tag/*", context.RepoRefByType(context.RepoRefTag), repo.Search)
-			}
+			m.Get("/branch/*", context.RepoRefByType(context.RepoRefBranch), repo.Search)
+			m.Get("/tag/*", context.RepoRefByType(context.RepoRefTag), repo.Search)
+			m.Get("/commit/*", context.RepoRefByType(context.RepoRefCommit), repo.Search)
 		}, reqRepoCodeReader, common.RateLimitHeavy)
 	}, ignSignIn, context.RepoAssignment, context.UnitTypes())
 

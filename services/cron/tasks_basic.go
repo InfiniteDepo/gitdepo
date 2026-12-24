@@ -17,6 +17,7 @@ import (
 	audit_service "forgejo.org/services/audit"
 	"forgejo.org/services/auth"
 	automerge_service "forgejo.org/services/automerge"
+	"forgejo.org/services/azurestorage"
 	dependency_service "forgejo.org/services/dependency"
 	logshipping_service "forgejo.org/services/logshipping"
 	"forgejo.org/services/mailer"
@@ -24,6 +25,7 @@ import (
 	"forgejo.org/services/migrations"
 	mirror_service "forgejo.org/services/mirror"
 	packages_cleanup_service "forgejo.org/services/packages/cleanup"
+	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	archiver_service "forgejo.org/services/repository/archiver"
@@ -83,6 +85,16 @@ func registerRepoMoves() {
 	})
 }
 
+func registerAzureStorageProvision() {
+	RegisterTaskFatal("azure_storage_provision", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: true,
+		Schedule:   "@every 1m",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return azurestorage.ResumeAll(ctx)
+	})
+}
+
 func registerCheckRepoStats() {
 	RegisterTaskFatal("check_repo_stats", &BaseConfig{
 		Enabled:    true,
@@ -104,6 +116,16 @@ func registerArchiveCleanup() {
 	}, func(ctx context.Context, _ *user_model.User, config Config) error {
 		acConfig := config.(*OlderThanConfig)
 		return archiver_service.DeleteOldRepositoryArchives(ctx, acConfig.OlderThan)
+	})
+}
+
+func registerRepoBundles() {
+	RegisterTaskFatal("repo_bundles", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: false,
+		Schedule:   "@every 1h",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return repobundle.Run(ctx)
 	})
 }
 
@@ -321,6 +343,12 @@ func initBasicTasks() {
 	registerCheckRepoStats()
 	registerArchiveCleanup()
 	registerRepoMoves()
+	if setting.Backups.Enabled {
+		registerRepoBundles()
+	}
+	if setting.RepoStorage.Provider == "azure" {
+		registerAzureStorageProvision()
+	}
 	registerSyncExternalUsers()
 	registerDeletedBranchesCleanup()
 	if !setting.Repository.DisableMigrations {

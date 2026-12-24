@@ -224,7 +224,8 @@ func DeleteRepoGroup(ctx context.Context, group *RepoGroup) error {
 		if _, err := db.GetEngine(ctx).Where("owner_id = ? AND group_id = ?", group.OwnerID, group.ID).Delete(new(BitbucketOrigin)); err != nil {
 			return err
 		}
-		if _, err := db.GetEngine(ctx).Where("owner_id = ? AND redirect_group_id = ?", group.OwnerID, group.ID).Delete(new(RepoGroupRedirect)); err != nil {
+		// in every organization: a project that moved left its old paths behind
+		if _, err := db.GetEngine(ctx).Where("redirect_group_id = ?", group.ID).Delete(new(RepoGroupRedirect)); err != nil {
 			return err
 		}
 		// the teams linked to it; the project is empty, so they have no rows through it
@@ -394,4 +395,49 @@ func IsNameTaken(ctx context.Context, ownerID, groupID int64, name string) (bool
 		return has, err
 	}
 	return db.GetEngine(ctx).Where("owner_id = ? AND group_id = ? AND lower_name = ?", ownerID, groupID, lower).Exist(new(Redirect))
+}
+
+// GetRepoGroupByIDAnyOwner returns the group with the given ID whatever its owner, for a redirect left behind by a
+// group that moved to another organization; the caller checks that the viewer may see it.
+func GetRepoGroupByIDAnyOwner(ctx context.Context, id int64) (*RepoGroup, error) {
+	group := new(RepoGroup)
+	if has, err := db.GetEngine(ctx).ID(id).Get(group); err != nil {
+		return nil, err
+	} else if !has {
+		return nil, ErrRepoGroupNotExist
+	}
+	return group, nil
+}
+
+// MoveRepoGroupOwner gives the locked group to the organization newOwner, in the transaction of ctx: its name claim,
+// its row, the repository redirects inside it, its Bitbucket origin, webhooks, Actions secrets and variables move;
+// its old path in the old owner redirects to it. The name is refused like a new project's if newOwner holds it. The
+// repositories, branch rules and deploy keys are the caller's (services/repository).
+func MoveRepoGroupOwner(ctx context.Context, group *RepoGroup, oldOwner, newOwner *user_model.User) error {
+	if err := claimName(ctx, newOwner.ID, newOwner.Name, group.Name); err != nil {
+		return err
+	}
+	if err := takeGroupRedirectPath(ctx, newOwner, group.Name, group.ID); err != nil {
+		return err
+	}
+	if err := releaseName(ctx, oldOwner.ID, group.Name); err != nil {
+		return err
+	}
+	if err := db.Insert(ctx, &RepoGroupRedirect{OwnerID: oldOwner.ID, LowerName: group.LowerName, RedirectGroupID: group.ID}); err != nil {
+		return err
+	}
+	for _, q := range []string{
+		"UPDATE `repo_group` SET owner_id = ? WHERE owner_id = ? AND id = ?",
+		"UPDATE `repo_redirect` SET owner_id = ? WHERE owner_id = ? AND group_id = ?",
+		"UPDATE `bitbucket_origin` SET owner_id = ? WHERE owner_id = ? AND group_id = ? AND repo_id = 0",
+		"UPDATE `webhook` SET owner_id = ? WHERE owner_id = ? AND group_id = ? AND repo_id = 0",
+		"UPDATE `secret` SET owner_id = ? WHERE owner_id = ? AND group_id = ? AND repo_id = 0",
+		"UPDATE `action_variable` SET owner_id = ? WHERE owner_id = ? AND group_id = ? AND repo_id = 0",
+	} {
+		if _, err := db.Exec(ctx, q, newOwner.ID, oldOwner.ID, group.ID); err != nil {
+			return err
+		}
+	}
+	group.OwnerID = newOwner.ID
+	return nil
 }

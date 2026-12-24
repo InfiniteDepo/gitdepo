@@ -16,6 +16,7 @@ on:
       - docker/**
       - modules/globallock/**
       - modules/setting/ha_check*.go
+      - modules/setting/*mount*.go
       - modules/jwtx/**
       - modules/ssh/**
       - modules/git/config*.go
@@ -53,8 +54,20 @@ jobs:
         run: helm/gitdepo/tests/run.sh
 
   kind:
-    name: Two instances on kind
+    name: Two instances on kind (${{ matrix.storage }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # a host directory as the shared volume, legacy layout
+          - storage: hostdir
+            nfs: ''
+            layout: legacy
+          # a real NFSv4.1 server in the cluster (csi-driver-nfs), repositories by ID: Git on NFS as on Azure Files
+          - storage: nfs
+            nfs: '1'
+            layout: by-id
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
@@ -72,7 +85,15 @@ jobs:
           kubectl version --client
           helm version
           jq --version
+      - name: Kernel NFS server modules (nfs leg)
+        if: matrix.nfs == '1'
+        # The in-cluster NFS server runs the kernel's nfsd in a privileged container, which needs these loaded on the
+        # runner. nfs-ganesha's VFS export inside a kind node gave EREMOTEIO on every file.
+        run: sudo modprobe -a nfsd nfs nfsv4
       - name: Smoke test
+        env:
+          NFS: ${{ matrix.nfs }}
+          STORAGE_LAYOUT: ${{ matrix.layout }}
         run: contrib/ha/kind-smoke.sh
       - name: Logs on failure
         if: failure()

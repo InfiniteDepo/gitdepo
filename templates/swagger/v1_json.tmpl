@@ -2558,6 +2558,78 @@
         }
       }
     },
+    "/admin/repo-bundles": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup bundles of a repository, oldest first",
+        "operationId": "adminListRepoBundles",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository the bundles are of; it may be deleted",
+            "name": "repo_id",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RepoBundleList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/repo-bundles/restore": {
+      "post": {
+        "description": "Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set, and a mirror, an archived repository or one that is not ready is refused. A forced restore leaves the merge state of open pull requests to their next check. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the branches and tags of a repository from its backup bundles",
+        "operationId": "adminRestoreRepoBundle",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreRepoBundleOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/Repository"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/repos/{id}/pulls/export": {
       "get": {
         "produces": [
@@ -9351,6 +9423,64 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/projects/{id}/transfer": {
+      "post": {
+        "description": "With dry_run, lists what the move would do without moving anything. Otherwise confirm must be true, and the answer lists what the move did. While the preview lists conflicts, nothing moves (409).",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Move a project with its repositories to another organization (site admins only)",
+        "operationId": "orgTransferProject",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/TransferProjectOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectTransferPreview"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/ProjectTransferPreview"
           },
           "422": {
             "$ref": "#/responses/validationError"
@@ -25495,7 +25625,7 @@
     },
     "/repos/{owner}/{repo}/search/code": {
       "get": {
-        "description": "Only the default branch and the branches repo admins chose for code search are indexed.",
+        "description": "Only the default branch and the branches repo admins chose for code search are indexed. With `ref`, the search runs on that branch, tag or commit with git grep instead of the index; it finds at most 500 files and 20 lines per file, stops after 4 MiB of output or the git grep timeout, and `regex` means POSIX extended expressions. When a limit cut the search short, the answer sets the header `X-Search-Incomplete` to `true` and holds what was found until then.",
         "produces": [
           "application/json"
         ],
@@ -25533,6 +25663,12 @@
             "in": "query"
           },
           {
+            "type": "string",
+            "description": "a branch, tag or commit ID to search exactly with git grep, indexed or not. Not with `branch`.",
+            "name": "ref",
+            "in": "query"
+          },
+          {
             "enum": [
               "exact",
               "union",
@@ -25541,7 +25677,7 @@
             ],
             "type": "string",
             "default": "exact",
-            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled and no `ref`, \"regex\" a code indexer that supports it or a `ref`.",
             "name": "mode",
             "in": "query"
           },
@@ -28584,6 +28720,73 @@
             "schema": {
               "type": "object"
             }
+          }
+        }
+      }
+    },
+    "/search/code": {
+      "get": {
+        "description": "Searches the default branch of each repository in the code index. Repositories the caller (or the token's repository restriction) can't read are left out, also from the total count. Repository, project, organization and job tokens get 403, as they search one repository at a time.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Search the code of every repository the caller can read",
+        "operationId": "searchCode",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "the search term, at most 256 characters",
+            "name": "q",
+            "in": "query",
+            "required": true
+          },
+          {
+            "enum": [
+              "exact",
+              "union",
+              "fuzzy",
+              "regex"
+            ],
+            "type": "string",
+            "default": "exact",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "name": "mode",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "only files of this language",
+            "name": "language",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchResults"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the code indexer is not available"
           }
         }
       }
@@ -35657,6 +35860,19 @@
             "format": "int64"
           },
           "x-go-name": "LineNumbers"
+        },
+        "lines": {
+          "description": "the text of those lines, for a search at a ref; a line is cut after 1 KiB",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Lines"
+        },
+        "repository": {
+          "description": "the full name of the repository, for a search over several repositories",
+          "type": "string",
+          "x-go-name": "Repository"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -43536,6 +43752,138 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ProjectTransferConflict": {
+      "description": "ProjectTransferConflict is one reason a project can't move",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "name_taken, repo_busy, approval_rule or quota",
+          "type": "string",
+          "x-go-name": "Kind"
+        },
+        "name": {
+          "description": "the project, repository or \"branch rule/approval rule\" concerned",
+          "type": "string",
+          "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectTransferPreview": {
+      "description": "ProjectTransferPreview lists what moving a project to another organization does (or did)",
+      "type": "object",
+      "properties": {
+        "branch_rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectTransferRule"
+          },
+          "x-go-name": "BranchRules"
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectTransferConflict"
+          },
+          "x-go-name": "Conflicts"
+        },
+        "deleted_repo_tokens": {
+          "description": "the repositories' own access tokens, deleted (\"repository: token\")",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DeletedRepoTokens"
+        },
+        "from": {
+          "type": "string",
+          "x-go-name": "From"
+        },
+        "linked_teams": {
+          "description": "teams of the old organization whose link to the project is removed",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "LinkedTeams"
+        },
+        "moved_counts": {
+          "description": "what the project owns and takes along",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "MovedCounts"
+        },
+        "old_org_counts": {
+          "description": "what the old organization defines for all its repositories, which stops applying to these",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "OldOrgCounts"
+        },
+        "project": {
+          "$ref": "#/definitions/Project"
+        },
+        "removed_collaborators": {
+          "description": "collaborators who are members of the new organization, removed (\"repository: user\")",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RemovedCollaborators"
+        },
+        "repositories": {
+          "description": "repositories that move with the project, trashed ones included",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Repositories"
+        },
+        "revoked_tokens": {
+          "description": "the project's access tokens, revoked",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "RevokedTokens"
+        },
+        "to": {
+          "type": "string",
+          "x-go-name": "To"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectTransferRule": {
+      "description": "ProjectTransferRule is a project branch rule whose allow-lists lose teams and users in the move",
+      "type": "object",
+      "properties": {
+        "dropped_teams": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DroppedTeams"
+        },
+        "dropped_users": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "DroppedUsers"
+        },
+        "rule_name": {
+          "type": "string",
+          "x-go-name": "RuleName"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "PublicKey": {
       "description": "PublicKey publickey is a user key to push code to repository",
       "type": "object",
@@ -44832,6 +45180,62 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RepoBundle": {
+      "description": "RepoBundle is a backup bundle of a repository: a full one starts a chain, an incremental one holds the commits\nsince the previous bundle of its chain",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "default_branch": {
+          "type": "string",
+          "x-go-name": "DefaultBranch"
+        },
+        "full_id": {
+          "description": "the full bundle of the chain, 0 for a full bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "FullID"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "refs": {
+          "description": "the branch and tag tips a restore to this bundle sets",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Refs"
+        },
+        "repo_id": {
+          "description": "the repository the bundle is of; it may be deleted",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "sha256": {
+          "type": "string",
+          "x-go-name": "SHA256"
+        },
+        "size": {
+          "description": "size of the bundle file in bytes, 0 when only refs changed",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Size"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RepoCollaboratorPermission": {
       "description": "RepoCollaboratorPermission to get repository permission for a collaborator",
       "type": "object",
@@ -45452,6 +45856,51 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreRepoBundleOption": {
+      "description": "RestoreRepoBundleOption names the point to restore and the repository to restore it into",
+      "type": "object",
+      "required": [
+        "source_repo_id",
+        "owner",
+        "name"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore to the newest bundle written at or before this time; the newest bundle when neither is set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "bundle_id": {
+          "description": "restore to this bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "force": {
+          "description": "replace the branches and tags of a target that has some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "name": {
+          "description": "name of the target repository, created (private) if missing",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "owner": {
+          "description": "owner of the target repository",
+          "type": "string",
+          "x-go-name": "Owner"
+        },
+        "source_repo_id": {
+          "description": "the repository the bundles are of (it may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SourceRepoID"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -46690,6 +47139,31 @@
         "user_name": {
           "type": "string",
           "x-go-name": "UserName"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "TransferProjectOption": {
+      "description": "TransferProjectOption options for moving a project to another organization",
+      "type": "object",
+      "required": [
+        "new_org"
+      ],
+      "properties": {
+        "confirm": {
+          "description": "must be true to move the project (not needed for a dry run)",
+          "type": "boolean",
+          "x-go-name": "Confirm"
+        },
+        "dry_run": {
+          "description": "list what the move would do without moving anything",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "new_org": {
+          "description": "name of the organization the project moves to",
+          "type": "string",
+          "x-go-name": "NewOrg"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48788,6 +49262,12 @@
         }
       }
     },
+    "ProjectTransferPreview": {
+      "description": "ProjectTransferPreview",
+      "schema": {
+        "$ref": "#/definitions/ProjectTransferPreview"
+      }
+    },
     "PublicKey": {
       "description": "PublicKey",
       "schema": {
@@ -49077,6 +49557,15 @@
       "description": "RepoBranchingModel",
       "schema": {
         "$ref": "#/definitions/RepoBranchingModel"
+      }
+    },
+    "RepoBundleList": {
+      "description": "RepoBundleList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RepoBundle"
+        }
       }
     },
     "RepoCollaboratorPermission": {

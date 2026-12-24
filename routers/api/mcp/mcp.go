@@ -399,7 +399,11 @@ func (c *caller) list(path string, q url.Values, p page) (any, error) {
 	} else if len(items) >= p.limit() {
 		next = pageNo + 1
 	}
-	return map[string]any{"items": items, "next_page": next}, nil
+	out := map[string]any{"items": items, "next_page": next}
+	if header.Get("X-Search-Incomplete") == "true" { // a code search at a ref stopped at a limit
+		out["incomplete"] = true
+	}
+	return out, nil
 }
 
 // repoRef is a repository by its full name: owner/repo, or owner/project/repo for one in a project.

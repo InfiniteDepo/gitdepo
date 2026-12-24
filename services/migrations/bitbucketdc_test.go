@@ -4,6 +4,7 @@
 package migrations
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -545,4 +546,88 @@ func TestBitbucketReconcileReviewers(t *testing.T) {
 	}}
 	history.reconcileReviewers(1, reviewers[:1], false, time.UnixMilli(1700000000000))
 	assert.Equal(t, map[string][]string{"erin": {base.ReviewStateCommented}}, states(history.reviews))
+}
+
+func TestBitbucketRetryWait(t *testing.T) {
+	for _, c := range []struct {
+		retryAfter string
+		attempt    int
+		want       time.Duration
+	}{
+		{"", 0, time.Second},
+		{"", 3, 8 * time.Second},
+		{"", 30, bitbucketMaxRetryWait},
+		{"garbage", 1, 2 * time.Second},
+		{"0", 5, 0},
+		{" 7 ", 0, 7 * time.Second},
+		{"86400", 0, bitbucketMaxRetryWait},
+		{"99999999999999999999", 0, bitbucketMaxRetryWait},
+		{"-99999999999999999999", 0, time.Second},
+		{"-3", 0, time.Second},
+		{time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0, 0},
+		{time.Now().Add(time.Hour).UTC().Format(http.TimeFormat), 0, bitbucketMaxRetryWait},
+	} {
+		assert.Equal(t, c.want, bitbucketRetryWait(c.retryAfter, c.attempt), "Retry-After %q, attempt %d", c.retryAfter, c.attempt)
+	}
+}
+
+// TestBitbucketDataCenterRetries: a request answered 429 or 503 is sent again after the wait the server asks for, a
+// limited number of times, and the wait ends with the import's context.
+func TestBitbucketDataCenterRetries(t *testing.T) {
+	t.Cleanup(test.MockVariableValueWithReset(&setting.Migrations.AllowLocalNetworks, true, func() { require.NoError(t, allowlist.Init()) }))
+	defer test.MockVariableValue(&bitbucketRetryBase, time.Millisecond)()
+
+	serve := func(t *testing.T, answers ...func(w http.ResponseWriter)) (*BitbucketDataCenterDownloader, *int) {
+		requests := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			answer := answers[min(requests, len(answers)-1)]
+			requests++
+			answer(w)
+		}))
+		t.Cleanup(server.Close)
+		downloader, err := (&BitbucketDataCenterDownloaderFactory{}).New(t.Context(), base.MigrateOptions{CloneAddr: server.URL + "/scm/migr/test-repo.git"})
+		require.NoError(t, err)
+		return downloader.(*BitbucketDataCenterDownloader), &requests
+	}
+	status := func(code int, retryAfter string) func(w http.ResponseWriter) {
+		return func(w http.ResponseWriter) {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			w.WriteHeader(code)
+		}
+	}
+	ok := func(w http.ResponseWriter) { _, _ = io.WriteString(w, `{"slug": "test-repo"}`) }
+
+	t.Run("waits and tries again", func(t *testing.T) {
+		d, requests := serve(t, status(http.StatusTooManyRequests, "0"), status(http.StatusServiceUnavailable, ""), status(http.StatusTooManyRequests, "0"), ok)
+		var got struct{ Slug string }
+		require.NoError(t, d.callAPI("api/1.0/projects/MIGR/repos/test-repo", nil, &got))
+		assert.Equal(t, "test-repo", got.Slug)
+		assert.Equal(t, 4, *requests)
+	})
+
+	t.Run("gives up after the last try", func(t *testing.T) {
+		d, requests := serve(t, status(http.StatusTooManyRequests, "0"))
+		err := d.callAPI("api/1.0/projects/MIGR/repos/test-repo", nil, &struct{}{})
+		require.ErrorContains(t, err, "unexpected status 429")
+		assert.Equal(t, bitbucketMaxRetries+1, *requests)
+	})
+
+	t.Run("other errors are not tried again", func(t *testing.T) {
+		d, requests := serve(t, status(http.StatusInternalServerError, "0"), ok)
+		require.ErrorContains(t, d.callAPI("api/1.0/projects/MIGR/repos/test-repo", nil, &struct{}{}), "unexpected status 500")
+		assert.Equal(t, 1, *requests)
+	})
+
+	t.Run("the wait ends with the context", func(t *testing.T) {
+		d, requests := serve(t, status(http.StatusTooManyRequests, "60"), ok)
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		d.ctx = ctx
+		start := time.Now()
+		require.ErrorIs(t, d.callAPI("api/1.0/projects/MIGR/repos/test-repo", nil, &struct{}{}), context.DeadlineExceeded)
+		assert.Less(t, time.Since(start), 30*time.Second)
+		assert.Equal(t, 1, *requests)
+	})
 }

@@ -18,8 +18,12 @@ import (
 	repo_model "forgejo.org/models/repo"
 	unit_model "forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+	api_repo "forgejo.org/routers/api/v1/repo"
 	"forgejo.org/tests"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -416,5 +420,101 @@ func TestMCP(t *testing.T) {
 		ps := slices.DeleteFunc(probes("user2/repo1"), func(p probe) bool { return !strings.HasPrefix(p.tool, "pr_") })
 		ok, _ := parity(t, user2, ps)
 		assert.Zero(t, ok)
+	})
+}
+
+func TestMCPCodeSearch(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+
+	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	for _, name := range []string{"repo1", "repo2"} { // public, private
+		repo, err := repo_model.GetRepositoryByOwnerAndName(db.DefaultContext, "user2", name)
+		require.NoError(t, err)
+		newBranchFile(t, user, repo, repo.DefaultBranch, repo.DefaultBranch, "needle.go", "func McpNeedle() {}\n-P marker\n")
+		code_indexer.UpdateRepoIndexer(repo)
+	}
+	newBranchFile(t, user, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}), "master", "mcpdev", "dev.go", "func McpDevOnly() {}")
+
+	files := func(out map[string]any) []string {
+		names := []string{}
+		for _, it := range out["items"].([]any) {
+			r := it.(map[string]any)
+			name := r["filename"].(string)
+			if repo, ok := r["repository"].(string); ok {
+				name = repo + ":" + name
+			}
+			names = append(names, name)
+		}
+		return names
+	}
+
+	owner := mcpSession(t, "Bearer "+getUserToken(t, "user2", auth_model.AccessTokenScopeReadRepository))
+	other := mcpSession(t, "Bearer "+getUserToken(t, "user4", auth_model.AccessTokenScopeReadRepository))
+	public := mcpSession(t, "Bearer "+getUserToken(t, "user2", auth_model.AccessTokenScopePublicOnly, auth_model.AccessTokenScopeReadRepository))
+
+	t.Run("every repository", func(t *testing.T) {
+		out, errText := mcpCall(t, owner, "code_search", map[string]any{"query": "McpNeedle"})
+		require.Empty(t, errText)
+		assert.ElementsMatch(t, []string{"user2/repo1:needle.go", "user2/repo2:needle.go"}, files(out))
+		for _, s := range []*mcp.ClientSession{other, public} {
+			out, errText = mcpCall(t, s, "code_search", map[string]any{"query": "McpNeedle"})
+			require.Empty(t, errText)
+			assert.Equal(t, []string{"user2/repo1:needle.go"}, files(out))
+		}
+		_, errText = mcpCall(t, owner, "code_search", map[string]any{"query": "McpNeedle", "ref": "master"})
+		assert.Contains(t, errText, "need repo")
+	})
+
+	t.Run("one repository at a ref", func(t *testing.T) {
+		out, errText := mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "McpDevOnly", "ref": "mcpdev"})
+		require.Empty(t, errText)
+		assert.Equal(t, []string{"dev.go"}, files(out))
+		out, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "-P", "ref": "master", "mode": "regex"})
+		require.Empty(t, errText)
+		assert.Equal(t, []string{"needle.go"}, files(out))
+
+		_, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "a", "ref": "--open-files-in-pager=x"})
+		assert.Contains(t, errText, http.StatusText(http.StatusNotFound))
+		// a private repository answers like a missing one
+		for _, s := range []*mcp.ClientSession{other, public} {
+			_, errText = mcpCall(t, s, "code_search", map[string]any{"repo": "user2/repo2", "query": "McpNeedle", "ref": "master"})
+			assert.Contains(t, errText, http.StatusText(http.StatusNotFound))
+		}
+		out, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo2", "query": "McpNeedle", "ref": "master"})
+		require.Empty(t, errText)
+		assert.Equal(t, []string{"needle.go"}, files(out))
+	})
+
+	t.Run("structured content and pages", func(t *testing.T) {
+		res, err := owner.CallTool(t.Context(), &mcp.CallToolParams{Name: "code_search", Arguments: map[string]any{"query": "McpNeedle", "limit": 1}})
+		require.NoError(t, err)
+		require.False(t, res.IsError)
+		raw, err := json.Marshal(res.StructuredContent)
+		require.NoError(t, err)
+		var first struct {
+			Items    []map[string]any `json:"items"`
+			NextPage int              `json:"next_page"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &first), string(raw)) // an object, not a list
+		assert.Len(t, first.Items, 1)
+		assert.Equal(t, 2, first.NextPage)
+
+		out, errText := mcpCall(t, owner, "code_search", map[string]any{"query": "McpNeedle", "limit": 1, "page": 2})
+		require.Empty(t, errText)
+		assert.Len(t, out["items"], 1)
+		assert.EqualValues(t, 0, out["next_page"], "no empty page after the last result")
+		assert.NotContains(t, out, "incomplete")
+
+		defer test.MockVariableValue(&api_repo.GrepMaxFiles, 1)()
+		out, errText = mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "e", "ref": "master"})
+		require.Empty(t, errText)
+		assert.Equal(t, true, out["incomplete"])
+	})
+
+	t.Run("one repository from the index", func(t *testing.T) {
+		out, errText := mcpCall(t, owner, "code_search", map[string]any{"repo": "user2/repo1", "query": "McpNeedle"})
+		require.Empty(t, errText)
+		assert.Equal(t, []string{"needle.go"}, files(out))
 	})
 }

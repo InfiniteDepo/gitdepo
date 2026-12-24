@@ -58,3 +58,57 @@ func TestCheckSharesRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRepoStorageAzure(t *testing.T) {
+	load := func(t *testing.T, ini string) (RepoStorageAzureConfig, error) {
+		cfg, err := NewConfigProviderFromData(ini)
+		require.NoError(t, err)
+		return loadRepoStorageAzure(cfg.Section("repository.azure"))
+	}
+	const base = `[repository.azure]
+SUBSCRIPTION_ID = 00000000-0000-0000-0000-000000000000
+RESOURCE_GROUP = gitdepo
+LOCATION = eastus2
+PRIVATE_ENDPOINT_SUBNET_ID = /subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/pe
+PRIVATE_DNS_ZONE_ID = /subscriptions/s/resourceGroups/net/providers/Microsoft.Network/privateDnsZones/privatelink.file.core.windows.net
+`
+	c, err := load(t, base+"INSTALL_ID = prod\n")
+	require.NoError(t, err)
+	assert.True(t, c.AccountPerOrg)
+	assert.Equal(t, 250, c.AccountLimit)
+	assert.Equal(t, "Premium_ZRS", c.SKU)
+	assert.EqualValues(t, 100, c.ShareQuotaGiB)
+
+	c, err = load(t, `[repository.azure]
+SUBSCRIPTION_ID = s
+RESOURCE_GROUP = gitdepo
+LOCATION = eastus2
+INSTALL_ID = t
+ACCOUNT_PER_ORG = false
+POOL_ACCOUNTS = gdpoola, gdpoolb
+`)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gdpoola", "gdpoolb"}, c.PoolAccounts)
+
+	for name, ini := range map[string]string{
+		"no install id":                          base,
+		"install id with digit":                  base + "INSTALL_ID = prod1\n",
+		"install id too long":                    base + "INSTALL_ID = abcdefghijk\n",
+		"install id uppercase":                   base + "INSTALL_ID = Prod\n",
+		"standard sku":                           base + "INSTALL_ID = p\nSKU = Standard_LRS\n",
+		"small share":                            base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 10\n",
+		"premium v2 minimum":                     base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 32\n",
+		"below the v1 minimum":                   base + "INSTALL_ID = p\nSKU = Premium_LRS\nSHARE_QUOTA_GIB = 99\n",
+		"zero limit":                             base + "INSTALL_ID = p\nACCOUNT_LIMIT = 0\n",
+		"no subnet":                              "[repository.azure]\nSUBSCRIPTION_ID = s\nRESOURCE_GROUP = g\nLOCATION = l\nINSTALL_ID = p\n",
+		"no pool":                                base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\n",
+		"invalid pool name":                      base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\nPOOL_ACCOUNTS = Pool_A\n",
+		"invalid pool name with ACCOUNT_PER_ORG": base + "INSTALL_ID = p\nPOOL_ACCOUNTS = Pool_A\n",
+		"no resource group":                      "[repository.azure]\nSUBSCRIPTION_ID = s\nLOCATION = l\nINSTALL_ID = p\n",
+		"negative poll interval":                 base + "INSTALL_ID = p\nPOLL_INTERVAL = -1s\n",
+		"short poll interval":                    base + "INSTALL_ID = p\nPOLL_INTERVAL = 100ms\n",
+	} {
+		_, err := load(t, ini)
+		assert.Error(t, err, name)
+	}
+}

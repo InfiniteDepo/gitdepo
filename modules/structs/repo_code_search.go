@@ -15,4 +15,8 @@ type CodeSearchResult struct {
 	Language string `json:"language"`
 	// the numbers of the lines shown for the match
 	LineNumbers []int `json:"line_numbers"`
+	// the text of those lines, for a search at a ref; a line is cut after 1 KiB
+	Lines []string `json:"lines,omitempty"`
+	// the full name of the repository, for a search over several repositories
+	Repository string `json:"repository,omitempty"`
 }

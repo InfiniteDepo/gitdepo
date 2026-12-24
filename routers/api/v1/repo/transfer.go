@@ -10,6 +10,7 @@ import (
 
 	"forgejo.org/models"
 	actions_model "forgejo.org/models/actions"
+	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
@@ -132,7 +133,7 @@ func Transfer(ctx *context.APIContext) {
 			return
 		}
 
-		if repo_model.IsErrRepoAlreadyExist(err) || errors.Is(err, actions_model.ErrEnvironmentTwin) {
+		if repo_model.IsErrRepoAlreadyExist(err) || errors.Is(err, actions_model.ErrEnvironmentTwin) || errors.Is(err, git_model.ErrApprovalRuleLosesApprovers) {
 			ctx.Error(http.StatusUnprocessableEntity, "StartRepositoryTransfer", err)
 			return
 		}
@@ -191,7 +192,7 @@ func AcceptTransfer(ctx *context.APIContext) {
 		ctx.Error(http.StatusForbidden, "acceptOrRejectRepoTransfer", err)
 		return
 	}
-	if errors.Is(err, actions_model.ErrEnvironmentTwin) {
+	if errors.Is(err, actions_model.ErrEnvironmentTwin) || errors.Is(err, git_model.ErrApprovalRuleLosesApprovers) {
 		ctx.Error(http.StatusUnprocessableEntity, "acceptOrRejectRepoTransfer", err)
 		return
 	}

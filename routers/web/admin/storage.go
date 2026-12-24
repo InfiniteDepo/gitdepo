@@ -116,6 +116,12 @@ func Storage(ctx *context.Context) {
 			ctx.Data["SizeCronTask"] = task
 		}
 	}
+	if setting.RepoStorage.Provider == "azure" {
+		if ctx.Data["AzureShares"], err = repo_model.FindUnreadyAzureStorageShares(ctx); err != nil {
+			ctx.ServerError("FindUnreadyAzureStorageShares", err)
+			return
+		}
+	}
 	ctx.Data["Total"] = count
 	ctx.Data["Owners"] = owners
 	ctx.Data["Keyword"] = opts.Keyword

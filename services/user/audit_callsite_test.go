@@ -61,7 +61,8 @@ var auditedWrites = map[string]string{
 	"models/asymkey.SetOrgDeployKeyRepos":          "records credential.org_deploy_key.updated",
 	"models/asymkey.RemoveOrgDeployKeyRepo":        "records credential.org_deploy_key.updated",
 	"services/repository.DeleteRepositoryDirectly": "records repo.repository.deleted with the counts (selection rows, runners, tokens, collaborators)",
-	"services/repository.transferOwnership":        "records repo.repository.transferred or repo.transfer.accepted with the counts",
+	"services/repository.moveRepoToOwner":          "its callers transferOwnership (repo.repository.transferred or repo.transfer.accepted) and moveGroupTransferRows (repo.repository.transferred) record the counts of transferCounts (deploy_key_selections, access_tokens, token_selections)",
+	"services/repository.moveGroupTransferRows":    "records org.project.transferred with the counts (teams_unlinked) and credential.access_token.deleted for each project token",
 
 	// OAuth2 apps and grants, authorized integrations, runners
 	"models/auth.deleteOAuth2Application":            "its caller DeleteOAuth2Application records credential.oauth2_app.deleted; Init removes builtin apps unrecorded",
@@ -122,6 +123,7 @@ var auditedWrites = map[string]string{
 	"services/repository.UpdateRepositoryUnits":           "records repo.units.changed",
 	"services/repository.pushUpdates":                     "the default branch of the first push to an empty repository: push activity (PR 3)",
 	"services/repository/files.ChangeRepoFiles":           "the default branch of the first commit to an empty repository: push activity (PR 3)",
+	"services/repobundle.fill":                            "records repo.repository.restored_from_bundle",
 	"services/user.BlockUser":                             "records repo.collaborator.removed and repo.transfer.canceled (reason blocked)",
 
 	// repository integrations

@@ -150,3 +150,35 @@ func TestBitbucketGlobMatchesGobwas(t *testing.T) {
 		}
 	}
 }
+
+func TestBitbucketBranchModelRule(t *testing.T) {
+	bm := &bitbucketBranchModel{
+		Development: &bitbucketModelBranch{DisplayID: "main", IsDefault: true},
+		Types: []struct {
+			ID     string `json:"id"`
+			Prefix string `json:"prefix"`
+		}{{"FEATURE", "feature/"}, {"HOTFIX", "hot[fix]-"}, {"BUGFIX", ""}},
+	}
+	for _, c := range []struct{ matcherType, id, rule, what string }{
+		{"MODEL_BRANCH", "development", "main", "development branch"},
+		{"MODEL_CATEGORY", "FEATURE", "feature/**", "branch type FEATURE (feature/)"},
+		{"MODEL_CATEGORY", "HOTFIX", `hot\[fix\]-**`, "branch type HOTFIX (hot[fix]-)"},
+	} {
+		rule, what, ok := bm.rule(c.matcherType, c.id)
+		assert.True(t, ok, c.id)
+		assert.Equal(t, c.rule, rule, c.id)
+		assert.Equal(t, c.what, what, c.id)
+	}
+	for _, c := range []struct{ matcherType, id string }{
+		{"MODEL_BRANCH", "production"}, // the model has none
+		{"MODEL_CATEGORY", "BUGFIX"},   // no prefix
+		{"MODEL_CATEGORY", "RELEASE"},  // not in the model
+		{"MODEL_BRANCH", "FEATURE"},
+		{"BRANCH", "development"},
+	} {
+		_, _, ok := bm.rule(c.matcherType, c.id)
+		assert.False(t, ok, "%s %s", c.matcherType, c.id)
+	}
+	_, _, ok := (&bitbucketBranchModel{}).rule("MODEL_BRANCH", "development")
+	assert.False(t, ok, "a repository without a branching model")
+}

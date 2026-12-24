@@ -39,6 +39,7 @@ func cmdAdmin() *cli.Command {
 			subcmdPullExport(),
 			subcmdPullImport(),
 			subcmdSecretPurge(),
+			subcmdRepoBundle(),
 			subcmdRules(),
 		},
 	}

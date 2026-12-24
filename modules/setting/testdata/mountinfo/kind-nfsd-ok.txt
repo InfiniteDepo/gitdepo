@@ -1,0 +1,5 @@
+1590 1420 0:301 / / rw,relatime master:612 - overlay overlay rw,lowerdir=/var/lib/containerd/l1,upperdir=/var/lib/containerd/u,workdir=/var/lib/containerd/w
+1591 1590 0:303 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw
+1600 1590 8:1 /var/lib/kubelet/pods/0f3e/etc-hosts /etc/hosts rw,relatime - ext4 /dev/sda1 rw,discard,errors=remount-ro
+1602 1590 0:310 / /tmp rw,relatime - tmpfs tmpfs rw,size=1048576k,inode64
+1610 1590 0:320 /pvc-91c2 /var/lib/gitea rw,relatime shared:700 - nfs4 10.96.120.7:/pvc-91c2 rw,vers=4.1,rsize=1048576,wsize=1048576,namlen=255,hard,lookupcache=pos,proto=tcp,timeo=600,retrans=2,sec=sys,clientaddr=172.18.0.3,local_lock=none,addr=10.96.120.7

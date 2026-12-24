@@ -77,6 +77,9 @@ type swaggerParameterBodies struct {
 	EditProjectOption api.EditProjectOption
 
 	// in:body
+	TransferProjectOption api.TransferProjectOption
+
+	// in:body
 	RenameUserOption api.RenameUserOption
 
 	// in:body
@@ -105,6 +108,9 @@ type swaggerParameterBodies struct {
 	ArchiveOrgOption api.ArchiveOrgOption
 	// in:body
 	RestoreTrashOption api.RestoreTrashOption
+
+	// in:body
+	RestoreRepoBundleOption api.RestoreRepoBundleOption
 
 	// in:body
 	EditRepoBranchWorkflowOption api.EditRepoBranchWorkflowOption
