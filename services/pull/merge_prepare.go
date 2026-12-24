@@ -252,7 +252,9 @@ func getDiffTree(ctx context.Context, repoPath, baseBranch, headBranch string, o
 
 // rebaseTrackingOnToBase checks out the tracking branch as staging and rebases it on to the base branch
 // if there is a conflict it will return a models.ErrRebaseConflicts
-func rebaseTrackingOnToBase(ctx *mergeContext, mergeStyle repo_model.MergeStyle) error {
+// rebaseTrackingOnToBase rebases the commits of the tracking branch that are not in upstream onto the base branch as the
+// staging branch, and checks it out. An empty upstream is the base branch: every commit the base branch lacks.
+func rebaseTrackingOnToBase(ctx *mergeContext, mergeStyle repo_model.MergeStyle, upstream string) error {
 	// Create staging branch
 	if err := git.NewCommand(ctx, "branch").AddDynamicArguments(stagingBranch, trackingBranch).
 		Run(ctx.RunOpts()); err != nil {
@@ -266,16 +268,19 @@ func rebaseTrackingOnToBase(ctx *mergeContext, mergeStyle repo_model.MergeStyle)
 	ctx.outbuf.Reset()
 	ctx.errbuf.Reset()
 
-	// If the base is already part of the tracking branch, then no rebasing needs to be done.
-	// Don't use pr.CommitsBehind for this: it is refreshed asynchronously after a push to the base branch.
-	err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(baseBranch, trackingBranch).Run(ctx.RunOpts())
-	ctx.outbuf.Reset()
-	ctx.errbuf.Reset()
-	if err == nil {
-		return nil
-	}
-	if !git.IsErrorExitCode(err, 1) {
-		return fmt.Errorf("unable to git merge-base --is-ancestor in temp repo for %v: %w", ctx.pr, err)
+	if upstream == "" {
+		// If the base is already part of the tracking branch, then no rebasing needs to be done.
+		// Don't use pr.CommitsBehind for this: it is refreshed asynchronously after a push to the base branch.
+		err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(baseBranch, trackingBranch).Run(ctx.RunOpts())
+		ctx.outbuf.Reset()
+		ctx.errbuf.Reset()
+		if err == nil {
+			return nil
+		}
+		if !git.IsErrorExitCode(err, 1) {
+			return fmt.Errorf("unable to git merge-base --is-ancestor in temp repo for %v: %w", ctx.pr, err)
+		}
+		upstream = baseBranch
 	}
 
 	// Check git version for availability and suitability of git-replay.
@@ -289,7 +294,7 @@ func rebaseTrackingOnToBase(ctx *mergeContext, mergeStyle repo_model.MergeStyle)
 		// Use git-replay for performance and to preserve unknown headers,
 		// like the "change-id" header used by Jujutsu and GitButler.
 		if err := git.NewCommand(ctx, "replay", "--onto").AddDynamicArguments(baseBranch).
-			AddDynamicArguments(fmt.Sprintf("%s..%s", baseBranch, stagingBranch)).
+			AddDynamicArguments(fmt.Sprintf("%s..%s", upstream, stagingBranch)).
 			Run(ctx.RunOpts()); err != nil {
 			// git-replay doesn't tell us which commit first created a merge conflict.
 			// In order to preserve the quality of our error messages, fall back to
@@ -339,7 +344,7 @@ regular_rebase:
 	ctx.errbuf.Reset()
 
 	// Rebase before merging
-	if err := git.NewCommand(ctx, "rebase").AddDynamicArguments(baseBranch).
+	if err := git.NewCommand(ctx, "rebase", "--onto").AddDynamicArguments(baseBranch, upstream).
 		Run(ctx.RunOpts()); err != nil {
 		// Rebase will leave a REBASE_HEAD file in .git if there is a conflict
 		if _, statErr := os.Stat(filepath.Join(ctx.tmpBasePath, ".git", "REBASE_HEAD")); statErr == nil {

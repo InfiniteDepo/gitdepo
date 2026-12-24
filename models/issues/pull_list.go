@@ -348,3 +348,16 @@ func GetPullRequestByIssueIDs(ctx context.Context, issueIDs []int64) (PullReques
 		In("issue_id", issueIDs).
 		Find(&prs)
 }
+
+// GetLatestMergedPullRequestByHeadBranch returns the pull request of the repository from its branch headBranch into
+// baseBranch that was merged last, nil if there is none.
+func GetLatestMergedPullRequestByHeadBranch(ctx context.Context, repoID int64, headBranch, baseBranch string) (*PullRequest, error) {
+	pr := new(PullRequest)
+	has, err := db.GetEngine(ctx).
+		Where(builder.Eq{"base_repo_id": repoID, "head_repo_id": repoID, "head_branch": headBranch, "base_branch": baseBranch, "has_merged": true}).
+		Desc("merged_unix", "id").Get(pr)
+	if err != nil || !has {
+		return nil, err
+	}
+	return pr, nil
+}
