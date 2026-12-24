@@ -222,18 +222,45 @@ func accountID(name string) string {
 	return fmt.Sprintf("/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Storage/storageAccounts/%s", fakeSub, fakeGroup, name)
 }
 
-// putAccount makes an account exist as the operator or another instance would have made it.
+// putAccount makes an account exist as the operator or another instance would have made it, with the settings
+// gitdepo creates; a test changes them in f.accounts.
 func (f *fakeARM) putAccount(name, state string, tags map[string]any) {
-	f.accounts[name] = map[string]any{
-		"id": accountID(name), "name": name, "type": "Microsoft.Storage/storageAccounts", "location": "eastus2", "kind": "FileStorage",
-		"sku": map[string]any{"name": "Premium_ZRS", "tier": "Premium"}, "tags": tags,
+	f.storeAccount(name, state, map[string]any{
+		"kind": "FileStorage", "sku": map[string]any{"name": "Premium_ZRS"}, "tags": tags,
 		"properties": map[string]any{
-			"provisioningState": state, "publicNetworkAccess": "Disabled", "allowSharedKeyAccess": false, "minimumTlsVersion": "TLS1_2",
-			"supportsHttpsTrafficOnly": false, "allowBlobPublicAccess": false, "creationTime": "2026-12-24T10:00:00.0000000Z",
-			"networkAcls":      map[string]any{"bypass": "AzureServices", "defaultAction": "Deny", "ipRules": []any{}, "virtualNetworkRules": []any{}},
-			"primaryEndpoints": map[string]any{"file": "https://" + name + ".file.core.windows.net/"},
-			"primaryLocation":  "eastus2", "statusOfPrimary": "available",
+			"publicNetworkAccess": "Disabled", "allowSharedKeyAccess": false, "minimumTlsVersion": "TLS1_2",
+			"supportsHttpsTrafficOnly": false, "allowBlobPublicAccess": false,
+			"networkAcls": map[string]any{"bypass": "AzureServices", "defaultAction": "Deny", "ipRules": []any{}, "virtualNetworkRules": []any{}},
 		},
+	})
+}
+
+// storeAccount stores an account as ARM answers it, from the settings of a create request: what was asked is what
+// a later GET shows, so a wrong request is caught by the provider's own checks.
+func (f *fakeARM) storeAccount(name, state string, req map[string]any) {
+	asked, _ := req["properties"].(map[string]any)
+	props := map[string]any{
+		"provisioningState": state, "creationTime": "2026-12-24T10:00:00.0000000Z",
+		"primaryEndpoints": map[string]any{"file": "https://" + name + ".file.core.windows.net/"},
+		"primaryLocation":  "eastus2", "statusOfPrimary": "available",
+	}
+	for _, k := range []string{"publicNetworkAccess", "allowSharedKeyAccess", "minimumTlsVersion", "allowBlobPublicAccess"} {
+		if v, ok := asked[k]; ok {
+			props[k] = v
+		}
+	}
+	if v, ok := asked["supportsHttpsTrafficOnly"]; ok {
+		props["supportsHttpsTrafficOnly"] = v
+	}
+	if acls, ok := asked["networkAcls"].(map[string]any); ok {
+		props["networkAcls"] = acls
+	} else {
+		props["networkAcls"] = map[string]any{"bypass": "AzureServices", "defaultAction": "Allow", "ipRules": []any{}, "virtualNetworkRules": []any{}}
+	}
+	sku, _ := req["sku"].(map[string]any)
+	f.accounts[name] = map[string]any{
+		"id": accountID(name), "name": name, "type": "Microsoft.Storage/storageAccounts", "location": "eastus2", "kind": req["kind"],
+		"sku": map[string]any{"name": sku["name"], "tier": "Premium"}, "tags": req["tags"], "properties": props,
 	}
 }
 
@@ -260,9 +287,8 @@ func (f *fakeARM) serveAccount(w http.ResponseWriter, r *http.Request, group, na
 			armError(w, http.StatusBadRequest, "RequestDisallowedByPolicy", "Resource '"+name+"' was disallowed by policy.")
 			return
 		}
-		tags, _ := body["tags"].(map[string]any)
 		if !has {
-			f.putAccount(name, "Creating", tags)
+			f.storeAccount(name, "Creating", body)
 			f.created["account/"+name]++
 		}
 		id := f.newOp(&fakeOp{fail: failOp, done: func() {
@@ -351,35 +377,15 @@ func (f *fakeARM) serveEndpoint(w http.ResponseWriter, r *http.Request, name str
 			armError(w, http.StatusBadRequest, "PrivateLinkServiceNotFound", "Private link service "+target+" not found.")
 			return
 		}
-		id := fmt.Sprintf("/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Network/privateEndpoints/%s", fakeSub, fakeGroup, name)
-		resource := map[string]any{
-			"name": name, "id": id, "etag": `W/"00000000-0000-0000-0000-000000000002"`, "type": "Microsoft.Network/privateEndpoints",
-			"location": body["location"], "tags": body["tags"],
-			"properties": map[string]any{
-				"provisioningState": "Updating", "resourceGuid": "00000000-0000-0000-0000-000000000003",
-				"privateLinkServiceConnections": []any{map[string]any{
-					"name": name, "id": id + "/privateLinkServiceConnections/" + name,
-					"properties": map[string]any{
-						"provisioningState": "Succeeded", "privateLinkServiceId": target, "groupIds": []any{"file"},
-						"privateLinkServiceConnectionState": map[string]any{"status": "Approved", "description": "Auto-Approved", "actionsRequired": "None"},
-					},
-				}},
-				"manualPrivateLinkServiceConnections": []any{},
-				"subnet":                              props["subnet"],
-				"networkInterfaces":                   []any{map[string]any{"id": "/subscriptions/" + fakeSub + "/resourceGroups/" + fakeGroup + "/providers/Microsoft.Network/networkInterfaces/" + name + ".nic.0001"}},
-				"customDnsConfigs":                    []any{},
-			},
-		}
+		tags, _ := body["tags"].(map[string]any)
+		resource := endpointBody(name, target, "Updating", "Approved", tags)
+		resource["location"], resource["properties"].(map[string]any)["subnet"] = body["location"], props["subnet"]
 		status := http.StatusOK
 		if !has {
 			status = http.StatusCreated
 		}
 		opID := f.newOp(&fakeOp{fail: failOp, done: func() {
-			pe := f.endpoints[name]
-			pe["properties"].(map[string]any)["provisioningState"] = "Succeeded"
-			pe["properties"].(map[string]any)["customDnsConfigs"] = []any{map[string]any{
-				"fqdn": account + ".file.core.windows.net", "ipAddresses": []any{fakeEndpointIP},
-			}}
+			endpointReady(f.endpoints[name], account)
 			f.created["endpoint/"+name]++
 		}})
 		if failOp {
@@ -396,6 +402,36 @@ func (f *fakeARM) serveEndpoint(w http.ResponseWriter, r *http.Request, name str
 	default:
 		armError(w, http.StatusMethodNotAllowed, "MethodNotAllowed", "The requested method is not allowed.")
 	}
+}
+
+// endpointBody is a private endpoint as ARM answers it, connected to target (an account's resource ID).
+func endpointBody(name, target, state, approval string, tags map[string]any) map[string]any {
+	id := fmt.Sprintf("/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Network/privateEndpoints/%s", fakeSub, fakeGroup, name)
+	return map[string]any{
+		"name": name, "id": id, "etag": `W/"00000000-0000-0000-0000-000000000002"`, "type": "Microsoft.Network/privateEndpoints",
+		"location": "eastus2", "tags": tags,
+		"properties": map[string]any{
+			"provisioningState": state, "resourceGuid": "00000000-0000-0000-0000-000000000003",
+			"privateLinkServiceConnections": []any{map[string]any{
+				"name": name, "id": id + "/privateLinkServiceConnections/" + name,
+				"properties": map[string]any{
+					"provisioningState": "Succeeded", "privateLinkServiceId": target, "groupIds": []any{"file"},
+					"privateLinkServiceConnectionState": map[string]any{"status": approval, "description": "Auto-Approved", "actionsRequired": "None"},
+				},
+			}},
+			"manualPrivateLinkServiceConnections": []any{},
+			"networkInterfaces":                   []any{map[string]any{"id": "/subscriptions/" + fakeSub + "/resourceGroups/" + fakeGroup + "/providers/Microsoft.Network/networkInterfaces/" + name + ".nic.0001"}},
+			"customDnsConfigs":                    []any{},
+		},
+	}
+}
+
+// endpointReady makes an endpoint succeeded with its address, as once its creation is done.
+func endpointReady(pe map[string]any, account string) {
+	pe["properties"].(map[string]any)["provisioningState"] = "Succeeded"
+	pe["properties"].(map[string]any)["customDnsConfigs"] = []any{map[string]any{
+		"fqdn": account + ".file.core.windows.net", "ipAddresses": []any{fakeEndpointIP},
+	}}
 }
 
 func (f *fakeARM) serveRecord(w http.ResponseWriter, r *http.Request, group, zone, name string, body map[string]any) {
@@ -427,12 +463,12 @@ func (f *fakeARM) serveRecord(w http.ResponseWriter, r *http.Request, group, zon
 	}
 }
 
-func (f *fakeARM) shareBody(account, share string, quota any) map[string]any {
+func (f *fakeARM) shareBody(account, share string, quota any, metadata map[string]any) map[string]any {
 	return map[string]any{
 		"id":   accountID(account) + "/fileServices/default/shares/" + share,
 		"name": share, "type": "Microsoft.Storage/storageAccounts/fileServices/shares", "etag": `"0x8DCD6D1F2A1B0C3"`,
 		"properties": map[string]any{
-			"enabledProtocols": "NFS", "rootSquash": "NoRootSquash", "shareQuota": quota, "accessTier": "Premium",
+			"enabledProtocols": "NFS", "rootSquash": "NoRootSquash", "shareQuota": quota, "accessTier": "Premium", "metadata": metadata,
 			"lastModifiedTime": "2026-12-24T10:00:00Z", "leaseStatus": "unlocked", "leaseState": "available",
 		},
 	}
@@ -465,7 +501,13 @@ func (f *fakeARM) serveShare(w http.ResponseWriter, r *http.Request, account, sh
 			armError(w, http.StatusBadRequest, "InvalidHeaderValue", "The value for one of the HTTP headers is not in the correct format.")
 			return
 		}
-		f.shares[key] = f.shareBody(account, share, props["shareQuota"])
+		// provisioned v1 premium shares (Premium_LRS, Premium_ZRS) take 100 GiB at least
+		if quota, _ := props["shareQuota"].(float64); quota < 100 {
+			armError(w, http.StatusBadRequest, "InvalidHeaderValue", "The value for one of the HTTP headers is not in the correct format.\nHeaderName:x-ms-share-quota")
+			return
+		}
+		metadata, _ := props["metadata"].(map[string]any)
+		f.shares[key] = f.shareBody(account, share, props["shareQuota"], metadata)
 		f.created["share/"+key]++
 		writeJSON(w, http.StatusCreated, f.shares[key])
 	default:

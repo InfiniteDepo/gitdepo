@@ -88,6 +88,15 @@ func TestRepoStorageShareNotReady(t *testing.T) {
 			resp := MakeRequest(t, NewRequest(t, "POST", "/user2/not-ready-push.git/git-receive-pack").AddBasicAuth("user2"), http.StatusServiceUnavailable)
 			assert.Equal(t, retryAfter, resp.Header().Get("Retry-After"))
 
+			t.Run("Organization", func(t *testing.T) {
+				defer test.MockVariableValue(&setting.Repository.EnablePushCreateOrg, true)()
+				orgURL := pushURL
+				orgURL.Path = "/org3/not-ready-push.git" // user2 owns org3
+				t.Run("AddRemote", doGitAddRemote(dir, "org", &orgURL))
+				assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "org", "master"), repostorage.ShareNotReadyMessage)
+				assert.False(t, repoExists(t, "org3", "not-ready-push"))
+			})
+
 			ready.Store(true)
 			t.Run("Push", doGitPushTestRepository(dir, "origin", "master"))
 			assert.True(t, repoExists(t, "user2", "not-ready-push"))

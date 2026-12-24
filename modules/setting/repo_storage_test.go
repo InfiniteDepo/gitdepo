@@ -97,6 +97,8 @@ POOL_ACCOUNTS = gdpoola, gdpoolb
 		"install id uppercase":                   base + "INSTALL_ID = Prod\n",
 		"standard sku":                           base + "INSTALL_ID = p\nSKU = Standard_LRS\n",
 		"small share":                            base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 10\n",
+		"premium v2 minimum":                     base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 32\n",
+		"below the v1 minimum":                   base + "INSTALL_ID = p\nSKU = Premium_LRS\nSHARE_QUOTA_GIB = 99\n",
 		"zero limit":                             base + "INSTALL_ID = p\nACCOUNT_LIMIT = 0\n",
 		"no subnet":                              "[repository.azure]\nSUBSCRIPTION_ID = s\nRESOURCE_GROUP = g\nLOCATION = l\nINSTALL_ID = p\n",
 		"no pool":                                base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\n",

@@ -19,7 +19,7 @@ func init() {
 type v18zzzoAzureStorageAccount struct {
 	ID      int64              `xorm:"pk autoincr"`
 	Name    string             `xorm:"VARCHAR(24) UNIQUE NOT NULL"`
-	OwnerID int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
+	OwnerID int64              `xorm:"UNIQUE NOT NULL DEFAULT 0"`
 	Steps   int                `xorm:"NOT NULL DEFAULT 0"`
 	Created timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
 	Updated timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
@@ -30,12 +30,17 @@ func (v18zzzoAzureStorageAccount) TableName() string {
 }
 
 type v18zzzoAzureStorageShare struct {
-	ID      int64              `xorm:"pk autoincr"`
-	Share   string             `xorm:"VARCHAR(64) UNIQUE NOT NULL"`
-	Account string             `xorm:"VARCHAR(24) INDEX NOT NULL"`
-	Ready   bool               `xorm:"NOT NULL DEFAULT false"`
-	Created timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
-	Updated timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
+	ID          int64              `xorm:"pk autoincr"`
+	Share       string             `xorm:"VARCHAR(64) UNIQUE NOT NULL"`
+	Account     string             `xorm:"VARCHAR(24) INDEX NOT NULL DEFAULT ''"`
+	Ready       bool               `xorm:"NOT NULL DEFAULT false"`
+	Abandoned   bool               `xorm:"NOT NULL DEFAULT false"`
+	Attempts    int                `xorm:"NOT NULL DEFAULT 0"`
+	LastError   string             `xorm:"TEXT"`
+	NextAttempt timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
+	Notified    bool               `xorm:"NOT NULL DEFAULT false"`
+	Created     timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
+	Updated     timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
 
 func (v18zzzoAzureStorageShare) TableName() string {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -83,14 +84,20 @@ func newARMClient(cfg setting.RepoStorageAzureConfig, cred azcore.TokenCredentia
 	if c.shares, err = armstorage.NewFileSharesClient(cfg.SubscriptionID, cred, &opts); err != nil {
 		return nil, err
 	}
-	if !cfg.AccountPerOrg {
-		return c, nil // the operator's pool accounts have their endpoints already
+	if cfg.PrivateEndpointSubnetID == "" || cfg.PrivateDNSZoneID == "" {
+		// only pool accounts, which have their endpoints already; an account gitdepo started to create before
+		// ACCOUNT_PER_ORG was switched off is refused by prepareAccount
+		return c, nil
 	}
 	if c.endpoints, err = armnetwork.NewPrivateEndpointsClient(cfg.SubscriptionID, cred, &opts); err != nil {
 		return nil, err
 	}
 	zone, err := arm.ParseResourceID(cfg.PrivateDNSZoneID)
-	if err != nil {
+	if err != nil && !cfg.AccountPerOrg {
+		log.Warn("Azure storage: PRIVATE_DNS_ZONE_ID: %v", err) // the pool accounts don't need it
+		c.endpoints = nil
+		return c, nil
+	} else if err != nil {
 		return nil, fmt.Errorf("PRIVATE_DNS_ZONE_ID: %w", err)
 	}
 	c.zoneGroup, c.zoneName = zone.ResourceGroupName, zone.Name
@@ -118,6 +125,10 @@ func isConflict(err error) bool {
 func (c *armClient) poll() *runtime.PollUntilDoneOptions {
 	return &runtime.PollUntilDoneOptions{Frequency: c.cfg.PollInterval}
 }
+
+// errNoEndpointSettings refuses to finish an account gitdepo started to create while the settings it needs for the
+// private endpoint and DNS record are not set (ACCOUNT_PER_ORG was switched off meanwhile).
+var errNoEndpointSettings = permanent(errors.New("PRIVATE_ENDPOINT_SUBNET_ID and PRIVATE_DNS_ZONE_ID are needed to finish this storage account, which gitdepo started to create with ACCOUNT_PER_ORG"))
 
 // ensureAccount creates the storage account, or finishes a creation that stopped. An account of that name gitdepo
 // didn't create (no install tag), or one with other settings, is refused.
@@ -187,14 +198,17 @@ func (c *armClient) checkAccount(name string, a armstorage.Account) error {
 		return fmt.Errorf("storage account %s: no resource ID in the answer", name)
 	}
 	if v := a.Tags[tagInstall]; v == nil || *v != c.cfg.InstallID {
-		return fmt.Errorf("storage account %s exists but was not created by this installation (tag %s)", name, tagInstall)
+		return permanent(fmt.Errorf("storage account %s exists but was not created by this installation (tag %s)", name, tagInstall))
 	}
 	p := a.Properties
 	if a.Kind == nil || *a.Kind != armstorage.KindFileStorage || p == nil ||
+		a.SKU == nil || a.SKU.Name == nil || setting.RepoStorageAzureMinShareGiB[string(*a.SKU.Name)] == 0 ||
 		p.PublicNetworkAccess == nil || *p.PublicNetworkAccess != armstorage.PublicNetworkAccessDisabled ||
 		p.AllowSharedKeyAccess == nil || *p.AllowSharedKeyAccess ||
-		p.MinimumTLSVersion == nil || *p.MinimumTLSVersion != armstorage.MinimumTLSVersionTLS12 {
-		return fmt.Errorf("storage account %s exists with other settings than gitdepo creates (kind, public network access, shared key access or minimum TLS)", name)
+		p.AllowBlobPublicAccess == nil || *p.AllowBlobPublicAccess ||
+		p.MinimumTLSVersion == nil || *p.MinimumTLSVersion != armstorage.MinimumTLSVersionTLS12 ||
+		p.NetworkRuleSet == nil || p.NetworkRuleSet.DefaultAction == nil || *p.NetworkRuleSet.DefaultAction != armstorage.DefaultActionDeny {
+		return permanent(fmt.Errorf("storage account %s exists with other settings than gitdepo creates (kind, SKU, public network access, shared key access, blob public access, minimum TLS or network rules)", name))
 	}
 	return nil
 }
@@ -209,9 +223,14 @@ func (c *armClient) ensureEndpoint(ctx context.Context, account, accountID strin
 	name := endpointName(account)
 	resp, err := c.endpoints.Get(ctx, c.cfg.ResourceGroup, name, nil)
 	switch {
-	case err == nil && endpointSucceeded(resp.PrivateEndpoint):
-		return endpointIPs(account, resp.PrivateEndpoint)
-	case err != nil && !isNotFound(err):
+	case err == nil:
+		if err := c.checkEndpoint(name, accountID, resp.PrivateEndpoint); err != nil {
+			return nil, err
+		}
+		if endpointSucceeded(resp.PrivateEndpoint) {
+			return endpointIPs(account, resp.PrivateEndpoint)
+		}
+	case !isNotFound(err):
 		return nil, err
 	}
 	poller, err := c.endpoints.BeginCreateOrUpdate(ctx, c.cfg.ResourceGroup, name, armnetwork.PrivateEndpoint{
@@ -241,15 +260,49 @@ func (c *armClient) ensureEndpoint(ctx context.Context, account, accountID strin
 	if getErr != nil || !endpointSucceeded(resp.PrivateEndpoint) {
 		return nil, errors.Join(err, getErr)
 	}
+	if err := c.checkEndpoint(name, accountID, resp.PrivateEndpoint); err != nil {
+		return nil, err
+	}
 	return endpointIPs(account, resp.PrivateEndpoint)
+}
+
+// checkEndpoint refuses a private endpoint of that name this installation didn't create.
+func (c *armClient) checkEndpoint(name, accountID string, pe armnetwork.PrivateEndpoint) error {
+	if v := pe.Tags[tagInstall]; v == nil || *v != c.cfg.InstallID {
+		return permanent(fmt.Errorf("private endpoint %s exists but was not created by this installation (tag %s)", name, tagInstall))
+	}
+	if pe.Properties == nil || len(pe.Properties.PrivateLinkServiceConnections) != 1 || len(pe.Properties.ManualPrivateLinkServiceConnections) != 0 {
+		return permanent(fmt.Errorf("private endpoint %s has other connections than gitdepo creates", name))
+	}
+	conn := pe.Properties.PrivateLinkServiceConnections[0]
+	if conn == nil || conn.Properties == nil || conn.Properties.PrivateLinkServiceID == nil ||
+		!strings.EqualFold(*conn.Properties.PrivateLinkServiceID, accountID) ||
+		len(conn.Properties.GroupIDs) != 1 || conn.Properties.GroupIDs[0] == nil || *conn.Properties.GroupIDs[0] != "file" {
+		return permanent(fmt.Errorf("private endpoint %s connects to something else than the file service of its account", name))
+	}
+	return nil
+}
+
+// endpointApproved reports whether the endpoint's connection to the account is approved (gitdepo's own endpoints are
+// approved automatically, as the identity may approve connections to the accounts it creates).
+func endpointApproved(pe armnetwork.PrivateEndpoint) bool {
+	if pe.Properties == nil || len(pe.Properties.PrivateLinkServiceConnections) != 1 {
+		return false
+	}
+	conn := pe.Properties.PrivateLinkServiceConnections[0]
+	return conn != nil && conn.Properties != nil && conn.Properties.PrivateLinkServiceConnectionState != nil &&
+		conn.Properties.PrivateLinkServiceConnectionState.Status != nil && *conn.Properties.PrivateLinkServiceConnectionState.Status == "Approved"
 }
 
 func endpointSucceeded(pe armnetwork.PrivateEndpoint) bool {
 	return pe.Properties != nil && pe.Properties.ProvisioningState != nil && *pe.Properties.ProvisioningState == armnetwork.ProvisioningStateSucceeded
 }
 
-// endpointIPs returns the private addresses of the account's file endpoint.
+// endpointIPs returns the private addresses of the account's file endpoint, once its connection is approved.
 func endpointIPs(account string, pe armnetwork.PrivateEndpoint) ([]string, error) {
+	if !endpointApproved(pe) {
+		return nil, fmt.Errorf("private endpoint %s: its connection to %s is not approved", endpointName(account), account)
+	}
 	var ips []string
 	if pe.Properties != nil {
 		for _, dns := range pe.Properties.CustomDNSConfigs {
@@ -300,10 +353,17 @@ func sameIPs(records []*armprivatedns.ARecord, ips []string) bool {
 	return true
 }
 
-// ensureShare creates the NFS share in the account; one that exists already is a success.
+// metaInstall is the metadata of the shares an installation created: a share of that name without it is never taken
+// over (a pool account can be shared by several installations).
+const metaInstall = "gitdepoinstall"
+
+// ensureShare creates the NFS share in the account; one that this installation created already is a success.
 func (c *armClient) ensureShare(ctx context.Context, account, share string) error {
-	_, err := c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
-	if err == nil || !isNotFound(err) {
+	resp, err := c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
+	if err == nil {
+		return c.checkShare(account, share, resp.FileShare)
+	}
+	if !isNotFound(err) {
 		return err
 	}
 	_, err = c.shares.Create(ctx, c.cfg.ResourceGroup, account, share, armstorage.FileShare{
@@ -311,12 +371,24 @@ func (c *armClient) ensureShare(ctx context.Context, account, share string) erro
 			EnabledProtocols: new(armstorage.EnabledProtocolsNFS),
 			RootSquash:       new(armstorage.RootSquashTypeNoRootSquash),
 			ShareQuota:       new(c.cfg.ShareQuotaGiB),
+			Metadata:         map[string]*string{metaInstall: new(c.cfg.InstallID)},
 		},
 	}, nil)
-	if isConflict(err) { // ShareAlreadyExists: created meanwhile
-		_, err = c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
+	if isConflict(err) { // ShareAlreadyExists: created meanwhile, by another instance or another installation
+		resp, err = c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
+		if err == nil {
+			return c.checkShare(account, share, resp.FileShare)
+		}
 	}
 	return err
+}
+
+// checkShare refuses a share this installation didn't create.
+func (c *armClient) checkShare(account, share string, fs armstorage.FileShare) error {
+	if p := fs.FileShareProperties; p == nil || p.Metadata[metaInstall] == nil || *p.Metadata[metaInstall] != c.cfg.InstallID {
+		return permanent(fmt.Errorf("share %s exists in %s but was not created by this installation (metadata %s)", share, account, metaInstall))
+	}
+	return nil
 }
 
 // shareUsage returns the bytes the share holds, as Azure reports them.

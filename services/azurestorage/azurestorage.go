@@ -7,10 +7,13 @@
 package azurestorage
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
-	"slices"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +29,8 @@ import (
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/arm"
@@ -70,15 +75,60 @@ var (
 	shareNamePattern = regexp.MustCompile(`^(p-[1-9][0-9]*|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$`)
 )
 
-// provisionTimeout bounds one preparation of a share; a new account usually takes 1 to 3 minutes. The next run (the
-// cron task or the next repository creation) goes on from what is done.
-const provisionTimeout = 30 * time.Minute
+const (
+	// provisionTimeout bounds one preparation started by a repository creation; a new account usually takes 1 to 3
+	// minutes. The next run (the cron task or the next creation) goes on from what is done.
+	provisionTimeout = 30 * time.Minute
+	// resumeTimeout bounds one share in a pass of the cron task, so a stuck share doesn't hold up the others.
+	resumeTimeout = 5 * time.Minute
+	// noticeAfter failed tries of a share (or one that can't succeed by retrying) make an administrator notice.
+	noticeAfter = 5
+	// maxBackoff is the longest wait between two tries of a share.
+	maxBackoff = time.Hour
+)
+
+// permanentError is a failure that trying again won't fix by itself (an Azure policy, a name taken, a foreign
+// resource, the account limit): it is retried with the same backoff, but the administrators are told at once.
+type permanentError struct{ error }
+
+func (e permanentError) Unwrap() error { return e.error }
+
+func permanent(err error) error { return permanentError{err} }
+
+func isPermanent(err error) bool {
+	if _, ok := errors.AsType[permanentError](err); ok {
+		return true
+	}
+	if respErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
+		switch respErr.StatusCode {
+		case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden:
+			return true
+		}
+		return respErr.ErrorCode == "StorageAccountAlreadyTaken"
+	}
+	return false
+}
+
+// errLimitReached is a share whose account can't be created at ACCOUNT_LIMIT; accountLimitReached tells the
+// administrators once for all such shares.
+var errLimitReached = errors.New("the limit of storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: raise it, set POOL_ACCOUNTS or set ACCOUNT_PER_ORG = false")
+
+// errOwnerGone is a share whose project or owner was deleted: it is abandoned.
+var errOwnerGone = errors.New("its project or owner no longer exists")
 
 // target is what a share belongs to.
 type target struct {
 	ownerID, groupID int64
 	personal         bool
-	ownerName        string
+}
+
+// accountOwner is the owner of the account a gitdepo-managed share goes to: the organization, or 0 for personal
+// repositories.
+func (t *target) accountOwner() int64 {
+	if t.personal {
+		return 0
+	}
+	return t.ownerID
 }
 
 // resolveShare finds the owner of a share from its name: p-<project>, o-<org>-direct or u-<user>.
@@ -94,7 +144,7 @@ func resolveShare(ctx context.Context, share string) (*target, error) {
 		if err != nil {
 			return nil, err
 		} else if !has {
-			return nil, fmt.Errorf("share %s: project %d does not exist", share, id)
+			return nil, fmt.Errorf("share %s: project %d: %w", share, id, errOwnerGone)
 		}
 		t.ownerID, t.groupID = group.OwnerID, id
 	case 'o':
@@ -103,38 +153,63 @@ func resolveShare(ctx context.Context, share string) (*target, error) {
 		t.ownerID, _ = strconv.ParseInt(share[2:], 10, 64)
 		t.personal = true
 	}
-	owner, err := user_model.GetUserByIDIncludingTrashed(ctx, t.ownerID)
-	if err != nil {
-		return nil, fmt.Errorf("share %s: %w", share, err)
+	if _, err := user_model.GetUserByIDIncludingTrashed(ctx, t.ownerID); user_model.IsErrUserNotExist(err) {
+		return nil, fmt.Errorf("share %s: owner %d: %w", share, t.ownerID, errOwnerGone)
+	} else if err != nil {
+		return nil, err
 	}
-	t.ownerName = owner.Name
 	return &t, nil
 }
 
-// accountName is the account gitdepo creates for an organization (gd<install><org id>) or for personal repositories
-// (gd<install>users). The install ID starts and ends with a letter, so the names of two installations never collide.
-func accountName(t *target) (string, error) {
+// randomSuffix makes the names of new accounts unpredictable, so that nobody can take them in advance (account names
+// are global in Azure). Tests replace it.
+var randomSuffix = func(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	b := util.CryptoRandomBytes(int64(n))
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return string(b)
+}
+
+// minSuffix is the shortest random part of an account name.
+const minSuffix = 4
+
+// newAccountName is the name of a new account for an organization (gd<install><org id><random>) or for personal
+// repositories (gd<install>users<random>), with as much randomness as fits in 24 characters (at most 6). It is chosen
+// once and stored. The install ID starts and ends with a letter, so the names of two installations never collide.
+func newAccountName(t *target) (string, error) {
 	name := "gd" + setting.RepoStorage.Azure.InstallID + "users"
 	if !t.personal {
 		name = "gd" + setting.RepoStorage.Azure.InstallID + strconv.FormatInt(t.ownerID, 10)
 	}
+	n := min(6, 24-len(name))
+	if n < minSuffix {
+		return "", permanent(fmt.Errorf("storage account name %q leaves no room for %d random characters in 24: use a shorter INSTALL_ID", name, minSuffix))
+	}
+	name += randomSuffix(n)
 	if !accountNamePattern.MatchString(name) {
-		return "", fmt.Errorf("storage account name %q is not 3 to 24 lowercase letters and digits", name)
+		return "", permanent(fmt.Errorf("storage account name %q is not 3 to 24 lowercase letters and digits", name))
 	}
 	return name, nil
 }
 
-// managed reports whether gitdepo creates the account (not one of the operator's pool accounts).
-func managed(account string) bool {
-	return !slices.Contains(setting.RepoStorage.Azure.PoolAccounts, account)
+// azureShareName is the name of a share in Azure: the share's own name in an account gitdepo created, prefixed with
+// the install ID in a pool account, which several installations may share.
+func azureShareName(managed bool, share string) string {
+	if managed {
+		return share
+	}
+	return setting.RepoStorage.Azure.InstallID + "-" + share
 }
 
 // provider is the repostorage.Provider of Azure Files. A share is mounted at <shares root>/<share>.
 type provider struct{}
 
 // CreateShare answers whether the share is ready. It never waits for Azure (a new account takes minutes, and it runs
-// inside the transaction that creates a repository): it starts the preparation in the background and returns
-// repostorage.ErrShareNotReady, so the creation is refused with a retryable answer until the share is ready.
+// inside the transaction that creates a repository): it starts the preparation in the background, unless a failed
+// one waits for its next try, and returns repostorage.ErrShareNotReady, so the creation is refused with a retryable
+// answer until the share is ready.
 func (provider) CreateShare(ctx context.Context, share string) error {
 	row, err := repo_model.GetAzureStorageShare(ctx, share)
 	if err != nil {
@@ -143,14 +218,25 @@ func (provider) CreateShare(ctx context.Context, share string) error {
 	if row != nil && row.Ready {
 		return nil
 	}
-	go func() {
-		pctx, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().ShutdownContext(), "Azure storage for share "+share, process.SystemProcessType, true)
-		defer finished()
-		if err := Provision(pctx, share); err != nil {
-			log.Error("Azure storage for share %s: %v", share, err)
+	if row == nil || !row.Abandoned && row.NextAttempt <= timeutil.TimeStampNow() {
+		go provisionInBackground(share)
+	}
+	return repostorage.ErrShareNotReady{Share: share}
+}
+
+// provisionInBackground runs Provision outside the request. A panic is logged, never passed on: it would end the
+// process on every later repository creation in that share.
+func provisionInBackground(share string) {
+	pctx, _, finished := process.GetManager().AddTypedContext(graceful.GetManager().ShutdownContext(), "Azure storage for share "+share, process.SystemProcessType, true)
+	defer finished()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Error("Azure storage for share %s: panic: %v\n%s", share, r, debug.Stack())
 		}
 	}()
-	return repostorage.ErrShareNotReady{Share: share}
+	if err := Provision(pctx, share, provisionTimeout); err != nil {
+		log.Error("Azure storage for share %s: %v", share, err)
+	}
 }
 
 // Usage returns the bytes the share holds, as Azure reports them.
@@ -159,36 +245,40 @@ func (provider) Usage(ctx context.Context, share string) (int64, error) {
 	if err != nil || row == nil || !row.Ready {
 		return 0, err // a share that doesn't exist yet holds 0 bytes
 	}
+	acc, err := repo_model.GetAzureStorageAccount(ctx, row.Account)
+	if err != nil {
+		return 0, err
+	}
 	c, err := getClient()
 	if err != nil {
 		return 0, err
 	}
-	return c.shareUsage(ctx, row.Account, share)
+	return c.shareUsage(ctx, row.Account, azureShareName(acc != nil, share))
 }
 
-// ResumeAll prepares every share whose preparation stopped (a crash, a restart, an Azure error): the cron task
-// azure_storage_provision.
+// ResumeAll prepares every share whose preparation stopped (a crash, a restart, an Azure error) and whose next try is
+// due, each for at most resumeTimeout: the cron task azure_storage_provision.
 func ResumeAll(ctx context.Context) error {
-	shares, err := repo_model.FindUnreadyAzureStorageShares(ctx)
+	shares, err := repo_model.FindDueAzureStorageShares(ctx, timeutil.TimeStampNow())
 	if err != nil {
 		return err
 	}
 	for _, share := range shares {
-		if err := Provision(ctx, share); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := Provision(ctx, share, resumeTimeout); err != nil {
 			log.Error("Azure storage for share %s: %v", share, err)
 		}
 	}
 	return nil
 }
 
-// Provision prepares a share: the account it goes to (created with its private endpoint and DNS record when gitdepo
-// manages it), then the share. Each step is recorded once done, with an audit entry, so a run that stopped continues
-// from there; Azure's own state decides what a step still has to do. Another instance preparing the same share makes
-// it return at once.
-func Provision(ctx context.Context, share string) error {
-	// Azure answers 5xx while an operation runs, and a poller waits through them: bound the whole preparation
-	ctx, cancel := context.WithTimeout(ctx, provisionTimeout)
-	defer cancel()
+// Provision prepares a share, for at most timeout: the account it goes to (created with its private endpoint and DNS
+// record when gitdepo manages it), then the share. Each step is recorded once done, with an audit entry, so a run
+// that stopped continues from there; Azure's own state decides what a step still has to do. A failure is recorded on
+// the share with the time of its next try. Another instance preparing the same share makes it return at once.
+func Provision(ctx context.Context, share string, timeout time.Duration) error {
 	ok, held, release, err := globallock.TryLock(ctx, "azure_storage_share_"+share)
 	if err != nil || !ok {
 		return err
@@ -196,121 +286,200 @@ func Provision(ctx context.Context, share string) error {
 	defer release()
 	ctx = audit_model.WithSystem(held, "azure_storage")
 
-	t, err := resolveShare(ctx, share)
-	if err != nil {
-		return err
-	}
 	row, err := repo_model.GetAzureStorageShare(ctx, share)
 	if err != nil {
 		return err
 	}
+	if row != nil && (row.Ready || row.Abandoned) {
+		return nil
+	}
+	t, err := resolveShare(ctx, share)
+	if err != nil {
+		if row != nil && errors.Is(err, errOwnerGone) {
+			return failed(ctx, row, err)
+		}
+		return err
+	}
 	if row == nil {
-		if row, err = newShareRow(ctx, share, t); err != nil {
+		row = &repo_model.AzureStorageShare{Share: share}
+		if err := db.Insert(ctx, row); err != nil {
 			return err
 		}
 	}
-	if row.Ready {
-		return nil
+	// Azure answers 5xx while an operation runs, and a poller waits through them: bound the preparation
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := prepare(pctx, row, t); err != nil {
+		if ctx.Err() != nil {
+			return err // stopped from outside (shutdown): not a failure of the share
+		}
+		return failed(ctx, row, err)
+	}
+	return nil
+}
+
+// prepare runs the steps of a share not done yet, and records it ready.
+func prepare(ctx context.Context, row *repo_model.AzureStorageShare, t *target) error {
+	if row.Account == "" {
+		if err := allocate(ctx, row, t); err != nil {
+			return err
+		}
+	}
+	acc, err := repo_model.GetAzureStorageAccount(ctx, row.Account)
+	if err != nil {
+		return err
 	}
 	c, err := getClient()
 	if err != nil {
 		return err
 	}
-	if managed(row.Account) {
-		if err := prepareAccount(ctx, c, row.Account, t); err != nil {
+	if acc != nil {
+		if err := prepareAccount(ctx, c, acc); err != nil {
 			return fmt.Errorf("storage account %s: %w", row.Account, err)
 		}
 	}
-	if err := c.ensureShare(ctx, row.Account, share); err != nil {
-		return fmt.Errorf("share %s in %s: %w", share, row.Account, err)
+	name := azureShareName(acc != nil, row.Share)
+	if err := c.ensureShare(ctx, row.Account, name); err != nil {
+		return fmt.Errorf("share %s in %s: %w", name, row.Account, err)
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		if err := repo_model.MarkAzureStorageShareReady(ctx, row.ID); err != nil {
 			return err
 		}
-		return record(ctx, "admin.azure_storage.share_created", t, share, map[string]any{
-			"account": row.Account, "share": share, "quota_gib": setting.RepoStorage.Azure.ShareQuotaGiB,
+		return record(ctx, "admin.azure_storage.share_created", t, row.Share, map[string]any{
+			"account": row.Account, "share": name, "quota_gib": setting.RepoStorage.Azure.ShareQuotaGiB,
 		})
 	})
 }
 
-// newShareRow records the account a share goes to: its organization's (or the personal one), or the pool account
-// holding the fewest shares. With ACCOUNT_PER_ORG, an owner whose account doesn't exist yet goes to the pool once
-// ACCOUNT_LIMIT is reached, when POOL_ACCOUNTS are set.
-func newShareRow(ctx context.Context, share string, t *target) (*repo_model.AzureStorageShare, error) {
-	row := &repo_model.AzureStorageShare{Share: share}
-	cfg := setting.RepoStorage.Azure
-	if cfg.AccountPerOrg {
-		var err error
-		if row.Account, err = accountName(t); err != nil {
-			return nil, err
-		}
-		if len(cfg.PoolAccounts) == 0 {
-			return row, db.Insert(ctx, row)
-		}
-		acc, err := repo_model.GetAzureStorageAccount(ctx, row.Account)
-		if err != nil {
-			return nil, err
-		}
-		if acc != nil {
-			return row, db.Insert(ctx, row)
-		}
-		var reached bool
-		if err := withLimitLock(ctx, func(ctx context.Context) (err error) {
-			_, reached, err = accountLimitReached(ctx)
+// failed records a failed try of the share: the error and when to try again (1 minute, doubling up to an hour), or
+// abandons it when its project or owner is gone. After noticeAfter tries, or at once for an error that trying again
+// won't fix, the administrators get one notice.
+func failed(ctx context.Context, row *repo_model.AzureStorageShare, cause error) error {
+	ctx = context.WithoutCancel(ctx)
+	row.Attempts++
+	row.LastError = util.StripControl(cause.Error())
+	if len(row.LastError) > 1000 {
+		row.LastError = row.LastError[:1000]
+	}
+	row.Abandoned = errors.Is(cause, errOwnerGone)
+	row.NextAttempt = timeutil.TimeStampNow().Add(int64(min(maxBackoff, time.Minute<<min(row.Attempts-1, 10)) / time.Second))
+	notify := !row.Notified && !row.Abandoned && !errors.Is(cause, errLimitReached) && (row.Attempts >= noticeAfter || isPermanent(cause))
+	row.Notified = row.Notified || notify
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := repo_model.RecordAzureStorageShareFailure(ctx, row); err != nil {
 			return err
-		}); err != nil {
-			return nil, err
 		}
-		if !reached {
-			return row, db.Insert(ctx, row)
+		if !notify {
+			return nil
 		}
+		msg := fmt.Sprintf("Azure storage: share %s (account %s) could not be prepared after %d tries; repositories can't be created in it until it is. Next try at %s. Error: %s",
+			row.Share, cmp.Or(row.Account, "not chosen yet"), row.Attempts, row.NextAttempt.AsTime().UTC().Format(time.RFC3339), row.LastError)
+		return system_model.CreateNotice(ctx, system_model.NoticeRepository, msg)
+	}); err != nil {
+		return errors.Join(cause, err)
 	}
-	pool := cfg.PoolAccounts
-	counts, err := repo_model.CountAzureStorageSharesByAccount(ctx, pool)
-	if err != nil {
-		return nil, err
-	}
-	row.Account = pool[0]
-	for _, a := range pool[1:] {
-		if counts[a] < counts[row.Account] {
-			row.Account = a
-		}
-	}
-	return row, db.Insert(ctx, row)
+	return cause
 }
 
-// prepareAccount creates the account, its private endpoint and its DNS record, the steps not done yet. A new account
-// counts against [repository.azure] ACCOUNT_LIMIT: an administrator notice warns at 80%, and none is created at 100%.
-func prepareAccount(ctx context.Context, c *armClient, name string, t *target) error {
-	held, release, err := globallock.Lock(ctx, "azure_storage_account_"+name)
+// allocate chooses the account of a share: its organization's (or the personal one), created now if it is the
+// first, or the pool account holding the fewest shares. Counting and adding are one step across instances, under the
+// allocation lock: ACCOUNT_LIMIT is never overshot. With ACCOUNT_PER_ORG, an owner whose account would be new goes to
+// the pool once ACCOUNT_LIMIT is reached, when POOL_ACCOUNTS are set; otherwise it waits.
+func allocate(ctx context.Context, row *repo_model.AzureStorageShare, t *target) error {
+	held, release, err := globallock.Lock(ctx, "azure_storage_alloc")
 	if err != nil {
 		return err
 	}
 	defer release()
 	ctx = held
+	cfg := setting.RepoStorage.Azure
 
-	acc, err := repo_model.GetAzureStorageAccount(ctx, name)
+	if cfg.AccountPerOrg {
+		acc, err := repo_model.GetAzureStorageAccountByOwner(ctx, t.accountOwner())
+		if err != nil {
+			return err
+		}
+		if acc == nil {
+			n, reached, err := accountLimitReached(ctx)
+			if err != nil {
+				return err
+			}
+			if reached && len(cfg.PoolAccounts) == 0 {
+				return errLimitReached
+			}
+			if !reached {
+				if acc, err = newAccountRow(ctx, n, t); err != nil {
+					return err
+				}
+			}
+		}
+		if acc != nil {
+			row.Account = acc.Name
+			return repo_model.SetAzureStorageShareAccount(ctx, row.ID, row.Account)
+		}
+	}
+	if len(cfg.PoolAccounts) == 0 {
+		return permanent(errors.New("POOL_ACCOUNTS is empty"))
+	}
+	counts, err := repo_model.CountAzureStorageSharesByAccount(ctx, cfg.PoolAccounts)
 	if err != nil {
 		return err
 	}
-	if acc == nil {
-		if acc, err = newAccountRow(ctx, name, t); err != nil {
-			return err
+	row.Account = cfg.PoolAccounts[0]
+	for _, a := range cfg.PoolAccounts[1:] {
+		if counts[a] < counts[row.Account] {
+			row.Account = a
 		}
 	}
+	return repo_model.SetAzureStorageShareAccount(ctx, row.ID, row.Account)
+}
+
+// newAccountRow records a new account, the n+1th; an administrator notice warns from 80% of ACCOUNT_LIMIT.
+func newAccountRow(ctx context.Context, n int64, t *target) (*repo_model.AzureStorageAccount, error) {
+	name, err := newAccountName(t)
+	if err != nil {
+		return nil, err
+	}
+	acc := &repo_model.AzureStorageAccount{Name: name, OwnerID: t.accountOwner()}
+	if err := db.Insert(ctx, acc); err != nil {
+		return nil, err
+	}
+	if limit := int64(setting.RepoStorage.Azure.AccountLimit); (n+1)*5 >= limit*4 {
+		msg := fmt.Sprintf("Azure storage: %d of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) are in use", n+1, limit)
+		log.Warn("%s", msg)
+		return acc, system_model.CreateNotice(ctx, system_model.NoticeRepository, msg)
+	}
+	return acc, nil
+}
+
+// prepareAccount creates the account, its private endpoint and its DNS record, the steps not done yet.
+func prepareAccount(ctx context.Context, c *armClient, acc *repo_model.AzureStorageAccount) error {
 	if acc.Steps&repo_model.AzureAccountReady == repo_model.AzureAccountReady {
 		return nil
 	}
-	owner := &target{ownerID: acc.OwnerID, personal: acc.OwnerID == 0, ownerName: t.ownerName} // not the share's project or user
+	if c.endpoints == nil || c.records == nil {
+		return errNoEndpointSettings
+	}
+	held, release, err := globallock.Lock(ctx, "azure_storage_account_"+acc.Name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	ctx = held
+	if acc, err = repo_model.GetAzureStorageAccount(ctx, acc.Name); err != nil {
+		return err
+	}
+	owner := &target{ownerID: acc.OwnerID, personal: acc.OwnerID == 0}
 
 	kind, tags := "organization", map[string]string{tagInstall: setting.RepoStorage.Azure.InstallID}
 	if owner.personal {
 		kind = "personal"
 	} else {
-		tags["gitdepo-owner-id"], tags["gitdepo-owner"] = strconv.FormatInt(owner.ownerID, 10), owner.ownerName
+		tags["gitdepo-owner-id"] = strconv.FormatInt(owner.ownerID, 10)
 	}
 	tags["gitdepo-kind"] = kind
+	name := acc.Name
 	accountID, err := c.ensureAccount(ctx, name, tags)
 	if err != nil {
 		return err
@@ -337,68 +506,13 @@ func prepareAccount(ctx context.Context, c *armClient, name string, t *target) e
 	})
 }
 
-// markStep records a step as done, with its audit entry, unless it was recorded before.
-func markStep(ctx context.Context, acc *repo_model.AzureStorageAccount, step int, action string, t *target, data map[string]any) error {
-	if acc.Steps&step != 0 {
-		return nil
-	}
-	if err := db.WithTx(ctx, func(ctx context.Context) error {
-		if err := repo_model.MarkAzureStorageAccountStep(ctx, acc.ID, step); err != nil {
-			return err
-		}
-		return record(ctx, action, t, acc.Name, data)
-	}); err != nil {
-		return err
-	}
-	acc.Steps |= step
-	return nil
-}
-
-// newAccountRow records a new account, unless ACCOUNT_LIMIT is reached; an administrator notice warns from 80%.
-func newAccountRow(ctx context.Context, name string, t *target) (*repo_model.AzureStorageAccount, error) {
-	var acc *repo_model.AzureStorageAccount
-	err := withLimitLock(ctx, func(ctx context.Context) error {
-		n, reached, err := accountLimitReached(ctx)
-		if err != nil {
-			return err
-		} else if reached {
-			return fmt.Errorf("the limit of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: raise it, set POOL_ACCOUNTS or set ACCOUNT_PER_ORG = false", setting.RepoStorage.Azure.AccountLimit)
-		}
-		acc = &repo_model.AzureStorageAccount{Name: name, OwnerID: t.ownerID}
-		if t.personal {
-			acc.OwnerID = 0
-		}
-		if err := db.Insert(ctx, acc); err != nil {
-			return err
-		}
-		if limit := int64(setting.RepoStorage.Azure.AccountLimit); (n+1)*5 >= limit*4 {
-			msg := fmt.Sprintf("Azure storage: %d of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) are in use", n+1, limit)
-			log.Warn("%s", msg)
-			return system_model.CreateNotice(ctx, system_model.NoticeRepository, msg)
-		}
-		return nil
-	})
-	return acc, err
-}
-
-// withLimitLock runs f under the lock of ACCOUNT_LIMIT, so counting the accounts and adding one (or posting the
-// "limit reached" notice) is one step across instances.
-func withLimitLock(ctx context.Context, f func(context.Context) error) error {
-	held, release, err := globallock.Lock(ctx, "azure_storage_account_limit")
-	if err != nil {
-		return err
-	}
-	defer release()
-	return f(held)
-}
-
 // limitNoticeKey is the app_state row holding the ACCOUNT_LIMIT for which the "limit reached" notice was posted, so
 // it is posted once each time the limit is reached, not on every try.
 const limitNoticeKey = "azure_storage.account_limit_notice"
 
 // accountLimitReached counts the accounts gitdepo created and reports whether that is ACCOUNT_LIMIT. The first time
 // it finds the limit reached (again: after the limit was raised, or after it found it not reached), it posts an
-// administrator notice. Call it under withLimitLock.
+// administrator notice. Call it under the allocation lock.
 func accountLimitReached(ctx context.Context) (int64, bool, error) {
 	limit := int64(setting.RepoStorage.Azure.AccountLimit)
 	n, err := repo_model.CountAzureStorageAccounts(ctx)
@@ -430,6 +544,23 @@ func accountLimitReached(ctx context.Context) (int64, bool, error) {
 		}
 		return system_model.SaveAppStateContent(ctx, limitNoticeKey, strconv.FormatInt(limit, 10))
 	})
+}
+
+// markStep records a step as done, with its audit entry, unless it was recorded before.
+func markStep(ctx context.Context, acc *repo_model.AzureStorageAccount, step int, action string, t *target, data map[string]any) error {
+	if acc.Steps&step != 0 {
+		return nil
+	}
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := repo_model.MarkAzureStorageAccountStep(ctx, acc.ID, step); err != nil {
+			return err
+		}
+		return record(ctx, action, t, acc.Name, data)
+	}); err != nil {
+		return err
+	}
+	acc.Steps |= step
+	return nil
 }
 
 func record(ctx context.Context, action string, t *target, name string, data map[string]any) error {

@@ -65,7 +65,8 @@ podLabels:
 #     RESOURCE_GROUP: gitdepo-prod
 #     LOCATION: eastus2
 #     INSTALL_ID: prod
-#     # "false" puts every share in the operator's POOL_ACCOUNTS; with "true" they take new owners' shares once
+#     # "false" puts every share in the operator's POOL_ACCOUNTS (keep the endpoint subnet and DNS zone below when
+#     # switching: accounts already started are finished with them); with "true" they take new owners' shares once
 #     # ACCOUNT_LIMIT is reached
 #     ACCOUNT_PER_ORG: "true"
 #     POOL_ACCOUNTS: ""

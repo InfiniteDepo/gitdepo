@@ -23,6 +23,7 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
 	quota_model "forgejo.org/models/quota"
@@ -333,9 +334,18 @@ func httpBase(ctx *context.Context) *serviceHandler {
 				refuseGitPush(ctx, err.Error())
 				return nil
 			}
-			// a share still being prepared (a new Azure storage account) is refused in the advertisement too, where git
-			// shows why; the upload is refused with 503 by the creation
-			if ctx.Req.Method == http.MethodGet && setting.RepoStorage.Layout == setting.RepoStorageByID {
+		}
+		// a share still being prepared (a new Azure storage account) is refused in the advertisement, where git shows
+		// why, to whoever may create the repository there; the upload is refused with 503 by the creation
+		if ctx.Req.Method == http.MethodGet && setting.RepoStorage.Layout == setting.RepoStorageByID {
+			mayCreate := ctx.Doer.ID == owner.ID || ctx.Doer.IsAdmin
+			if !mayCreate && owner.IsOrganization() {
+				if mayCreate, err = organization.CanCreateOrgRepo(ctx, owner.ID, ctx.Doer.ID); err != nil {
+					ctx.ServerError("CanCreateOrgRepo", err)
+					return nil
+				}
+			}
+			if mayCreate {
 				if err := repostorage.GetProvider().CreateShare(ctx, repo_model.ByIDShare(owner, 0)); repostorage.IsErrShareNotReady(err) {
 					refuseGitPush(ctx, err.Error())
 					return nil

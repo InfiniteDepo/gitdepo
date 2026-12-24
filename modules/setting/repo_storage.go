@@ -72,7 +72,9 @@ type RepoStorageAzureConfig struct {
 var (
 	azureInstallIDPattern   = regexp.MustCompile(`^[a-z]([a-z0-9]{0,8}[a-z])?$`)
 	azureAccountNamePattern = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
-	azureSKUs               = map[string]bool{"Premium_ZRS": true, "Premium_LRS": true}
+	// RepoStorageAzureMinShareGiB is the smallest share of each SKU gitdepo creates accounts with: 100 GiB for the
+	// provisioned v1 premium SKUs (32 GiB is the PremiumV2 minimum).
+	RepoStorageAzureMinShareGiB = map[string]int32{"Premium_ZRS": 100, "Premium_LRS": 100}
 )
 
 func loadRepoStorageFrom(rootCfg ConfigProvider) {
@@ -135,11 +137,12 @@ func loadRepoStorageAzure(sec ConfigSection) (RepoStorageAzureConfig, error) {
 	if !azureInstallIDPattern.MatchString(c.InstallID) {
 		return c, fmt.Errorf("INSTALL_ID %q must be 1 to 10 lowercase letters and digits, starting and ending with a letter", c.InstallID)
 	}
-	if !azureSKUs[c.SKU] {
+	minShare, ok := RepoStorageAzureMinShareGiB[c.SKU]
+	if !ok {
 		return c, fmt.Errorf("SKU %q must be Premium_ZRS or Premium_LRS", c.SKU)
 	}
-	if c.ShareQuotaGiB < 32 || c.ShareQuotaGiB > 102400 {
-		return c, fmt.Errorf("SHARE_QUOTA_GIB must be between 32 and 102400")
+	if c.ShareQuotaGiB < minShare || c.ShareQuotaGiB > 102400 {
+		return c, fmt.Errorf("SHARE_QUOTA_GIB must be between %d and 102400 with %s", minShare, c.SKU)
 	}
 	for _, name := range c.PoolAccounts {
 		if !azureAccountNamePattern.MatchString(name) {

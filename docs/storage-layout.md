@@ -82,20 +82,32 @@ With `STORAGE_PROVIDER = azure`, gitdepo creates the Azure resources a share nee
 
 | Azure | Created | Name |
 |---|---|---|
-| Storage account (premium FileStorage, NFS) | one per organization, with its first repository; one for every user's personal repositories | `gd<install id><org id>`, `gd<install id>users`; the organization's ID and name in the tags `gitdepo-owner-id` and `gitdepo-owner` |
-| Private endpoint (`file`) | one per account it creates | `pe-<account>` |
+| Storage account (premium FileStorage, NFS) | one per organization, with its first repository; one for every user's personal repositories | `gd<install id><org id><random>`, `gd<install id>users<random>`: 4 to 6 random letters and digits (as many as fit in 24 characters), chosen once and stored in `azure_storage_account`, so nobody can take the name in advance; the organization's ID (never its name) in the tag `gitdepo-owner-id` |
+| Private endpoint (`file`) | one per account it creates | `pe-<account>`, tagged `gitdepo-install` |
 | Private DNS A record | one per account it creates, in the `privatelink.file.core.windows.net` zone | `<account>` |
 | File share (NFS, no root squash) | one per share: project, organization's repositories outside projects, user | `p-<project id>`, `o-<org id>-direct`, `u-<user id>` |
 
-Every account is created with `Premium_ZRS` (or `Premium_LRS`), public network access disabled, shared-key access disabled, minimum TLS 1.2, blob public access disabled and the network rules denying by default; it is reachable only through its private endpoint. Secure transfer (HTTPS only) is off on the account because Azure Files refuses NFS shares otherwise: NFS 4.1 has no encryption in transit. The account is still closed to everything but its private endpoint: public network access is off, the network rules deny by default and shared-key access is off, so NFS traffic only travels inside the virtual network. An account of the same name that doesn't carry this installation's `gitdepo-install` tag, or that has other settings, is never used: the preparation stops with an error.
+Every account is created with `Premium_ZRS` (or `Premium_LRS`), public network access disabled, shared-key access disabled, minimum TLS 1.2, blob public access disabled and the network rules denying by default; it is reachable only through its private endpoint. Secure transfer (HTTPS only) is off on the account because Azure Files refuses NFS shares otherwise: NFS 4.1 has no encryption in transit. The account is still closed to everything but its private endpoint: public network access is off, the network rules deny by default and shared-key access is off, so NFS traffic only travels inside the virtual network. An account of the same name that doesn't carry this installation's `gitdepo-install` tag, or that has other settings (kind, SKU, public network access, shared-key access, blob public access, minimum TLS, network rules not denying by default), is never used: the preparation stops with an error. The same holds for a private endpoint `pe-<account>` without the tag, connected to anything but the account's `file` service, or whose connection is not `Approved`, and for a share without the metadata `gitdepoinstall=<install id>`. In a pool account, which several installations may share, a share is named `<install id>-<share>` (for example `prod-p-12`); it is still mounted at `<STORAGE_SHARES_ROOT>/<share>`.
 
 **Until a share is ready, creating a repository in it answers with a retryable refusal:** `503 Service Unavailable` with `Retry-After: 30` and "Storage for this repository is being prepared, try again in a minute" on the web and the API, the same text in git's output for a push that creates a repository, and the SSH equivalent. A new organization's first repository usually waits 1 to 3 minutes (the account, its endpoint and DNS record); a new project's first repository a few seconds (the share). A push that creates a repository in the pusher's own namespace is checked when git first asks for the references, so git shows the message before it sends anything; elsewhere the refusal comes with the push. A [move](#moving-a-repository-to-another-share) to a share that isn't ready waits and goes on once it is.
 
-The preparation runs one step at a time: account, private endpoint, DNS record, share. Each step is recorded in the database (`azure_storage_account`, `azure_storage_share`) once Azure says it succeeded, so a preparation interrupted by a crash, a restart or an Azure error goes on from there; the cron task `azure_storage_provision` (every minute) resumes them. Each step first reads what exists in Azure, so a resource created just before a crash is not created again. gitdepo follows Azure's long-running operations (202 and `Azure-AsyncOperation`/`Location` polling), retries 429 and 5xx answers after their `Retry-After`, and treats an "already exists" conflict as success once it has read the resource back. One preparation takes at most 30 minutes; the next run continues it.
+The preparation runs one step at a time: account, private endpoint, DNS record, share. Each step is recorded in the database (`azure_storage_account`, `azure_storage_share`) once Azure says it succeeded, so a preparation interrupted by a crash, a restart or an Azure error goes on from there; the cron task `azure_storage_provision` (every minute) resumes them. Each step first reads what exists in Azure, so a resource created just before a crash is not created again. gitdepo follows Azure's long-running operations (202 and `Azure-AsyncOperation`/`Location` polling), retries 429 and 5xx answers after their `Retry-After`, and treats an "already exists" conflict as success once it has read the resource back. A preparation started by a repository creation takes at most 30 minutes, and the cron task gives each share at most 5 minutes per run, so one stuck share doesn't hold up the others; the next run continues it.
+
+A failed try is recorded on the share (`azure_storage_share`: `attempts`, `last_error`, `next_attempt`), and the share is not tried again before its next try is due: 1 minute after the first failure, doubling up to an hour; a new repository in it is refused meanwhile without starting a try. After 5 failed tries, or at once for an error that trying again won't fix by itself (an Azure policy or permission refusal, a name taken, a resource of someone else, missing settings), one administrator notice (Site administration → System notices) names the share and the error. A share whose project or owner was deleted before it was ready is marked abandoned and never tried again. Site administration → Storage lists the shares that are not ready with their state, failed tries, next try and last error.
 
 Every Azure change is recorded in the audit log (category Administration): `admin.azure_storage.account_created`, `admin.azure_storage.endpoint_created`, `admin.azure_storage.dns_record_created`, `admin.azure_storage.share_created`, next to Azure's own activity log.
 
-**gitdepo never deletes anything in Azure.** Its HTTP client refuses every `DELETE` before it is sent. Deleting an organization or a project leaves its account and shares; an administrator removes them.
+**gitdepo never deletes anything in Azure.** Its HTTP client refuses every `DELETE` before it is sent. Deleting an organization or a project leaves its account and shares; an administrator removes them, but only once nothing uses them any more: a repository transferred to another owner keeps its share (and so the old owner's account), and a [move](#moving-a-repository-to-another-share) keeps its old copy for a while. This lists the shares of an account that are still in use (replace `gdprod3abcd` with the account's name); delete the account (its private endpoint `pe-<account>` and DNS record `<account>` with it) only when it lists nothing, and delete its row in `azure_storage_account` and its shares' rows in `azure_storage_share` afterwards:
+
+```sql
+SELECT s.share FROM azure_storage_share s
+WHERE s.account = 'gdprod3abcd'
+  AND (EXISTS (SELECT 1 FROM repository r WHERE r.storage_share = s.share)
+    OR EXISTS (SELECT 1 FROM repo_move m WHERE (m.target_share = s.share AND m.state NOT IN ('done', 'failed', 'cancelled'))
+                                         OR (m.source_share = s.share AND m.retain_until > 0)));
+```
+
+Repositories in the trash still have their row in `repository`, so their shares count as in use until they are purged.
 
 ### Settings
 
@@ -110,8 +122,9 @@ SUBSCRIPTION_ID = 00000000-0000-0000-0000-000000000000
 ; the resource group of this installation, created by the operator
 RESOURCE_GROUP = gitdepo-prod
 LOCATION = eastus2
-; 1 to 10 lowercase letters and digits, starting and ending with a letter: account names are gd<install id><org id>
-; (at most 24 characters), so a short install ID leaves room for larger organization IDs
+; 1 to 10 lowercase letters and digits, starting and ending with a letter: account names are
+; gd<install id><org id><4 to 6 random characters> (at most 24), so a short install ID leaves room for larger
+; organization IDs (with 10 characters, IDs up to 8 digits). Pool shares are named <install id>-<share>
 INSTALL_ID = prod
 ; true (default): one storage account per organization, one for personal repositories.
 ; false: every share goes to the POOL_ACCOUNTS (the one holding the fewest shares), accounts the operator created
@@ -126,7 +139,7 @@ POOL_ACCOUNTS =
 ACCOUNT_LIMIT = 250
 ; Premium_ZRS (default) or Premium_LRS
 SKU = Premium_ZRS
-; provisioned size of a new share, in GiB
+; provisioned size of a new share, in GiB: 100 (the minimum of these SKUs) to 102400
 SHARE_QUOTA_GIB = 100
 ; required with ACCOUNT_PER_ORG: the subnet of the private endpoints, and the privatelink.file.core.windows.net zone
 PRIVATE_ENDPOINT_SUBNET_ID = /subscriptions/.../resourceGroups/network/providers/Microsoft.Network/virtualNetworks/aks/subnets/storage-endpoints
