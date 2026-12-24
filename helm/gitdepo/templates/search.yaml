@@ -1,0 +1,160 @@
+{{- if and .Values.ha.enabled .Values.ha.indexer.searchPods.enabled }}
+{{- $pods := .Values.ha.indexer.searchPods }}
+# Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "gitdepo.searchName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    {{- include "gitdepo.searchSelector" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "gitdepo.searchName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "gitdepo.searchName" . }}
+  replicas: {{ $pods.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "gitdepo.searchSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitdepo.searchSelector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "gitdepo.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: search
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            {{- include "gitdepo.env" (dict "Values" .Values "Chart" .Chart "Release" .Release "searchPod" true) | nindent 12 }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - {name: http, containerPort: 3000}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          {{- with $pods.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            # the repositories, read to index them
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: index, mountPath: /var/lib/gitdepo-index}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (include "gitdepo.fullname" .) }}
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "gitdepo.searchSelector" . | nindent 20 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: index
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $pods.storageClassName }}
+        storageClassName: {{ . }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $pods.size }}
+---
+# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
+# can't be searched until it is back.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "gitdepo.searchName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "gitdepo.searchSelector" . | nindent 6 }}
+{{- if $pods.networkPolicy.enabled }}
+---
+# Only the gitdepo instances send requests to the search pods (the pods don't talk to each other).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gitdepo.searchName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gitdepo.searchSelector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "gitdepo.selector" . | nindent 14 }}
+      ports:
+        - {port: http, protocol: TCP}
+{{- end }}
+{{- end }}

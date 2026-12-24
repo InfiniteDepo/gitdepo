@@ -59,6 +59,12 @@ type BranchIndexer interface {
 	IndexBranches(ctx context.Context, repo *repo_model.Repository, defaultBranch string, branches []BranchFiles) error
 }
 
+// RepoLister is implemented by indexers that can list the repositories they hold documents of, to find documents
+// that a failed purge left behind (code.PurgeOrphans).
+type RepoLister interface {
+	IndexedRepoIDs(ctx context.Context) ([]int64, error)
+}
+
 func (mode CodeSearchMode) String() string {
 	switch mode {
 	case CodeSearchModeFuzzy:

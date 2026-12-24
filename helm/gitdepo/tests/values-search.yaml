@@ -1,0 +1,5 @@
+# Code search on two search pods (zoekt, a volume each).
+ha:
+  indexer:
+    searchPods:
+      enabled: true

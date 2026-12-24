@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"forgejo.org/models/db"
 
@@ -207,6 +208,23 @@ func FindCodeIndexOrphans(ctx context.Context, afterID int64, limit int) ([]int6
 	err := db.GetEngine(ctx).Table("repo_indexer_status").Where(codeIndexOrphanCond().And(builder.Gt{"repo_id": afterID})).
 		Distinct("repo_id").OrderBy("repo_id").Limit(limit).Find(&ids)
 	return ids, err
+}
+
+// FilterGoneOrTrashed returns the IDs of ids that have no repository row or whose repository is in the trash.
+func FilterGoneOrTrashed(ctx context.Context, ids []int64) ([]int64, error) {
+	var gone []int64
+	for chunk := range slices.Chunk(ids, 1000) {
+		live := make([]int64, 0, len(chunk))
+		if err := db.GetEngine(ctx).Table("repository").In("id", chunk).And("trashed_unix = 0").Cols("id").Find(&live); err != nil {
+			return nil, err
+		}
+		for _, id := range chunk {
+			if !slices.Contains(live, id) {
+				gone = append(gone, id)
+			}
+		}
+	}
+	return gone, nil
 }
 
 // CodeIndexStats counts the repositories the code indexer should hold (not empty, not trashed), those of them

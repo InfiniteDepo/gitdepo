@@ -271,7 +271,7 @@ func resetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return nil
 	}
-	if err := (*globalIndexer.Load()).Delete(ctx, repo.ID); err != nil {
+	if err := currentIndexer().Delete(ctx, repo.ID); err != nil {
 		return err
 	}
 	if err := repo_model.DeleteCodeIndexerRows(ctx, repo.ID); err != nil {
@@ -322,13 +322,20 @@ func Init() {
 	switch setting.Indexer.RepoType {
 	case "bleve", "elasticsearch", "zoekt":
 		handler := func(items ...*internal.IndexerData) (unhandled []*internal.IndexerData) {
-			indexer := *globalIndexer.Load()
+			indexer := currentIndexer()
+			pods, onPods := indexer.(*searchPods)
 			// make it a process to allow for cancellation (especially during integration tests where no global shutdown happens)
 			batchCtx, _, finished := process.GetManager().AddContext(ctx, "CodeIndexer batch")
 			defer finished()
 			for _, indexerData := range items {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
-				if err := index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex); err != nil {
+				var err error
+				if onPods {
+					err = pods.indexOnPod(batchCtx, indexerData.RepoID, indexerData.Reindex)
+				} else {
+					err = index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex)
+				}
+				if err != nil {
 					unhandled = append(unhandled, indexerData)
 					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
@@ -344,6 +351,15 @@ func Init() {
 		}
 	default:
 		log.Fatal("Unknown codes indexer type; %s", setting.Indexer.RepoType)
+	}
+
+	if len(setting.Indexer.RepoSearchPods) > 0 {
+		// the index is on the search pods (currentIndexer): this instance runs the queue and hands each item to its pod
+		log.Info("PID: %d Repository Indexer on %d search pods", os.Getpid(), len(setting.Indexer.RepoSearchPods))
+		go graceful.GetManager().RunWithCancel(indexerQueue)
+		waitChannel <- 0
+		close(waitChannel)
+		return
 	}
 
 	go func() {
@@ -417,10 +433,16 @@ func Init() {
 
 		globalIndexer.Store(&rIndexer)
 
-		// Start processing the queue
-		go graceful.GetManager().RunWithCancel(indexerQueue)
+		if setting.Indexer.RepoSearchPod {
+			// a search pod indexes only what the instances hand it, and isn't populated by itself: a new pod's
+			// repositories are indexed again by an administrator's "Reindex all repositories"
+			log.Info("PID: %d Repository Indexer serves as a search pod", os.Getpid())
+		} else {
+			// Start processing the queue
+			go graceful.GetManager().RunWithCancel(indexerQueue)
+		}
 
-		if !existed { // populate the index because it's created for the first time
+		if !existed && !setting.Indexer.RepoSearchPod { // populate the index because it's created for the first time
 			go graceful.GetManager().RunWithShutdownContext(populateRepoIndexer)
 		}
 		select {
@@ -484,7 +506,8 @@ func push(data *internal.IndexerData) error {
 	return nil
 }
 
-// ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and returns how many.
+// ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and the repositories the index
+// still holds documents of that are gone or trashed (IndexLeftovers) to be dropped, and returns how many.
 func ReindexAll(ctx context.Context) (int, error) {
 	n := 0
 	for afterID := int64(0); ; {
@@ -494,6 +517,16 @@ func ReindexAll(ctx context.Context) (int, error) {
 			return n, err
 		}
 		if len(ids) == 0 {
+			leftovers, err := IndexLeftovers(ctx)
+			if err != nil {
+				return n, err
+			}
+			for _, id := range leftovers {
+				if err := ReindexRepo(id); err != nil {
+					return n, err
+				}
+				n++
+			}
 			return n, nil
 		}
 		for _, id := range ids {
@@ -507,23 +540,53 @@ func ReindexAll(ctx context.Context) (int, error) {
 }
 
 // PurgeOrphans queues the repositories that are deleted or in the trash but whose documents the index may still
-// hold (a code status row is left: it is only deleted after the documents), so that they are dropped, and returns
-// how many.
+// hold, so that they are dropped, and returns how many: those with a code status row left (it is only deleted after
+// the documents), and those the index itself lists (documents a failed purge or a lost ledger row left behind).
 func PurgeOrphans(ctx context.Context) (int, error) {
-	n := 0
+	queued := make(container.Set[int64])
 	for afterID := int64(0); ; {
 		ids, err := repo_model.FindCodeIndexOrphans(ctx, afterID, 1000)
-		if err != nil || len(ids) == 0 {
-			return n, err
+		if err != nil {
+			return len(queued), err
+		} else if len(ids) == 0 {
+			break
 		}
 		for _, id := range ids {
 			if err := push(&internal.IndexerData{RepoID: id}); err != nil {
-				return n, err
+				return len(queued), err
 			}
-			n++
+			queued.Add(id)
 		}
 		afterID = ids[len(ids)-1]
 	}
+	leftovers, err := IndexLeftovers(ctx)
+	if err != nil {
+		return len(queued), err
+	}
+	for _, id := range leftovers {
+		if queued.Contains(id) {
+			continue
+		}
+		if err := push(&internal.IndexerData{RepoID: id}); err != nil {
+			return len(queued), err
+		}
+		queued.Add(id)
+	}
+	return len(queued), nil
+}
+
+// IndexLeftovers lists the repositories the index holds documents of and returns those that are gone or in the
+// trash; nil when the indexer can't list them.
+func IndexLeftovers(ctx context.Context) ([]int64, error) {
+	lister, ok := currentIndexer().(internal.RepoLister)
+	if !ok {
+		return nil, nil
+	}
+	ids, err := lister.IndexedRepoIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the code index: %w", err)
+	}
+	return repo_model.FilterGoneOrTrashed(ctx, ids)
 }
 
 // QueueLength is the number of repositories waiting in this instance's code indexer queue.
@@ -536,7 +599,7 @@ func QueueLength() int {
 
 // IsAvailable checks if issue indexer is available
 func IsAvailable(ctx context.Context) bool {
-	return (*globalIndexer.Load()).Ping(ctx) == nil
+	return currentIndexer().Ping(ctx) == nil
 }
 
 // populateRepoIndexer populate the repo indexer with pre-existing data. This

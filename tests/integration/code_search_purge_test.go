@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -17,6 +18,7 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	code_indexer "forgejo.org/modules/indexer/code"
+	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -137,9 +139,22 @@ func TestCodeSearchTransferred(t *testing.T) {
 
 // The admin API reindexes one repository or all, purges what a missed purge left behind, shows the progress and
 // records every action.
+// purgeCodeIndexLeftovers drops what earlier tests left in the index, which outlives the fixtures: a repository they
+// deleted, or a fixture reload, leaves documents without a repository, which the purge and the reindex count.
+func purgeCodeIndexLeftovers(t *testing.T) {
+	t.Helper()
+	_, err := code_indexer.PurgeOrphans(db.DefaultContext)
+	require.NoError(t, err)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 30*time.Second))
+	left, err := code_indexer.IndexLeftovers(db.DefaultContext)
+	require.NoError(t, err)
+	require.Empty(t, left)
+}
+
 func TestCodeSearchAdminAPI(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
 		defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+		purgeCodeIndexLeftovers(t)
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		adminToken := getUserToken(t, "user1", auth_model.AccessTokenScopeAll)
 		repo := codeSearchRepo(t, user2, "reindexmarker", false)
@@ -235,6 +250,7 @@ func TestCodeSearchAdminAPI(t *testing.T) {
 func TestCodeSearchAdminPage(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	purgeCodeIndexLeftovers(t)
 	session := loginUser(t, "user1")
 
 	resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/monitor/code_search"), http.StatusOK)

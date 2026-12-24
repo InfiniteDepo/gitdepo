@@ -43,7 +43,7 @@ var ErrInvalidQuery = internal.ErrInvalidQuery
 
 // SupportsRegex tells if the indexer in use can search by regular expression.
 func SupportsRegex() bool {
-	r, ok := (*globalIndexer.Load()).(internal.RegexSearcher)
+	r, ok := currentIndexer().(internal.RegexSearcher)
 	return ok && r.SupportsRegex()
 }
 
@@ -174,7 +174,7 @@ func indices(content string, selectionStartIndex, selectionEndIndex int) (int, i
 }
 
 func searchResult(result *internal.SearchResult, startIndex, endIndex int) (*Result, error) {
-	formatter := (*globalIndexer.Load()).Formatter()
+	formatter := currentIndexer().Formatter()
 	if formatter != nil {
 		return formatter.Format(result)
 	}
@@ -252,12 +252,15 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 		}
 	}
 
-	release, err := takeSearchSlot(ctx)
-	if err != nil {
-		return 0, nil, nil, err
+	indexer := currentIndexer()
+	if _, onPods := indexer.(*searchPods); !onPods { // each search pod bounds its own searches
+		release, err := takeSearchSlot(ctx)
+		if err != nil {
+			return 0, nil, nil, err
+		}
+		defer release()
 	}
-	defer release()
-	total, results, resultLanguages, err := (*globalIndexer.Load()).Search(ctx, opts)
+	total, results, resultLanguages, err := indexer.Search(ctx, opts)
 	if err != nil {
 		return 0, nil, nil, err
 	}

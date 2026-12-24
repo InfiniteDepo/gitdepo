@@ -32,7 +32,12 @@ var Indexer = struct {
 	RepoPath               string
 	RepoConnStr            string
 	RepoIndexerName        string
-	MaxIndexerFileSize     int64
+	// RepoSearchPods are the base URLs of the search pods that hold the code index; set, this instance keeps no
+	// index of its own and sends index jobs and searches to them (see docs/code-search.md).
+	RepoSearchPods []string
+	// RepoSearchPod makes this instance a search pod: it serves /api/code_search to the instances that list it.
+	RepoSearchPod      bool
+	MaxIndexerFileSize int64
 	// MaxIndexedBranchesPerRepo caps the branches code search indexes per repo, the default branch included
 	MaxIndexedBranchesPerRepo int
 	IncludePatterns           []Glob
@@ -162,6 +167,24 @@ func loadIndexerFrom(rootCfg ConfigProvider) {
 	Indexer.RepoConnStr = sec.Key("REPO_INDEXER_CONN_STR").MustString("")
 	Indexer.RepoIndexerName = sec.Key("REPO_INDEXER_NAME").MustString("gitea_codes")
 
+	Indexer.RepoSearchPods = nil
+	for pod := range strings.SplitSeq(sec.Key("REPO_INDEXER_SEARCH_PODS").String(), ",") {
+		if pod = strings.TrimSpace(pod); pod == "" {
+			continue
+		}
+		if u, err := url.Parse(pod); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" {
+			log.Fatal("[indexer] REPO_INDEXER_SEARCH_PODS: %q is not an http(s) URL", pod)
+		}
+		Indexer.RepoSearchPods = append(Indexer.RepoSearchPods, strings.TrimSuffix(pod, "/"))
+	}
+	Indexer.RepoSearchPod = sec.Key("REPO_INDEXER_SEARCH_POD").MustBool(false)
+	if Indexer.RepoSearchPod && len(Indexer.RepoSearchPods) > 0 {
+		log.Fatal("[indexer] REPO_INDEXER_SEARCH_POD and REPO_INDEXER_SEARCH_PODS can't both be set")
+	}
+	if err := searchPodsSecretError(); err != nil {
+		log.Fatal("%v", err)
+	}
+
 	Indexer.IncludePatterns = IndexerGlobFromString(sec.Key("REPO_INDEXER_INCLUDE").MustString(""))
 	Indexer.ExcludePatterns = IndexerGlobFromString(sec.Key("REPO_INDEXER_EXCLUDE").MustString(""))
 	Indexer.ExcludeVendored = sec.Key("REPO_INDEXER_EXCLUDE_VENDORED").MustBool(true)
@@ -188,4 +211,13 @@ func IndexerGlobFromString(globstr string) []Glob {
 		}
 	}
 	return extarr
+}
+
+// searchPodsSecretError refuses search pods without a SECRET_KEY of the installation's own: the requests between
+// the instances and the pods are signed with a key derived from it, and the default is public.
+func searchPodsSecretError() error {
+	if (Indexer.RepoSearchPod || len(Indexer.RepoSearchPods) > 0) && (SecretKey == "" || SecretKey == defaultSecretKey) {
+		return errors.New("[indexer] REPO_INDEXER_SEARCH_POD and REPO_INDEXER_SEARCH_PODS need a [security] SECRET_KEY of your own, shared by every instance and search pod")
+	}
+	return nil
 }

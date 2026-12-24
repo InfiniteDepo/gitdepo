@@ -355,7 +355,12 @@ func convertResult(searchResult *elastic.SearchResult, kw, hlField string, pageS
 
 		language := res["language"].(string)
 
+		var score float64
+		if hit.Score != nil {
+			score = *hit.Score
+		}
 		hits = append(hits, &internal.SearchResult{
+			Score:       score,
 			RepoID:      int64(res["repo_id"].(float64)),
 			Branch:      res["branch"].(string),
 			Filename:    res["filename"].(string),
@@ -502,6 +507,36 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 	total, hits, _, err := convertResult(searchResult, kw, contentField, pageSize)
 
 	return total, hits, extractAggs(countResult), err
+}
+
+// IndexedRepoIDs lists the repositories the index holds documents of, with a composite aggregation on repo_id.
+func (b *Indexer) IndexedRepoIDs(ctx context.Context) ([]int64, error) {
+	var ids []int64
+	var after map[string]any
+	for {
+		agg := elastic.NewCompositeAggregation().Size(1000).
+			Sources(elastic.NewCompositeAggregationTermsValuesSource("repo").Field("repo_id"))
+		if after != nil {
+			agg = agg.AggregateAfter(after)
+		}
+		resp, err := b.inner.Client.Search(b.inner.VersionedIndexName()).Size(0).Aggregation("repos", agg).Do(ctx)
+		if err != nil {
+			return nil, err
+		}
+		items, ok := resp.Aggregations.Composite("repos")
+		if !ok || len(items.Buckets) == 0 {
+			return ids, nil
+		}
+		for _, bucket := range items.Buckets {
+			if v, ok := bucket.Key["repo"].(float64); ok {
+				ids = append(ids, int64(v))
+			}
+		}
+		after = items.AfterKey
+		if after == nil {
+			return ids, nil
+		}
+	}
 }
 
 func (b *Indexer) Formatter() internal.ResultFormatter {

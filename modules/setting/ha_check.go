@@ -93,7 +93,8 @@ func localBackends(rootCfg ConfigProvider) []string {
 	if Indexer.IssueType == "bleve" {
 		add("[indexer] ISSUE_INDEXER_TYPE = bleve: set ISSUE_INDEXER_TYPE = db (or elasticsearch, meilisearch)")
 	}
-	if Indexer.RepoIndexerEnabled && (Indexer.RepoType == "bleve" || Indexer.RepoType == "zoekt") {
+	// search pods hold one index each, and the instances that list them hold none
+	if Indexer.RepoIndexerEnabled && (Indexer.RepoType == "bleve" || Indexer.RepoType == "zoekt") && len(Indexer.RepoSearchPods) == 0 && !Indexer.RepoSearchPod {
 		add("[indexer] REPO_INDEXER_TYPE = %s: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false", Indexer.RepoType)
 	}
 	return found

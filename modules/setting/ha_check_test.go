@@ -61,6 +61,7 @@ func localBackendsOf(t *testing.T, ini string) []string {
 	defer test.MockProtect(&SessionConfig)()
 	defer test.MockProtect(&CacheService)()
 	defer test.MockProtect(&Indexer)()
+	defer test.MockVariableValue(&SecretKey, "an installation's own key")()
 	cfg, err := NewConfigProviderFromData(ini)
 	require.NoError(t, err)
 	require.NoError(t, loadLFSFrom(cfg))
@@ -204,6 +205,8 @@ func TestLocalBackends(t *testing.T) {
 		"zoekt code indexer": {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\n", []string{
 			"[indexer] REPO_INDEXER_TYPE = zoekt: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false",
 		}},
+		"zoekt on search pods":       {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\nREPO_INDEXER_SEARCH_PODS = http://search-0.search:3000\n", nil},
+		"a search pod":               {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\nREPO_INDEXER_SEARCH_POD = true\n", nil},
 		"elasticsearch code indexer": {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://search:9200\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {
