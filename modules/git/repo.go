@@ -142,6 +142,20 @@ func authorizationHeaderEnv(envs []string, from *url.URL, header string) []strin
 	return appendConfigEnv(envs, "http."+origin+"/.extraHeader", "Authorization: "+header)
 }
 
+// AuthorizationEnv returns the environment of a git command that reaches remote through the proxy and, unless header is
+// empty, sends it as the Authorization of every HTTP request to the origin of remote, never to another host.
+func AuthorizationEnv(remote, header string) ([]string, error) {
+	u, err := url.Parse(remote)
+	if err != nil {
+		return nil, err
+	}
+	envs := proxy.EnvWithProxy(u)
+	if header != "" {
+		envs = authorizationHeaderEnv(envs, u, header)
+	}
+	return envs, nil
+}
+
 // appendConfigEnv adds a git config entry (command scope) to envs, after any GIT_CONFIG_COUNT entries already there.
 func appendConfigEnv(envs []string, key, value string) []string {
 	count := 0

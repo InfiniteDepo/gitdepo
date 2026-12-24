@@ -36,7 +36,10 @@ func TestBitbucketImportToken(t *testing.T) {
 		return nil
 	}
 	require.NoError(t, cmd.Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--key-expiry", "2030-01-02", "--project", "PAY", "--skip-unmapped", "--archive-source", "--import-users", "--username", "jdoe"}), "--username is still accepted, and ignored")
-	assert.Equal(t, private.BitbucketImportParams{Doer: "user2", Org: "org3", Server: "https://bb.example.com", Token: "tok", Projects: []string{"PAY"}, PullRequests: true, KeyExpiry: "2030-01-02", SkipUnmapped: true, ArchiveSource: true, ImportUsers: true}, params)
+	assert.Equal(t, private.BitbucketImportParams{Doer: "user2", Org: "org3", Server: "https://bb.example.com", Token: "tok", Projects: []string{"PAY"}, PullRequests: true, KeyExpiry: "2030-01-02", SkipUnmapped: true, ArchiveSource: true, ImportUsers: true, RequestsPerSecond: 10}, params)
+
+	require.NoError(t, cmd.Run(t.Context(), []string{"bitbucket-import", "--server", "https://bb.example.com", "--org", "org3", "--doer", "user2", "--requests-per-second", "2.5"}))
+	assert.InDelta(t, 2.5, params.RequestsPerSecond, 0)
 
 	t.Setenv("BITBUCKET_TOKEN", "")
 	_, err := bitbucketToken("")

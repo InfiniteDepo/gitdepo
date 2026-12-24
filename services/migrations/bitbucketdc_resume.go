@@ -185,7 +185,7 @@ func importBitbucketRepository(ctx context.Context, doer *user_model.User, org *
 
 	resume := &bitbucketResume{ctx: context.WithoutCancel(ctx), cursor: cursor}
 	notes := &bitbucketNotes{}
-	rctx := withBitbucketResume(withBitbucketNotes(ctx, notes), resume)
+	rctx := withBitbucketRecord(withBitbucketResume(withBitbucketNotes(ctx, notes), resume))
 	migrateOpts := base.MigrateOptions{
 		CloneAddr:       ritem.OldHTTP,
 		OriginalURL:     ritem.OldWeb,
@@ -266,6 +266,9 @@ func deleteBitbucketPartialPullRequests(ctx context.Context, doer *user_model.Us
 		issue.Repo = repo
 		if err := issue_service.DeleteIssue(ctx, doer, gitRepo, issue); err != nil {
 			return fmt.Errorf("deleting the partly imported pull request #%d: %w", issue.Index, err)
+		}
+		if err := repo_model.DeleteBitbucketImportedOfIssue(ctx, issue.ID); err != nil {
+			return err
 		}
 	}
 	return nil

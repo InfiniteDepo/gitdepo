@@ -55,6 +55,8 @@ type bitbucketMock struct {
 
 func newBitbucketMock(t *testing.T, projects map[string]string, repos map[string][]string) *bitbucketMock {
 	t.Helper()
+	// the tests' mocks answer at once: the run's request rate isn't what they test
+	t.Cleanup(test.MockVariableValue(&migrations.BitbucketDefaultRequestsPerSecond, 1e6))
 	bare := filepath.Join(t.TempDir(), "repo.git")
 	for _, args := range [][]string{
 		{"clone", "--bare", filepath.Join(setting.RepoRootPath, "user2", "repo1.git"), bare},

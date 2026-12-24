@@ -587,7 +587,10 @@ func (g *GiteaLocalUploader) CreateComments(comments ...*base.Comment) error {
 	if err := g.insertPullTasks(tasks); err != nil {
 		return err
 	}
-	return g.resolveReplyLinks(comments, cms)
+	if err := g.resolveReplyLinks(comments, cms); err != nil {
+		return err
+	}
+	return recordBitbucketComments(g.ctx, g.repo, comments, cms)
 }
 
 // pullTask returns the task of a migrated comment that is one (state is base.TaskOpen or base.TaskDone) on a pull
@@ -710,7 +713,7 @@ func (g *GiteaLocalUploader) CreatePullRequests(prs ...*base.PullRequest) error 
 		g.issues[pr.Issue.Index] = pr.Issue
 		pull.AddToTaskQueue(g.ctx, pr)
 	}
-	return nil
+	return recordBitbucketPulls(g.ctx, g.repo, prs, gprs)
 }
 
 func (g *GiteaLocalUploader) updateGitForPullRequest(pr *base.PullRequest) (head string, err error) {
@@ -907,15 +910,12 @@ func (g *GiteaLocalUploader) newPullRequest(pr *base.PullRequest) (*issues_model
 		pr.Updated = pr.Created
 	}
 
-	prTitle := pr.Title
-	if pr.IsDraft && !issues_model.HasWorkInProgressPrefix(pr.Title) {
-		prTitle = fmt.Sprintf("%s %s", setting.Repository.PullRequest.WorkInProgressPrefixes[0], pr.Title)
-	}
+	prTitle := migratedPullTitle(pr.Title, pr.IsDraft)
 
 	issue := issues_model.Issue{
 		RepoID:      g.repo.ID,
 		Repo:        g.repo,
-		Title:       util.TruncateRunes(prTitle, 255),
+		Title:       prTitle,
 		Index:       pr.Number,
 		Content:     pr.Content,
 		MilestoneID: milestoneID,
@@ -970,6 +970,14 @@ func (g *GiteaLocalUploader) newPullRequest(pr *base.PullRequest) (*issues_model
 	return &pullRequest, nil
 }
 
+// migratedPullTitle returns the title of a migrated pull request: a draft gets the first work in progress prefix.
+func migratedPullTitle(title string, draft bool) string {
+	if draft && !issues_model.HasWorkInProgressPrefix(title) {
+		title = fmt.Sprintf("%s %s", setting.Repository.PullRequest.WorkInProgressPrefixes[0], title)
+	}
+	return util.TruncateRunes(title, 255)
+}
+
 func convertReviewState(state string) issues_model.ReviewType {
 	switch state {
 	case base.ReviewStatePending:
@@ -996,6 +1004,7 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 		content, state string
 	}
 	var tasks []reviewTask
+	var written []bitbucketWrittenComment // the review comments inserted, for a Bitbucket import
 	for _, review := range reviews {
 		var issue *issues_model.Issue
 		issue, ok := g.issues[review.IssueIndex]
@@ -1015,7 +1024,7 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 			UpdatedUnix: timeutil.TimeStamp(review.CreatedAt.Unix()),
 		}
 		// the commit reviewed, kept only if the clone has it (a force push can have removed it)
-		if git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(review.CommitID) && g.gitRepo.IsCommitExist(review.CommitID) {
+		if review.CommitID != "" && g.gitRepo != nil && git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(review.CommitID) && g.gitRepo.IsCommitExist(review.CommitID) {
 			cm.CommitID = review.CommitID
 		}
 
@@ -1126,6 +1135,7 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 			}
 
 			cm.Comments = append(cm.Comments, &c)
+			written = append(written, bitbucketWrittenComment{comment, &c})
 			if comment.Task != "" {
 				tasks = append(tasks, reviewTask{issue, &c, comment.Content, comment.Task})
 			}
@@ -1139,7 +1149,10 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 	for _, t := range tasks { // the comments have their IDs now
 		pullTasks = append(pullTasks, pullTask(t.issue, t.comment, t.content, t.state))
 	}
-	return g.insertPullTasks(pullTasks)
+	if err := g.insertPullTasks(pullTasks); err != nil {
+		return err
+	}
+	return recordBitbucketReviews(g.ctx, g.repo, reviews, cms, written)
 }
 
 // Rollback when migrating failed, this will rollback all the changes.

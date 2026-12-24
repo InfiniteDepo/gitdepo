@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -630,4 +631,96 @@ func TestBitbucketDataCenterRetries(t *testing.T) {
 		assert.Less(t, time.Since(start), 30*time.Second)
 		assert.Equal(t, 1, *requests)
 	})
+}
+
+func TestBitbucketDataCenterRequestRate(t *testing.T) {
+	t.Cleanup(test.MockVariableValueWithReset(&setting.Migrations.AllowLocalNetworks, true, func() { require.NoError(t, allowlist.Init()) }))
+	defer test.MockVariableValue(&bitbucketRetryBase, time.Millisecond)()
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer server.Close()
+	newDownloader := func(ctx context.Context) *BitbucketDataCenterDownloader {
+		d, err := (&BitbucketDataCenterDownloaderFactory{}).New(ctx, base.MigrateOptions{CloneAddr: server.URL + "/scm/migr/test-repo.git"})
+		require.NoError(t, err)
+		return d.(*BitbucketDataCenterDownloader)
+	}
+
+	t.Run("every downloader of a run shares one bucket, retries included", func(t *testing.T) {
+		ctx := withBitbucketLimiter(t.Context(), 20)
+		a, b := newDownloader(ctx), newDownloader(ctx)
+		start := time.Now()
+		for range 3 {
+			require.NoError(t, a.callAPI("api/1.0/projects", nil, &struct{}{}))
+			require.NoError(t, b.callAPI("api/1.0/projects", nil, &struct{}{}))
+		}
+		// 7 requests (the first one answered 429) at 20 per second: the last one at least 300 ms after the first
+		assert.EqualValues(t, 7, requests.Load())
+		assert.GreaterOrEqual(t, time.Since(start), 300*time.Millisecond)
+	})
+
+	t.Run("a wait ends with the context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(withBitbucketLimiter(t.Context(), 0.001))
+		d := newDownloader(ctx)
+		require.NoError(t, d.callAPI("api/1.0/projects", nil, &struct{}{}), "the first token is there")
+		cancel()
+		start := time.Now()
+		require.ErrorIs(t, d.callAPI("api/1.0/projects", nil, &struct{}{}), context.Canceled)
+		assert.Less(t, time.Since(start), 5*time.Second)
+	})
+
+	t.Run("no limiter outside an import", func(t *testing.T) {
+		assert.Nil(t, newDownloader(t.Context()).limiter)
+	})
+}
+
+func TestBitbucketReconcileReviewersCommit(t *testing.T) {
+	p := &bitbucketPRContext{reviews: []*base.Review{
+		{ReviewerID: 1, ReviewerName: "erin", State: base.ReviewStateApproved},
+		{ReviewerID: 1, ReviewerName: "erin", State: base.ReviewStateCommented},
+	}}
+	p.reconcileReviewers(1, []bitbucketReviewer{
+		{User: bitbucketUser{ID: 1, Name: "erin"}, Status: "APPROVED", LastReviewedCommit: "1111111111111111111111111111111111111111"},
+		{User: bitbucketUser{ID: 2, Name: "carol"}, Status: "NEEDS_WORK", LastReviewedCommit: "2222222222222222222222222222222222222222"},
+		{User: bitbucketUser{ID: 3, Name: "dave"}, Status: "UNAPPROVED", LastReviewedCommit: "3333333333333333333333333333333333333333"},
+	}, true, time.UnixMilli(1700000000000))
+	commits := map[string]string{}
+	for _, r := range p.reviews {
+		commits[r.ReviewerName+" "+r.State] = r.CommitID
+	}
+	assert.Equal(t, map[string]string{
+		"erin APPROVED":           "1111111111111111111111111111111111111111",
+		"erin COMMENTED":          "",
+		"carol CHANGES_REQUESTED": "2222222222222222222222222222222222222222",
+		"dave REQUEST_REVIEW":     "",
+	}, commits, "only a verdict keeps the reviewed commit")
+}
+
+func TestBitbucketDeltaDigests(t *testing.T) {
+	pr := bitbucketPullRequest{ID: 1, Title: "T", Description: "D", State: "OPEN"}
+	same := pr
+	assert.Equal(t, bitbucketPullSource(pr), bitbucketPullSource(same))
+	for _, change := range []func(*bitbucketPullRequest){
+		func(p *bitbucketPullRequest) { p.Title = "T2" },
+		func(p *bitbucketPullRequest) { p.Description = "D2" },
+		func(p *bitbucketPullRequest) { p.State = "MERGED" },
+		func(p *bitbucketPullRequest) { p.Draft = true },
+		func(p *bitbucketPullRequest) { p.FromRef.LatestCommit = "abc" },
+	} {
+		changed := pr
+		change(&changed)
+		assert.NotEqual(t, bitbucketPullSource(pr), bitbucketPullSource(changed))
+	}
+	assert.NotEqual(t, bitbucketDigest("ab", "c"), bitbucketDigest("a", "bc"), "parts are length-prefixed")
+	assert.NotEqual(t, bitbucketCommentDigest("x", ""), bitbucketCommentDigest("x", base.TaskOpen))
+	assert.Equal(t, bitbucketApproved, bitbucketReviewerState("APPROVED"))
+	assert.Equal(t, bitbucketNeedsWork, bitbucketReviewerState("NEEDS_WORK"))
+	assert.Equal(t, bitbucketUnapproved, bitbucketReviewerState("UNAPPROVED"))
+	assert.Equal(t, bitbucketUnapproved, bitbucketReviewerState("SOMETHING_NEW"))
 }

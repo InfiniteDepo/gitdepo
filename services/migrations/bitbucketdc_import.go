@@ -445,6 +445,13 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 			}
 		}
 		for _, ritem := range item.repos {
+			if ritem.Status == BitbucketReused && opts.PullRequests && ctx.Err() == nil {
+				if err := importBitbucketDelta(ctx, doer, d, report, ritem, opts.Token); err != nil {
+					delta := &BitbucketImportItem{Kind: "pull_requests", Bitbucket: ritem.Bitbucket, Name: ritem.Name}
+					failure(delta, fmt.Errorf("%w; run the import again to read the rest", err))
+					report.Items = append(report.Items, delta)
+				}
+			}
 			if ritem.Status != BitbucketPlanned && ritem.Status != BitbucketResumed {
 				continue
 			}
