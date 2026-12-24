@@ -76,6 +76,8 @@ const (
 	ReasonDisabled      = "disabled"
 	ReasonBranchMissing = "branch_missing"
 	ReasonMergeFailed   = "merge_failed"
+	ReasonStackParent   = "stack_parent"   // the pull request it is stacked on left the queue without merging
+	ReasonStackRetarget = "stack_retarget" // it could not be retargeted to the branch after the one below it merged
 )
 
 // one pass at a time per branch in this process; between processes, every state change is a conditional update and
@@ -304,6 +306,11 @@ func Remove(ctx context.Context, doer *user_model.User, perm access_model.Permis
 
 // removeEntry deletes entry with a timeline comment by doer, unless it was deleted meanwhile
 func removeEntry(ctx context.Context, pr *issues_model.PullRequest, entry *pull_model.MergeQueueEntry, doer *user_model.User, reason, sha string) error {
+	return removeEntryInfo(ctx, pr, entry, doer, issues_model.AutoMergeInfo{Reason: reason, SHA: sha})
+}
+
+func removeEntryInfo(ctx context.Context, pr *issues_model.PullRequest, entry *pull_model.MergeQueueEntry, doer *user_model.User, info issues_model.AutoMergeInfo) error {
+	reason := info.Reason
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		del := pull_model.DeleteMergeQueueEntry
 		if reason == ReasonRemoved {
@@ -321,7 +328,7 @@ func removeEntry(ctx context.Context, pr *issues_model.PullRequest, entry *pull_
 			}
 			return nil
 		}
-		_, err := issues_model.CreateAutoMergeComment(ctx, issues_model.CommentTypePRRemovedFromMergeQueue, pr, doer, issues_model.AutoMergeInfo{Reason: reason, SHA: sha})
+		_, err := issues_model.CreateAutoMergeComment(ctx, issues_model.CommentTypePRRemovedFromMergeQueue, pr, doer, info)
 		return err
 	})
 }
@@ -330,8 +337,12 @@ func removeEntry(ctx context.Context, pr *issues_model.PullRequest, entry *pull_
 type item struct {
 	*pull_model.MergeQueueEntry
 	pr     *issues_model.PullRequest
+	target *issues_model.PullRequest // pr as it merges: a copy that targets the branch while it is stacked (StackParentID)
 	doer   *user_model.User
 	passed bool
+
+	parent       *issues_model.PullRequest // the pull request it is stacked on, if StackParentID is set
+	parentMerged bool
 }
 
 type pass struct {
@@ -477,9 +488,13 @@ func (p *pass) poster(e *pull_model.MergeQueueEntry) *user_model.User {
 }
 
 func (p *pass) remove(it *item, reason, sha string) error {
+	info := issues_model.AutoMergeInfo{Reason: reason, SHA: sha}
+	if reason == ReasonStackParent && it.parent != nil {
+		info.Parent = it.parent.Index
+	}
 	log.Info("Merge queue of %s in %-v: removing %-v (%s)", p.branch, p.repo, it.pr, reason)
 	p.again = true
-	return removeEntry(p.ctx, it.pr, it.MergeQueueEntry, it.doer, reason, sha)
+	return removeEntryInfo(p.ctx, it.pr, it.MergeQueueEntry, it.doer, info)
 }
 
 // checkEntries removes the entries whose pull requests may no longer be merged and returns the others in order
@@ -502,10 +517,17 @@ func (p *pass) checkEntries(entries []*pull_model.MergeQueueEntry) ([]*item, err
 			}
 			continue
 		}
-		it := &item{MergeQueueEntry: e, pr: pr, doer: p.poster(e)}
-		reason, err := p.ineligible(it)
-		if err != nil {
-			return nil, err
+		it := &item{MergeQueueEntry: e, pr: pr, target: pr, doer: p.poster(e)}
+		var reason string
+		if e.StackParentID != 0 {
+			if reason, err = p.stackTarget(it); err != nil {
+				return nil, err
+			}
+		}
+		if reason == "" {
+			if reason, err = p.ineligible(it); err != nil {
+				return nil, err
+			}
 		}
 		if reason != "" {
 			if err := p.remove(it, reason, ""); err != nil {
@@ -514,6 +536,12 @@ func (p *pass) checkEntries(entries []*pull_model.MergeQueueEntry) ([]*item, err
 			continue
 		}
 		live = append(live, it)
+	}
+	live, orphans := stackOrphans(live)
+	for _, it := range orphans {
+		if err := p.remove(it, ReasonStackParent, ""); err != nil {
+			return nil, err
+		}
 	}
 	return live, nil
 }
@@ -528,7 +556,7 @@ func (p *pass) ineligible(it *item) (string, error) {
 	if pr.Issue.IsClosed {
 		return ReasonClosed, nil
 	}
-	if pr.BaseBranch != it.BaseBranch {
+	if it.target.BaseBranch != it.BaseBranch {
 		return ReasonRetargeted, nil
 	}
 	if head, err := p.gitRepo.GetRefCommitID(pr.GetGitRefName()); err != nil || head != it.HeadCommitID {
@@ -543,7 +571,7 @@ func (p *pass) ineligible(it *item) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if allowed, err := pull_service.IsUserAllowedToMerge(p.ctx, pr, perm, doer); err != nil {
+	if allowed, err := pull_service.IsUserAllowedToMerge(p.ctx, it.target, perm, doer); err != nil {
 		return "", err
 	} else if !allowed {
 		return ReasonPermission, nil
@@ -584,7 +612,12 @@ func (p *pass) ineligible(it *item) (string, error) {
 		}
 		return ok
 	}
-	if _, err := pull_service.CheckPullBranchProtections(p.ctx, pr, false, exempt); err != nil {
+	if it.target != pr { // stacked: the rules of the branch, with the reviews as they will count there
+		err = pull_service.CheckStackedPullBranchProtections(p.ctx, pr, p.branch, exempt)
+	} else {
+		_, err = pull_service.CheckPullBranchProtections(p.ctx, pr, false, exempt)
+	}
+	if err != nil {
 		if models.IsErrDisallowedToMerge(err) {
 			return ReasonBlocked, nil
 		}
@@ -797,6 +830,7 @@ func (p *pass) merge(live []*item) (int, bool) {
 		if _, err := pull_model.DeleteMergeQueueEntry(p.ctx, it.ID); err != nil {
 			log.Error("DeleteMergeQueueEntry[%d]: %v", it.ID, err)
 		}
+		p.retargetStacked(live[i+1:], it) // before its branch is deleted
 		p.deleteHeadBranch(it)
 	}
 	p.again = true
@@ -865,7 +899,11 @@ func (p *pass) build(live []*item, tip string) error {
 		// the build is claimed before it is pushed, so another server building the same entry never pushes over it
 		started := false
 		style := queueStyle(rule, it.MergeStyle)
-		sha, err := pull_service.BuildMergeQueueCommit(p.ctx, it.pr, it.doer, style, it.HeadCommitID, prev, it.TempBranch(), func(sha string) (ok bool, err error) {
+		upstream := "" // a stacked one is tested with only its own commits if the one below is squash- or rebase-merged
+		if it.StackParentID != 0 {
+			upstream = it.StackParentHead
+		}
+		sha, err := pull_service.BuildMergeQueueCommit(p.ctx, it.target, it.doer, style, it.HeadCommitID, prev, upstream, it.TempBranch(), func(sha string) (ok bool, err error) {
 			started, err = pull_model.StartMergeQueueBuild(p.ctx, it.ID, prev, sha, style)
 			return started, err
 		})

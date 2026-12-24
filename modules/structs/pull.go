@@ -177,6 +177,25 @@ type PullRequestStack struct {
 	PullRequests []*StackedPullRequest `json:"pull_requests"`
 }
 
+// AddStackToMergeQueueOption adds the pull requests of a stack, from the bottom up to the one of the request, to the
+// merge queue of the stack's base branch
+type AddStackToMergeQueueOption struct {
+	// merge style; the merge queue rule's style wins when it sets one
+	// enum: merge,rebase,rebase-merge,squash
+	Do string `json:"Do" binding:"Required;In(merge,rebase,rebase-merge,squash)"`
+	// the pull requests from the bottom of the stack up to the one of the request, each with the head it must still
+	// have (see GET /repos/{owner}/{repo}/pulls/{index}/stack)
+	PullRequests []StackHeadOption `json:"pull_requests" binding:"Required"`
+	// delete the head branch of each pull request after it merged
+	DeleteBranchAfterMerge bool `json:"delete_branch_after_merge"`
+}
+
+// StackHeadOption is a pull request of a stack and the head commit it must still have
+type StackHeadOption struct {
+	Number  int64  `json:"number"`
+	HeadSHA string `json:"head_sha"`
+}
+
 // StackedPullRequest is a pull request of a stack
 type StackedPullRequest struct {
 	Number     int64  `json:"number"`

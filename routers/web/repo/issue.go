@@ -2316,7 +2316,15 @@ func ViewIssue(ctx *context.Context) {
 			return
 		}
 		if !pull.HasMerged {
-			view, rule, err := mergequeue.View(ctx, ctx.Repo.Repository, pull.BaseBranch)
+			// a pull request of a stack is queued for the branch of the stack while it still targets the one below it
+			queueBranch := pull.BaseBranch
+			if e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pull.ID); err != nil {
+				ctx.ServerError("GetMergeQueueEntryByPullID", err)
+				return
+			} else if e != nil {
+				queueBranch = e.BaseBranch
+			}
+			view, rule, err := mergequeue.View(ctx, ctx.Repo.Repository, queueBranch)
 			if err != nil {
 				ctx.ServerError("mergequeue.View", err)
 				return
@@ -2325,7 +2333,7 @@ func ViewIssue(ctx *context.Context) {
 				ctx.Data["MergeQueueRule"] = rule
 				ctx.Data["MergeQueueConfig"] = rule.MergeQueueConfig()
 				ctx.Data["MergeQueueLength"] = len(view)
-				ctx.Data["MergeQueueLink"] = ctx.Repo.RepoLink + "/merge-queue/" + util.PathEscapeSegments(pull.BaseBranch)
+				ctx.Data["MergeQueueLink"] = ctx.Repo.RepoLink + "/merge-queue/" + util.PathEscapeSegments(queueBranch)
 				ctx.Data["CanSkipMergeForward"] = false // the queue merges forward
 				for _, v := range view {
 					if v.PullID != pull.ID {

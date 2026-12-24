@@ -227,15 +227,8 @@ func MergeStack(ctx context.Context, doer *user_model.User, perm *access_model.P
 	} else if queued {
 		return nil, ErrStackMergeQueue
 	}
-	gitRepo, err := gitrepo.OpenRepository(ctx, chain[0].BaseRepo)
-	if err != nil {
+	if err := CheckStackPulls(ctx, doer, perm, chain, expected, style); err != nil {
 		return nil, err
-	}
-	defer gitRepo.Close()
-	for i, p := range chain {
-		if err := checkStackPull(ctx, doer, perm, gitRepo, chain, p, expected[i].HeadCommitID, base, style); err != nil {
-			return nil, ErrStackMerge{Index: p.Index, Err: err}
-		}
 	}
 
 	merged := make([]int64, 0, len(chain))
@@ -261,8 +254,32 @@ func MergeStack(ctx context.Context, doer *user_model.User, perm *access_model.P
 	return merged, mergeErr
 }
 
-// stackChain returns the pull requests of the stack of pr from the bottom up to pr, refused with ErrStackChanged unless
+// CheckStackPulls checks, without changing anything, that each pull request of chain, a stack from the bottom up
+// with the heads of expected, can be merged with style into the base branch of the stack after the ones below it. The
+// first failure is ErrStackMerge.
+func CheckStackPulls(ctx context.Context, doer *user_model.User, perm *access_model.Permission, chain []*issues_model.PullRequest, expected []StackHead, style repo_model.MergeStyle) error {
+	if err := chain[0].LoadBaseRepo(ctx); err != nil {
+		return err
+	}
+	gitRepo, err := gitrepo.OpenRepository(ctx, chain[0].BaseRepo)
+	if err != nil {
+		return err
+	}
+	defer gitRepo.Close()
+	for i, p := range chain {
+		if err := checkStackPull(ctx, doer, perm, gitRepo, chain, p, expected[i].HeadCommitID, chain[0].BaseBranch, style); err != nil {
+			return ErrStackMerge{Index: p.Index, Err: err}
+		}
+	}
+	return nil
+}
+
+// StackChain returns the pull requests of the stack of pr from the bottom up to pr, refused with ErrStackChanged unless
 // they are the ones of expected, or with ErrStackTooLong.
+func StackChain(ctx context.Context, pr *issues_model.PullRequest, expected []StackHead) ([]*issues_model.PullRequest, error) {
+	return stackChain(ctx, pr, expected)
+}
+
 func stackChain(ctx context.Context, pr *issues_model.PullRequest, expected []StackHead) ([]*issues_model.PullRequest, error) {
 	chain := []*issues_model.PullRequest{pr}
 	stack, err := GetStack(ctx, pr)
@@ -331,35 +348,63 @@ func checkStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 	if err != nil {
 		return err
 	}
+	return asIfTargeting(ctx, p, base, func(ctx context.Context, check *issues_model.PullRequest) error {
+		return CheckPullMergeable(ctx, doer, perm, check, MergeCheckTypeGeneral, false, style)
+	})
+}
 
-	// a copy of its own: the reviews count as they will on base, the check never writes
-	check := *p
+// StackTarget returns a copy of pr that targets base, for the checks of a pull request of a stack that will be
+// retargeted to base once the one below it merges. Nothing is written through it.
+func StackTarget(pr *issues_model.PullRequest, base string) *issues_model.PullRequest {
+	check := *pr
 	check.BaseBranch = base
-	issue := *p.Issue
-	issue.PullRequest = &check
-	check.Issue = &issue
+	if pr.Issue != nil {
+		issue := *pr.Issue
+		issue.PullRequest = &check
+		check.Issue = &issue
+	}
+	return &check
+}
+
+// asIfTargeting runs check on a copy of pr that targets base, with the reviews as they will count there once
+// changeTargetBranch moved it, in a transaction that is rolled back.
+func asIfTargeting(ctx context.Context, pr *issues_model.PullRequest, base string, check func(context.Context, *issues_model.PullRequest) error) error {
+	if err := pr.LoadIssue(ctx); err != nil {
+		return err
+	}
+	target := StackTarget(pr, base)
 	var checkErr error
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
-		if p.BaseBranch != base {
-			if err := issues_model.DowngradeOfficialReviews(ctx, &check); err != nil {
+		if pr.BaseBranch != base {
+			if err := issues_model.DowngradeOfficialReviews(ctx, target); err != nil {
 				return err
 			}
 			// as changeTargetBranch will: the approvals that are stale now are dismissed if the rules of base say so (in
 			// code owners mode the check dismisses all of them, so it never passes a merge the retarget would refuse)
-			if dismiss, _, err := baseDismissMode(ctx, &check); err != nil {
+			if dismiss, _, err := baseDismissMode(ctx, target); err != nil {
 				return err
 			} else if dismiss {
-				if err := issues_model.DismissStaleApprovals(ctx, check.IssueID); err != nil {
+				if err := issues_model.DismissStaleApprovals(ctx, target.IssueID); err != nil {
 					return err
 				}
 			}
 		}
-		checkErr = CheckPullMergeable(ctx, doer, perm, &check, MergeCheckTypeGeneral, false, style)
+		checkErr = check(ctx, target)
 		return errRollback
 	}); !errors.Is(err, errRollback) {
 		return err
 	}
 	return checkErr
+}
+
+// CheckStackedPullBranchProtections is CheckPullBranchProtections for pr, a pull request of a stack that still
+// targets the head branch of the one below it and will be retargeted to base once that one merges: the rules of base,
+// with the reviews as they will count there.
+func CheckStackedPullBranchProtections(ctx context.Context, pr *issues_model.PullRequest, base string, exempt func(*git_model.ProtectedBranch) bool) error {
+	return asIfTargeting(ctx, pr, base, func(ctx context.Context, check *issues_model.PullRequest) error {
+		_, err := CheckPullBranchProtections(ctx, check, false, exempt)
+		return err
+	})
 }
 
 // testChecking runs the conflict check of pr if it is still queued and returns the pull request as it is then, or
@@ -430,31 +475,8 @@ func mergeStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(setting.Git.Timeout.Default)*time.Second)
 	defer cancel()
 
-	pr, err := issues_model.GetPullRequestByID(ctx, p.ID)
+	pr, err := RetargetStackPull(ctx, doer, p, parent, base)
 	if err != nil {
-		return err
-	}
-	if pr.HasMerged {
-		return ErrHasMerged
-	}
-	if err := pr.LoadIssue(ctx); err != nil {
-		return err
-	}
-	if err := pr.Issue.LoadRepo(ctx); err != nil {
-		return err
-	}
-	if pr.BaseBranch != base {
-		if pr.BaseBranch != p.BaseBranch { // retargeted elsewhere meanwhile
-			return ErrStackChanged
-		}
-		oldBase := pr.BaseBranch
-		if err := changeTargetBranch(ctx, pr, doer, base, true, parent); err != nil {
-			return err
-		}
-		notifyRetarget(ctx, doer, pr, oldBase)
-	}
-
-	if pr, err = testChecking(ctx, pr); err != nil {
 		return err
 	}
 	if err := pr.LoadBaseRepo(ctx); err != nil {
@@ -476,6 +498,36 @@ func mergeStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 		return err
 	}
 	return Merge(ctx, pr, doer, gitRepo, style, headCommitID, message, false)
+}
+
+// RetargetStackPull retargets the pull request p of a stack to base, unless it already targets it, and runs its
+// conflict check. parent is the pull request below it that merged, nil if none did. It returns the pull request as it
+// is then, ErrStackChanged if it was retargeted elsewhere meanwhile.
+func RetargetStackPull(ctx context.Context, doer *user_model.User, p, parent *issues_model.PullRequest, base string) (*issues_model.PullRequest, error) {
+	pr, err := issues_model.GetPullRequestByID(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if pr.HasMerged {
+		return nil, ErrHasMerged
+	}
+	if err := pr.LoadIssue(ctx); err != nil {
+		return nil, err
+	}
+	if err := pr.Issue.LoadRepo(ctx); err != nil {
+		return nil, err
+	}
+	if pr.BaseBranch != base {
+		if pr.BaseBranch != p.BaseBranch { // retargeted elsewhere meanwhile
+			return nil, ErrStackChanged
+		}
+		oldBase := pr.BaseBranch
+		if err := changeTargetBranch(ctx, pr, doer, base, true, parent); err != nil {
+			return nil, err
+		}
+		notifyRetarget(ctx, doer, pr, oldBase)
+	}
+	return testChecking(ctx, pr)
 }
 
 // restackStackPull restacks pr when it conflicts with its base branch only because it still carries the commits of

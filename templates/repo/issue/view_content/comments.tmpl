@@ -737,6 +737,7 @@
 					<div class="detail flex-text-block">
 						<span class="tw-text-text-light-2 muted-links">{{/* wraps on phones, unlike .text in an event detail */}}
 							{{template "repo/issue/view_content/merge_queue_reason" $info.Reason}}
+							{{if $info.Parent}}<a href="{{$.RepoLink}}/pulls/{{$info.Parent}}">#{{$info.Parent}}</a>{{end}}
 							{{if $info.SHA}}<a class="tw-font-mono" href="{{$.RepoLink}}/commit/{{PathEscape $info.SHA}}">{{ShortSha $info.SHA}}</a>{{end}}
 						</span>
 					</div>

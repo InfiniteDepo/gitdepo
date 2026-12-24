@@ -15,7 +15,9 @@ import (
 	"unicode/utf8"
 
 	"forgejo.org/models"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
@@ -23,10 +25,12 @@ import (
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/templates"
+	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
 	"forgejo.org/services/branchworkflow"
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
+	"forgejo.org/services/mergequeue"
 	pull_service "forgejo.org/services/pull"
 	repo_service "forgejo.org/services/repository"
 )
@@ -71,7 +75,8 @@ type stackView struct {
 	CanRestack    bool        // the viewer may restack the chain and some pull request of it needs it
 	ChainLinks    template.HTML
 	CanMerge      bool          // the viewer may merge the stack
-	MergeQueue    bool          // the base requires the merge queue, so there is no Merge stack
+	MergeQueue    bool          // the base requires the merge queue: Merge stack adds the stack to it
+	Queued        bool          // this pull request is in the merge queue already
 	TooLong       bool          // the chain is longer than one merge takes
 	MaxMerge      int           // the most pull requests one merge takes
 	Blocked       template.HTML // why Merge stack is disabled
@@ -236,6 +241,13 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 		ctx.ServerError("MergeStylesOf", err)
 		return
 	}
+	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, ctx.Repo.Repository.ID, stack.BaseBranch)
+	if err != nil {
+		ctx.ServerError("GetMatchedProtectedBranchRules", err)
+		return
+	}
+	queueRule := git_model.MergeQueueRule(rules)
+	view.MergeQueue = queueRule != nil
 	for _, s := range []stackStyle{
 		{string(repo_model.MergeStyleMerge), ctx.Tr("repo.pulls.merge_pull_request")},
 		{string(repo_model.MergeStyleRebase), ctx.Tr("repo.pulls.rebase_merge_pull_request")},
@@ -243,7 +255,12 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 		{string(repo_model.MergeStyleSquash), ctx.Tr("repo.pulls.squash_merge_pull_request")},
 		{string(repo_model.MergeStyleFastForwardOnly), ctx.Tr("repo.pulls.fast_forward_only_merge_pull_request")},
 	} {
-		if policy.Allows(repo_model.MergeStyle(s.Value)) {
+		style := repo_model.MergeStyle(s.Value)
+		switch {
+		case !policy.Allows(style):
+		case queueRule != nil && (style == repo_model.MergeStyleFastForwardOnly || // can't be combined with the entries ahead
+			queueRule.MergeQueueMergeStyle != "" && string(style) != queueRule.MergeQueueMergeStyle):
+		default:
 			view.Styles = append(view.Styles, s)
 		}
 	}
@@ -264,12 +281,16 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 			view.Kept++
 		}
 	}
-	if view.MergeQueue, err = pull_service.StackRequiresMergeQueue(ctx, ctx.Repo.Repository.ID, stack.BaseBranch); err != nil {
-		ctx.ServerError("StackRequiresMergeQueue", err)
-		return
+	if view.MergeQueue {
+		e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pull.ID)
+		if err != nil {
+			ctx.ServerError("GetMergeQueueEntryByPullID", err)
+			return
+		}
+		view.Queued = e != nil
 	}
-	view.CanMerge = allowMerge && !view.MergeQueue && !ctx.Repo.PersonalRepoLocked && len(view.Styles) > 0
-	if view.CanMerge && !view.TooLong && view.Blocked == "" {
+	view.CanMerge = allowMerge && !view.Queued && !ctx.Repo.PersonalRepoLocked && len(view.Styles) > 0
+	if view.CanMerge && !view.MergeQueue && !view.TooLong && view.Blocked == "" {
 		prepareStackChildren(ctx, view, stack, current)
 	}
 }
@@ -394,8 +415,10 @@ func stackCause(ctx *context.Context, issue *issues_model.Issue, stopped int64, 
 		return ctx.Tr("repo.pulls.stack.changed"), true, true
 	case errors.Is(cause, pull_service.ErrStackTooLong):
 		return ctx.Tr("repo.pulls.stack.too_long"), true, true
-	case errors.Is(cause, pull_service.ErrStackMergeQueue):
-		return ctx.Tr("repo.pulls.stack.merge_queue_refused"), true, true
+	case errors.Is(cause, mergequeue.ErrNotRequired):
+		return ctx.Tr("repo.pulls.stack.merge_queue_gone"), true, true
+	case errors.As(cause, &pull_model.ErrAlreadyInMergeQueue{}):
+		return ctx.Tr("repo.pulls.merge_queue.already_queued"), false, true
 	case errors.Is(cause, pull_service.ErrStackBaseIsHead):
 		return ctx.Tr("repo.pulls.stack.base_is_head"), false, true
 	case issues_model.IsErrPullRequestAlreadyExists(cause):
@@ -436,6 +459,10 @@ func MergeStack(ctx *context.Context) {
 
 	heads := parseStackHeads(form.Heads)
 	merged, mergeErr := pull_service.MergeStack(ctx, ctx.Doer, &ctx.Repo.Permission, pr, repo_model.MergeStyle(form.Do), heads)
+	if errors.Is(mergeErr, pull_service.ErrStackMergeQueue) { // refused before anything was merged
+		queueStack(ctx, form, issue, heads)
+		return
+	}
 
 	// If the HTTP request is cancelled by the user agent, don't stop work: the pull requests are merged.
 	workCtx, cancelWorkCtx := stdCtx.WithTimeout(stdCtx.WithoutCancel(ctx), time.Duration(setting.Git.Timeout.Default)*time.Second)
@@ -528,6 +555,38 @@ func MergeStack(ctx *context.Context) {
 		ctx.Flash.Error(ctx.Tr("repo.pulls.stack.nothing_merged", reason))
 	default:
 		ctx.Flash.Error(ctx.Tr("repo.pulls.stack.nothing_merged", ctx.Tr("repo.pulls.stack.cant_merge", stackLink(ctx, stopped.Index), reason)))
+	}
+	ctx.Redirect(issue.Link())
+}
+
+// queueStack adds the pull requests of the stack of a pull request, from the bottom up to it, to the merge queue that
+// the base branch of the stack requires.
+func queueStack(ctx *context.Context, form *forms.MergeStackForm, issue *issues_model.Issue, heads []pull_service.StackHead) {
+	err := mergequeue.AddStack(ctx, ctx.Doer, &ctx.Repo.Permission, issue.PullRequest, repo_model.MergeStyle(form.Do), form.DeleteBranchAfterMerge, heads)
+	if err == nil {
+		ctx.Flash.Success(ctx.Locale.TrPluralString(len(heads), "repo.pulls.stack.queued", len(heads)))
+		ctx.Redirect(issue.Link())
+		return
+	}
+	var stopped pull_service.ErrStackMerge
+	cause := err
+	if errors.As(err, &stopped) {
+		cause = stopped.Err
+	}
+	reason, alone, ok := stackCause(ctx, issue, stopped.Index, 0, cause)
+	if msg, refused := ctx.PersonalRepoRefusal(err); refused {
+		reason, alone, ok = msg, true, true
+	}
+	switch {
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Flash.Error(ctx.Tr("repo.pulls.stack.nothing_queued", ctx.Tr("repo.pulls.no_merge_access")))
+	case !ok:
+		ctx.ServerError("AddStack", err)
+		return
+	case alone:
+		ctx.Flash.Error(ctx.Tr("repo.pulls.stack.nothing_queued", reason))
+	default:
+		ctx.Flash.Error(ctx.Tr("repo.pulls.stack.nothing_queued", ctx.Tr("repo.pulls.stack.cant_merge", stackLink(ctx, stopped.Index), reason)))
 	}
 	ctx.Redirect(issue.Link())
 }

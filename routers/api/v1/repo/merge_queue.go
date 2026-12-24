@@ -5,6 +5,7 @@ package repo
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
 	"forgejo.org/models"
@@ -299,5 +300,132 @@ func mergeCheckError(ctx *context.APIContext, pr *issues_model.PullRequest, err 
 		ctx.Error(http.StatusMethodNotAllowed, "Protected branch "+pr.BaseBranch+" requires signed commits but this merge would not be signed", err)
 	} else {
 		ctx.InternalServerError(err)
+	}
+}
+
+// AddStackToMergeQueue adds the pull requests of a stack to the merge queue of its base branch
+func AddStackToMergeQueue(ctx *context.APIContext) {
+	// swagger:operation POST /repos/{owner}/{repo}/pulls/{index}/stack/merge-queue repository repoAddStackToMergeQueue
+	// ---
+	// summary: Add the pull requests of a stack, from the bottom up to this one, to the merge queue
+	// description: The base branch of the stack must have a branch protection rule that requires a merge queue. The
+	//   pull requests join the queue one after the other, in order, after the same checks as Merge stack. Each but the
+	//   bottom one keeps targeting the head branch of the one below it until that one merges, is tested with only its
+	//   own commits when that one is squash- or rebase-merged, and leaves the queue when that one leaves it unmerged.
+	//   Either all of them are added or none.
+	// produces:
+	// - application/json
+	// parameters:
+	// - name: owner
+	//   in: path
+	//   description: owner of the repo
+	//   type: string
+	//   required: true
+	// - name: repo
+	//   in: path
+	//   description: name of the repo
+	//   type: string
+	//   required: true
+	// - name: index
+	//   in: path
+	//   description: index of the top pull request to add
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: body
+	//   in: body
+	//   schema:
+	//     $ref: "#/definitions/AddStackToMergeQueueOption"
+	// responses:
+	//   "201":
+	//     "$ref": "#/responses/MergeQueueEntryList"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	//   "405":
+	//     "$ref": "#/responses/error"
+	//   "409":
+	//     "$ref": "#/responses/error"
+	//   "413":
+	//     "$ref": "#/responses/quotaExceeded"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+	//   "423":
+	//     "$ref": "#/responses/repoArchivedError"
+
+	form := web.GetForm(ctx).(*api.AddStackToMergeQueueOption)
+	pr, ok := pullForMergeQueue(ctx)
+	if !ok {
+		return
+	}
+	heads := make([]pull_service.StackHead, len(form.PullRequests))
+	for i, h := range form.PullRequests {
+		heads[i] = pull_service.StackHead{Index: h.Number, HeadCommitID: h.HeadSHA}
+	}
+	err := mergequeue.AddStack(ctx, ctx.Doer(), &ctx.Repo().Permission, pr, repo_model.MergeStyle(form.Do), form.DeleteBranchAfterMerge, heads)
+	if err != nil {
+		stackMergeQueueError(ctx, pr, err)
+		return
+	}
+	// pr targets the head branch of the one below it: the queue is the bottom one's
+	branch := pr.BaseBranch
+	e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pr.ID)
+	if err != nil {
+		ctx.InternalServerError(err)
+		return
+	} else if e != nil {
+		branch = e.BaseBranch
+	}
+	view, _, err := mergequeue.View(ctx, ctx.Repo().Repository, branch)
+	if err != nil {
+		ctx.InternalServerError(err)
+		return
+	}
+	stack := make(map[int64]bool, len(heads))
+	for _, h := range heads {
+		stack[h.Index] = true
+	}
+	list := make([]*api.MergeQueueEntry, 0, len(heads))
+	for _, v := range view {
+		if stack[v.Pull.Index] {
+			list = append(list, toMergeQueueEntry(ctx, v))
+		}
+	}
+	ctx.JSON(http.StatusCreated, list)
+}
+
+// stackMergeQueueError answers a refused AddStack
+func stackMergeQueueError(ctx *context.APIContext, pr *issues_model.PullRequest, err error) {
+	var stopped pull_service.ErrStackMerge
+	if errors.As(err, &stopped) {
+		pr = &issues_model.PullRequest{Index: stopped.Index, BaseBranch: pr.BaseBranch}
+	}
+	prefix := ""
+	if stopped.Index != 0 {
+		prefix = fmt.Sprintf("pull request #%d: ", stopped.Index)
+	}
+	switch {
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden, "AddStackToMergeQueue", "user may not add the pull requests to the merge queue")
+	case errors.Is(err, mergequeue.ErrNotRequired):
+		ctx.Error(http.StatusMethodNotAllowed, "AddStackToMergeQueue", "the base branch of the stack has no merge queue")
+	case errors.Is(err, pull_service.ErrStackChanged):
+		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", "pull_requests is not the stack from its bottom up to this pull request")
+	case errors.Is(err, pull_service.ErrStackTooLong):
+		ctx.Error(http.StatusUnprocessableEntity, "AddStackToMergeQueue", fmt.Sprintf("the stack has more than %d pull requests", pull_service.MaxMergeStackSize))
+	case errors.As(err, &quota_model.ErrPersonalRepoLimit{}):
+		ctx.Error(http.StatusRequestEntityTooLarge, "AddStackToMergeQueue", err)
+	case errors.As(err, &pull_model.ErrAlreadyInMergeQueue{}):
+		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", prefix+"the pull request is already in the merge queue")
+	case models.IsErrSHADoesNotMatch(err):
+		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", prefix+"the head of the pull request is not head_sha")
+	case errors.Is(err, pull_service.ErrStackBaseIsHead), issues_model.IsErrPullRequestAlreadyExists(err):
+		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", prefix+"it can't be retargeted to the base branch of the stack")
+	case models.IsErrInvalidMergeStyle(err):
+		e, _ := errors.AsType[models.ErrInvalidMergeStyle](err)
+		ctx.Error(http.StatusUnprocessableEntity, "AddStackToMergeQueue", mergeStyleError(err, e.Style))
+	default:
+		mergeCheckError(ctx, pr, err)
 	}
 }

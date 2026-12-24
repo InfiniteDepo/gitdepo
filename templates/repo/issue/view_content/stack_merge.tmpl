@@ -4,8 +4,8 @@
 	<div>
 		{{ctx.Locale.Tr "repo.pulls.stack.stacked_on" (HTMLFormat `<a href="%s">#%d</a>` $stack.Parent.Link $stack.Parent.Index) (HTMLFormat "<code>%s</code>" .Issue.PullRequest.BaseBranch) (HTMLFormat "<code>%s</code>" $stack.Base)}}
 	</div>
-	{{if $stack.MergeQueue}}
-		<div class="text grey" id="merge-stack-queue">{{svg "octicon-info" 16}} {{ctx.Locale.Tr "repo.pulls.stack.merge_queue" (HTMLFormat "<code>%s</code>" $stack.Base)}}</div>
+	{{if and $stack.MergeQueue $stack.Queued}}
+		<div class="text grey" id="merge-stack-queue">{{svg "octicon-info" 16}} {{ctx.Locale.Tr "repo.pulls.stack.in_merge_queue" (HTMLFormat "<code>%s</code>" $stack.Base)}}</div>
 	{{else if $stack.CanMerge}}
 		{{if $stack.Blocked}}
 			<div class="text red" id="merge-stack-blocked">{{svg "octicon-x" 16}} {{$stack.Blocked}}</div>
@@ -18,7 +18,7 @@
 		{{if $stack.StyleRules}}<div class="text grey" id="merge-stack-style-rules">{{svg "octicon-info" 16}} {{ctx.Locale.Tr "repo.pulls.merge_styles_limited" $stack.StyleRules}}</div>{{end}}
 		<div class="pull-stack-actions">
 			<button type="button" class="ui primary button" command="show-modal" commandfor="merge-stack" {{if or $stack.Blocked $stack.TooLong}}disabled aria-describedby="merge-stack-blocked"{{end}}>
-				{{ctx.Locale.TrPluralString $count "repo.pulls.stack.merge_button" $count $stack.Base}}
+				{{if $stack.MergeQueue}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.queue_button" $count $stack.Base}}{{else}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.merge_button" $count $stack.Base}}{{end}}
 			</button>
 			<span class="text grey">{{ctx.Locale.Tr "repo.pulls.stack.merges_in_order" $stack.ChainLinks}}</span>
 		</div>
@@ -27,7 +27,7 @@
 {{if and $stack.CanMerge (not $stack.Blocked) (not $stack.TooLong)}}
 	<dialog class="modal" closedby="any" id="merge-stack" aria-labelledby="merge-stack-title">
 		<article>
-			<header id="merge-stack-title">{{ctx.Locale.TrPluralString $count "repo.pulls.stack.confirm_title" $count $stack.Base}}</header>
+			<header id="merge-stack-title">{{if $stack.MergeQueue}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.queue_confirm_title" $count $stack.Base}}{{else}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.confirm_title" $count $stack.Base}}{{end}}</header>
 			<form class="ui form" method="post" action="{{.Link}}/merge_stack">
 				<div class="content">
 					<ol class="pull-stack-confirm-list" role="list">
@@ -36,7 +36,7 @@
 						{{end}}
 					</ol>
 					<p>
-						{{ctx.Locale.Tr "repo.pulls.stack.confirm_text" (HTMLFormat "<code>%s</code>" $stack.Base)}}
+						{{if $stack.MergeQueue}}{{ctx.Locale.Tr "repo.pulls.stack.queue_confirm_text" (HTMLFormat "<code>%s</code>" $stack.Base) (HTMLFormat "<code>%s</code>" $stack.Base)}}{{else}}{{ctx.Locale.Tr "repo.pulls.stack.confirm_text" (HTMLFormat "<code>%s</code>" $stack.Base)}}{{end}}
 						{{if $stack.ChildrenCount}}{{ctx.Locale.TrPluralString $stack.ChildrenCount "repo.pulls.stack.confirm_children" $stack.Children (HTMLFormat "<code>%s</code>" $stack.Base)}}{{end}}
 					</p>
 					<div class="field">
@@ -60,7 +60,7 @@
 				</div>
 				<div class="actions">
 					<button type="button" command="close" commandfor="merge-stack" class="ui button">{{svg "octicon-x"}}{{ctx.Locale.Tr "cancel"}}</button>
-					<button type="submit" class="ui primary button">{{svg "octicon-git-merge"}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.confirm_button" $count}}</button>
+					<button type="submit" class="ui primary button">{{svg "octicon-git-merge"}}{{if $stack.MergeQueue}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.queue_confirm_button" $count}}{{else}}{{ctx.Locale.TrPluralString $count "repo.pulls.stack.confirm_button" $count}}{{end}}</button>
 				</div>
 			</form>
 		</article>

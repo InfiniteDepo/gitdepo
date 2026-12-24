@@ -54,6 +54,10 @@ type MergeQueueEntry struct {
 	EnqueuedByID  int64                 `xorm:"NOT NULL"`
 	EnqueuedUnix  timeutil.TimeStamp    `xorm:"created"`
 	StartedUnix   timeutil.TimeStamp    `xorm:"NOT NULL DEFAULT 0"`
+	// a pull request of a stack: the pull request it is stacked on, queued ahead of it (0 = none), and that one's head
+	// when both were added; until it merges this one targets its head branch and is tested with only its own commits
+	StackParentID   int64  `xorm:"NOT NULL DEFAULT 0"`
+	StackParentHead string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 }
 
 func init() {
