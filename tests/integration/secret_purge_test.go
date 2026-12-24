@@ -23,9 +23,11 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/storage"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/services/repobundle"
 	"forgejo.org/services/secretpurge"
 
 	"github.com/stretchr/testify/assert"
@@ -41,6 +43,20 @@ func stepOf(t *testing.T, report *secretpurge.Report, name string) *secretpurge.
 	}
 	require.Failf(t, "no step", "%s", name)
 	return nil
+}
+
+// failingDelete is a bundle store that can't delete.
+type failingDelete struct{ storage.ObjectStorage }
+
+func (failingDelete) Delete(string) error { return errors.New("storage down") }
+
+// bundleHas reports whether the bundle file holds object.
+func bundleHas(t *testing.T, file, object string) bool {
+	t.Helper()
+	dir := t.TempDir()
+	gitInput(t, dir, "", "init", "--quiet", "--bare")
+	gitInput(t, dir, "", "fetch", "--quiet", file, "+refs/*:refs/bundle/*")
+	return gitHas(dir, object)
 }
 
 func TestSecretPurge(t *testing.T) {
@@ -182,14 +198,30 @@ func TestSecretPurge(t *testing.T) {
 			MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/user2/repo1/archive/"+trialCommit+".zip").AddTokenAuth(token), http.StatusOK)
 			require.NotZero(t, unittest.GetCount(t, &repo_model.RepoArchiver{RepoID: repo.ID}))
 
+			// and a bundle written while the merge queue branch held the trial commit
+			backups := mockBackups(t)
+			bundle, err := repobundle.Export(ctx, repo)
+			require.NoError(t, err)
+			bundleFile := filepath.Join(backups, bundle.Path)
+			require.True(t, bundleHas(t, bundleFile, trialBlob))
+
 			since := auditSinceID(t)
 			text, extra := private.SecretPurge(ctx, private.SecretPurgeParams{Repo: repo.FullName(), Objects: objects})
 			require.NoError(t, extra.Error)
 			assert.Contains(t, text, `"dry_run":true`, "the command only reports without --run")
 
-			report := purge(api.SecretPurgeOption{Objects: objects, DryRun: &dryRunOff}, http.StatusOK)
+			// a bundle that can't be deleted leaves the purge unfinished
+			s := storage.Backups
+			restore := test.MockVariableValue(&repobundle.Store, func() storage.ObjectStorage { return failingDelete{s} })
+			report := purge(api.SecretPurgeOption{Objects: objects, DryRun: &dryRunOff, DropExportChains: true}, http.StatusOK)
+			restore()
 			assert.False(t, report.DryRun)
-			assert.True(t, report.Complete)
+			assert.False(t, report.Complete)
+			chains := stepOf(t, report, "export_chains")
+			assert.False(t, chains.Done)
+			assert.Contains(t, chains.Note, "could not be deleted")
+			assert.FileExists(t, bundleFile)
+			unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: bundle.ID})
 			for _, o := range report.Objects {
 				assert.True(t, o.Gone, o.ID)
 			}
@@ -206,12 +238,28 @@ func TestSecretPurge(t *testing.T) {
 			assert.NoDirExists(t, keptDir)
 			assert.Contains(t, stepOf(t, report, "kept_move_copies").Items, fmt.Sprint(kept.ID))
 			assert.NotEmpty(t, gitInput(t, dir, "", "rev-parse", "master"), "branches stay")
+
+			// again with a working bundle store: the bundle is gone, and a new one doesn't hold the objects
+			report = purge(api.SecretPurgeOption{Objects: objects, DryRun: &dryRunOff, DropExportChains: true}, http.StatusOK)
+			assert.True(t, report.Complete)
+			assert.True(t, stepOf(t, report, "export_chains").Done)
+			assert.NoFileExists(t, bundleFile)
+			unittest.AssertNotExistsBean(t, &repo_model.RepoBundle{ID: bundle.ID})
+			next, err := repobundle.Export(ctx, repo)
+			require.NoError(t, err)
+			assert.False(t, bundleHas(t, filepath.Join(backups, next.Path), trialBlob))
+
 			entries := auditActions(t, since, "repo.objects.purged")
-			require.Len(t, entries, 2)
+			require.Len(t, entries, 3)
 			data := auditData(t, entries[1])
 			assert.Equal(t, false, data["dry_run"])
 			assert.Contains(t, data["objects"], oldBlob)
-			assert.Equal(t, true, auditData(t, repoOne(t, since, "repo.objects.purge_finished", repo))["complete"])
+			finished := auditActions(t, since, "repo.objects.purge_finished")
+			require.Len(t, finished, 2)
+			assert.Equal(t, false, auditData(t, finished[0])["complete"])
+			data = auditData(t, finished[1])
+			assert.Equal(t, true, data["complete"])
+			assert.Equal(t, map[string]any{"bundles_deleted": float64(1)}, data["counts"])
 		})
 	})
 }

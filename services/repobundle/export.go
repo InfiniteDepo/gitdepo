@@ -301,3 +301,19 @@ func deleteChain(ctx context.Context, full *repo_model.RepoBundle) error {
 	}
 	return repo_model.DeleteRepoBundleChain(ctx, full.ID)
 }
+
+// DeleteBundles deletes bundles, file then row, and returns how many it deleted. It stops at the first file it can't
+// delete; that bundle keeps its row.
+func DeleteBundles(ctx context.Context, bundles []*repo_model.RepoBundle) (int, error) {
+	for i, b := range bundles {
+		if b.Path != "" {
+			if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return i, fmt.Errorf("delete bundle %d: %w", b.ID, err)
+			}
+		}
+		if _, err := db.DeleteByID[repo_model.RepoBundle](ctx, b.ID); err != nil {
+			return i, err
+		}
+	}
+	return len(bundles), nil
+}

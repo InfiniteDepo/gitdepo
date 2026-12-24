@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package secretpurge removes objects a user rewrote out of a repository's history from every place gitdepo keeps
-// them: reflogs, trial-merge refs and retired packs, and reports the stored copies (snapshots, export chains) that
-// may still hold them. gitdepo doesn't rewrite history itself: the objects must no longer be reachable from the
-// repository's branches, tags and pull request heads. See docs/backup-pull-requests-and-purge.md.
+// them: reflogs, trial-merge refs, retired packs and the copies it can delete (bundles among them), and reports the
+// snapshots that may still hold them. gitdepo doesn't rewrite history itself: the objects must no longer be
+// reachable from the repository's branches, tags and pull request heads. See docs/backup-pull-requests-and-purge.md.
 package secretpurge
 
 import (
@@ -30,6 +30,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 )
 
@@ -49,18 +50,13 @@ type Copy struct {
 	Created time.Time `json:"created"`
 }
 
-// CopyStore lists the stored copies of a repository and drops them. Drop returns util.ErrPermissionDenied for
-// copies gitdepo must not delete (snapshots).
+// CopyStore lists the stored copies of a repository.
 type CopyStore interface {
 	List(ctx context.Context, repo *repo_model.Repository) ([]Copy, error)
-	Drop(ctx context.Context, repo *repo_model.Repository, ids []string) error
 }
 
 // Snapshots is set by the service that keeps snapshots; nil means this instance keeps no list of them.
 var Snapshots CopyStore
-
-// ExportChains is set by the service that keeps export chains; nil means this instance keeps no list of them.
-var ExportChains CopyStore
 
 // Options choose what Purge does. Without DryRun = false it only reports.
 type Options struct {
@@ -128,8 +124,9 @@ type purge struct {
 	dir    string
 	opts   Options
 	report *Report
-	// keptLeft is set when an old copy of a storage move couldn't be removed
-	keptLeft bool
+	// left is set when a copy that may hold the objects (an old copy of a storage move, a bundle) remains
+	left           bool
+	bundlesDeleted int
 }
 
 func (p *purge) exec(cmd *git.Command) (string, error) {
@@ -151,8 +148,8 @@ func lines(s string) []string {
 }
 
 // Purge runs the ordered removal on repo: reflog expiry, trial-merge refs, retired packs, the old copies of storage
-// moves, the pack cache and stored archives, then reports snapshots and export chains (dropping these with
-// DropExportChains), and checks that every object is gone. A dry run changes nothing. A real run holds the
+// moves, the pack cache and stored archives, then reports snapshots and the repository's bundles (deleting these
+// with DropExportChains), and checks that every object is gone. A dry run changes nothing. A real run holds the
 // repository's write lock exclusively, so no push runs during `git gc --prune=now`, and is refused while a storage
 // move runs. Every run is recorded in the audit log before anything is removed.
 func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Report, error) {
@@ -196,7 +193,7 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 	if !opts.DryRun {
 		// the objects are gone already: a failure to record the outcome is only logged
 		if err := repo_model.RecordRepo(ctx, "repo.objects.purge_finished", repo, map[string]any{
-			"objects": objects, "complete": p.report.Complete,
+			"objects": objects, "complete": p.report.Complete, "counts": map[string]any{"bundles_deleted": p.bundlesDeleted},
 		}); err != nil {
 			log.Error("Recording the purge of repository %d: %v", repo.ID, err)
 		}
@@ -232,7 +229,7 @@ func (p *purge) run() error {
 		}
 		p.report.Steps = append(p.report.Steps, s)
 	}
-	p.report.Complete = !p.opts.DryRun && !p.keptLeft
+	p.report.Complete = !p.opts.DryRun && !p.left
 	for _, obj := range p.report.Objects {
 		_, err := p.exec(git.NewCommand(p.ctx, "cat-file", "-e").AddDynamicArguments(obj.ID))
 		obj.Gone = err != nil
@@ -425,7 +422,7 @@ func (p *purge) keptMoveCopies() (*Step, error) {
 		if !removed {
 			// a rollback fills it now: the purge is not complete
 			s.Note = "a rollback of a move fills its old copy: purge again once it ended"
-			p.keptLeft = true
+			p.left = true
 			continue
 		}
 		s.Done = true
@@ -473,52 +470,57 @@ func (p *purge) archives() (*Step, error) {
 	return s, nil
 }
 
-func (p *purge) listCopies(name string, store CopyStore) (*Step, []Copy, error) {
-	s := &Step{Name: name, Items: []string{}}
-	if store == nil {
-		s.Note = "this instance keeps no list of them"
-		return s, nil, nil
-	}
-	copies, err := store.List(p.ctx, p.repo)
-	for _, c := range copies {
-		s.Items = append(s.Items, fmt.Sprintf("%s (%s)", c.ID, c.Created.UTC().Format(time.RFC3339)))
-	}
-	return s, copies, err
-}
-
 // snapshots reports the snapshots taken before now: they may hold the objects, and gitdepo doesn't delete them.
 func (p *purge) snapshots() (*Step, error) {
-	s, _, err := p.listCopies("snapshots", Snapshots)
+	s := &Step{Name: "snapshots", Items: []string{}}
 	if Snapshots == nil {
 		share := p.repo.StorageShare
 		if share == "" {
 			share = "the repository root (" + setting.RepoRootPath + ")"
 		}
 		s.Note = "this instance keeps no list of snapshots: check the snapshots of " + share
-	} else if len(s.Items) > 0 {
+		return s, nil
+	}
+	copies, err := Snapshots.List(p.ctx, p.repo)
+	for _, c := range copies {
+		s.Items = append(s.Items, fmt.Sprintf("%s (%s)", c.ID, c.Created.UTC().Format(time.RFC3339)))
+	}
+	if len(s.Items) > 0 {
 		s.Note = "these snapshots may still hold the objects: delete them or let them expire"
 	}
 	return s, err
 }
 
-// exportChains reports the export chains of the repository and drops them with DropExportChains.
+// exportChains lists the repository's bundles ([backups]): any of them, written before the history was rewritten,
+// may hold the objects. With DropExportChains a real run deletes them all (the next scheduled export writes a new full
+// bundle); a purge that leaves one is not complete.
 func (p *purge) exportChains() (*Step, error) {
-	s, copies, err := p.listCopies("export_chains", ExportChains)
-	if err != nil || len(copies) == 0 {
-		return s, err
+	s := &Step{Name: "export_chains", Items: []string{}}
+	bundles, err := repo_model.FindRepoBundles(p.ctx, p.repo.ID)
+	if err != nil {
+		return nil, err
 	}
-	if !p.opts.DropExportChains || p.opts.DryRun {
-		s.Note = "these export chains may still hold the objects: run again with drop_export_chains to drop them"
+	for _, b := range bundles {
+		s.Items = append(s.Items, fmt.Sprintf("bundle %d of chain %d (%s)", b.ID, b.ChainID(), b.CreatedUnix.AsTime().UTC().Format(time.RFC3339)))
+	}
+	if len(bundles) == 0 {
 		return s, nil
 	}
-	ids := make([]string, 0, len(copies))
-	for _, c := range copies {
-		ids = append(ids, c.ID)
+	if p.opts.DryRun || !p.opts.DropExportChains {
+		s.Note = "these bundles may still hold the objects: run again with drop_export_chains to delete them"
+		p.left = true
+		return s, nil
 	}
-	if err := ExportChains.Drop(p.ctx, p.repo, ids); err != nil {
-		return s, err
+	n, err := repobundle.DeleteBundles(p.ctx, bundles)
+	p.bundlesDeleted = n
+	if err != nil {
+		log.Error("Purge of repository %d: %v", p.repo.ID, err)
+		s.Note = fmt.Sprintf("%d of %d bundles could not be deleted: run again", len(bundles)-n, len(bundles))
+		p.left = true
+		return s, nil
 	}
 	s.Done = true
+	s.Note = "the next scheduled export writes a new full bundle"
 	return s, nil
 }
 
