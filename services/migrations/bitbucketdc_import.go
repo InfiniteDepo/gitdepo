@@ -447,12 +447,12 @@ func applyBitbucketImport(ctx context.Context, doer *user_model.User, org *organ
 		for _, ritem := range item.repos {
 			if ritem.Status == BitbucketReused && ctx.Err() == nil {
 				// first, so a pull request merged in Bitbucket finds its merge commit
-				if refs, deleted, err := refreshBitbucketRefs(ctx, doer, ritem.repo, ritem.OldHTTP, opts.Token); err != nil {
+				if refs, err := refreshBitbucketRefs(ctx, doer, ritem.repo, ritem.OldHTTP, opts.Token); err != nil {
 					item := &BitbucketImportItem{Kind: "refs", Bitbucket: ritem.Bitbucket, Name: ritem.Name}
 					failure(item, fmt.Errorf("%w; run the import again", err))
 					report.Items = append(report.Items, item)
 				} else {
-					addBitbucketRefsReport(report, ritem, refs, deleted)
+					addBitbucketRefsReport(report, ritem, refs)
 				}
 			}
 			if ritem.Status == BitbucketReused && opts.PullRequests && ctx.Err() == nil {

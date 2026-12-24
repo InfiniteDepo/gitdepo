@@ -33,7 +33,7 @@ import (
 const BitbucketUpdated = "updated"
 
 // bitbucketDeltaRef is where a delta run fetches the pull request heads to, for as long as it runs.
-const bitbucketDeltaRef = "refs/bitbucket-delta/"
+const bitbucketDeltaRef = git.BitbucketDeltaPrefix
 
 func gitRefCommit(ctx context.Context, repo *repo_model.Repository, ref string) (string, error) {
 	out, _, err := git.NewCommand(ctx, "rev-parse", "--verify", "--quiet").AddDynamicArguments(ref + "^{commit}").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})

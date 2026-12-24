@@ -11,9 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
-	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -22,14 +20,15 @@ import (
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
+	notify_service "forgejo.org/services/notify"
 	"forgejo.org/services/pull"
 )
 
 // bitbucketRefs is what a later run did to the branches and tags of an imported repository.
 type bitbucketRefs struct {
 	updated, created, tags int
-	forced                 []string          // unprotected branches moved to a tip that doesn't contain gitdepo's
-	kept                   map[string]string // ref -> why Bitbucket's tip wasn't applied
+	forced                 []string          // unprotected branches Bitbucket rewrote, followed
+	kept                   map[string]string // ref -> why Bitbucket's tip wasn't applied, reported this run
 }
 
 func (r *bitbucketRefs) keep(ref, reason string) {
@@ -82,108 +81,215 @@ func localRefs(ctx context.Context, repo *repo_model.Repository, prefixes ...str
 	return parseRefs(out), err
 }
 
+// Why a ref is kept, each with the short code its record stores, so it is reported once per state.
+var bitbucketRefKept = map[string]string{
+	"deleted":   "deleted in Bitbucket: kept in gitdepo",
+	"gone":      "deleted in gitdepo: not brought back",
+	"tag":       "the tag points to another commit in Bitbucket: gitdepo's kept",
+	"protected": "the protected branch doesn't fast-forward to Bitbucket's tip: gitdepo's kept",
+	"both":      "moved in gitdepo and rewritten in Bitbucket: gitdepo's kept",
+}
+
+// bitbucketRefState is the state a kept ref's record stores: why, Bitbucket's tip and gitdepo's.
+func bitbucketRefState(code, bitbucket, local string) string {
+	return code + ":" + bitbucket + ":" + local
+}
+
+// note records what was seen of the ref: synced, the Bitbucket tip gitdepo's ref was last in step with, and, for a
+// kept ref, its state, which is reported only when it differs from the one last reported.
+func (r *bitbucketRefs) note(ctx context.Context, repoID int64, rec *repo_model.BitbucketRef, ref, synced, code, bitbucket, local string) error {
+	state := ""
+	if code != "" {
+		state = bitbucketRefState(code, bitbucket, local)
+		if rec == nil || rec.Reported != state {
+			r.keep(ref, bitbucketRefKept[code])
+		}
+	}
+	return repo_model.SetBitbucketRef(ctx, repoID, rec, ref, synced, state)
+}
+
 // refreshBitbucketRefs brings the branches and tags of an imported repository up to Bitbucket's: new ones are added,
-// a branch Bitbucket moved forward follows it, and the rest is reported, never lost. A protected branch, or any branch
-// gitdepo has commits on that Bitbucket's tip doesn't contain, only moves forward; an unprotected one Bitbucket
-// rewrote follows it and is named in the report. A tag Bitbucket moved keeps gitdepo's commit; a branch or tag
-// deleted in Bitbucket is kept. It changes nothing when Bitbucket has nothing new.
-func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, cloneURL, token string) (*bitbucketRefs, []string, error) {
+// a branch Bitbucket moved forward follows it, and the rest is reported once, never lost. A branch Bitbucket rewrote
+// follows it only when it is unprotected and gitdepo's tip is still the Bitbucket tip it was last in step with; a tag
+// Bitbucket moved, a ref deleted in Bitbucket or one deleted in gitdepo is kept as gitdepo has it. Refs created in
+// gitdepo are never Bitbucket's. Only a tip the fetch brought that equals the one Bitbucket listed is applied.
+func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, cloneURL, token string) (*bitbucketRefs, error) {
 	r := &bitbucketRefs{kept: map[string]string{}}
 	cmd, env, err := bitbucketRemote(ctx, cloneURL, token)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	out, err := runBitbucketRemote(repo, cmd.AddArguments("ls-remote", "--heads", "--tags").AddDashesAndList(cloneURL), env)
 	if err != nil {
-		return nil, nil, fmt.Errorf("listing the branches and tags: %w", err)
+		return nil, fmt.Errorf("listing the branches and tags: %w", err)
 	}
 	remote := parseRefs(out)
 	local, err := localRefs(ctx, repo, "refs/heads/", "refs/tags/")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var deleted []string
-	for ref := range local {
-		if _, ok := remote[ref]; !ok {
-			deleted = append(deleted, ref)
+	records, err := repo_model.FindBitbucketRefs(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	origin, err := repo_model.GetBitbucketOrigin(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	owed := origin != nil && origin.RefsSyncOwed
+	for _, name := range slices.Sorted(maps.Keys(records)) {
+		if rec := records[name]; rec.Bitbucket != "" && remote[name] == "" {
+			if err := r.note(ctx, repo.ID, rec, name, "", "deleted", "", local[name]); err != nil {
+				return nil, err
+			}
 		}
 	}
-	slices.Sort(deleted)
-	news := false
-	for ref, sha := range remote {
-		news = news || local[ref] != sha
+	var pending []string
+	for _, ref := range slices.Sorted(maps.Keys(remote)) {
+		tip, old, rec := remote[ref], local[ref], records[ref]
+		switch {
+		case tip == old:
+			if err := r.note(ctx, repo.ID, rec, ref, tip, "", "", ""); err != nil {
+				return nil, err
+			}
+		case old == "" && rec != nil && rec.Bitbucket != "":
+			if err := r.note(ctx, repo.ID, rec, ref, rec.Bitbucket, "gone", tip, ""); err != nil {
+				return nil, err
+			}
+		case rec != nil && rec.Reported != "" && strings.HasSuffix(rec.Reported, ":"+tip+":"+old):
+			// kept and reported as it is: nothing new on either side
+		default:
+			pending = append(pending, ref)
+		}
 	}
-	if !news {
-		return r, deleted, nil
+	if len(pending) == 0 && !owed {
+		return r, nil
 	}
 
 	ctx, release, err := repo_module.LockWrite(ctx, repo)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer release()
+	var moved []bitbucketMovedRef
+	if len(pending) > 0 {
+		if moved, err = applyBitbucketRefs(ctx, r, repo, cloneURL, token, remote, records, pending); err != nil {
+			return nil, err
+		}
+	}
+	if len(moved) > 0 || owed {
+		if err := syncBitbucketRefs(ctx, doer, repo, moved); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
+}
+
+type bitbucketMovedRef struct {
+	ref      string
+	old, tip string
+}
+
+// applyBitbucketRefs fetches the pending refs into the temporary namespace and applies each one's tip, under the
+// write lock. It records that a sync is owed before it moves the first ref.
+func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.Repository, cloneURL, token string, remote map[string]string, records map[string]*repo_model.BitbucketRef, pending []string) ([]bitbucketMovedRef, error) {
 	defer func() {
 		if err := dropBitbucketDeltaRefs(context.WithoutCancel(ctx), repo); err != nil {
 			log.Error("Bitbucket import: removing %s of %s: %v", bitbucketDeltaRef, repo.FullName(), err)
 		}
 	}()
 	if err := dropBitbucketDeltaRefs(ctx, repo); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if cmd, env, err = bitbucketRemote(ctx, cloneURL, token); err != nil {
-		return nil, nil, err
+	cmd, env, err := bitbucketRemote(ctx, cloneURL, token)
+	if err != nil {
+		return nil, err
 	}
 	if _, err := runBitbucketRemote(repo, cmd.AddArguments("fetch", "--no-tags", "--quiet").
 		AddDashesAndList(cloneURL, "+refs/heads/*:"+bitbucketDeltaRef+"heads/*", "+refs/tags/*:"+bitbucketDeltaRef+"tags/*"), env); err != nil {
-		return nil, nil, fmt.Errorf("fetching the branches and tags: %w", err)
+		return nil, fmt.Errorf("fetching the branches and tags: %w", err)
 	}
 	fetched, err := localRefs(ctx, repo, bitbucketDeltaRef+"heads/", bitbucketDeltaRef+"tags/")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if local, err = localRefs(ctx, repo, "refs/heads/", "refs/tags/"); err != nil { // as it is under the lock
-		return nil, nil, err
+	local, err := localRefs(ctx, repo, "refs/heads/", "refs/tags/") // as it is under the lock
+	if err != nil {
+		return nil, err
 	}
-	var moved []string // branches whose tip changed
-	for _, from := range slices.Sorted(maps.Keys(fetched)) {
-		ref := "refs/" + strings.TrimPrefix(from, bitbucketDeltaRef)
-		tip, old := fetched[from], local[ref]
-		if tip == old {
+	owed := false
+	var moved []bitbucketMovedRef
+	for _, ref := range pending {
+		tip, old, rec := remote[ref], local[ref], records[ref]
+		if fetched[bitbucketDeltaRef+strings.TrimPrefix(ref, "refs/")] != tip {
+			r.keep(ref, "changed in Bitbucket while reading: run the import again")
 			continue
 		}
 		tag := strings.HasPrefix(ref, "refs/tags/")
-		if old != "" && tag {
-			r.keep(ref, "the tag points to another commit in Bitbucket: gitdepo's kept")
-			continue
-		}
-		if old != "" {
+		code := ""
+		switch {
+		case tip == old:
+			code = "-" // in step meanwhile
+		case old == "" && rec != nil && rec.Bitbucket != "":
+			code = "gone"
+		case old != "" && tag:
+			code = "tag"
+		case old != "":
 			base, _, err := git.NewCommand(ctx, "merge-base").AddDynamicArguments(old, tip).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 			base = strings.TrimSpace(base)
 			switch {
 			case err == nil && base == tip:
-				continue // gitdepo is ahead: nothing to take
+				code = "-" // gitdepo is ahead: in step with Bitbucket's tip, nothing to take
 			case err == nil && base == old: // a fast-forward
 			default:
 				protected, err := git_model.IsBranchProtected(ctx, repo.ID, strings.TrimPrefix(ref, "refs/heads/"))
-				if err != nil {
-					return nil, nil, err
+				switch {
+				case err != nil:
+					return nil, err
+				case protected:
+					code = "protected"
+				case rec == nil || rec.Bitbucket != old:
+					code = "both" // gitdepo's tip isn't the last Bitbucket tip it was in step with
+				default:
+					r.forced = append(r.forced, strings.TrimPrefix(ref, "refs/heads/"))
 				}
-				if protected {
-					r.keep(ref, "the protected branch doesn't fast-forward to Bitbucket's tip: gitdepo's kept")
-					continue
-				}
-				r.forced = append(r.forced, strings.TrimPrefix(ref, "refs/heads/"))
 			}
 		}
-		cmd := git.NewCommand(ctx, "update-ref", "--no-deref").AddDynamicArguments(ref, tip)
-		if old == "" {
-			cmd.AddDynamicArguments(git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String())
-		} else {
-			cmd.AddDynamicArguments(old)
+		switch code {
+		case "-":
+			err = r.note(ctx, repo.ID, rec, ref, tip, "", "", "")
+		case "":
+			err = nil
+		default:
+			synced := ""
+			if rec != nil {
+				synced = rec.Bitbucket
+			}
+			err = r.note(ctx, repo.ID, rec, ref, synced, code, tip, old)
 		}
-		if _, _, err := cmd.RunStdString(&git.RunOpts{Dir: repo.RepoPath()}); err != nil {
+		if err != nil || code != "" {
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !owed {
+			if err := repo_model.SetBitbucketRefsSyncOwed(ctx, repo.ID, true); err != nil {
+				return nil, err
+			}
+			owed = true
+		}
+		zero := git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String()
+		expected := old
+		if old == "" {
+			expected = zero
+		}
+		if _, _, err := git.NewCommand(ctx, "update-ref", "--no-deref").AddDynamicArguments(ref, tip, expected).RunStdString(&git.RunOpts{Dir: repo.RepoPath()}); err != nil {
 			r.keep(ref, "changed in gitdepo meanwhile: Bitbucket's tip not applied")
 			continue
+		}
+		if err := r.note(ctx, repo.ID, rec, ref, tip, "", "", ""); err != nil {
+			return nil, err
 		}
 		switch {
 		case tag:
@@ -192,20 +298,16 @@ func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo
 			r.created++
 		default:
 			r.updated++
-			moved = append(moved, strings.TrimPrefix(ref, "refs/heads/"))
 		}
+		moved = append(moved, bitbucketMovedRef{ref: ref, old: expected, tip: tip})
 	}
-	if r.updated+r.created+r.tags > 0 {
-		if err := syncBitbucketRefs(ctx, doer, repo, moved); err != nil {
-			return nil, nil, err
-		}
-	}
-	return r, deleted, nil
+	return moved, nil
 }
 
-// syncBitbucketRefs brings the branch and release rows in step with the refs, and checks again the open pull requests
-// into the branches that moved.
-func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, moved []string) error {
+// syncBitbucketRefs brings the branch and release rows in step with the refs, then sends the push events of the
+// moved refs as a mirror sync does and checks the pull requests from and into the moved branches, which moves the
+// heads of the pull requests from them. Once done, no sync is owed.
+func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, moved []bitbucketMovedRef) error {
 	gitRepo, err := gitrepo.OpenRepository(ctx, repo)
 	if err != nil {
 		return err
@@ -220,31 +322,43 @@ func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_mo
 	if err := repo_module.UpdateRepoSize(ctx, repo); err != nil {
 		log.Error("Bitbucket import: size of %s: %v", repo.FullName(), err)
 	}
-	if len(moved) == 0 {
-		return nil
-	}
-	var prs []*issues_model.PullRequest
-	if err := db.GetEngine(ctx).Join("INNER", "issue", "issue.id = pull_request.issue_id").
-		Where("pull_request.base_repo_id = ? AND issue.is_closed = ?", repo.ID, false).In("pull_request.base_branch", moved).Find(&prs); err != nil {
+	if err := repo_model.SetBitbucketRefsSyncOwed(ctx, repo.ID, false); err != nil {
 		return err
 	}
-	for _, pr := range prs {
-		pull.AddToTaskQueue(ctx, pr)
+	for _, m := range moved {
+		refName := git.RefName(m.ref)
+		commits := repo_module.NewPushCommits()
+		if m.old != git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String() {
+			if list, err := gitRepo.CommitsBetweenIDs(m.tip, m.old); err == nil {
+				commits = repo_module.GitToPushCommits(list)
+				if len(commits.Commits) > setting.UI.FeedMaxCommitNum {
+					commits.Commits = commits.Commits[:setting.UI.FeedMaxCommitNum]
+				}
+			}
+			commits.CompareURL = repo.ComposeCompareURL(m.old, m.tip)
+		}
+		if head, err := gitRepo.GetCommit(m.tip); err == nil {
+			commits.HeadCommit = repo_module.CommitToPushCommit(head)
+		}
+		notify_service.SyncPushCommits(ctx, doer, repo, &repo_module.PushUpdateOptions{RefFullName: refName, OldCommitID: m.old, NewCommitID: m.tip}, commits)
+		if commits.CompareURL == "" {
+			notify_service.SyncCreateRef(ctx, doer, repo, refName, m.tip)
+		}
+		if refName.IsBranch() {
+			pull.AddTestPullRequestTask(ctx, doer, repo.ID, refName.BranchName(), true, m.old, m.tip, time.Now().UnixNano())
+		}
 	}
 	return nil
 }
 
 // addBitbucketRefsReport adds what the refresh did and kept to the report.
-func addBitbucketRefsReport(report *BitbucketImportReport, ritem *BitbucketImportItem, r *bitbucketRefs, deleted []string) {
+func addBitbucketRefsReport(report *BitbucketImportReport, ritem *BitbucketImportItem, r *bitbucketRefs) {
 	if r.updated+r.created+r.tags > 0 {
 		reason := fmt.Sprintf("%d branches updated, %d new branches, %d new tags", r.updated, r.created, r.tags)
 		if len(r.forced) > 0 {
 			reason += "; rewritten in Bitbucket and followed: " + strings.Join(r.forced, ", ")
 		}
 		report.Items = append(report.Items, &BitbucketImportItem{Kind: "refs", Bitbucket: ritem.Bitbucket, Name: ritem.Name, Status: BitbucketUpdated, Reason: util.StripControl(reason)})
-	}
-	for _, ref := range deleted {
-		r.keep(ref, "deleted in Bitbucket: kept in gitdepo")
 	}
 	for _, ref := range slices.Sorted(maps.Keys(r.kept)) {
 		kind, name := "branch", strings.TrimPrefix(ref, "refs/heads/")
@@ -255,5 +369,24 @@ func addBitbucketRefsReport(report *BitbucketImportReport, ritem *BitbucketImpor
 			Kind: kind, Bitbucket: util.StripControl(ritem.Bitbucket + " " + name), Name: util.StripControl(ritem.Name + " " + name),
 			Status: BitbucketPartial, Reason: r.kept[ref],
 		})
+	}
+}
+
+// recordBitbucketRefs records the branches and tags a repository's import cloned as the Bitbucket tips it is in step
+// with. A ref without a record is never followed through a rewrite, so a failure here only makes later runs keep more.
+func recordBitbucketRefs(ctx context.Context, repo *repo_model.Repository) {
+	local, err := localRefs(ctx, repo, "refs/heads/", "refs/tags/")
+	if err == nil {
+		var records map[string]*repo_model.BitbucketRef
+		if records, err = repo_model.FindBitbucketRefs(ctx, repo.ID); err == nil {
+			for _, ref := range slices.Sorted(maps.Keys(local)) {
+				if err = repo_model.SetBitbucketRef(ctx, repo.ID, records[ref], ref, local[ref], ""); err != nil {
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		log.Error("Bitbucket import: recording the refs of %s: %v", repo.FullName(), err)
 	}
 }

@@ -322,6 +322,11 @@ func syncGitConfig() (err error) {
 	if err = configSet("receive.hideRefs", PullRequestsPrefix); err != nil {
 		return err
 	}
+	// what a Bitbucket import fetched before it checked it: hidden from fetches and pushes (the pre-receive hook refuses
+	// pushes to it too)
+	if err = configSet("transfer.hideRefs", BitbucketDeltaPrefix); err != nil {
+		return err
+	}
 
 	if !setting.Git.DisablePartialClone {
 		if err = configSet("uploadpack.allowfilter", "true"); err != nil {
@@ -344,7 +349,7 @@ func syncGitConfig() (err error) {
 
 // configVersion marks a git config that syncGitConfig completed. Bump it whenever a key the instances need is added
 // or changed above, so a start never runs with a config written by an older version.
-const configVersion = "1"
+const configVersion = "2"
 
 // CheckGitVersionAtLeast check git version is at least the constraint version
 func CheckGitVersionAtLeast(atLeast string) error {

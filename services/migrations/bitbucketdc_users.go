@@ -158,8 +158,13 @@ func (p *bitbucketPeople) classify(a bitbucketAccount) (u *user_model.User, how,
 	case a.Type == "SERVICE":
 		return nil, "", "unmapped: a service account", nil
 	}
-	if u, err := user_model.GetBitbucketImportedUser(p.ctx, p.d.baseURL.String(), a.ID); err != nil && !user_model.IsErrUserNotExist(err) {
+	if u, merged, err := user_model.GetBitbucketImportedUser(p.ctx, p.d.baseURL.String(), a.ID); err != nil && !user_model.IsErrUserNotExist(err) {
 		return nil, "", "", err
+	} else if err == nil && merged {
+		if !u.IsActive || u.ProhibitLogin {
+			return nil, "", "inactive", nil
+		}
+		return u, "a placeholder was merged into it", "", nil // an existing user: its keys are never changed
 	} else if err == nil {
 		if placeholder, err := isBitbucketPlaceholder(p.ctx, u); err != nil {
 			return nil, "", "", err
@@ -169,7 +174,7 @@ func (p *bitbucketPeople) classify(a bitbucketAccount) (u *user_model.User, how,
 		if !u.IsActive || u.ProhibitLogin {
 			return nil, "", "inactive", nil
 		}
-		return u, bitbucketCreatedEarlier, "", nil // activated since, or the account a placeholder was merged into
+		return u, bitbucketCreatedEarlier, "", nil // a placeholder activated since
 	}
 	if a.EmailAddress != "" && p.emails[strings.ToLower(a.EmailAddress)] > 1 {
 		return nil, "", "email_shared", nil

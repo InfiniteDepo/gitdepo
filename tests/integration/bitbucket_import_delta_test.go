@@ -14,14 +14,17 @@ import (
 	"testing"
 	"time"
 
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	gitmodule "forgejo.org/modules/git"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/optional"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/util"
@@ -52,6 +55,7 @@ type bitbucketDeltaPull struct {
 	State     string
 	Head      string
 	Merge     string // the merge commit of a merged pull request
+	Reopened  bool   // declined, then reopened
 	Updated   int64
 	Reviewers []map[string]any
 	Comments  []*bitbucketDeltaComment
@@ -121,6 +125,10 @@ func serveBitbucketDeltaPulls(m *bitbucketMock, srv *bitbucketDeltaServer, maste
 			values := []map[string]any{}
 			if p := pulls[id]; p.State == "MERGED" || p.State == "DECLINED" { // the newest activity
 				values = append(values, map[string]any{"id": id*1000 + 1, "action": p.State, "createdDate": p.Updated, "user": bitbucketDeltaUser(9, "alice")})
+			} else if p.Reopened {
+				values = append(values,
+					map[string]any{"id": id*1000 + 3, "action": "REOPENED", "createdDate": p.Updated, "user": bitbucketDeltaUser(7, "bob")},
+					map[string]any{"id": id*1000 + 2, "action": "DECLINED", "createdDate": p.Updated - 1, "user": bitbucketDeltaUser(7, "bob")})
 			}
 			for _, c := range slices.Backward(pulls[id].Comments) { // newest first
 				values = append(values, map[string]any{"id": c.ID * 100, "action": "COMMENTED", "commentAction": "ADDED", "createdDate": c.Created, "user": c.Author, "comment": c})
@@ -437,13 +445,99 @@ func TestBitbucketImportDelta(t *testing.T) {
 			assert.Equal(t, rewritten, local("refs/heads/topic"))
 			assert.Equal(t, master, local("refs/tags/v1^{commit}"))
 			assert.Equal(t, branch2, local("refs/heads/branch2"))
+
+			// nothing new: what is kept was reported once, and a branch created in gitdepo is no Bitbucket branch
+			svcGit := func(args ...string) string {
+				out, err := exec.Command("git", append([]string{"-C", svc.RepoPath()}, args...)...).CombinedOutput()
+				require.NoError(t, err, string(out))
+				return strings.TrimSpace(string(out))
+			}
+			svcGit("update-ref", "refs/heads/local-only", master)
+			got = run(t, 1700001360)
+			for _, key := range []string{"refs DLT/svc", "branch DLT/svc release", "tag DLT/svc v1", "branch DLT/svc branch2", "branch DLT/svc local-only"} {
+				assert.NotContains(t, got, key)
+			}
+
+			// both sides moved: gitdepo has a commit on topic that Bitbucket's rewrite doesn't contain
+			mine := svcGit("commit-tree", rewritten+"^{tree}", "-p", rewritten, "-m", "Only in gitdepo")
+			svcGit("update-ref", "refs/heads/topic", mine, rewritten)
+			again := git("commit-tree", master+"^{tree}", "-m", "Rewritten again")
+			git("update-ref", "refs/heads/topic", again)
+			git("update-server-info")
+			got = run(t, 1700001460)
+			assert.Equal(t, migrations.BitbucketPartial+": moved in gitdepo and rewritten in Bitbucket: gitdepo's kept", got["branch DLT/svc topic"])
+			assert.Equal(t, mine, local("refs/heads/topic"), "gitdepo's commit is never dropped")
+			assert.NotContains(t, run(t, 1700001470), "branch DLT/svc topic", "reported once")
+
+			// a tip that changes between the listing and the fetch is not applied
+			git("update-ref", "refs/heads/race", master)
+			git("update-server-info")
+			listings := 0
+			hook := func(w http.ResponseWriter, r *http.Request, slug string) bool {
+				if strings.HasSuffix(r.URL.Path, "/info/refs") {
+					if listings++; listings == 2 { // the fetch's
+						git("update-ref", "refs/heads/race", merge)
+						git("update-server-info")
+					}
+				}
+				return false
+			}
+			server.gitHook.Store(&hook)
+			got = run(t, 1700001560)
+			server.gitHook.Store(nil)
+			assert.Equal(t, migrations.BitbucketPartial+": changed in Bitbucket while reading: run the import again", got["branch DLT/svc race"])
+			assert.Empty(t, local("refs/heads/race"))
+			assert.Empty(t, svcGit("for-each-ref", gitmodule.BitbucketDeltaPrefix), "nothing is left in the temporary namespace")
+			got = run(t, 1700001660)
+			assert.Equal(t, migrations.BitbucketUpdated+": 0 branches updated, 1 new branches, 0 new tags", got["refs DLT/svc"], "the next run takes it")
+			assert.Equal(t, merge, local("refs/heads/race"))
+		})
+
+		t.Run("a sync that failed after the refs moved is done by the next run", func(t *testing.T) {
+			require.NoError(t, repo_model.SetBitbucketRefsSyncOwed(db.DefaultContext, svc.ID, true))
+			_, err := db.GetEngine(db.DefaultContext).Where("repo_id = ? AND name = ?", svc.ID, "race").Delete(new(git_model.Branch))
+			require.NoError(t, err)
+			got := run(t, 1700001760)
+			assert.NotContains(t, got, "refs DLT/svc", "nothing new in Bitbucket")
+			unittest.AssertExistsAndLoadBean(t, &git_model.Branch{RepoID: svc.ID, Name: "race"})
+			assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID}).RefsSyncOwed)
+		})
+
+		t.Run("a decline and reopen are on the timeline", func(t *testing.T) {
+			git("update-ref", "refs/pull-requests/5/from", branch2)
+			git("update-server-info")
+			mu.Lock()
+			pulls[5] = &bitbucketDeltaPull{ID: 5, Title: "Five", Body: "Body", State: "OPEN", Head: branch2, Updated: 1700001800000, Reopened: true}
+			mu.Unlock()
+			got := run(t, 1700001860)
+			assert.Equal(t, migrations.BitbucketUpdated+": 0 updated, 1 new", got["pull_requests DLT/svc"])
+			assert.Equal(t, []issues_model.CommentType{issues_model.CommentTypeClose, issues_model.CommentTypeReopen}, events(5))
+			issue, _ := pull(5)
+			assert.False(t, issue.IsClosed)
 		})
 
 		t.Run("a placeholder is merged into the person's account", func(t *testing.T) {
+			actor := audit_model.WithCLI(db.DefaultContext)
 			// alice's placeholder, as --import-users creates it
 			placeholder := &user_model.User{Name: "bb-alice", Email: "bb-alice@example.com", ProhibitLogin: true}
-			require.NoError(t, user_model.AdminCreateUser(db.DefaultContext, placeholder, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(false)}))
+			require.NoError(t, user_model.AdminCreateUser(actor, placeholder, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(false)}))
 			require.NoError(t, db.Insert(db.DefaultContext, &user_model.BitbucketImportUser{Server: origin.Server, BitbucketID: 9, Slug: "alice", UserID: placeholder.ID}))
+			bobPlaceholder := &user_model.User{Name: "bb-bob", Email: "bb-bob@example.com", ProhibitLogin: true}
+			require.NoError(t, user_model.AdminCreateUser(actor, bobPlaceholder, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(false)}))
+			require.NoError(t, db.Insert(db.DefaultContext, &user_model.BitbucketImportUser{Server: origin.Server, BitbucketID: 7, Slug: "bob", UserID: bobPlaceholder.ID}))
+			// the same reaction from user4 itself, alice and bob on one pull request: user4 keeps one
+			issue1, _ := pull(1)
+			for _, r := range []*issues_model.Reaction{
+				{Type: "heart", IssueID: issue1.ID, UserID: 4},
+				{Type: "heart", IssueID: issue1.ID, UserID: user_model.GhostUserID, OriginalAuthorID: 9, OriginalAuthor: "alice"},
+				{Type: "heart", IssueID: issue1.ID, UserID: user_model.GhostUserID, OriginalAuthorID: 7, OriginalAuthor: "bob"},
+				{Type: "laugh", IssueID: issue1.ID, UserID: user_model.GhostUserID, OriginalAuthorID: 7, OriginalAuthor: "bob"},
+			} {
+				require.NoError(t, db.Insert(db.DefaultContext, r))
+			}
+			task := unittest.AssertExistsAndLoadBean(t, &issues_model.PullTask{IssueID: issue1.ID})
+			require.EqualValues(t, user_model.GhostUserID, task.CreatorID, "bob's task, imported without a user")
+			require.EqualValues(t, user_model.GhostUserID, task.AssigneeID, "assigned to alice's pull request's poster")
 			authored := func(uid int64) (issues, comments int64) {
 				issues, err := db.GetEngine(db.DefaultContext).Where("repo_id = ? AND poster_id = ?", svc.ID, uid).Count(new(issues_model.Issue))
 				require.NoError(t, err)
@@ -460,12 +554,18 @@ func TestBitbucketImportDelta(t *testing.T) {
 			require.ErrorIs(t, err, util.ErrInvalidArgument, "an ordinary user is no placeholder")
 			_, err = migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "bb-alice")
 			require.ErrorIs(t, err, util.ErrInvalidArgument, "never into itself or a disabled account")
+			_, err = migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "user1")
+			require.ErrorIs(t, err, util.ErrInvalidArgument, "never into a site administrator")
+			require.NoError(t, user_model.UpdateUserCols(actor, &user_model.User{ID: 5, IsRestricted: true}, "is_restricted"))
+			_, err = migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "user5")
+			require.NoError(t, user_model.UpdateUserCols(actor, &user_model.User{ID: 5, IsRestricted: false}, "is_restricted"))
+			require.ErrorIs(t, err, util.ErrInvalidArgument, "never into a restricted user")
 
 			since := auditSinceID(t)
 			counts, err := migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "user4")
 			require.NoError(t, err)
 			gotPulls, gotComments := authored(4)
-			assert.EqualValues(t, 4, gotPulls, "every pull request alice opened")
+			assert.EqualValues(t, 5, gotPulls, "every pull request alice opened")
 			assert.Equal(t, counts["issue"], gotPulls)
 			assert.Equal(t, counts["comment"], gotComments)
 			var left []*issues_model.Comment
@@ -479,6 +579,61 @@ func TestBitbucketImportDelta(t *testing.T) {
 			assert.EqualValues(t, 4, e.TargetID)
 			assert.Contains(t, e.Data, "bb-alice")
 			assert.False(t, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: placeholder.ID}).IsActive, "the placeholder stays disabled")
+			assert.True(t, unittest.AssertExistsAndLoadBean(t, &user_model.BitbucketImportUser{BitbucketID: 9}).Merged)
+			assert.Equal(t, int64(4), unittest.AssertExistsAndLoadBean(t, &issues_model.PullTask{ID: task.ID}).AssigneeID)
+
+			// a second placeholder into the same account: its duplicate reaction goes, the rest is user4's
+			_, err = migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-bob", "user4")
+			require.NoError(t, err)
+			assert.Equal(t, 1, unittest.GetCount(t, &issues_model.Reaction{Type: "heart", IssueID: issue1.ID}))
+			unittest.AssertExistsAndLoadBean(t, &issues_model.Reaction{Type: "heart", IssueID: issue1.ID, UserID: 4})
+			unittest.AssertExistsAndLoadBean(t, &issues_model.Reaction{Type: "laugh", IssueID: issue1.ID, UserID: 4})
+			assert.Equal(t, int64(4), unittest.AssertExistsAndLoadBean(t, &issues_model.PullTask{ID: task.ID}).CreatorID, "bob's task")
 		})
+	})
+}
+
+// What a Bitbucket import fetched and hasn't checked yet is the server's alone: clients neither see nor push it.
+func TestBitbucketDeltaRefsReserved(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		repoPath := repo_model.RepoPath("user2", "repo1")
+		repoGit := func(args ...string) (string, error) {
+			out, err := exec.Command("git", append([]string{"-C", repoPath}, args...)...).CombinedOutput()
+			return strings.TrimSpace(string(out)), err
+		}
+		master, err := repoGit("rev-parse", "master")
+		require.NoError(t, err)
+		_, err = repoGit("update-ref", gitmodule.BitbucketDeltaPrefix+"heads/x", master)
+		require.NoError(t, err)
+		defer func() {
+			_, err := repoGit("update-ref", "-d", gitmodule.BitbucketDeltaPrefix+"heads/x")
+			require.NoError(t, err)
+		}()
+
+		dir := t.TempDir()
+		v := *u
+		v.Path = "user2/repo1.git"
+		v.User = url.UserPassword("user2", userPassword)
+		doGitClone(dir, &v)(t)
+		out, _, err := gitmodule.NewCommand(gitmodule.DefaultContext, "ls-remote", "origin").RunStdString(&gitmodule.RunOpts{Dir: dir})
+		require.NoError(t, err)
+		assert.Contains(t, out, "refs/heads/master")
+		assert.NotContains(t, out, gitmodule.BitbucketDeltaPrefix, "hidden from fetches")
+
+		for _, ref := range []string{"HEAD:" + gitmodule.BitbucketDeltaPrefix + "heads/x", "HEAD:" + gitmodule.BitbucketDeltaPrefix + "heads/y", ":" + gitmodule.BitbucketDeltaPrefix + "heads/x"} {
+			stderr, err := gitPush(t, dir, "origin", ref)
+			require.Error(t, err, ref)
+			assert.Contains(t, stderr, "a hidden ref", ref)
+		}
+		_, err = repoGit("rev-parse", "--verify", gitmodule.BitbucketDeltaPrefix+"heads/y")
+		require.Error(t, err)
+
+		// the hook refuses it too, should git ever let one through
+		extra := private.HookPreReceive(t.Context(), repoIDByName(t, "user2", "repo1"), private.HookOptions{
+			OldCommitIDs: []string{gitmodule.Sha1ObjectFormat.EmptyObjectID().String()}, NewCommitIDs: []string{master},
+			RefFullNames: []gitmodule.RefName{gitmodule.RefName(gitmodule.BitbucketDeltaPrefix + "heads/y")}, UserID: 2, UserName: "user2",
+		})
+		require.Error(t, extra.Error)
+		assert.Contains(t, extra.UserMsg, "is written by the server only")
 	})
 }

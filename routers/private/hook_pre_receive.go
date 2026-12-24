@@ -283,6 +283,8 @@ func HookPreReceive(ctx *app_context.PrivateContext) {
 			// symbolic refs to refs/pull/<n>/head, also hidden from pushes (receive.hideRefs): a push through one would
 			// write the pull request head
 			ourCtx.refuse(http.StatusForbidden, "reserved_name", refFullName.String(), fmt.Sprintf("%s is written by the server only", git.PullRequestsPrefix))
+		case strings.HasPrefix(refFullName.String(), git.BitbucketDeltaPrefix):
+			ourCtx.refuse(http.StatusForbidden, "reserved_name", refFullName.String(), fmt.Sprintf("%s is written by the server only", git.BitbucketDeltaPrefix))
 		default:
 			if ourCtx.isOverQuota {
 				ourCtx.quotaExceeded()

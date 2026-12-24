@@ -83,6 +83,6 @@ func BitbucketMergeUser(ctx *app_context.PrivateContext) {
 		ctx.JSON(status, private.Response{Err: msg, UserMsg: msg})
 		return
 	}
-	ctx.PlainText(http.StatusOK, util.StripControl(fmt.Sprintf("Merged %s into %s: %d pull requests and issues, %d comments, %d reviews, %d reactions, %d releases",
-		params.Placeholder, params.Into, counts["issue"], counts["comment"], counts["review"], counts["reaction"], counts["release"])))
+	ctx.PlainText(http.StatusOK, util.StripControl(fmt.Sprintf("Merged %s into %s: %d pull requests and issues, %d comments, %d reviews, %d tasks, %d reactions, %d releases",
+		params.Placeholder, params.Into, counts["issue"], counts["comment"], counts["review"], counts["pull_task"], counts["reaction"], counts["release"])))
 }
