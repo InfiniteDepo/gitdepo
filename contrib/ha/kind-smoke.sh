@@ -2,23 +2,30 @@
 # Smoke test of several gitdepo instances (helm/gitdepo with ha.enabled) on a local kind cluster.
 #
 # Creates a kind cluster (a control plane and two workers), PostgreSQL and Redis on the control plane, and a
-# ReadWriteMany volume (a host directory mounted into both workers), installs the chart with two replicas, then:
+# ReadWriteMany volume (a host directory mounted into both workers, or with NFS=1 a real NFSv4.1 mount), installs the
+# chart with two replicas, then:
 #   - checks that a RUN_AT_START task ran once across both instances and a scheduled task once per tick;
 #   - creates a user, pushes a repository over HTTP and opens a pull request through the API;
 #   - checks that a container registry token issued by one instance is accepted by each;
+#   - pushes to one repository in parallel through both instances, then checks every pushed ref and `git fsck`;
 #   - deletes one instance and drains the node of another while a client clones and calls the API through the
-#     Service, and fails on any request that still fails after RETRIES retries.
+#     Service, fails on any request that still fails after RETRIES retries, and runs `git fsck` again.
 #
-# Needs docker, kind, kubectl, helm and jq. Usage: contrib/ha/kind-smoke.sh
+# Needs docker, kind, kubectl, helm, jq and openssl (NFS=1: curl and sha256sum too). Usage: contrib/ha/kind-smoke.sh
 #   IMAGE=repo:tag   use this image (already built) instead of building Dockerfile.rootless from the checkout
 #   KEEP=1           keep the cluster afterwards (delete it with: kind delete cluster --name "$CLUSTER")
 #   CLUSTER=name     kind cluster name (default gitdepo-ha)
 #   STORAGE_LAYOUT=by-id  store new repositories by ID in shares on the shared volume ([repository] STORAGE_LAYOUT,
 #                    default legacy) and check that the pushed repository is there
+#   NFS=1            put the shared volume on NFSv4.1: an nfs-ganesha server on the control plane, csi-driver-nfs
+#                    (chart and images pinned by digest) and a StorageClass with the mount options git needs
+#                    (docs/storage-layout.md, "Git on NFS"), and check the instances' mount. Kernel NFS mounts need
+#                    a rootful Docker: the nodes of a rootless Docker can't mount NFS.
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-gitdepo-ha}
 STORAGE_LAYOUT=${STORAGE_LAYOUT:-legacy}
+NFS=${NFS:-0}
 NS=gitdepo
 RETRIES=${RETRIES:-2}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -64,7 +71,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for tool in docker kind kubectl helm jq; do
+tools=(docker kind kubectl helm jq openssl)
+[ "$NFS" != 1 ] || tools+=(curl sha256sum)
+for tool in "${tools[@]}"; do
 	command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
 
@@ -86,17 +95,103 @@ fi
 log "Creating kind cluster $CLUSTER"
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 cluster_up=1
+mounts="extraMounts: [{hostPath: \"$SHARED\", containerPath: /shared}]"
+[ "$NFS" != 1 ] || mounts=""
 kind create cluster --name "$CLUSTER" --wait 120s --config - <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 nodes:
   - role: control-plane
   - role: worker
-    extraMounts: [{hostPath: "$SHARED", containerPath: /shared}]
+    $mounts
   - role: worker
-    extraMounts: [{hostPath: "$SHARED", containerPath: /shared}]
+    $mounts
 EOF
 kind load docker-image "$IMAGE" --name "$CLUSTER"
+
+if [ "$NFS" = 1 ]; then
+	log "NFSv4.1: nfs-ganesha on the control plane, csi-driver-nfs and its StorageClass"
+	# nfs-ganesha from the sig-storage NFS provisioner image, run as a plain server (NFS 4.1 and 4.2, no rpcbind).
+	# The export is an emptyDir, a directory of the node's /var volume: overlayfs has no file handles to export.
+	# Owners are numeric: git refuses a repository that the instances' uid 1000 doesn't own, and an NFSv4 id
+	# mapping without a shared domain would show them as nobody.
+	kubectl create namespace nfs
+	kubectl -n nfs apply -f - <<'NFS'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ganesha}
+data:
+  ganesha.conf: |
+    NFS_Core_Param { Protocols = 4; NFS_Port = 2049; Enable_NLM = false; Enable_RQUOTA = false; }
+    NFSv4 { Minor_Versions = 1, 2; Graceless = true; RecoveryBackend = fs; Only_Numeric_Owners = true; }
+    EXPORT {
+      Export_Id = 1; Path = /export; Pseudo = /; Access_Type = RW; Squash = No_Root_Squash;
+      SecType = sys; Protocols = 4; Transports = TCP; FSAL { Name = VFS; }
+    }
+    LOG { Default_Log_Level = EVENT; }
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: nfs-server, labels: {app: nfs-server}}
+spec:
+  nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+  tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
+  containers:
+    - name: ganesha
+      image: registry.k8s.io/sig-storage/nfs-provisioner:v4.0.8@sha256:c825f3d5e28bde099bd7a3daace28772d412c9157ad47fa752a9ad0baafc118d
+      command:
+        - sh
+        - -c
+        - mkdir -p /var/lib/nfs/ganesha /usr/local/var/run/ganesha &&
+          exec ganesha.nfsd -F -L /dev/stdout -p /usr/local/var/run/ganesha/ganesha.pid -f /etc/ganesha/ganesha.conf
+      securityContext: {privileged: true}
+      ports: [{containerPort: 2049}]
+      readinessProbe: {tcpSocket: {port: 2049}, periodSeconds: 2}
+      volumeMounts:
+        - {name: export, mountPath: /export}
+        - {name: config, mountPath: /etc/ganesha}
+  volumes:
+    - {name: export, emptyDir: {}}
+    - {name: config, configMap: {name: ganesha}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: nfs-server}
+spec:
+  selector: {app: nfs-server}
+  ports: [{port: 2049}]
+NFS
+	kubectl -n nfs wait --for=condition=Ready pod/nfs-server --timeout=180s
+	# the nodes mount from their own network namespace: give the class the Service IP, not its DNS name
+	nfs_ip=$(kubectl -n nfs get svc nfs-server -o jsonpath='{.spec.clusterIP}')
+
+	csi_version=4.13.6
+	csi_chart=$(mktemp -d "${TMPDIR:-/tmp}/gitdepo-csi-nfs.XXXXXX")
+	curl -fsSL -o "$csi_chart/chart.tgz" \
+		"https://raw.githubusercontent.com/kubernetes-csi/csi-driver-nfs/master/charts/v$csi_version/csi-driver-nfs-$csi_version.tgz"
+	echo "4b471fb134bfea4fcaa3dc3342a67acd646431b746c673c978327353db5d22da  $csi_chart/chart.tgz" |
+		sha256sum -c --quiet || fail "csi-driver-nfs chart: checksum mismatch"
+	helm install csi-driver-nfs "$csi_chart/chart.tgz" -n kube-system --wait --timeout 10m \
+		--set controller.enableSnapshotter=false \
+		--set image.nfs.tag="v$csi_version@sha256:40663419bac36836b8e4ef6929199e35920e28f6a74a46892e1c125ea5f0ce0b" \
+		--set image.csiProvisioner.tag="v6.3.0@sha256:a4b0b1a37605b7b04a293e136edf7006ec1786a8eb3f4e5a945f81d667dcc371" \
+		--set image.csiResizer.tag="v2.2.1@sha256:ea1d25e23479000c7e8eeb92d827df66258df4e482ca054c5e7ce3fc0f5c41a5" \
+		--set image.livenessProbe.tag="v2.19.0@sha256:06da0d5b8908072f2e4522692aee8dc119fba7247a9658497e1153992cd777e9" \
+		--set image.nodeDriverRegistrar.tag="v2.17.0@sha256:f9de845b170155199f2a2a3f9531cf13d78e31235e9db6b6582a8b0db0a50dad" ||
+		fail "installing csi-driver-nfs"
+	rm -rf "$csi_chart"
+	# the mount options of helm/gitdepo/examples/storage-azurefile-nfs.yaml that gitdepo checks at start
+	kubectl apply -f - <<NFS
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata: {name: nfs}
+provisioner: nfs.csi.k8s.io
+parameters: {server: "$nfs_ip", share: /, mountPermissions: "0777"}
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+mountOptions: [nfsvers=4.1, hard, lookupcache=positive]
+NFS
+fi
 
 log "PostgreSQL, Redis, the shared volume and a client on the control plane"
 kubectl create namespace "$NS"
@@ -106,7 +201,19 @@ kubectl -n "$NS" create secret generic gitdepo-ha \
 	--from-literal=JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')" \
 	--from-literal=LFS_JWT_SECRET="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"
 kubectl -n "$NS" create secret generic gitdepo-redis --from-literal=url=redis://redis:6379
-kubectl -n "$NS" apply -f - <<EOF
+if [ "$NFS" = 1 ]; then
+	kubectl -n "$NS" apply -f - <<EOF
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: gitdepo-shared}
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: nfs
+  resources: {requests: {storage: 5Gi}}
+EOF
+	kubectl -n "$NS" wait --for=jsonpath='{.status.phase}'=Bound pvc/gitdepo-shared --timeout=180s
+else
+	kubectl -n "$NS" apply -f - <<EOF
 apiVersion: v1
 kind: PersistentVolume
 metadata: {name: gitdepo-shared}
@@ -125,7 +232,9 @@ spec:
   storageClassName: shared
   volumeName: gitdepo-shared
   resources: {requests: {storage: 5Gi}}
----
+EOF
+fi
+kubectl -n "$NS" apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: postgres}
@@ -229,6 +338,18 @@ mapfile -t instances < <(pods)
 restarts=$(kubectl -n "$NS" get pods -l app.kubernetes.io/name=gitdepo -o json | jq '[.items[].status.containerStatuses[].restartCount] | add')
 [ "$restarts" = 0 ] || fail "the instances restarted $restarts times while starting together"
 
+if [ "$NFS" = 1 ]; then
+	log "The instances' repositories are on NFSv4.1 with the options git needs (their mount check passed at start)"
+	for pod in "${instances[@]}"; do
+		mount=$(kubectl -n "$NS" exec "$pod" -- cat /proc/self/mountinfo | grep ' /var/lib/gitea ' || true)
+		echo "$pod: $mount"
+		grep -q ' - nfs4 ' <<<"$mount" || fail "$pod: /var/lib/gitea is not an NFSv4 mount"
+		for opt in vers=4.1 hard lookupcache=pos; do
+			grep -Eq "[ ,]$opt(,|\$)" <<<"$mount" || fail "$pod: the NFS mount has no $opt"
+		done
+	done
+fi
+
 log "Creating the administrator"
 kubectl -n "$NS" exec "${instances[0]}" -- gitea admin user create --admin --username "$ADMIN" --password "$PASS" \
 	--email smoke@example.com --must-change-password=false >/dev/null
@@ -299,8 +420,9 @@ EOF
 )
 read -r repo_id owner_id <<<"$ids"
 [ -n "${owner_id:-}" ] || fail "no repository and owner ID in the API answer"
-# look from inside a node: with rootless Docker the host user can't read what the instances wrote
-on_volume() { docker exec "$CLUSTER-worker" find /shared -type d "$@" -print -quit 2>/dev/null || true; }
+# look from inside an instance: with rootless Docker the host user can't read what the instances wrote, and on NFS
+# the files are in the server pod
+on_volume() { kubectl -n "$NS" exec "${instances[0]}" -- find /var/lib/gitea -type d "$@" 2>/dev/null | head -n 1 || true; }
 by_id=$(on_volume -path "*/.shares/u-$owner_id/$repo_id.git")
 legacy=$(on_volume -path "*/$ADMIN/demo.git")
 if [ "$STORAGE_LAYOUT" = by-id ]; then
@@ -312,6 +434,13 @@ else
 	[ -z "$by_id" ] || fail "a legacy repository also has a by-id copy at $by_id"
 	echo "found $legacy, no by-id copy"
 fi
+repo_path=${by_id:-$legacy}
+# git fsck of the repository on the shared volume, from an instance
+fsck() {
+	kubectl -n "$NS" exec "$(pods | head -n 1)" -- git -C "$repo_path" fsck --full --strict --no-progress ||
+		fail "git fsck of $repo_path $1"
+	echo "git fsck of $repo_path $1: ok"
+}
 
 log "A container registry token from one instance works on each"
 # the token is signed with [oauth2] JWT_SECRET: an instance with a secret of its own refuses another's tokens
@@ -326,6 +455,58 @@ for pod in "${instances[@]}"; do
 	echo "$pod: GET /v2/ with the token: $code"
 	[ "$code" = 200 ] || fail "$pod refused a registry token: $code"
 done
+
+log "Parallel pushes to one repository through both instances"
+# PUSHERS clients, each sending ROUNDS pushes to an instance's pod IP in turn: to a branch of its own, and to the
+# branch "race" all of them push to (a lost race is a rejection, never an error, and is retried). Every
+# acknowledged push must be there afterwards.
+ips=$(for pod in "${instances[@]}"; do kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.podIP} '; done)
+kubectl -n "$NS" exec -i client -- env ADMIN="$ADMIN" PASS="$PASS" IPS="$ips" PUSHERS=8 ROUNDS=3 bash -s <<'EOF' ||
+set -euo pipefail
+read -ra ips <<<"$IPS"
+rm -rf /tmp/par && mkdir /tmp/par && cd /tmp/par
+git clone -q "http://$ADMIN:$PASS@gitdepo-http:3000/$ADMIN/demo.git" base
+git -C base push -q origin main:refs/heads/race
+pusher() {
+	local w=$1 ip=${ips[$(($1 % ${#ips[@]}))]} r try
+	cp -r base "w$w" && cd "w$w"
+	git config user.email smoke@example.com && git config user.name smoke
+	git remote set-url origin "http://$ADMIN:$PASS@$ip:3000/$ADMIN/demo.git"
+	git checkout -qb "load-$w" main
+	for r in $(seq "$ROUNDS"); do
+		head -c 262144 /dev/urandom >"blob-$w-$r" && git add "blob-$w-$r" && git commit -qm "load $w $r"
+		git push -q origin "load-$w" 2>"../err-$w" || { echo "pusher $w, push $r to load-$w:" >&2; cat "../err-$w" >&2; return 1; }
+		for try in $(seq 30); do
+			git fetch -q origin race && git checkout -q -B race FETCH_HEAD
+			echo "$w $r" >"race-$w-$r" && git add "race-$w-$r" && git commit -qm "race $w $r"
+			git push -q origin race 2>"../err-$w" && break
+			grep -q 'rejected' "../err-$w" || { echo "pusher $w, push $r to race:" >&2; cat "../err-$w" >&2; return 1; }
+			[ "$try" != 30 ] || { echo "pusher $w: push $r to race still rejected after 30 tries" >&2; return 1; }
+			sleep "0.$((RANDOM % 5))"
+		done
+	done
+	git rev-parse "load-$w" >"../want-$w"
+}
+pids=()
+for w in $(seq "$PUSHERS"); do
+	pusher "$w" &
+	pids+=($!)
+done
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=$((failed + 1)); done
+[ "$failed" = 0 ] || { echo "$failed of $PUSHERS pushers failed" >&2; exit 1; }
+cd base
+remote=$(git ls-remote origin)
+for w in $(seq "$PUSHERS"); do
+	grep -q "^$(cat "../want-$w")	refs/heads/load-$w\$" <<<"$remote" || { echo "load-$w is not at its last pushed commit" >&2; exit 1; }
+done
+git fetch -q origin race
+landed=$(git ls-tree --name-only FETCH_HEAD | grep -c '^race-' || true)
+[ "$landed" = $((PUSHERS * ROUNDS)) ] || { echo "race holds $landed of $((PUSHERS * ROUNDS)) acknowledged pushes" >&2; exit 1; }
+echo "$PUSHERS pushers x $ROUNDS rounds through ${#ips[@]} instances: every branch at its last push, race holds all $landed pushes"
+EOF
+	fail "parallel pushes"
+fsck "after the parallel pushes"
 
 log "Clones and API calls through the Service while instances go away"
 # the client loops until /tmp/stop exists; every operation gets RETRIES retries a second apart
@@ -373,5 +554,6 @@ read -r ops failed < <(kubectl -n "$NS" exec client -- cat /tmp/result)
 echo "operations: $ops, failed after $RETRIES retries: $failed"
 [ "$ops" -ge 20 ] || fail "only $ops operations ran"
 [ "$failed" = 0 ] || fail "$failed operations failed after $RETRIES retries"
+fsck "after deleting an instance and draining a node"
 
-log "PASS: kind smoke test of two instances"
+log "PASS: kind smoke test of two instances (volume: $([ "$NFS" = 1 ] && echo NFSv4.1 || echo host directory), layout: $STORAGE_LAYOUT)"

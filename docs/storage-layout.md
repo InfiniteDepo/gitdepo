@@ -69,6 +69,24 @@ The lock is a shared/exclusive lock of `modules/globallock` (`RLock`/`WLock`, on
 
 Further providers (one Azure Files share per project) come in later steps of #651.
 
+## Git on NFS
+
+Several instances share the repositories on an NFS volume (Azure Files NFS on AKS, see `helm/gitdepo/examples/storage-azurefile-nfs.yaml`). Git is safe there only with these mount options:
+
+- `hard`: a `soft` (or `softerr`) mount returns an error when the server doesn't answer in time, in the middle of writing an object, a pack or a ref, and leaves it corrupt;
+- `lookupcache=positive` (or `none`): with the default `all`, a client caches "no such file" answers, so an instance can miss a ref, a lock file or an object another instance just wrote;
+- NFS 4.1 or later (`nfsvers=4.1`): sessions give exactly-once replies, so a create or rename the client sends again after a lost reply isn't applied twice.
+
+At start, each instance reads `/proc/self/mountinfo` and checks the mount of the repository root, of the shares root and of every mount inside them. If one is NFS without these options, the server refuses to start and names the mount and the missing options:
+
+```ini
+[repository]
+; refuse (default) stops the server; warn only logs the same message
+STORAGE_MOUNT_CHECK = refuse
+```
+
+Mount options apply when a volume is mounted: after changing a StorageClass or PersistentVolume, restart the pods. Other systems than Linux have no mountinfo and aren't checked. `contrib/ha/kind-smoke.sh` with `NFS=1` runs the multi-instance smoke test on a real NFSv4.1 mount (nfs-ganesha and csi-driver-nfs in kind) with these options.
+
 ## Backups
 
 `gitdepo dump` includes the repository root, and with it the default shares root. A `STORAGE_SHARES_ROOT` outside the repository root is dumped as `repo-shares` next to `repos`.
