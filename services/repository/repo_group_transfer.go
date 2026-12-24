@@ -436,32 +436,33 @@ func userNames(ctx context.Context, ids []int64) ([]string, error) {
 // to the project are removed, the project's access tokens are revoked and the repositories' own tokens deleted; the
 // project's old path redirects to it. Everything in the database changes in one transaction, under the working locks
 // of the project and of every repository; a legacy-layout project directory is renamed inside it and back if it
-// fails. Nothing moves while the preview lists a conflict (ErrGroupTransferConflict).
-func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_model.RepoGroup, newOrg *user_model.User) error {
+// fails. Nothing moves while the preview lists a conflict (ErrGroupTransferConflict). It returns how many storage moves
+// it queued.
+func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_model.RepoGroup, newOrg *user_model.User) (int, error) {
 	// the new organization gets the project's settings and secrets: only a person's own act, as a transfer
 	if err := audit_model.CheckOwnAct(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	oldOrg, err := checkGroupTransfer(ctx, doer, group, newOrg)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// the project's lock first, then its repositories' by ascending ID, the order of lockRepo
 	ctx, release, err := lockWorking(ctx, groupLockKey(group.ID))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer release()
 	var repoIDs []int64
 	if err := db.GetEngine(ctx).Table("repository").Where("owner_id = ? AND group_id = ?", oldOrg.ID, group.ID).
 		OrderBy("id").Cols("id").Find(&repoIDs); err != nil {
-		return err
+		return 0, err
 	}
 	for _, id := range repoIDs {
 		var release globallock.ReleaseFunc
 		if ctx, release, err = lockWorking(ctx, fmt.Sprint(id)); err != nil {
-			return err
+			return 0, err
 		}
 		defer release()
 	}
@@ -523,7 +524,7 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 		if movedDir {
 			moveDirsBack(newDir, oldDir)
 		}
-		return err
+		return 0, err
 	}
 	group.OwnerID, group.Name, group.LowerName = plan.To.ID, plan.Group.Name, plan.Group.LowerName
 
@@ -539,7 +540,7 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 			log.Error("CheckPRsForRepo: %v", err)
 		}
 	}
-	return nil
+	return len(plan.moves), nil
 }
 
 // storageMoveTarget is the move of repo's git data to share, as the project's move queues it.

@@ -144,7 +144,7 @@ func applyRefFilter(ctx context.Context, m *repo_model.Mirror, repoPath string, 
 	}
 	// the refs are gone already; if this fails, the unreachable objects stay until the next narrowing or a gc. A
 	// repository being moved keeps them until then: its copy is filled with fetches that pruning would break.
-	if moving, err := repo_model.HasActiveRepoMove(ctx, m.RepoID); err != nil || moving {
+	if moving, err := repo_model.HasRunningRepoMove(ctx, m.RepoID); err != nil || moving {
 		return results, err
 	}
 	if _, _, err := git.NewCommand(ctx, "repack", "-a", "-d", "-q").RunStdString(opts); err != nil {

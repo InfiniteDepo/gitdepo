@@ -472,7 +472,7 @@ func TransferProject(ctx *context.APIContext) {
 		ctx.JSON(http.StatusOK, toProjectTransferPreview(preview))
 		return
 	}
-	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer(), group, newOrg); repo_service.IsErrGroupTransferConflict(err) {
+	if _, err := repo_service.TransferRepoGroup(ctx, ctx.Doer(), group, newOrg); repo_service.IsErrGroupTransferConflict(err) {
 		// something changed since the preview: list the conflicts as they are now
 		if preview, err = repo_service.PreviewRepoGroupTransfer(ctx, ctx.Doer(), group, newOrg); err != nil {
 			projectTransferError(ctx, err)

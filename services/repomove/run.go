@@ -100,8 +100,7 @@ func Run(ctx context.Context, id int64) error {
 		from := m.State
 		switch m.State {
 		case repo_model.RepoMoveQueued:
-			m.State = repo_model.RepoMoveCopying
-			err = repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveQueued})
+			err = startCopy(ctx, m)
 		case repo_model.RepoMoveCopying:
 			err = copyRounds(ctx, m)
 			if err == nil {
@@ -240,6 +239,63 @@ func stop(ctx context.Context, m *repo_model.RepoMove, state, reason string) err
 		}
 		return record(ctx, action, repo, m, nil)
 	})
+}
+
+// startCopy moves a queued move on to copying. A project's move (queued by its move to another organization) ends as
+// cancelled instead when it no longer fits: the repository left the project, went to the trash or to another share, or
+// the project went elsewhere meanwhile. The repository row stays locked until the move copies, so a root move, a
+// transfer or the trash runs before (and is seen here) or after (and finds the move running).
+func startCopy(ctx context.Context, m *repo_model.RepoMove) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if m.GroupID != 0 {
+			if _, err := db.Exec(ctx, "UPDATE repository SET id = id WHERE id = ?", m.RepoID); err != nil {
+				return err
+			}
+			repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, m.RepoID)
+			reason := "the repository was deleted"
+			if repo_model.IsErrRepoNotExist(err) {
+				repo = nil
+			} else if err != nil {
+				return err
+			} else if reason, err = projectMoveStale(ctx, m, repo); err != nil {
+				return err
+			}
+			if reason != "" {
+				m.State, m.Error, m.Finished = repo_model.RepoMoveCancelled, reason, timeutil.TimeStampNow()
+				if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveQueued}, "error", "finished"); err != nil {
+					return err
+				}
+				if repo == nil {
+					return nil
+				}
+				return record(ctx, "repo.storage.move_cancelled", repo, m, map[string]any{"reason": reason})
+			}
+		}
+		m.State = repo_model.RepoMoveCopying
+		return repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveQueued})
+	})
+}
+
+// projectMoveStale says why a project's move of repo no longer fits, "" while it does.
+func projectMoveStale(ctx context.Context, m *repo_model.RepoMove, repo *repo_model.Repository) (string, error) {
+	switch {
+	case repo.IsTrashed():
+		return "the repository is in the trash", nil
+	case repo.GroupID != m.GroupID:
+		return "the repository left the project", nil
+	case repo.StorageShare != m.SourceShare:
+		return "the repository is on another share", nil
+	}
+	group, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, m.GroupID)
+	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
+		return "the project was deleted", nil
+	} else if err != nil {
+		return "", err
+	}
+	if group.OwnerID != repo.OwnerID || group.StorageShare() != m.TargetShare {
+		return "the project moved elsewhere", nil
+	}
+	return "", nil
 }
 
 // copyRounds fills the target with fetches from the source until one finds nothing new, without any lock: git objects

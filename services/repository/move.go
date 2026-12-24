@@ -179,6 +179,9 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 		if err := repo_model.ReleaseRepoName(ctx, repo); err != nil {
 			return err
 		}
+		if err := repo_model.CancelWaitingRepoMove(ctx, repo, "the repository left the project"); err != nil {
+			return err
+		}
 		oldKeys, err := asymkey_model.FindOrgDeployKeysCoveringRepo(ctx, repo)
 		if err != nil {
 			return err

@@ -147,24 +147,47 @@ func FindRepoMoves(ctx context.Context, repoID int64) ([]*RepoMove, error) {
 	return moves, db.GetEngine(ctx).Where("repo_id = ?", repoID).Desc("id").Find(&moves)
 }
 
-// FindActiveRepoMoveIDs lists the moves that still run, to resume them.
+// FindActiveRepoMoveIDs lists the moves that still run, to resume them; waiting moves start only by
+// repomove.Dispatch.
 func FindActiveRepoMoveIDs(ctx context.Context) ([]int64, error) {
 	var ids []int64
-	return ids, db.GetEngine(ctx).Table("repo_move").In("state", RepoMoveActiveStates).Cols("id").Find(&ids)
+	return ids, db.GetEngine(ctx).Table("repo_move").In("state", repoMoveRunningStates).Cols("id").Find(&ids)
 }
 
-// HasActiveRepoMove reports whether the repository is being moved, for maintenance that skips it meanwhile.
-func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
-	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
+// HasRunningRepoMove reports whether the repository is being copied or switched: a move waiting for a slot touches
+// nothing yet, so maintenance and pushes go on.
+func HasRunningRepoMove(ctx context.Context, repoID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("active = ? AND state <> ?", repoID, RepoMoveWaiting).Exist(new(RepoMove))
 }
 
-// GetActiveRepoMove returns the move of the repository that runs, nil if none does.
-func GetActiveRepoMove(ctx context.Context, repoID int64) (*RepoMove, error) {
+// GetRunningRepoMove returns the move of the repository that is being copied or switched, nil if none is.
+func GetRunningRepoMove(ctx context.Context, repoID int64) (*RepoMove, error) {
 	m := new(RepoMove)
-	if has, err := db.GetEngine(ctx).Where("active = ?", repoID).Get(m); err != nil || !has {
+	if has, err := db.GetEngine(ctx).Where("active = ? AND state <> ?", repoID, RepoMoveWaiting).Get(m); err != nil || !has {
 		return nil, err
 	}
 	return m, nil
+}
+
+// CancelWaitingRepoMove cancels the move of repo that waits for a slot, if there is one, in the transaction of ctx:
+// a repository that leaves its project (a root move, a transfer, the trash) no longer goes to the project's share.
+func CancelWaitingRepoMove(ctx context.Context, repo *Repository, reason string) error {
+	m := new(RepoMove)
+	if has, err := db.GetEngine(ctx).Where("active = ? AND state = ?", repo.ID, RepoMoveWaiting).Get(m); err != nil || !has {
+		return err
+	}
+	m.State, m.Error, m.Finished = RepoMoveCancelled, reason, timeutil.TimeStampNow()
+	if err := UpdateRepoMove(ctx, m, []string{RepoMoveWaiting}, "error", "finished"); err != nil {
+		return err
+	}
+	return RecordRepo(ctx, "repo.storage.move_cancelled", repo, map[string]any{
+		"move_id": m.ID, "from_share": m.SourceShare, "to_share": m.TargetShare, "reason": reason,
+	})
+}
+
+// HasActiveRepoMove reports whether the repository has a move that hasn't ended, one waiting for a slot included.
+func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
 }
 
 // FindRecentRepoMoves lists the moves of every repository (of the moves a project's move to another organization
@@ -178,19 +201,20 @@ func FindRecentRepoMoves(ctx context.Context, groupID int64, limit int) ([]*Repo
 	return moves, sess.Find(&moves)
 }
 
-// projectMoveRunningStates are the states of a project's move that took a slot.
-var projectMoveRunningStates = []string{RepoMoveQueued, RepoMoveCopying, RepoMoveCancelling, RepoMoveCutover}
+// repoMoveRunningStates are the states of a move that is being copied or switched (a project's one took a slot).
+var repoMoveRunningStates = []string{RepoMoveQueued, RepoMoveCopying, RepoMoveCancelling, RepoMoveCutover}
 
 // CountRunningProjectMoves counts the moves queued by projects' moves that took a slot and still run.
 func CountRunningProjectMoves(ctx context.Context) (int64, error) {
-	return db.GetEngine(ctx).Where(builder.Neq{"group_id": 0}.And(builder.In("state", projectMoveRunningStates))).Count(new(RepoMove))
+	return db.GetEngine(ctx).Where(builder.Neq{"group_id": 0}.And(builder.In("state", repoMoveRunningStates))).Count(new(RepoMove))
 }
 
 // ProjectMoveBytesSince sums what the moves queued by projects' moves copied, of those that still run or finished
-// since the given time.
+// since the given time. A move counts with all it copied, also before that time, so a long move throttles more than
+// its share of the window: the limit is never exceeded, only reached early.
 func ProjectMoveBytesSince(ctx context.Context, since timeutil.TimeStamp) (int64, error) {
 	return db.GetEngine(ctx).Where(builder.Neq{"group_id": 0}.And(builder.Or(
-		builder.In("state", projectMoveRunningStates), builder.Gte{"finished": since},
+		builder.In("state", repoMoveRunningStates), builder.Gte{"finished": since},
 	))).SumInt(new(RepoMove), "bytes_copied")
 }
 

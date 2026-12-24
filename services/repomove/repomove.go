@@ -43,7 +43,14 @@ var Enqueue = func(_ context.Context, id int64) error {
 
 // Init starts the queue of moves and queues the moves that still run, so they resume after a restart.
 func Init(ctx context.Context) error {
-	moveQueue = queue.CreateUniqueQueue(graceful.GetManager().ShutdownContext(), "repo_move", func(ids ...int64) []int64 {
+	cfg, err := setting.GetQueueSettings(setting.CfgProvider, "repo_move")
+	if err != nil {
+		return err
+	}
+	// a batch runs its moves one after another: one move per batch and a worker for every move that may run at once
+	cfg.BatchLength = 1
+	cfg.MaxWorkers = max(cfg.MaxWorkers, setting.RepoStorage.ProjectMoveConcurrency)
+	moveQueue, err = queue.NewWorkerPoolQueueWithContext(graceful.GetManager().ShutdownContext(), "repo_move", cfg, func(ids ...int64) []int64 {
 		for _, id := range ids {
 			if err := Run(graceful.GetManager().ShutdownContext(), id); err != nil {
 				log.Error("Repository move %d: %v", id, err)
@@ -53,10 +60,11 @@ func Init(ctx context.Context) error {
 			log.Error("Starting waiting repository moves: %v", err)
 		}
 		return nil
-	})
-	if moveQueue == nil {
-		return errors.New("unable to create the repo_move queue")
+	}, true)
+	if err != nil {
+		return err
 	}
+	queue.GetManager().AddManagedQueue(moveQueue)
 	go graceful.GetManager().RunWithCancel(moveQueue)
 	return Resume(ctx)
 }
@@ -69,7 +77,7 @@ func Resume(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := Enqueue(ctx, id); err != nil {
+		if err := Enqueue(ctx, id); err != nil && !errors.Is(err, queue.ErrAlreadyInQueue) {
 			return err
 		}
 	}
@@ -108,7 +116,7 @@ func Dispatch(ctx context.Context) error {
 			}
 			return err
 		}
-		if err := Enqueue(held, m.ID); err != nil {
+		if err := Enqueue(held, m.ID); err != nil && !errors.Is(err, queue.ErrAlreadyInQueue) {
 			return err // queued: Resume picks it up
 		}
 	}

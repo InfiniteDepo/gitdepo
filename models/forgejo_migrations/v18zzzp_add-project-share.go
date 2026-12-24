@@ -31,5 +31,6 @@ func (v18zzzpRepoMove) TableName() string {
 }
 
 func addProjectShare(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzpRepoGroup), new(v18zzzpRepoMove))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzpRepoGroup), new(v18zzzpRepoMove))
+	return err
 }

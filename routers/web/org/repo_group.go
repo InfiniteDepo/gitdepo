@@ -397,7 +397,8 @@ func RepoGroupTransferPost(ctx *context.Context) {
 		ctx.Redirect(previewLink)
 		return
 	}
-	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer, group, newOrg); repo_service.IsErrGroupTransferConflict(err) || errors.Is(err, repo_service.ErrRepoMoved) {
+	moves, err := repo_service.TransferRepoGroup(ctx, ctx.Doer, group, newOrg)
+	if repo_service.IsErrGroupTransferConflict(err) || errors.Is(err, repo_service.ErrRepoMoved) {
 		ctx.Flash.Error(ctx.Tr("repo_group.transfer.changed"))
 		ctx.Redirect(previewLink)
 		return
@@ -408,10 +409,7 @@ func RepoGroupTransferPost(ctx *context.Context) {
 	if err := repomove.Dispatch(ctx); err != nil { // the cron task starts them otherwise
 		log.Error("Starting the storage moves of project %d: %v", group.ID, err)
 	}
-	if moves, err := repo_model.FindRecentRepoMoves(ctx, group.ID, 1); err != nil {
-		ctx.ServerError("FindRecentRepoMoves", err)
-		return
-	} else if len(moves) > 0 {
+	if moves > 0 && ctx.Doer.IsAdmin { // the moves page is for site admins
 		ctx.Flash.Success(ctx.Tr("repo_group.transfer.success_storage", newOrg.Name, fmt.Sprintf("%s/admin/storage/moves?project=%d", setting.AppSubURL, group.ID)))
 	} else {
 		ctx.Flash.Success(ctx.Tr("repo_group.transfer.success", newOrg.Name))
