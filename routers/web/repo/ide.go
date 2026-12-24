@@ -15,6 +15,7 @@ import (
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	access_model "forgejo.org/models/perm/access"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/git"
@@ -310,6 +311,8 @@ func WebIDECommit(ctx *context.Context) {
 	})
 	if err != nil {
 		switch {
+		case repo_model.IsErrSwitchingStorage(err):
+			ctx.SwitchingStorage()
 		case git.IsErrPushRejected(err):
 			rejectErr := err.(*git.ErrPushRejected)
 			rejectErr.GenerateMessage()

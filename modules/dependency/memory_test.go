@@ -42,6 +42,10 @@ func TestHostileLockfilesBoundMemory(t *testing.T) {
 		"packages.lock.json": `{"version":1,"dependencies":{"net8.0":{"A":{"type":"Direct","resolved":"1.0.0","extra":[` +
 			strings.Repeat("0,", hostileSize/2) + `0]}}}}`,
 		"poetry.lock": "[[package]]\nname = \"a\"\nversion = \"1\"\n" + strings.Repeat("# "+strings.Repeat("a", 60)+"\n", hostileSize/62),
+		// the file lists are read and dropped
+		"uv.lock":         "[[package]]\nname = \"a\"\nversion = \"1\"\nsource = { registry = \"x\" }\nwheels = [" + strings.Repeat("0,", hostileSize/2) + "0]\n",
+		"pdm.lock":        "[[package]]\nname = \"a\"\nversion = \"1\"\nfiles = [" + strings.Repeat("0,", hostileSize/2) + "0]\n",
+		"gradle.lockfile": "a:b:1=c\n" + strings.Repeat("# "+strings.Repeat("a", 60)+"\n", hostileSize/62),
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -193,6 +197,15 @@ func TestHostileTinyEntriesPeakHeap(t *testing.T) {
 		}},
 		{"poetry", "poetry.lock", func() []byte { return fill("", "", big, line("[[package]]\nname = \"%\"\n")) }},
 		{"cargo", "Cargo.lock", func() []byte { return fill("", "", big, line("[[package]]\nname = \"%\"\nsource = \"s\"\n")) }},
+		{"uv", "uv.lock", func() []byte { return fill("", "", big, line("[[package]]\nname = \"%\"\n")) }},
+		{"uv member dependencies", "uv.lock", func() []byte {
+			return fill("[[package]]\nname = \"a\"\nsource = { editable = \".\" }\ndependencies = [\n", "]\n", big, line("{ name = \"%\" },\n"))
+		}},
+		{"uv members", "uv.lock", func() []byte {
+			return fill("", "", big, line("[[package]]\nname = \"a\"\nsource = { editable = \"%\" }\n"))
+		}},
+		{"pdm", "pdm.lock", func() []byte { return fill("", "", big, line("[[package]]\nname = \"%\"\nversion = \"1\"\n")) }},
+		{"gradle", "gradle.lockfile", func() []byte { return fill("", "", big, line("g:%:1=c\n")) }},
 		{"cargo dependency lines", "Cargo.lock", func() []byte {
 			return fill("[[package]]\nname = \"a\"\ndependencies = [\n", "]\n", big, line(" \"% 1\",\n"))
 		}},

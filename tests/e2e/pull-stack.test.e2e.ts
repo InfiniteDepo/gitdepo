@@ -220,7 +220,8 @@ test('Stacked pull requests: merge stops at a pull request that conflicts', asyn
     const flash = page.locator('#flash-message.flash-message');
     await expect(flash).toContainText('Merged 1 of 3 pull requests, then stopped at');
     await expect(flash.getByRole('link', {name: `#${prB}`, exact: true}).first()).toBeVisible();
-    await expect(flash).toContainText('it is not in a mergeable state, for example because of merge conflicts.');
+    // b only conflicted because it carried the commits of a: its own commit was restacked onto master
+    await expect(flash).toContainText('only its own commits were rebased onto the target branch (restacked)');
     await expect(flash).toContainText(`#${prA} is merged into master.`);
 
     expect((await h.pull(prA)).merged).toBe(true);
@@ -231,6 +232,15 @@ test('Stacked pull requests: merge stops at a pull request that conflicts', asyn
     const top = await h.pull(prC);
     expect(top.merged).toBe(false);
     expect(top.state).toBe('open');
+
+    // c still has the old b: the panel offers to restack it onto the new b
+    const restack = page.locator('#pull-stack-restack').getByRole('button', {name: 'Restack'});
+    await expect(async () => {
+      await page.goto(`/user2/repo1/pulls/${prC}`);
+      await expect(restack).toBeVisible({timeout: 1000});
+    }).toPass();
+    await restack.click();
+    await expect(flash).toContainText(`Restacked #${prC}.`);
   } finally {
     await h.cleanup();
   }

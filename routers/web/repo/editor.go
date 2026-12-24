@@ -344,6 +344,10 @@ func editFilePost(ctx *context.Context, form forms.EditRepoFileForm, isNewFile b
 		Committer: gitIdentity,
 	}); err != nil {
 		// This is where we handle all the errors thrown by files_service.ChangeRepoFiles
+		if repo_model.IsErrSwitchingStorage(err) {
+			ctx.SwitchingStorage()
+			return
+		}
 		if git.IsErrNotExist(err) {
 			ctx.RenderWithErr(ctx.Tr("repo.editor.file_editing_no_longer_exists", ctx.Repo.TreePath), tplEditFile, &form)
 		} else if git_model.IsErrLFSFileLocked(err) {
@@ -575,6 +579,10 @@ func DeleteFilePost(ctx *context.Context) {
 		Committer: gitIdentity,
 	}); err != nil {
 		// This is where we handle all the errors thrown by repofiles.DeleteRepoFile
+		if repo_model.IsErrSwitchingStorage(err) {
+			ctx.SwitchingStorage()
+			return
+		}
 		if git.IsErrNotExist(err) || models.IsErrRepoFileDoesNotExist(err) {
 			ctx.RenderWithErr(ctx.Tr("repo.editor.file_deleting_no_longer_exists", ctx.Repo.TreePath), tplDeleteFile, &form)
 		} else if models.IsErrFilenameInvalid(err) {
@@ -790,6 +798,10 @@ func UploadFilePost(ctx *context.Context) {
 		Author:       gitIdentity,
 		Committer:    gitIdentity,
 	}); err != nil {
+		if repo_model.IsErrSwitchingStorage(err) {
+			ctx.SwitchingStorage()
+			return
+		}
 		if git_model.IsErrLFSFileLocked(err) {
 			ctx.Data["Err_TreePath"] = true
 			ctx.RenderWithErr(ctx.Tr("repo.editor.upload_file_is_locked", err.(git_model.ErrLFSFileLocked).Path, err.(git_model.ErrLFSFileLocked).UserName), tplUploadFile, &form)

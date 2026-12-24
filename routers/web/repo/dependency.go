@@ -67,7 +67,6 @@ type unpinnedGroup struct {
 	Count   int
 	Locks   string
 	Outside string
-	PyPI    bool
 }
 
 func unpinnedManifests(ctx *context.Context, manifests []repo_model.DependencyFacet) []*unpinnedGroup {
@@ -91,7 +90,7 @@ func unpinnedManifests(ctx *context.Context, manifests []repo_model.DependencyFa
 			if n := len(f.Locks); n > 1 {
 				locks = ctx.Locale.TrString("repo.dependencies.locks_or", strings.Join(f.Locks[:n-1], ", "), locks)
 			}
-			g = &unpinnedGroup{Locks: locks, Outside: outside, PyPI: f.Ecosystem == dependency.PyPI}
+			g = &unpinnedGroup{Locks: locks, Outside: outside}
 			groups[key] = g
 			out = append(out, g)
 		}

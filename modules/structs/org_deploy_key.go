@@ -42,8 +42,8 @@ type CreateOrgDeployKeyOption struct {
 	ReadOnly bool `json:"read_only"`
 	// Cover all repositories of the organization, including later ones
 	AllRepositories bool `json:"all_repositories"`
-	// Names of the repositories of the organization to cover, at least one unless all_repositories is set; at
-	// most 1000
+	// Paths of the repositories of the organization to cover, "repo" or "project/repo", at least one unless
+	// all_repositories is set; at most 1000
 	Repositories []string `json:"repositories"`
 	// When it expires. Required by default, at most 365 days from today ([security] *_EXPIRY_REQUIRED and *_MAX_LIFETIME_DAYS); omit for never only when the instance allows it
 	// swagger:strfmt date-time
@@ -58,6 +58,7 @@ type EditOrgDeployKeyOption struct {
 	// to true keeps the stored selection, so setting it back to false alone covers those repositories again (the
 	// web form deletes the selection instead).
 	AllRepositories *bool `json:"all_repositories"`
-	// Names of the repositories of the organization to cover, at most 1000; replaces the selection
+	// Paths of the repositories of the organization to cover, "repo" or "project/repo", at most 1000; replaces the
+	// selection
 	Repositories *[]string `json:"repositories"`
 }

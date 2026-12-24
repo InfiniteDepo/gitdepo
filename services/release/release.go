@@ -48,6 +48,11 @@ func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Rel
 	if err != nil {
 		return false, err
 	}
+	ctx, gitRepo, unlock, err := repository.LockWriteGitRepo(ctx, rel.Repo, gitRepo)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 
 	var created bool
 	// Only actual create when publish.
@@ -408,6 +413,11 @@ func UpdateRelease(ctx context.Context, doer *user_model.User, gitRepo *git.Repo
 
 // DeleteReleaseByID deletes a release and corresponding Git tag by given ID.
 func DeleteReleaseByID(ctx context.Context, repo *repo_model.Repository, rel *repo_model.Release, doer *user_model.User, delTag bool) error {
+	ctx, unlock, err := repository.LockWrite(ctx, repo)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if delTag {
 		protectedTags, err := git_model.GetProtectedTags(ctx, rel.RepoID)
 		if err != nil {

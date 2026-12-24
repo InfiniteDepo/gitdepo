@@ -42,6 +42,10 @@ var (
 	// ErrStackMergeQueue is returned when the target branch of the stack merges only through the merge queue.
 	ErrStackMergeQueue = errors.New("the target branch requires the merge queue")
 
+	// ErrStackRestacked is returned when Merge stack restacked a pull request onto the base branch and stopped before
+	// merging it: its checks and reviews apply to the new head first.
+	ErrStackRestacked = errors.New("the pull request was restacked onto the base branch")
+
 	errRollback = errors.New("roll back the check")
 )
 
@@ -209,30 +213,9 @@ func StackRequiresMergeQueue(ctx context.Context, baseRepoID int64, base string)
 // the merged ones are retargeted to the base branch. Branches are not deleted. It is refused with ErrStackMergeQueue
 // when the base branch requires the merge queue.
 func MergeStack(ctx context.Context, doer *user_model.User, perm *access_model.Permission, pr *issues_model.PullRequest, style repo_model.MergeStyle, expected []StackHead) ([]int64, error) {
-	chain := []*issues_model.PullRequest{pr}
-	stack, err := GetStack(ctx, pr)
+	chain, err := stackChain(ctx, pr, expected)
 	if err != nil {
 		return nil, err
-	}
-	for i, e := range stack.Entries {
-		if e.PR.ID == pr.ID {
-			chain = make([]*issues_model.PullRequest, i+1)
-			for j := range chain {
-				chain[j] = stack.Entries[j].PR
-			}
-			break
-		}
-	}
-	if len(chain) > MaxMergeStackSize {
-		return nil, ErrStackTooLong
-	}
-	if len(chain) != len(expected) {
-		return nil, ErrStackChanged
-	}
-	for i, p := range chain {
-		if p.Index != expected[i].Index || expected[i].HeadCommitID == "" {
-			return nil, ErrStackChanged
-		}
 	}
 
 	base := chain[0].BaseBranch
@@ -276,6 +259,37 @@ func MergeStack(ctx context.Context, doer *user_model.User, perm *access_model.P
 		retargetStackChildren(ctx, doer, chain[:len(merged)], base)
 	}
 	return merged, mergeErr
+}
+
+// stackChain returns the pull requests of the stack of pr from the bottom up to pr, refused with ErrStackChanged unless
+// they are the ones of expected, or with ErrStackTooLong.
+func stackChain(ctx context.Context, pr *issues_model.PullRequest, expected []StackHead) ([]*issues_model.PullRequest, error) {
+	chain := []*issues_model.PullRequest{pr}
+	stack, err := GetStack(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	for i, e := range stack.Entries {
+		if e.PR.ID == pr.ID {
+			chain = make([]*issues_model.PullRequest, i+1)
+			for j := range chain {
+				chain[j] = stack.Entries[j].PR
+			}
+			break
+		}
+	}
+	if len(chain) > MaxMergeStackSize {
+		return nil, ErrStackTooLong
+	}
+	if len(chain) != len(expected) {
+		return nil, ErrStackChanged
+	}
+	for i, p := range chain {
+		if p.Index != expected[i].Index || expected[i].HeadCommitID == "" {
+			return nil, ErrStackChanged
+		}
+	}
+	return chain, nil
 }
 
 // checkStackPull checks that the pull request p of chain can be merged into base after its predecessors, without
@@ -443,10 +457,6 @@ func mergeStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 	if pr, err = testChecking(ctx, pr); err != nil {
 		return err
 	}
-	if err := CheckPullMergeable(ctx, doer, perm, pr, MergeCheckTypeGeneral, false, style); err != nil {
-		return err
-	}
-
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return err
 	}
@@ -455,9 +465,42 @@ func mergeStackPull(ctx context.Context, doer *user_model.User, perm *access_mod
 		return err
 	}
 	defer gitRepo.Close()
+	if err := restackStackPull(ctx, doer, gitRepo, pr, parent, headCommitID); err != nil {
+		return err
+	}
+	if err := CheckPullMergeable(ctx, doer, perm, pr, MergeCheckTypeGeneral, false, style); err != nil {
+		return err
+	}
 	message, _, err := GetDefaultMergeMessage(ctx, gitRepo, pr, style)
 	if err != nil {
 		return err
 	}
 	return Merge(ctx, pr, doer, gitRepo, style, headCommitID, message, false)
+}
+
+// restackStackPull restacks pr when it conflicts with its base branch only because it still carries the commits of
+// parent, merged before it by squash or rebase: its own commits are rebased onto the base branch and Merge stack
+// stops with ErrStackRestacked, since the checks and the staleness of the reviews of the new head follow from the
+// push. Nothing happens when pr doesn't conflict or carries no rewritten commit of parent, or when the doer may not
+// rewrite its head branch: then the merge checks refuse the conflict as before. A conflict of its own commits is
+// ErrRestackConflict.
+func restackStackPull(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, pr, parent *issues_model.PullRequest, headCommitID string) error {
+	if parent == nil || pr.Status != issues_model.PullRequestStatusConflict {
+		return nil
+	}
+	parentHead, err := gitRepo.GetRefCommitID(parent.GetGitRefName())
+	if err != nil {
+		return err
+	}
+	if !isAncestor(ctx, gitRepo.Path, parentHead, headCommitID) || isAncestor(ctx, gitRepo.Path, parentHead, git.BranchPrefix+pr.BaseBranch) {
+		return nil
+	}
+	if _, err := Restack(ctx, doer, pr, headCommitID, parentHead); err != nil {
+		if errors.Is(err, ErrRestackRefused) || git.IsErrPushRejected(err) {
+			log.Info("Merge stack: %-v not restacked: %v", pr, err)
+			return nil
+		}
+		return err
+	}
+	return ErrStackRestacked
 }

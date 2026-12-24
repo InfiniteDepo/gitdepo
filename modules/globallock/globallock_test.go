@@ -317,3 +317,131 @@ func TestRedisSetErrorReleases(t *testing.T) {
 	require.NotNil(t, sent)
 	assert.Equal(t, []any{sent}, released)
 }
+
+func TestRWLocker(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			if backend == "redis" {
+				defer test.MockVariableValue(&redisRetry, 10*time.Millisecond)()
+			}
+			waitCtx := func(d time.Duration) context.Context {
+				ctx, cancel := context.WithTimeout(t.Context(), d)
+				t.Cleanup(cancel)
+				return ctx
+			}
+
+			t.Run("SharedHolders", func(t *testing.T) {
+				a, b := lockers(t, backend)
+				key := testKey(t)
+				_, r1, err := a.RLock(t.Context(), key)
+				require.NoError(t, err)
+				_, r2, err := b.RLock(waitCtx(5*time.Second), key)
+				require.NoError(t, err, "shared holders don't wait for each other")
+				_, _, err = b.WLock(waitCtx(200*time.Millisecond), key)
+				require.ErrorIs(t, err, context.DeadlineExceeded, "an exclusive holder waits for every shared one")
+				r1()
+				_, _, err = b.WLock(waitCtx(200*time.Millisecond), key)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				r2()
+				_, w, err := b.WLock(waitCtx(5*time.Second), key)
+				require.NoError(t, err)
+				w()
+			})
+
+			t.Run("ExclusiveStopsNewShared", func(t *testing.T) {
+				a, b := lockers(t, backend)
+				key := testKey(t)
+				_, r1, err := a.RLock(t.Context(), key)
+				require.NoError(t, err)
+
+				got := make(chan ReleaseFunc, 1)
+				go func() {
+					_, w, err := b.WLock(waitCtx(10*time.Second), key)
+					assert.NoError(t, err)
+					got <- w
+				}()
+				// once the exclusive holder waits, a new shared holder waits too
+				require.Eventually(t, func() bool {
+					ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+					defer cancel()
+					_, r, err := a.RLock(ctx, key)
+					if err == nil {
+						r()
+						return false
+					}
+					return true
+				}, 5*time.Second, 20*time.Millisecond)
+
+				r1()
+				w := <-got
+				_, _, err = a.RLock(waitCtx(200*time.Millisecond), key)
+				require.ErrorIs(t, err, context.DeadlineExceeded, "no shared holder while the exclusive one holds the key")
+				_, _, err = a.WLock(waitCtx(200*time.Millisecond), key)
+				require.ErrorIs(t, err, context.DeadlineExceeded, "one exclusive holder at a time")
+				w()
+				_, r, err := a.RLock(waitCtx(5*time.Second), key)
+				require.NoError(t, err)
+				r()
+			})
+
+			t.Run("ExclusiveGivesUp", func(t *testing.T) {
+				a, b := lockers(t, backend)
+				key := testKey(t)
+				_, r1, err := a.RLock(t.Context(), key)
+				require.NoError(t, err)
+				defer r1()
+				_, _, err = b.WLock(waitCtx(200*time.Millisecond), key)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				// a waiter that gave up no longer stops shared holders
+				_, r2, err := b.RLock(waitCtx(5*time.Second), key)
+				require.NoError(t, err)
+				r2()
+			})
+
+			t.Run("ApartFromLock", func(t *testing.T) {
+				a, b := lockers(t, backend)
+				key := testKey(t)
+				_, release, err := a.Lock(t.Context(), key)
+				require.NoError(t, err)
+				defer release()
+				_, w, err := b.WLock(waitCtx(5*time.Second), key)
+				require.NoError(t, err, "RLock and WLock keys are apart from Lock keys")
+				w()
+			})
+		})
+	}
+}
+
+func TestRedisSharedLeaseExpiry(t *testing.T) {
+	client := newRedisClient(t)
+	defer test.MockVariableValue(&redisRetry, 20*time.Millisecond)()
+	key := testKey(t)
+	_, shared := rwKeys(key)
+
+	// a process that died while holding key shared: its lease ends in half a second and nobody renews it
+	require.NoError(t, client.Eval(t.Context(), redisNowLua+`redis.call("ZADD", KEYS[1], now + 500, "dead-holder") return 1`, []string{shared}).Err())
+
+	l := NewRedisLocker(newRedisClient(t))
+	start := time.Now()
+	_, release, err := l.WLock(t.Context(), key)
+	require.NoError(t, err)
+	defer release()
+	assert.Less(t, time.Since(start), 5*time.Second)
+}
+
+func TestRedisSharedRenewal(t *testing.T) {
+	defer test.MockVariableValue(&redisLease, 600*time.Millisecond)()
+	defer test.MockVariableValue(&redisRetry, 20*time.Millisecond)()
+	key := testKey(t)
+
+	a, b := NewRedisLocker(newRedisClient(t)), NewRedisLocker(newRedisClient(t))
+	held, release, err := a.RLock(t.Context(), key)
+	require.NoError(t, err)
+	time.Sleep(4 * redisLease) // without renewal it would have expired long ago
+	require.NoError(t, held.Err())
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, _, err = b.WLock(ctx, key)
+	require.ErrorIs(t, err, context.DeadlineExceeded, "the shared holder renews its lease")
+	release()
+}

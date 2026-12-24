@@ -24,6 +24,7 @@ import (
 	"forgejo.org/services/migrations"
 	mirror_service "forgejo.org/services/mirror"
 	packages_cleanup_service "forgejo.org/services/packages/cleanup"
+	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	archiver_service "forgejo.org/services/repository/archiver"
 	secretscan_service "forgejo.org/services/secretscan"
@@ -69,6 +70,16 @@ func registerRepoHealthCheck() {
 		rhcConfig := config.(*RepoHealthCheckConfig)
 		// the git args are set by config, they can be safe to be trusted
 		return repo_service.GitFsckRepos(ctx, rhcConfig.Timeout, git.ToTrustedCmdArgs(rhcConfig.Args))
+	})
+}
+
+func registerRepoMoves() {
+	RegisterTaskFatal("repo_moves", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: true,
+		Schedule:   "@every 1m",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return repomove.CronCheck(ctx)
 	})
 }
 
@@ -309,6 +320,7 @@ func initBasicTasks() {
 	registerCredentialExpiryNotices()
 	registerCheckRepoStats()
 	registerArchiveCleanup()
+	registerRepoMoves()
 	registerSyncExternalUsers()
 	registerDeletedBranchesCleanup()
 	if !setting.Repository.DisableMigrations {

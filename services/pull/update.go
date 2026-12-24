@@ -17,6 +17,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
+	repo_module "forgejo.org/modules/repository"
 )
 
 var ErrPullRequestIsUpdateToDate = errors.New("update failed: already up-to-date")
@@ -39,6 +40,15 @@ func Update(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.
 		}
 	}
 
+	// the head repository takes the update
+	if pr.HeadRepo != nil {
+		var unlock func()
+		var err error
+		if ctx, unlock, err = repo_module.LockWrite(ctx, pr.HeadRepo); err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	ctx, release, err := lockPull(ctx, pr.ID)
 	if err != nil {
 		return err

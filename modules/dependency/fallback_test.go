@@ -33,7 +33,7 @@ func TestUnpinnedFormats(t *testing.T) {
 		"Cargo.toml":     {"Cargo.lock"},
 		"Gemfile":        {"Gemfile.lock"},
 		"composer.json":  {"composer.lock"},
-		"pyproject.toml": {"poetry.lock"}, // uv.lock has no reader: it covers nothing
+		"pyproject.toml": {"poetry.lock", "uv.lock", "pdm.lock"},
 	} {
 		f := FormatFor(name)
 		require.NotNil(t, f, name)
@@ -46,7 +46,7 @@ func TestUnpinnedFormats(t *testing.T) {
 	assert.False(t, FormatFor("package-lock.json").Unpinned)
 	assert.False(t, IsLockName("package.json"))
 	assert.False(t, IsLockName("go.sum"))
-	assert.False(t, IsLockName("uv.lock"))
+	assert.False(t, IsLockName("gradle.lockfile"), "no manifest without a lock file is read for Gradle")
 }
 
 func TestLockAbove(t *testing.T) {
@@ -56,6 +56,11 @@ func TestLockAbove(t *testing.T) {
 	assert.Equal(t, "rust/Cargo.lock", FormatFor("Cargo.toml").LockAbove("rust/tools/app/Cargo.toml", has))
 	assert.Empty(t, FormatFor("Cargo.toml").LockAbove("crates/x/Cargo.toml", has))
 	assert.Empty(t, FormatFor("Gemfile").LockAbove("ruby/Gemfile", has), "a Gemfile.lock covers only the Gemfile next to it")
+	read = map[string]bool{"poetry.lock": true, "pdm/pdm.lock": true, "uv/uv.lock": true}
+	py := FormatFor("pyproject.toml")
+	assert.Empty(t, py.LockAbove("sub/pyproject.toml", has), "poetry.lock has no workspaces")
+	assert.Empty(t, py.LockAbove("pdm/sub/pyproject.toml", has), "pdm.lock has no workspaces")
+	assert.Equal(t, "uv/uv.lock", py.LockAbove("uv/packages/x/pyproject.toml", has))
 }
 
 func TestCovered(t *testing.T) {
@@ -79,8 +84,18 @@ func TestCovered(t *testing.T) {
 	assert.False(t, FormatFor("composer.json").Covered("composer.json", locks, nil))
 	assert.True(t, py.Covered("py/pyproject.toml", locks, nil))
 	assert.False(t, py.Covered("py/sub/pyproject.toml", locks, nil))
-	// a lock file that wasn't read (or uv.lock, which has no reader) is not in locks: it covers nothing
-	assert.False(t, py.Covered("uv/pyproject.toml", map[string]*Info{"uv/uv.lock": {}}, nil))
+	// a lock file that wasn't read is not in locks: it covers nothing
+	assert.False(t, py.Covered("uv/pyproject.toml", map[string]*Info{}, nil))
+	// uv: the workspace members the lock was resolved for; pdm.lock and poetry.lock only the manifest next to them
+	locks["uv/uv.lock"] = &Info{Dirs: []string{".", "packages/core"}}
+	locks["pdm/pdm.lock"] = &Info{}
+	assert.True(t, py.Covered("uv/pyproject.toml", locks, nil))
+	assert.True(t, py.Covered("uv/packages/core/pyproject.toml", locks, nil))
+	assert.False(t, py.Covered("uv/packages/other/pyproject.toml", locks, nil), "not a member")
+	assert.True(t, py.Covered("pdm/pyproject.toml", locks, nil))
+	assert.False(t, py.Covered("pdm/packages/core/pyproject.toml", locks, nil))
+	assert.False(t, py.Covered("py/packages/core/pyproject.toml", map[string]*Info{"py/poetry.lock": {Dirs: []string{"packages/core"}}}, nil),
+		"a poetry.lock covers no directory below it, whatever its Info says")
 	// Cargo: next to the lock always; below it only a member the lock names that has no workspace of its own
 	locks["Cargo.lock"] = &Info{Members: []string{"app", "a"}, Globs: []string{"crates/*", "tools/*"}, Excludes: []string{"tools/a"}}
 	assert.True(t, cargo.Covered("Cargo.toml", locks, nil), "the workspace root, also a virtual one")

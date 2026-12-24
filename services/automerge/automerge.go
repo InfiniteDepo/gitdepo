@@ -23,6 +23,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/queue"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -450,6 +451,14 @@ func handlePullRequestAutoMerge(pullID int64, sha string) {
 		}
 		return
 	}
+
+	// a storage switch of the base repository is waited for before the row goes, so the merge is never dropped
+	ctx, unlock, err := repo_module.LockWriteWait(ctx, &repo_model.Repository{ID: pr.BaseRepoID})
+	if err != nil {
+		log.Error("%-v LockWriteWait: %v", pr, err)
+		return
+	}
+	defer unlock()
 
 	if deleted, err := pull_model.DeleteAutoMergeByID(ctx, scheduledPRM.ID); err != nil {
 		log.Error("DeleteAutoMergeByID[%d]: %v", pr.ID, err)

@@ -21,6 +21,15 @@
 			</li>
 		{{end}}
 	</ol>
+	{{if .Stack.CanRestack}}
+		<form class="pull-stack-restack" id="pull-stack-restack" method="post" action="{{.Link}}/restack">
+			{{range .Stack.Chain}}
+				<input type="hidden" name="head" value="{{.Index}}:{{.HeadCommitID}}">
+			{{end}}
+			<button type="submit" class="ui small button" aria-describedby="pull-stack-restack-help">{{svg "octicon-git-branch" 14}}{{ctx.Locale.Tr "repo.pulls.stack.restack_button"}}</button>
+			<span class="text grey" id="pull-stack-restack-help">{{ctx.Locale.Tr "repo.pulls.stack.restack_help"}}</span>
+		</form>
+	{{end}}
 	{{if .Stack.Truncated}}
 		<div class="pull-stack-note text grey">{{ctx.Locale.Tr "repo.pulls.stack.truncated" (len .Stack.Rows)}}</div>
 	{{end}}

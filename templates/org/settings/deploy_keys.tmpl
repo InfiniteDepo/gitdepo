@@ -65,7 +65,7 @@
 							{{if not $.RepoGroup}}
 							<div class="flex-item-body">
 								{{ctx.Locale.Tr "org.settings.deploy_key_scope"}}:
-								{{if $key.IncludesAllRepos}}{{ctx.Locale.Tr "org.settings.deploy_key_covers_all"}}{{else}}{{range $i, $r := .Repos}}{{if $i}}, {{end}}{{$r.Name}}{{end}}{{end}}
+								{{if $key.IncludesAllRepos}}{{ctx.Locale.Tr "org.settings.deploy_key_covers_all"}}{{else}}{{range $i, $r := .Repos}}{{if $i}}, {{end}}{{$r.PathInOwner}}{{end}}{{end}}
 							</div>
 							{{end}}
 						</div>
