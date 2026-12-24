@@ -114,29 +114,42 @@ func (p *bitbucketPlanner) planRules(owner *BitbucketImportItem, path string, se
 		item         *BitbucketImportItem
 		tags         bool
 		restrictions []bitbucketRestriction
+		model        string // the branching model's branch or branch type the matcher names
 	}
 	var rules []*merged
 	byName := map[string]*merged{}
+	var model *bitbucketBranchModel // read for the first restriction of a repository that names its branching model
 	for _, r := range restrictions {
 		name, tags, ok := bitbucketBranchRule(r.Matcher.Type.ID, r.Matcher.ID)
+		fromModel := ""
+		if !ok && owner.Kind == "repository" && strings.HasPrefix(r.Matcher.Type.ID, "MODEL_") {
+			if model == nil {
+				if model, err = p.branchModel(owner); err != nil {
+					return err
+				}
+			}
+			name, fromModel, ok = model.rule(r.Matcher.Type.ID, r.Matcher.ID)
+		}
 		known := slices.Contains([]string{"read-only", "pull-request-only", "no-deletes", "fast-forward-only"}, r.Type)
 		item := &BitbucketImportItem{Kind: "rule", Bitbucket: util.StripControl(owner.Bitbucket + " " + r.Type + " " + r.Matcher.ID), Target: owner.Name}
+		why := ""
 		if !ok || !known {
-			if p.skipUnmapped {
-				p.add(item, BitbucketSkipped, "unmapped")
-			} else {
-				p.add(item, BitbucketConflict, "unmapped: pass --skip-unmapped to import without it")
-			}
-			continue
+			why = "unmapped"
+		} else if _, err := linearglob.CompileExact(name, '/'); err != nil || strings.ContainsFunc(r.Matcher.ID, unicode.IsControl) {
+			why = "unmapped: the pattern doesn't translate"
 		}
-		if _, err := linearglob.CompileExact(name, '/'); err != nil || strings.ContainsFunc(r.Matcher.ID, unicode.IsControl) {
-			p.add(item, BitbucketConflict, "the pattern doesn't translate")
+		if why != "" {
+			if p.skipUnmapped {
+				p.add(item, BitbucketSkipped, why)
+			} else {
+				p.add(item, BitbucketConflict, why+"; pass --skip-unmapped to import without it")
+			}
 			continue
 		}
 		m := byName[name]
 		if m == nil {
 			item.Name, item.Bitbucket = name, util.StripControl(owner.Bitbucket+" "+r.Matcher.ID)
-			m = &merged{item: item}
+			m = &merged{item: item, model: fromModel}
 			byName[name] = m
 			rules = append(rules, m)
 		}
@@ -150,6 +163,11 @@ func (p *bitbucketPlanner) planRules(owner *BitbucketImportItem, path string, se
 		n, err := p.buildRule(owner, m.item, m.restrictions, m.tags)
 		if err != nil {
 			return err
+		}
+		if m.model != "" {
+			// a rule names branches, so a later change of the branching model doesn't move it
+			m.item.partial = true
+			n = append(n, "the "+m.model+" of the branching model as it is now")
 		}
 		items, notes[m.item] = append(items, m.item), n
 	}
@@ -911,18 +929,50 @@ func applyBitbucketHook(ctx context.Context, org *organization.Organization, own
 	})
 }
 
+type bitbucketModelBranch struct {
+	DisplayID string `json:"displayId"`
+	IsDefault bool   `json:"isDefault"`
+}
+
 type bitbucketBranchModel struct {
-	Development *struct {
-		DisplayID string `json:"displayId"`
-		IsDefault bool   `json:"isDefault"`
-	} `json:"development"`
-	Production *struct {
-		DisplayID string `json:"displayId"`
-	} `json:"production"`
-	Types []struct {
+	Development *bitbucketModelBranch `json:"development"`
+	Production  *bitbucketModelBranch `json:"production"`
+	Types       []struct {
 		ID     string `json:"id"`
 		Prefix string `json:"prefix"`
 	} `json:"types"`
+}
+
+// branchModel reads the branching model that applies to a Bitbucket repository, an empty one when it has none.
+func (p *bitbucketPlanner) branchModel(owner *BitbucketImportItem) (*bitbucketBranchModel, error) {
+	bm := &bitbucketBranchModel{}
+	if err := p.d.callAPI("branch-utils/1.0/projects/"+p.project.key+"/repos/"+owner.slug+"/branchmodel", nil, bm); err != nil && !errors.Is(err, errBitbucketNotFound) {
+		return nil, err
+	}
+	return bm, nil
+}
+
+// rule returns the branch rule name of a MODEL_BRANCH or MODEL_CATEGORY matcher in the branching model, and what it
+// is; ok is false for a branch or branch type the model doesn't have.
+func (bm *bitbucketBranchModel) rule(matcherType, id string) (rule, what string, ok bool) {
+	var branch *bitbucketModelBranch
+	switch {
+	case matcherType == "MODEL_BRANCH" && id == "development":
+		branch = bm.Development
+	case matcherType == "MODEL_BRANCH" && id == "production":
+		branch = bm.Production
+	case matcherType == "MODEL_CATEGORY":
+		for _, t := range bm.Types {
+			if t.ID == id && t.Prefix != "" {
+				// every branch whose name starts with the prefix, as Bitbucket matches a branch type
+				return git_model.BitbucketGlob(t.Prefix) + "**", "branch type " + id + " (" + t.Prefix + ")", true
+			}
+		}
+	}
+	if branch == nil || branch.DisplayID == "" {
+		return "", "", false
+	}
+	return git_model.BitbucketBranchName(branch.DisplayID), id + " branch", true
 }
 
 // planBranchingModel plans the branching model that applies to a Bitbucket repository, its own or its project's, as
@@ -930,10 +980,8 @@ type bitbucketBranchModel struct {
 // branch and the release prefix. Bitbucket's automatic merging follows only release branches, so the other branch
 // types are left out.
 func (p *bitbucketPlanner) planBranchingModel(owner *BitbucketImportItem) error {
-	var bm bitbucketBranchModel
-	if err := p.d.callAPI("branch-utils/1.0/projects/"+p.project.key+"/repos/"+owner.slug+"/branchmodel", nil, &bm); errors.Is(err, errBitbucketNotFound) {
-		return nil
-	} else if err != nil {
+	bm, err := p.branchModel(owner)
+	if err != nil {
 		return err
 	}
 	model := &repo_model.BranchingModel{}
@@ -949,7 +997,7 @@ func (p *bitbucketPlanner) planBranchingModel(owner *BitbucketImportItem) error 
 		}
 	}
 	item := &BitbucketImportItem{Kind: "branching_model", Bitbucket: owner.Bitbucket + " branching model", Target: owner.Name, bitbucketPermission: bitbucketPermission{parent: owner}}
-	model, err := branchworkflow.NormalizeBranchingModel(model)
+	model, err = branchworkflow.NormalizeBranchingModel(model)
 	if err != nil {
 		p.add(item, BitbucketSkipped, "not a valid branch name or prefix")
 		return nil

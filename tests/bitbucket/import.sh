@@ -109,7 +109,8 @@ expect '^merge_strategies +partial +PRJ/api merge strategies no-ff, ff, rebase-n
 expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-only, default rebase-ff-only \(from the project\) -> merge styles rebase, default rebase .*: unmapped: the merge strategy "ff" is not supported'
 expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
 expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
-expect '^rule +skipped +PRJ/api no-deletes HOTFIX.*unmapped'
+# a branch type: mapped onto its prefix when the repository's branching model has it (Bitbucket's default model does)
+expect '^rule +(skipped +PRJ/api no-deletes HOTFIX.*unmapped|skipped +PRJ/api HOTFIX -> hotfix/\*\* .*unmapped|partial +PRJ/api HOTFIX -> hotfix/\*\* .*the branch type HOTFIX \(hotfix/\) of the branching model)'
 # --import-users: Bitbucket 10.2 lets the seeded personal token list its users but refuses their SSH keys (401): the
 # users are matched or created, the keys skipped, and the import goes on
 expect '^user +reused +alice -> alice: matched by email$'
