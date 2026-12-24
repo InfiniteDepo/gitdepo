@@ -350,6 +350,9 @@ func repoGroupTransferTarget(ctx *context.Context) *user_model.User {
 func repoGroupTransferError(ctx *context.Context, name string, err error) {
 	group := ctx.Data["RepoGroup"].(*repo_model.RepoGroup)
 	switch {
+	case errors.Is(err, repo_model.ErrRepoGroupNotExist): // moved or deleted meanwhile
+		ctx.NotFound(name, err)
+		return
 	case errors.Is(err, util.ErrInvalidArgument):
 		ctx.Flash.Error(ctx.Tr("repo_group.transfer.refused"))
 	case org_model.IsErrOrgArchived(err):

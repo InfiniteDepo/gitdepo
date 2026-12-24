@@ -498,6 +498,8 @@ func projectTransferError(ctx *context.APIContext, err error) {
 		ctx.Error(http.StatusUnprocessableEntity, "", "an archived organization's projects can't move")
 	case errors.Is(err, repo_service.ErrRepoMoved):
 		ctx.Error(http.StatusConflict, "", "a repository moved in or out of the project meanwhile, try again")
+	case errors.Is(err, repo_model.ErrRepoGroupNotExist): // moved or deleted meanwhile
+		ctx.NotFound()
 	default:
 		projectWriteError(ctx, err)
 	}

@@ -60,7 +60,7 @@ type ProjectTransferRule struct {
 
 // ProjectTransferConflict is one reason a project can't move
 type ProjectTransferConflict struct {
-	// name_taken, repo_busy, approval_rule or storage_taken
+	// name_taken, repo_busy, approval_rule, quota or storage_taken
 	Kind string `json:"kind"`
 	// the project, repository or "branch rule/approval rule" concerned
 	Name string `json:"name"`
