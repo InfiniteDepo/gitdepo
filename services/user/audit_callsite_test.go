@@ -123,6 +123,7 @@ var auditedWrites = map[string]string{
 	"services/repository.UpdateRepositoryUnits":           "records repo.units.changed",
 	"services/repository.pushUpdates":                     "the default branch of the first push to an empty repository: push activity (PR 3)",
 	"services/repository/files.ChangeRepoFiles":           "the default branch of the first commit to an empty repository: push activity (PR 3)",
+	"services/repobundle.fill":                            "records repo.repository.restored_from_bundle",
 	"services/user.BlockUser":                             "records repo.collaborator.removed and repo.transfer.canceled (reason blocked)",
 
 	// repository integrations

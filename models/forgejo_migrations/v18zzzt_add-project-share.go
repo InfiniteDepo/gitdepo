@@ -14,23 +14,23 @@ func init() {
 	})
 }
 
-type v18zzzpRepoGroup struct {
+type v18zzztRepoGroup struct {
 	Share string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 }
 
-func (v18zzzpRepoGroup) TableName() string {
+func (v18zzztRepoGroup) TableName() string {
 	return "repo_group"
 }
 
-type v18zzzpRepoMove struct {
+type v18zzztRepoMove struct {
 	GroupID int64 `xorm:"INDEX NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzpRepoMove) TableName() string {
+func (v18zzztRepoMove) TableName() string {
 	return "repo_move"
 }
 
 func addProjectShare(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzpRepoGroup), new(v18zzzpRepoMove))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzztRepoGroup), new(v18zzztRepoMove))
 	return err
 }

@@ -589,13 +589,6 @@ const (
 	totalMaxMatchCount   = 10000
 	maxMatchDisplayCount = 10000
 	regexTimeout         = 5 * time.Second
-	// zoekt builds every match of a file before the display caps apply, so the searches that run at once are bounded.
-	maxConcurrentSearches = 8
-)
-
-var (
-	searchSlots     = make(chan struct{}, maxConcurrentSearches)
-	searchQueueWait = 5 * time.Second
 )
 
 func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int64, []*internal.SearchResult, []*internal.SearchResultLanguages, error) {
@@ -608,20 +601,6 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, regexTimeout)
 		defer cancel()
-	}
-
-	wait := time.NewTimer(searchQueueWait)
-	defer wait.Stop()
-	select {
-	case searchSlots <- struct{}{}:
-		defer func() { <-searchSlots }()
-	case <-wait.C:
-		return 0, nil, nil, internal.ErrQueryTooExpensive
-	case <-ctx.Done():
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return 0, nil, nil, internal.ErrQueryTooExpensive
-		}
-		return 0, nil, nil, ctx.Err()
 	}
 
 	skip, take := opts.GetSkipTake()

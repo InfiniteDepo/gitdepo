@@ -927,6 +927,7 @@ func Routes() *web.Route {
 		}, func() []any { return []any{repoAccess()} })
 
 		// Repos (requires repo scope)
+		m.Get("/search/code", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), common.RateLimitAPIHeavy, repo.SearchCodeAll)
 		m.Group("/repos", func() {
 			m.Get("/search", repo.Search)
 
@@ -1185,7 +1186,7 @@ func Routes() *web.Route {
 				}, reqAdmin(), reqToken())
 
 				m.Get("/editorconfig/{filename}", context.ReferencesGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetEditorconfig)
-				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, repo.SearchCode)
+				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(), repo.SearchCode)
 				m.Get("/merge-queue/*", reqRepoReader(unit.TypePullRequests), repo.ListMergeQueue)
 				m.Group("/pulls", func() {
 					m.Combo("").Get(repo.ListPullRequests).
@@ -1719,10 +1720,19 @@ func Routes() *web.Route {
 				m.Post("/{task}", admin.PostCronTask)
 			})
 			m.Get("/orgs", admin.GetAllOrgs)
+			m.Group("/repos/{id}", func() {
+				m.Get("/pulls/export", admin.ExportPulls)
+				m.Post("/pulls/import", admin.ImportPulls)
+				m.Post("/secret-purge", bind(api.SecretPurgeOption{}), admin.PurgeObjects)
+			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository))
 			m.Group("/trash", func() {
 				m.Get("", admin.ListTrash)
 				m.Post("/{type}/{id}/restore", admin.RestoreTrash)
 				m.Delete("/{type}/{id}", admin.PurgeTrash)
+			})
+			m.Group("/repo-bundles", func() {
+				m.Get("", admin.ListRepoBundles)
+				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
 			})
 			m.Group("/users", func() {
 				m.Get("", admin.SearchUsers)

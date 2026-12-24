@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ func subcmdBitbucketImport() *cli.Command {
 			&cli.BoolFlag{Name: "import-users", Usage: "Import the users, user groups, group memberships and user SSH keys of the imported content through Bitbucket's admin API, creating missing users without a password; needs a site administrator as --doer and a token with Bitbucket admin rights"},
 			&cli.StringFlag{Name: "report-dir", Value: ".", Usage: "Directory of the run reports: each run adds a timestamped JSON file, which also sums up the earlier runs"},
 			&cli.StringFlag{Name: "key-expiry", Usage: "Latest expiry (YYYY-MM-DD) of the imported deploy keys and user SSH keys; needed when neither Bitbucket nor the policy sets one"},
+			&cli.FloatFlag{Name: "requests-per-second", Value: migrations.BitbucketDefaultRequestsPerSecond, Usage: "Most REST requests per second the run sends to Bitbucket (more than 0)"},
 			&cli.StringFlag{Name: "username", Hidden: true, Usage: "Deprecated, ignored: the token is sent as a bearer"},
 			&cli.StringFlag{Name: "token-file", Usage: "File holding the Bitbucket access token"},
 		},
@@ -52,6 +54,9 @@ func subcmdBitbucketImport() *cli.Command {
 }
 
 func runBitbucketImport(ctx context.Context, c *cli.Command) error {
+	if rps := c.Float("requests-per-second"); !(rps > 0) || math.IsInf(rps, 0) {
+		return errors.New("--requests-per-second must be a positive number")
+	}
 	ctx, cancel := installSignals(ctx)
 	defer cancel()
 	setting.MustInstalled()
@@ -110,17 +115,18 @@ func runBitbucketImport(ctx context.Context, c *cli.Command) error {
 
 func bitbucketImportParams(c *cli.Command, token string) private.BitbucketImportParams {
 	return private.BitbucketImportParams{
-		Doer:          c.String("doer"),
-		Org:           c.String("org"),
-		Server:        c.String("server"),
-		Token:         token,
-		Projects:      c.StringSlice("project"),
-		DryRun:        c.Bool("dry-run"),
-		PullRequests:  !c.Bool("no-pull-requests"),
-		KeyExpiry:     c.String("key-expiry"),
-		SkipUnmapped:  c.Bool("skip-unmapped"),
-		ArchiveSource: c.Bool("archive-source"),
-		ImportUsers:   c.Bool("import-users"),
+		Doer:              c.String("doer"),
+		Org:               c.String("org"),
+		Server:            c.String("server"),
+		Token:             token,
+		Projects:          c.StringSlice("project"),
+		DryRun:            c.Bool("dry-run"),
+		PullRequests:      !c.Bool("no-pull-requests"),
+		KeyExpiry:         c.String("key-expiry"),
+		SkipUnmapped:      c.Bool("skip-unmapped"),
+		ArchiveSource:     c.Bool("archive-source"),
+		ImportUsers:       c.Bool("import-users"),
+		RequestsPerSecond: c.Float("requests-per-second"),
 	}
 }
 

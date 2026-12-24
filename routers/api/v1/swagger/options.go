@@ -110,6 +110,9 @@ type swaggerParameterBodies struct {
 	RestoreTrashOption api.RestoreTrashOption
 
 	// in:body
+	RestoreRepoBundleOption api.RestoreRepoBundleOption
+
+	// in:body
 	EditRepoBranchWorkflowOption api.EditRepoBranchWorkflowOption
 
 	// in:body
@@ -302,6 +305,9 @@ type swaggerParameterBodies struct {
 
 	// in:body
 	CreateQuotaGroupOptions api.CreateQuotaGroupOptions
+
+	// in:body
+	SecretPurgeOption api.SecretPurgeOption
 
 	// in:body
 	CreateUserGroupOption api.CreateUserGroupOption

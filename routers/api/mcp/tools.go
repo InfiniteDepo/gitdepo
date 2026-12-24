@@ -189,10 +189,11 @@ type (
 		Head string `json:"head" jsonschema:"head branch, tag or commit"`
 	}
 	searchIn struct {
-		repoRef
+		Repo   string `json:"repo,omitempty" jsonschema:"the repository: owner/repo or owner/project/repo (default: every repository the token can read)"`
 		Query  string `json:"query" jsonschema:"the search term, at most 256 characters"`
-		Branch string `json:"branch,omitempty" jsonschema:"an indexed branch, or all (default: the default branch)"`
-		Mode   string `json:"mode,omitempty" jsonschema:"exact (default), union, fuzzy or regex"`
+		Branch string `json:"branch,omitempty" jsonschema:"an indexed branch, or all (default: the default branch); needs repo"`
+		Ref    string `json:"ref,omitempty" jsonschema:"a branch, tag or commit to search exactly with git grep, indexed or not; needs repo, not with branch"`
+		Mode   string `json:"mode,omitempty" jsonschema:"exact (default), union, fuzzy or regex (POSIX extended with ref)"`
 		page
 	}
 	prListIn struct {
@@ -320,15 +321,20 @@ func newServer(c *caller) *mcp.Server {
 		}
 		return k.repoObject(in.repoRef, "/compare/"+escapePath(in.Base)+"..."+escapePath(in.Head), nil)
 	})
-	add(s, c, "code_search", "Search the indexed code of a repository.", repoScope, func(k *call, in searchIn) (any, error) {
+	add(s, c, "code_search", "Search code: the index of every repository the token can read, the index of one repository, or one repository at any branch, tag or commit (incomplete is true when a limit cut that search short).", repoScope, func(k *call, in searchIn) (any, error) {
 		q := url.Values{"q": {in.Query}}
-		if in.Branch != "" {
-			q.Set("branch", in.Branch)
+		for key, v := range map[string]string{"branch": in.Branch, "ref": in.Ref, "mode": in.Mode} {
+			if v != "" {
+				q.Set(key, v)
+			}
 		}
-		if in.Mode != "" {
-			q.Set("mode", in.Mode)
+		if in.Repo == "" {
+			if in.Branch != "" || in.Ref != "" {
+				return nil, errors.New("branch and ref need repo")
+			}
+			return k.list("/search/code", q, in.page)
 		}
-		return k.repoObject(in.repoRef, "/search/code", in.query(q))
+		return k.repoList(repoRef{Repo: in.Repo}, "/search/code", q, in.page)
 	})
 	add(s, c, "pr_list", "List the pull requests of a repository.", repoScope, func(k *call, in prListIn) (any, error) {
 		q := url.Values{}

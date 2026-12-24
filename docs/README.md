@@ -19,6 +19,7 @@
 - [`git-cache.md`](git-cache.md): the local disk cache of clone and fetch packs (`[git.cache]`), its metrics and purge command.
 - [`high-availability.md`](high-availability.md): running several active instances: the locks across instances (`[global_lock]`).
 - [`storage-layout.md`](storage-layout.md): where repositories are stored (the legacy and by-id layouts, shares and their providers).
+- [`backup-pull-requests-and-purge.md`](backup-pull-requests-and-purge.md): pull request exports and imports, and removing objects rewritten out of history.
 - [`performance.md`](performance.md): git push and pull load test against Forgejo, Gitea and Bitbucket Data Center, with 16 to 3,000 users, and what made gitdepo faster.
 
 Forgejo's [documentation](https://forgejo.org/docs/latest/) applies to everything gitdepo inherits.

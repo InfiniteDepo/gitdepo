@@ -77,6 +77,7 @@ Some changes must never run twice at once for the same object, because they work
 | `pull_merge_<repository ID>_<branch>` | a pull request is merged into that branch (taken after `pull_working_`) |
 | `repo_write_<repository ID>` (shared/exclusive) | shared by every change of a repository's git data, exclusive while a [storage move](storage-layout.md#moving-a-repository-to-another-share) switches it |
 | `repo_move_<move ID>` | a storage move runs (another instance skips it) |
+| `repo_bundle_<repository ID>` | a [bundle](backups.md) of the repository is written (from reading the last bundle to writing its row), and a real [object purge](backup-pull-requests-and-purge.md#removing-rewritten-objects) runs (taken before `repo_write_`) |
 | `mirror_pull_sync_<repository ID>` | a pull mirror is synced (its repack and prune must not overlap a fetch) |
 | `runner_fetch_<runner ID>_<request key>` | an Actions runner fetches tasks with a request key |
 | `maven_upload_<package>`, `pkg_<owner>_arch_pkg_<group>`, `pkg_<owner>_arch_db_<group>` | a Maven file is uploaded, an Arch package is pushed or removed and its database rebuilt (the package writes stop when the lock is lost; the lookups before them don't) |
@@ -170,6 +171,7 @@ Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same
 | pull request test, update, merge, auto merge | `services/pull` (`pull_working_`) | global lock (#693); `prPatchCheckerQueue.Has` (`services/pull/check.go:239`) reads the shared queue |
 | repository transfer, move, trash restore; wiki edits | `services/repository`, `services/wiki` | global locks `repo_working_`, `wiki_working_` (#693) |
 | scheduled tasks | `services/cron` | global locks `cron_tick_`, `cron_` (#693) |
+| repository bundles and restore from them | `services/repobundle` | bundles are written by the cron task `repo_bundles` (its `cron_` locks); a restore fills the target under its write lock `repo_write_` and creates a missing target like any new repository (unique name) |
 | runner task fetch | `routers/api/actions/runner` | global lock `runner_fetch_` (#693) |
 | Maven and Arch package writes | `services/packages` | global locks (#693) |
 | webhook delivery | `models/webhook/hooktask.go:189` | database: `UPDATE … WHERE is_delivered = false`, only one instance delivers |

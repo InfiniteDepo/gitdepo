@@ -5,7 +5,6 @@
 package repo
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -102,9 +101,11 @@ func Search(ctx *context.Context) {
 		mode = FuzzySearchMode
 	}
 
+	// a search at a chosen branch, tag or commit is exact: git grep, indexed or not
+	useIndexer := setting.Indexer.RepoIndexerEnabled && ctx.Params("*") == ""
 	ctx.Data["PageIsViewCode"] = true
-	ctx.Data["CodeIndexerDisabled"] = !setting.Indexer.RepoIndexerEnabled
-	if setting.Indexer.RepoIndexerEnabled {
+	ctx.Data["CodeIndexerDisabled"] = !useIndexer
+	if useIndexer {
 		ctx.Data["CodeSearchOptions"] = code_indexer.CodeSearchOptions
 	} else {
 		ctx.Data["CodeSearchOptions"] = git.GrepSearchOptions
@@ -114,7 +115,7 @@ func Search(ctx *context.Context) {
 		branch      string
 		allBranches bool
 	)
-	if setting.Indexer.RepoIndexerEnabled {
+	if useIndexer {
 		var ok bool
 		if branch, allBranches, ok = searchBranch(ctx); !ok {
 			return
@@ -122,7 +123,7 @@ func Search(ctx *context.Context) {
 	}
 
 	if opts.Keyword == "" {
-		if setting.Indexer.RepoIndexerEnabled {
+		if useIndexer {
 			ctx.Data["CodeSearchMode"] = mode.ToIndexer().String()
 		} else {
 			ctx.Data["CodeSearchMode"] = mode.ToGitGrep().String()
@@ -139,7 +140,7 @@ func Search(ctx *context.Context) {
 	var total int
 	var searchResults []*code_indexer.Result
 	var searchResultLanguages []*code_indexer.SearchResultLanguages
-	if setting.Indexer.RepoIndexerEnabled {
+	if useIndexer {
 		m := mode.ToIndexer()
 		ctx.Data["CodeSearchMode"] = m.String()
 
@@ -157,16 +158,8 @@ func Search(ctx *context.Context) {
 				PageSize: setting.UI.RepoSearchPagingNum,
 			},
 		})
-		if errors.Is(err, code_indexer.ErrInvalidQuery) {
-			ctx.Data["CodeSearchError"] = err.Error()
-		} else if err != nil {
-			if code_indexer.IsAvailable(ctx) {
-				ctx.ServerError("SearchResults", err)
-				return
-			}
-			ctx.Data["CodeIndexerUnavailable"] = true
-		} else {
-			ctx.Data["CodeIndexerUnavailable"] = !code_indexer.IsAvailable(ctx)
+		if !common.CodeSearchError(ctx, err) {
+			return
 		}
 	} else {
 		m := mode.ToGitGrep()
@@ -174,11 +167,13 @@ func Search(ctx *context.Context) {
 
 		res, err := git.GrepSearch(ctx, ctx.Repo.GitRepo, opts.Keyword, git.GrepOptions{
 			ContextLineNumber: 1,
-			RefName:           ctx.Repo.RefName,
+			RefName:           ctx.Repo.CommitID, // never a name: a branch and a tag can share one
 			Filename:          opts.Path,
 			Mode:              m,
 		})
-		if err != nil {
+		if err != nil && m == git.RegExpGrepMode && git.IsErrorExitCode(err, 128) {
+			ctx.Data["CodeSearchError"] = ctx.Tr("search.invalid_regexp")
+		} else if err != nil {
 			ctx.ServerError("GrepSearch", err)
 			return
 		}

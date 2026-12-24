@@ -221,6 +221,23 @@ EOF
 # a second run, as after an interruption, resumes: everything is reused, nothing is imported twice, and with
 # --archive-source the imported Bitbucket repositories become read-only where Bitbucket allows it (the token has
 # REPO_ADMIN; Bitbucket refuses to archive PRJ/api, which has an open pull request: a warning, not a failure)
+# meanwhile in Bitbucket (a cutover): the open pull request "Add login" gets a new description and a comment; the
+# second run reads it again and updates it in place
+python3 -I - "$bitbucket" "$token_file" << 'EOF'
+import json, sys, urllib.request
+base, token = sys.argv[1].rstrip("/"), open(sys.argv[2]).read().strip()
+def call(method, path, body=None):
+    req = urllib.request.Request(base + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json"})
+    with urllib.request.urlopen(req) as resp:
+        text = resp.read().decode()
+        return json.loads(text) if text else None
+prs = "/rest/api/1.0/projects/PRJ/repos/api/pull-requests"
+pr = next(p for p in call("GET", prs + "?state=OPEN&limit=100")["values"] if p["title"] == "Add login")
+call("PUT", f"{prs}/{pr['id']}", {"version": pr["version"], "title": pr["title"], "description": "Adds the login flow (v2).",
+                                  "reviewers": [{"user": {"name": r["user"]["name"]}} for r in pr["reviewers"]]})
+call("POST", f"{prs}/{pr['id']}/comments", {"text": "Added after the first run."})
+EOF
 count_pulls() { python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM issue").fetchone()[0])' "$work/gitdepo.db"; }
 pulls=$(count_pulls)
 status=0
@@ -232,14 +249,31 @@ for re in '^repository +reused +PRJ/api ' '^repository +reused +OPS/deploy ' '^a
   '^archive +skipped +PRJ/api .*Bitbucket refused to archive it \(status 403\): .*open pull request' '^fork +reused +OPS/api-fork ' \
   '^user +reused +carol -> carol: created by an earlier import$' '^user +reused +dave -> dave: created by an earlier import$' \
   '^ssh_key +skipped +user SSH keys -> : the token has no admin rights in Bitbucket$' \
+  '^pull_requests +updated +PRJ/api -> imported/platform-team/api: 1 updated, 0 new$' \
   '^All 2 run\(s\)'; do
   grep -qE "$re" "$out/rerun.txt" || { echo "::error::the second run has no line matching: $re"; failed=1; }
 done
+if grep -E '^pull_requests +failed' "$out/rerun.txt"; then
+  echo "::error::the second run failed to update pull requests"
+  failed=1
+fi
 if grep -E '^(repository|project) +(created|resumed|failed|conflict)' "$out/rerun.txt"; then
   echo "::error::the second run imported something again"
   failed=1
 fi
 [ "$(count_pulls)" = "$pulls" ] || { echo "::error::the second run changed the number of pull requests"; failed=1; }
+python3 -I - "$work/gitdepo.db" << 'EOF' || failed=1
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+issue = """SELECT issue.id FROM issue JOIN repository ON repository.id = issue.repo_id
+           WHERE repository.lower_name = 'api' AND repository.group_name = 'platform-team' AND issue.name = 'Add login'"""
+content = db.execute(f"SELECT content FROM issue WHERE id = ({issue})").fetchone()[0]
+added = db.execute(f"SELECT COUNT(*) FROM comment WHERE issue_id = ({issue}) AND content = 'Added after the first run.'").fetchone()[0]
+print("Add login after the second run:", repr(content), added)
+if content != "Adds the login flow (v2)." or added != 1:
+    print("::error::the second run didn't update 'Add login' in place")
+    sys.exit(1)
+EOF
 [ "$(ls "$out"/bitbucket-import-imported-*.json | wc -l)" = 2 ] || { echo "::error::expected one JSON report per run"; failed=1; }
 python3 -I - "$bitbucket" "$token_file" << 'EOF' || failed=1
 import json, sys, urllib.request

@@ -2558,6 +2558,214 @@
         }
       }
     },
+    "/admin/repo-bundles": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup bundles of a repository, oldest first",
+        "operationId": "adminListRepoBundles",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository the bundles are of; it may be deleted",
+            "name": "repo_id",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RepoBundleList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/repo-bundles/restore": {
+      "post": {
+        "description": "Every bundle of the chain is checked first (checksum and git bundle verify). The target is created (private) if missing; one with branches or tags is refused unless force is set, and a mirror, an archived repository or one that is not ready is refused. A forced restore leaves the merge state of open pull requests to their next check. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the branches and tags of a repository from its backup bundles",
+        "operationId": "adminRestoreRepoBundle",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreRepoBundleOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/Repository"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/pulls/export": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Export the pull requests of a repository, with their comments, reviews, tasks and head refs",
+        "operationId": "adminExportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullExportDocument"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/pulls/import": {
+      "post": {
+        "description": "Numbers the repository already uses are skipped. Users are matched by ID and name, then by name; the others become the ghost user, with their name kept as the original author.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the pull requests of an export into a restored repository, with their numbers",
+        "operationId": "adminImportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "description": "the document GET /admin/repos/{id}/pulls/export returned",
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullImportReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/secret-purge": {
+      "post": {
+        "description": "Only reports what it would do unless dry_run is false. The report lists the refs that still reach each object, the snapshots and export chains that may hold them, and whether every object is gone.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove objects rewritten out of a repository's history from its reflogs, trial-merge refs and packs",
+        "operationId": "adminPurgeObjects",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SecretPurgeOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/SecretPurgeReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/roles/org-admin/exclusions": {
       "get": {
         "produces": [
@@ -25417,7 +25625,7 @@
     },
     "/repos/{owner}/{repo}/search/code": {
       "get": {
-        "description": "Only the default branch and the branches repo admins chose for code search are indexed.",
+        "description": "Only the default branch and the branches repo admins chose for code search are indexed. With `ref`, the search runs on that branch, tag or commit with git grep instead of the index; it finds at most 500 files and 20 lines per file, stops after 4 MiB of output or the git grep timeout, and `regex` means POSIX extended expressions. When a limit cut the search short, the answer sets the header `X-Search-Incomplete` to `true` and holds what was found until then.",
         "produces": [
           "application/json"
         ],
@@ -25455,6 +25663,12 @@
             "in": "query"
           },
           {
+            "type": "string",
+            "description": "a branch, tag or commit ID to search exactly with git grep, indexed or not. Not with `branch`.",
+            "name": "ref",
+            "in": "query"
+          },
+          {
             "enum": [
               "exact",
               "union",
@@ -25463,7 +25677,7 @@
             ],
             "type": "string",
             "default": "exact",
-            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled and no `ref`, \"regex\" a code indexer that supports it or a `ref`.",
             "name": "mode",
             "in": "query"
           },
@@ -25494,7 +25708,7 @@
             "$ref": "#/responses/validationError"
           },
           "503": {
-            "description": "the code indexer is not available"
+            "description": "the code indexer is not available, or code search is busy"
           }
         }
       }
@@ -28506,6 +28720,73 @@
             "schema": {
               "type": "object"
             }
+          }
+        }
+      }
+    },
+    "/search/code": {
+      "get": {
+        "description": "Searches the default branch of each repository in the code index. Repositories the caller (or the token's repository restriction) can't read are left out, also from the total count. Repository, project, organization and job tokens get 403, as they search one repository at a time.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Search the code of every repository the caller can read",
+        "operationId": "searchCode",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "the search term, at most 256 characters",
+            "name": "q",
+            "in": "query",
+            "required": true
+          },
+          {
+            "enum": [
+              "exact",
+              "union",
+              "fuzzy",
+              "regex"
+            ],
+            "type": "string",
+            "default": "exact",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "name": "mode",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "only files of this language",
+            "name": "language",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchResults"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the code indexer is not available, or code search is busy"
           }
         }
       }
@@ -35579,6 +35860,19 @@
             "format": "int64"
           },
           "x-go-name": "LineNumbers"
+        },
+        "lines": {
+          "description": "the text of those lines, for a search at a ref; a line is cut after 1 KiB",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Lines"
+        },
+        "repository": {
+          "description": "the full name of the repository, for a search over several repositories",
+          "type": "string",
+          "x-go-name": "Repository"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -44899,6 +45193,62 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RepoBundle": {
+      "description": "RepoBundle is a backup bundle of a repository: a full one starts a chain, an incremental one holds the commits\nsince the previous bundle of its chain",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "default_branch": {
+          "type": "string",
+          "x-go-name": "DefaultBranch"
+        },
+        "full_id": {
+          "description": "the full bundle of the chain, 0 for a full bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "FullID"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "refs": {
+          "description": "the branch and tag tips a restore to this bundle sets",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Refs"
+        },
+        "repo_id": {
+          "description": "the repository the bundle is of; it may be deleted",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "sha256": {
+          "type": "string",
+          "x-go-name": "SHA256"
+        },
+        "size": {
+          "description": "size of the bundle file in bytes, 0 when only refs changed",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Size"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RepoCollaboratorPermission": {
       "description": "RepoCollaboratorPermission to get repository permission for a collaborator",
       "type": "object",
@@ -45529,6 +45879,51 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RestoreRepoBundleOption": {
+      "description": "RestoreRepoBundleOption names the point to restore and the repository to restore it into",
+      "type": "object",
+      "required": [
+        "source_repo_id",
+        "owner",
+        "name"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore to the newest bundle written at or before this time; the newest bundle when neither is set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "bundle_id": {
+          "description": "restore to this bundle",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "force": {
+          "description": "replace the branches and tags of a target that has some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "name": {
+          "description": "name of the target repository, created (private) if missing",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "owner": {
+          "description": "owner of the target repository",
+          "type": "string",
+          "x-go-name": "Owner"
+        },
+        "source_repo_id": {
+          "description": "the repository the bundles are of (it may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SourceRepoID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RestoreTrashOption": {
       "description": "RestoreTrashOption says where a restored item goes",
       "type": "object",
@@ -45725,6 +46120,34 @@
           "description": "the secret's name",
           "type": "string",
           "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "SecretPurgeOption": {
+      "description": "SecretPurgeOption options for removing objects rewritten out of a repository's history",
+      "type": "object",
+      "required": [
+        "objects"
+      ],
+      "properties": {
+        "drop_export_chains": {
+          "description": "Also drop the repository's export chains",
+          "type": "boolean",
+          "x-go-name": "DropExportChains"
+        },
+        "dry_run": {
+          "description": "Only report what the purge would do. Defaults to true: set it to false to purge.",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "objects": {
+          "description": "Full IDs of the commits or blobs to remove; at most 1000",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Objects"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48888,6 +49311,20 @@
         }
       }
     },
+    "PullExportDocument": {
+      "description": "PullExportDocument is a versioned JSON document of a repository's pull requests (format gitdepo.pull-requests)",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
+    "PullImportReport": {
+      "description": "PullImportReport says which pull requests were restored, which numbers were skipped and which users became ghosts",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
     "PullMergeCheck": {
       "description": "PullMergeCheck",
       "schema": {
@@ -49141,6 +49578,15 @@
         "$ref": "#/definitions/RepoBranchingModel"
       }
     },
+    "RepoBundleList": {
+      "description": "RepoBundleList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RepoBundle"
+        }
+      }
+    },
     "RepoCollaboratorPermission": {
       "description": "RepoCollaboratorPermission",
       "schema": {
@@ -49287,6 +49733,13 @@
           "format": "int64",
           "description": "The total number of secrets"
         }
+      }
+    },
+    "SecretPurgeReport": {
+      "description": "SecretPurgeReport lists each step of a purge and whether every object is gone",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
       }
     },
     "SecretScanningAlert": {

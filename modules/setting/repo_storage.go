@@ -34,11 +34,11 @@ var RepoStorage = struct {
 	MoveLockTimeout time.Duration
 	// MoveRetention is how long the old copy of a moved repository is kept, read-only, for a rollback.
 	MoveRetention time.Duration
-	Azure         RepoStorageAzureConfig
 	// ProjectMoveConcurrency is how many repositories of projects moved to another organization are copied at once.
 	ProjectMoveConcurrency int
 	// ProjectMoveBandwidth roughly caps those copies in bytes per second, averaged over an hour; 0 = no cap.
 	ProjectMoveBandwidth int64
+	Azure                RepoStorageAzureConfig
 	// MountCheck is what the server does at start when a repository mount lacks the NFS options git needs:
 	// MountCheckRefuse or MountCheckWarn (CheckRepoMounts).
 	MountCheck string

@@ -346,24 +346,31 @@ func Cleanup(ctx context.Context) error {
 }
 
 func cleanupOne(ctx context.Context, m *repo_model.RepoMove) error {
+	_, err := RemoveKeptCopy(ctx, m)
+	return err
+}
+
+// RemoveKeptCopy removes the old copy a done move keeps, before its retention ends, unless a rollback of the move is
+// filling it now. It reports whether it did.
+func RemoveKeptCopy(ctx context.Context, m *repo_model.RepoMove) (bool, error) {
 	share, folder, err := repo_model.GetStorageLocation(ctx, m.RepoID)
 	if err != nil && !repo_model.IsErrRepoNotExist(err) {
-		return err
+		return false, err
 	}
 	if err == nil && share == m.SourceShare && folder == m.SourceFolder {
-		return fmt.Errorf("the old copy is the repository's location")
+		return false, fmt.Errorf("the old copy is the repository's location")
 	}
 	// ends the retention unless a rollback is filling the old copy now, in one statement: a rollback started later
 	// finds no retention and is refused at its switch
 	if released, err := repo_model.ReleaseRepoMoveCopy(ctx, m.ID); err != nil || !released {
-		return err
+		return false, err
 	}
 	for _, p := range []string{keptPath(m), repostorage.WikiPath(keptPath(m))} {
 		if err := removeCopy(p); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // CronCheck resumes moves an instance left (its lock is free again) and removes old copies whose retention ended.

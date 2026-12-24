@@ -437,6 +437,9 @@ func loadRepositoryFrom(rootCfg ConfigProvider) {
 	if err := loadRepoArchiveFrom(rootCfg); err != nil {
 		log.Fatal("loadRepoArchiveFrom: %v", err)
 	}
+	if err := loadBackupsFrom(rootCfg); err != nil {
+		log.Fatal("loadBackupsFrom: %v", err)
+	}
 	Repository.EnableFlags = sec.Key("ENABLE_FLAGS").MustBool()
 
 	if Repository.Signing.Format == "ssh" && Repository.Signing.SigningKey != "none" && Repository.Signing.SigningKey != "" {
