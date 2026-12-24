@@ -371,9 +371,11 @@ func TestAuthorizedIntegration(t *testing.T) {
 		})
 
 		t.Run("JWT will expire", func(t *testing.T) {
+			// relative to now: a fixed date passes
+			exp := time.Now().Add(time.Hour).Truncate(time.Second)
 			ait := newAITester(t,
 				claimTweak(func(rc *flexibleClaims) {
-					rc.ExpiresAt = jwt.NewNumericDate(time.Date(2026, time.January, 1, 20, 0, 0, 0, time.UTC))
+					rc.ExpiresAt = jwt.NewNumericDate(exp)
 				}))
 			defer ait.close()
 			output := ait.bearerRequest()
@@ -381,7 +383,7 @@ func TestAuthorizedIntegration(t *testing.T) {
 			res := success.Result
 			hasExpiry, expiry := res.ExpiresAt().Get()
 			assert.True(t, hasExpiry)
-			assert.Equal(t, timeutil.TimeStamp(1767297600), expiry)
+			assert.Equal(t, timeutil.TimeStamp(exp.Unix()), expiry)
 		})
 	})
 
@@ -432,7 +434,7 @@ func TestAuthorizedIntegration(t *testing.T) {
 	t.Run("JWT issued at", func(t *testing.T) {
 		ait := newAITester(t,
 			claimTweak(func(rc *flexibleClaims) {
-				rc.IssuedAt = jwt.NewNumericDate(time.Date(2027, time.January, 1, 12, 0, 0, 0, time.Local))
+				rc.IssuedAt = jwt.NewNumericDate(time.Now().Add(24 * time.Hour)) // a day ahead: a fixed date would pass
 			}))
 		defer ait.close()
 		output := ait.bearerRequest()
@@ -443,7 +445,7 @@ func TestAuthorizedIntegration(t *testing.T) {
 	t.Run("JWT not before", func(t *testing.T) {
 		ait := newAITester(t,
 			claimTweak(func(rc *flexibleClaims) {
-				rc.NotBefore = jwt.NewNumericDate(time.Date(2027, time.January, 1, 12, 0, 0, 0, time.Local))
+				rc.NotBefore = jwt.NewNumericDate(time.Now().Add(24 * time.Hour)) // a day ahead: a fixed date would pass
 			}))
 		defer ait.close()
 		output := ait.bearerRequest()
