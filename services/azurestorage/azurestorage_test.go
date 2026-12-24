@@ -452,7 +452,7 @@ func TestAccountLimit(t *testing.T) {
 
 func TestInvalidNames(t *testing.T) {
 	f := setup(t)
-	for _, share := range []string{"", "x", "p-0", "p-01", "o-3", "o-3-direct-x", "P-1", "u-2/../p-1", "p--1", "legacy"} {
+	for _, share := range []string{"", "x", "p-0", "p-01", "o-3", "o-3-direct-x", "P-1", "u-2/../p-1", "p--1", "legacy", "p-1-o", "p-1-o0", "p-1-o03", "p-1-o3x", "p-1-3", "p-1-o3-o4", "o-3-o4"} {
 		require.Error(t, Provision(t.Context(), share, time.Minute), share)
 	}
 	assert.Zero(t, f.requestCount())
@@ -685,4 +685,43 @@ func TestForeignResources(t *testing.T) {
 		setup(t, func(c *setting.RepoStorageAzureConfig) { c.ShareQuotaGiB = 32 })
 		require.ErrorContains(t, Provision(t.Context(), orgShare, time.Minute), "x-ms-share-quota")
 	})
+}
+
+// TestProjectMovedShare prepares the share of a project moved to another organization (p-<project>-o<org>) in that
+// organization's account, whichever organization the project belongs to right now.
+func TestProjectMovedShare(t *testing.T) {
+	f := setup(t)
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
+	assert.True(t, repostorage.ProjectShareFollowsOwner())
+
+	group := &repo_model.RepoGroup{OwnerID: 3, Name: "moving", LowerName: "moving"}
+	require.NoError(t, db.Insert(db.DefaultContext, group))
+	id := strconv.FormatInt(group.ID, 10)
+	require.NoError(t, Provision(t.Context(), "p-"+id, time.Minute))
+	assertReady(t, "p-"+id, orgAcct)
+
+	const newAcct = "gdtest17rrrrrr" // org17
+	moved := "p-" + id + "-o17"
+	require.NoError(t, Provision(t.Context(), moved, time.Minute))
+	assertReady(t, moved, newAcct)
+	assert.Equal(t, 1, f.createdCount("share/"+newAcct+"/"+moved))
+	acc, err := repo_model.GetAzureStorageAccount(db.DefaultContext, newAcct)
+	require.NoError(t, err)
+	assert.EqualValues(t, 17, acc.OwnerID)
+	entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.azure_storage.share_created", TargetName: moved})
+	assert.EqualValues(t, 17, entry.OwnerID)
+	assert.Equal(t, group.ID, entry.GroupID)
+
+	// once the project is in the new organization, its next share there stays in the same account
+	_, err = db.GetEngine(db.DefaultContext).ID(group.ID).Cols("owner_id").Update(&repo_model.RepoGroup{OwnerID: 17})
+	require.NoError(t, err)
+	require.NoError(t, Provision(t.Context(), "p-"+id+"-o3", time.Minute)) // and back
+	assertReady(t, "p-"+id+"-o3", orgAcct)
+
+	// the organization must be one: a user's ID gets no account
+	require.ErrorContains(t, Provision(t.Context(), "p-"+id+"-o2", time.Minute), "not of the kind")
+	assert.Zero(t, unittest.GetCount(t, &repo_model.AzureStorageShare{Share: "p-" + id + "-o2"}), "refused before anything is stored")
+	// nor a project or organization that doesn't exist
+	require.Error(t, Provision(t.Context(), "p-"+id+"-o999999", time.Minute))
+	require.Error(t, Provision(t.Context(), "p-999999-o17", time.Minute))
 }

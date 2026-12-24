@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -71,8 +72,9 @@ func getClient() (*armClient, error) {
 
 var (
 	accountNamePattern = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
-	// shareNamePattern is Azure's rule for share names, for the shares gitdepo names (p-, o-...-direct, u-)
-	shareNamePattern = regexp.MustCompile(`^(p-[1-9][0-9]*|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$`)
+	// shareNamePattern is Azure's rule for share names, for the shares gitdepo names (p-, p-...-o<org> for a project
+	// moved to another organization, o-...-direct, u-)
+	shareNamePattern = regexp.MustCompile(`^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$`)
 )
 
 const (
@@ -131,7 +133,8 @@ func (t *target) accountOwner() int64 {
 	return t.ownerID
 }
 
-// resolveShare finds the owner of a share from its name: p-<project>, o-<org>-direct or u-<user>.
+// resolveShare finds the owner of a share from its name: p-<project>, p-<project>-o<org> (a project moved to that
+// organization: its account), o-<org>-direct or u-<user>.
 func resolveShare(ctx context.Context, share string) (*target, error) {
 	if len(share) > 63 || !shareNamePattern.MatchString(share) {
 		return nil, fmt.Errorf("invalid Azure share name %q", share)
@@ -139,7 +142,8 @@ func resolveShare(ctx context.Context, share string) (*target, error) {
 	var t target
 	switch share[0] {
 	case 'p':
-		id, _ := strconv.ParseInt(share[2:], 10, 64)
+		project, org, moved := strings.Cut(share[2:], "-o")
+		id, _ := strconv.ParseInt(project, 10, 64)
 		group, has, err := db.GetByID[repo_model.RepoGroup](ctx, id)
 		if err != nil {
 			return nil, err
@@ -147,16 +151,24 @@ func resolveShare(ctx context.Context, share string) (*target, error) {
 			return nil, fmt.Errorf("share %s: project %d: %w", share, id, errOwnerGone)
 		}
 		t.ownerID, t.groupID = group.OwnerID, id
+		if moved {
+			// the organization in the name, not the project's current one: the share is prepared for the move to it
+			t.ownerID, _ = strconv.ParseInt(org, 10, 64)
+		}
 	case 'o':
 		t.ownerID, _ = strconv.ParseInt(share[2:len(share)-len("-direct")], 10, 64)
 	default:
 		t.ownerID, _ = strconv.ParseInt(share[2:], 10, 64)
 		t.personal = true
 	}
-	if _, err := user_model.GetUserByIDIncludingTrashed(ctx, t.ownerID); user_model.IsErrUserNotExist(err) {
+	owner, err := user_model.GetUserByIDIncludingTrashed(ctx, t.ownerID)
+	if user_model.IsErrUserNotExist(err) {
 		return nil, fmt.Errorf("share %s: owner %d: %w", share, t.ownerID, errOwnerGone)
 	} else if err != nil {
 		return nil, err
+	}
+	if t.personal == owner.IsOrganization() {
+		return nil, permanent(fmt.Errorf("share %s: owner %d is not of the kind its name says", share, t.ownerID))
 	}
 	return &t, nil
 }
@@ -205,6 +217,10 @@ func azureShareName(managed bool, share string) string {
 
 // provider is the repostorage.Provider of Azure Files. A share is mounted at <shares root>/<share>.
 type provider struct{}
+
+// ProjectShareFollowsOwner: a project's share is in its organization's storage account, so a project moved to
+// another organization gets a share there (p-<project>-o<org>).
+func (provider) ProjectShareFollowsOwner() bool { return true }
 
 // CreateShare answers whether the share is ready. It never waits for Azure (a new account takes minutes, and it runs
 // inside the transaction that creates a repository): it starts the preparation in the background, unless a failed
