@@ -76,6 +76,9 @@ ha:
       size: 50Gi
       storageClassName: ""
       resources: {}
+      # A NetworkPolicy that lets only the gitdepo instances reach the search pods' port.
+      networkPolicy:
+        enabled: true
 
 persistence:
   size: 20Gi

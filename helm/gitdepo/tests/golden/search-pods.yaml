@@ -1,4 +1,31 @@
 ---
+# Source: gitdepo/templates/search.yaml
+# Only the gitdepo instances send requests to the search pods (the pods don't talk to each other).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-search
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: http, protocol: TCP}
+---
 # Source: gitdepo/templates/pdb.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget

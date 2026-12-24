@@ -55,6 +55,12 @@ refused "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be 
 refused "ha.indexer.searchPods.replicas must be at least 1" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.searchPods.replicas=0
 refused "ha.storage.azureBlob.endpoint is required" "${ha[@]}" --set ha.storage.type=azureblob
 
+# the search pods' NetworkPolicy can be turned off (it is in the search-pods golden file when on)
+if render "${ha[@]}" -f "$tests/values-search.yaml" --set ha.indexer.searchPods.networkPolicy.enabled=false | grep -q "kind: NetworkPolicy"; then
+	echo "FAIL: ha.indexer.searchPods.networkPolicy.enabled=false still renders a NetworkPolicy"
+	failed=1
+fi
+
 # an existing claim isn't checked for ReadWriteMany (its access modes aren't known here)
 render "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}' --set persistence.existingClaim=shared >/dev/null
 

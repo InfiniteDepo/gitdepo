@@ -103,8 +103,10 @@ runs them as a StatefulSet with a volume each (`ha.indexer.searchPods`).
 - **Limits.** Each pod runs at most 2×CPU searches at once and answers busy past that; the instance then answers
   busy too (web message, API 503). The regular-expression guards are checked on the instance, over the whole set.
 - **Requests** between instances and pods are signed with a key derived from `SECRET_KEY` and must be at most a
-  minute old. They use plain HTTP inside the cluster; restrict the pods' port to the instances (a NetworkPolicy)
-  where the network isn't trusted.
+  minute old. They use plain HTTP inside the cluster. The Helm chart adds a NetworkPolicy that lets only the gitdepo
+  instances reach the pods' port (`ha.indexer.searchPods.networkPolicy.enabled`, on by default; it takes effect
+  only where the cluster's network plugin enforces NetworkPolicies). TLS between instances and pods is an option
+  for later.
 - **Leftovers.** The hourly check lists the repositories of every pod; a pod that doesn't answer fails the check,
   which runs again an hour later.
 
