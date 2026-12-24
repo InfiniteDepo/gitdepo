@@ -4,9 +4,13 @@
 package integration
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
@@ -16,6 +20,7 @@ import (
 	"forgejo.org/modules/indexer/code/bleve"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/routers"
 	"forgejo.org/services/codesearch"
 	"forgejo.org/tests"
 
@@ -103,4 +108,21 @@ func TestCodeSearchPods(t *testing.T) {
 	leftovers, err = code_indexer.IndexLeftovers(db.DefaultContext)
 	require.NoError(t, err)
 	assert.Empty(t, leftovers, "dropped from its pod by the queue item")
+}
+
+// The pod route exists only on a search pod, and there it refuses an unsigned request.
+func TestCodeSearchPodRoute(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+
+	req := NewRequestWithBody(t, "POST", "/api/code_search/list", strings.NewReader("{}"))
+	MakeRequest(t, req, http.StatusNotFound)
+
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPod, true)()
+	defer test.MockVariableValue(&testWebRoutes, routers.NormalRoutes())()
+	req = NewRequestWithBody(t, "POST", "/api/code_search/list", strings.NewReader("{}"))
+	MakeRequest(t, req, http.StatusUnauthorized)
+	req = NewRequestWithBody(t, "POST", "/api/code_search/list", strings.NewReader("{}"))
+	req.Header.Set("X-Gitdepo-Search-Pod", strconv.FormatInt(time.Now().Unix(), 10)+":00")
+	MakeRequest(t, req, http.StatusUnauthorized)
 }

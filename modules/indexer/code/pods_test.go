@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,15 +107,33 @@ func TestSearchPodsRouting(t *testing.T) {
 	assert.Equal(t, 2, total)
 	assert.Len(t, results, 1)
 
-	// the leftover check lists every pod, deletes go to the repository's pod
+	// the leftover check lists every pod and deletes a pod's documents of another pod's repository on that pod,
+	// so the list names each repository once, on its own pod, where a delete routed by ID reaches it
 	all, err := p.IndexedRepoIDs(t.Context())
 	require.NoError(t, err)
 	slices.Sort(all)
-	assert.Equal(t, []int64{1, 1, 2}, all)
+	assert.Equal(t, []int64{1, 2}, all)
+	assert.Equal(t, []int64{2}, podIDs(t, pods[0]), "the misplaced documents are gone")
+	assert.Equal(t, []int64{1}, podIDs(t, pods[1]))
 	require.NoError(t, p.Delete(t.Context(), 1))
 	assert.Empty(t, podIDs(t, pods[1]))
-	assert.Equal(t, []int64{1, 2}, podIDs(t, pods[0]), "only the repository's own pod is asked to delete")
+	assert.Equal(t, []int64{2}, podIDs(t, pods[0]))
 	assert.NoError(t, p.Ping(t.Context()))
+}
+
+// The purge removes the documents a pod holds of a repository that belongs to another pod.
+func TestSearchPodsPurgeMisplaced(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	pods := newPods(t, 2)
+	defer test.MockVariableValue(&indexerQueue, nil)()
+	pushFiles(t, 1, "", map[string]string{"pods.txt": "podsmarker"})
+	require.NoError(t, index(git.DefaultContext, pods[0], 1, true)) // on the wrong pod only
+	require.NoError(t, index(git.DefaultContext, pods[1], 1, true))
+
+	_, err := PurgeOrphans(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, podIDs(t, pods[0]), "repository 1 belongs to pod 1")
+	assert.Equal(t, []int64{1}, podIDs(t, pods[1]), "a live repository stays on its own pod")
 }
 
 // A pod that answers about a repository it wasn't asked about fails the whole search.
@@ -151,6 +171,49 @@ func TestSearchPodsBusy(t *testing.T) {
 	require.ErrorIs(t, err, ErrSearchBusy)
 }
 
+// Only a pod's own busy answer is busy: any other 503 (a proxy, a pod starting up) is an error.
+func TestSearchPodsOtherUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{srv.URL})()
+	_, _, _, err := PerformSearch(t.Context(), &SearchOptions{
+		RepoIDs: []int64{1}, Keyword: "x", Paginator: &db.ListOptions{Page: 1, PageSize: 10},
+	})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrSearchBusy)
+}
+
+// Ping asks the pods at once, gives up on a hung one after podPingTimeout and keeps its answer for a while.
+func TestSearchPodsPing(t *testing.T) {
+	defer test.MockVariableValue(&podPingTimeout, 200*time.Millisecond)()
+	var calls atomic.Int32
+	release := make(chan struct{})
+	hang := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	hung, hung2 := httptest.NewServer(hang), httptest.NewServer(hang)
+	defer hung.Close()
+	defer hung2.Close()
+	defer close(release) // before the servers close, which wait for their handlers
+	ok := httptest.NewServer(PodHandler(internal.NewDummyIndexer()))
+	defer ok.Close()
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{hung.URL, ok.URL, hung2.URL})()
+	p := currentIndexer().(*searchPods)
+
+	start := time.Now()
+	require.Error(t, p.Ping(t.Context()))
+	assert.Less(t, time.Since(start), 2*time.Second, "the hung pods are asked at once, not one after the other")
+	assert.EqualValues(t, 2, calls.Load())
+	require.Error(t, p.Ping(t.Context()))
+	assert.EqualValues(t, 2, calls.Load(), "the answer is kept")
+}
+
 func TestSearchPodsSignature(t *testing.T) {
 	srv := httptest.NewServer(PodHandler(internal.NewDummyIndexer()))
 	defer srv.Close()
@@ -167,10 +230,12 @@ func TestSearchPodsSignature(t *testing.T) {
 	}
 	body := []byte("{}")
 	now := time.Now().Unix()
+	host := strings.TrimPrefix(srv.URL, "http://")
 	sign := func(unix int64, urlPath string) string {
-		return strconv.FormatInt(unix, 10) + ":" + podSignature(urlPath, unix, body)
+		return strconv.FormatInt(unix, 10) + ":" + podSignature(host, urlPath, unix, body)
 	}
 	assert.Equal(t, http.StatusOK, post(sign(now, "/api/code_search/list"), body))
+	assert.Equal(t, http.StatusUnauthorized, post(strconv.FormatInt(now, 10)+":"+podSignature("other-pod:3000", "/api/code_search/list", now, body), body), "signed for another pod")
 	assert.Equal(t, http.StatusUnauthorized, post("", body))
 	assert.Equal(t, http.StatusUnauthorized, post(sign(now, "/api/code_search/search"), body), "signed for another action")
 	assert.Equal(t, http.StatusUnauthorized, post(sign(now-120, "/api/code_search/list"), body), "too old")
@@ -187,8 +252,21 @@ func TestMergePodAnswers(t *testing.T) {
 	}, 1, 2)
 	require.NoError(t, err)
 	assert.EqualValues(t, 8, total)
-	assert.Equal(t, []*internal.SearchResult{r(1, 2), r(2, 1)}, results, "by score, a tie in pod order, then paged")
+	assert.Equal(t, []*internal.SearchResult{r(1, 2), r(1, 1)}, results, "by score, a tie by repository, then paged")
 	assert.Equal(t, []*internal.SearchResultLanguages{{Language: "C", Count: 4}, {Language: "Go", Count: 2}}, langs)
+
+	// ties are broken by repository, file and position whichever pod answered first
+	f := func(repo int64, file string, start int) *internal.SearchResult {
+		return &internal.SearchResult{RepoID: repo, Filename: file, StartIndex: start, Score: 1}
+	}
+	want := []*internal.SearchResult{f(1, "a", 0), f(1, "a", 5), f(1, "b", 0), f(2, "a", 0)}
+	for _, answers := range [][]podSearchResponse{
+		{{Results: []*internal.SearchResult{f(2, "a", 0)}}, {Results: []*internal.SearchResult{f(1, "b", 0), f(1, "a", 5), f(1, "a", 0)}}},
+		{{Results: []*internal.SearchResult{f(1, "a", 5), f(1, "b", 0), f(1, "a", 0)}}, {Results: []*internal.SearchResult{f(2, "a", 0)}}},
+	} {
+		_, results, _, _ = mergePodAnswers(answers, 0, 10)
+		assert.Equal(t, want, results)
+	}
 
 	_, results, _, _ = mergePodAnswers([]podSearchResponse{{Results: []*internal.SearchResult{r(1, 1)}}}, 5, 10)
 	assert.Empty(t, results, "past the end")

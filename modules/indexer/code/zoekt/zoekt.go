@@ -26,6 +26,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/analyze"
 	"forgejo.org/modules/charset"
+	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/indexer/code/internal"
@@ -594,18 +595,18 @@ func (b *Indexer) IndexedRepoIDs(_ context.Context) ([]int64, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read index dir: %w", err)
 	}
-	var ids []int64
+	ids := make(container.Set[int64])
 	for _, e := range entries {
 		name := e.Name()
 		before, _, ok := strings.Cut(name, "_v")
 		if !ok || !(strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".zoekt")) {
 			continue
 		}
-		if id, err := strconv.ParseInt(before, 10, 64); err == nil && !slices.Contains(ids, id) {
-			ids = append(ids, id)
+		if id, err := strconv.ParseInt(before, 10, 64); err == nil {
+			ids.Add(id)
 		}
 	}
-	return ids, nil
+	return ids.Values(), nil
 }
 
 const (

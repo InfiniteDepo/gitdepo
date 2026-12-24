@@ -44,6 +44,26 @@ spec:
       app.kubernetes.io/name: gitdepo
       app.kubernetes.io/instance: gitdepo
 ---
+# Source: gitdepo/templates/search.yaml
+# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
+# can't be searched until it is back.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-search
+      app.kubernetes.io/instance: gitdepo
+---
 # Source: gitdepo/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount

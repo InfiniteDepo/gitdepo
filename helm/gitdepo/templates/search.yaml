@@ -121,6 +121,20 @@ spec:
         resources:
           requests:
             storage: {{ $pods.size }}
+---
+# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
+# can't be searched until it is back.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "gitdepo.searchName" . }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "gitdepo.searchSelector" . | nindent 6 }}
 {{- if $pods.networkPolicy.enabled }}
 ---
 # Only the gitdepo instances send requests to the search pods (the pods don't talk to each other).

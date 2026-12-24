@@ -61,6 +61,7 @@ func localBackendsOf(t *testing.T, ini string) []string {
 	defer test.MockProtect(&SessionConfig)()
 	defer test.MockProtect(&CacheService)()
 	defer test.MockProtect(&Indexer)()
+	defer test.MockVariableValue(&SecretKey, "an installation's own key")()
 	cfg, err := NewConfigProviderFromData(ini)
 	require.NoError(t, err)
 	require.NoError(t, loadLFSFrom(cfg))

@@ -86,7 +86,8 @@ REPO_INDEXER_PATH       = /var/lib/gitdepo-index/zoekt
 ```
 
 A search pod is a gitdepo instance with the same database, `SECRET_KEY` and `[queue]` as the others; the Helm chart
-runs them as a StatefulSet with a volume each (`ha.indexer.searchPods`).
+runs them as a StatefulSet with a volume each (`ha.indexer.searchPods`) and a PodDisruptionBudget that lets a drain
+take down one pod at a time. An instance or pod with an empty or the built-in default `SECRET_KEY` refuses to start.
 
 - **Who holds what.** A repository is on the pod at position `ID % n` of `REPO_INDEXER_SEARCH_PODS`. The order of the
   list matters, and so does its length: after adding or removing a pod, or replacing a pod's volume, run **Reindex
@@ -96,19 +97,22 @@ runs them as a StatefulSet with a volume each (`ha.indexer.searchPods`).
   the queue itself and doesn't populate an empty index on its own.
 - **Searching.** An instance decides which repositories the searcher may read, exactly as without pods, and sends
   each pod only its own of them. A pod with none of them isn't asked (an empty list never means "every
-  repository"). The answers are merged: totals and language counts add up, results are ordered by score and then
-  paged. A pod that answers about a repository it wasn't asked about fails the search, and every result is checked
+  repository"). The answers are merged: totals and language counts add up, results are ordered by score (equal scores by
+  repository, file and position, so a page is the same on every request) and then paged. A pod that answers about a repository it wasn't asked about fails the search, and every result is checked
   against the live permission again, so a repository the searcher can't read is never shown nor counted, whatever
   the number of pods.
 - **Limits.** Each pod runs at most 2×CPU searches at once and answers busy past that; the instance then answers
   busy too (web message, API 503). The regular-expression guards are checked on the instance, over the whole set.
-- **Requests** between instances and pods are signed with a key derived from `SECRET_KEY` and must be at most a
-  minute old. They use plain HTTP inside the cluster. The Helm chart adds a NetworkPolicy that lets only the gitdepo
+- **Requests** between instances and pods are signed with a key derived from `SECRET_KEY` over the pod's host, the
+  action and the body, and must be at most a minute old. A search waits 30 seconds at most, the index run of one
+  repository 30 minutes; the "is the index available" check asks every pod at once, waits 2 seconds and keeps its
+  answer for 5 seconds. They use plain HTTP inside the cluster. The Helm chart adds a NetworkPolicy that lets only the gitdepo
   instances reach the pods' port (`ha.indexer.searchPods.networkPolicy.enabled`, on by default; it takes effect
   only where the cluster's network plugin enforces NetworkPolicies). TLS between instances and pods is an option
   for later.
 - **Leftovers.** The hourly check lists the repositories of every pod; a pod that doesn't answer fails the check,
-  which runs again an hour later.
+  which runs again an hour later. Documents a pod holds of a repository that belongs to another pod (left over
+  after the number of pods changed) are deleted on that pod right away.
 
 ### Sizing
 

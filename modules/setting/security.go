@@ -539,6 +539,10 @@ func loadKeyCfg(rootCfg ConfigProvider, cfgSection, pfx, defaultAlg, defaultPriv
 	return nil, err
 }
 
+// defaultSecretKey is the SECRET_KEY of an installation that sets none: public, so nothing that must be secret may
+// be derived from it (see searchPodsSecretError).
+const defaultSecretKey = "!#@FDEWREWR&*(" //nolint:gosec
+
 func loadSecurityFrom(rootCfg ConfigProvider) {
 	sec := rootCfg.Section("security")
 	InstallLock = HasInstallLock(rootCfg)
@@ -547,7 +551,7 @@ func loadSecurityFrom(rootCfg ConfigProvider) {
 	if SecretKey == "" {
 		// FIXME: https://github.com/go-gitea/gitea/issues/16832
 		// Until it supports rotating an existing secret key, we shouldn't move users off of the widely used default value
-		SecretKey = "!#@FDEWREWR&*(" //nolint:gosec
+		SecretKey = defaultSecretKey
 	}
 	keying.Init([]byte(SecretKey))
 

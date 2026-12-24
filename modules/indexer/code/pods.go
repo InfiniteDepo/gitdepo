@@ -5,6 +5,7 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"path"
 	"slices"
@@ -48,7 +50,14 @@ const (
 	podMaxResponse     = 64 << 20 // MaxSearchWindow results with their chunks
 	podSearchTimeout   = 30 * time.Second
 	podCallTimeout     = time.Minute
+	// podIndexTimeout bounds the index run of one repository on its pod, a full index of a large one included.
+	podIndexTimeout = 30 * time.Minute
+	// podPingTTL keeps IsAvailable, which repository pages call, from asking the pods on every request.
+	podPingTTL = 5 * time.Second
 )
+
+// podPingTimeout keeps IsAvailable from waiting for a hung pod.
+var podPingTimeout = 2 * time.Second
 
 type podSearchRequest struct {
 	RepoIDs     []int64
@@ -86,19 +95,36 @@ type podErrorResponse struct {
 
 var errPodForeignResult = errors.New("a search pod answered for a repository it was not asked about")
 
-func podSignature(urlPath string, unix int64, body []byte) string {
+// podSignature signs a request to host (the pod it is sent to, so it can't be replayed on another pod), urlPath and
+// body at unix.
+func podSignature(host, urlPath string, unix int64, body []byte) string {
 	mac := hmac.New(sha256.New, keying.MACKey(keying.CodeSearchPod))
-	_, _ = fmt.Fprintf(mac, "%s\n%d\n", urlPath, unix)
+	_, _ = fmt.Fprintf(mac, "%s\n%s\n%d\n", strings.ToLower(host), urlPath, unix)
 	_, _ = mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // searchPods is the indexer of an instance with REPO_INDEXER_SEARCH_PODS.
 type searchPods struct {
-	pods      []string
-	client    *http.Client
-	formatter internal.ResultFormatter
-	regex     bool
+	pods []string
+	// client waits podSearchTimeout at most for an answer to begin; indexClient podIndexTimeout (index runs).
+	client, indexClient *http.Client
+	formatter           internal.ResultFormatter
+	regex               bool
+
+	pingMu  sync.Mutex
+	pingAt  time.Time
+	pingErr error
+}
+
+func newPodTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		MaxIdleConnsPerHost:   32,
+	}
 }
 
 var (
@@ -123,8 +149,9 @@ func currentIndexer() internal.Indexer {
 	defer podsRouter.Unlock()
 	if podsRouter.r == nil || !slices.Equal(podsRouter.pods, pods) {
 		r := &searchPods{
-			pods:   slices.Clone(pods),
-			client: &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 32}},
+			pods:        slices.Clone(pods),
+			client:      &http.Client{Transport: newPodTransport(podSearchTimeout)},
+			indexClient: &http.Client{Transport: newPodTransport(podIndexTimeout)},
 		}
 		// the pods answer in the format of their indexer type: format and offer regex as it does
 		if setting.Indexer.RepoType == "zoekt" {
@@ -142,6 +169,10 @@ func (p *searchPods) pod(repoID int64) string {
 
 // call posts in to a pod's action and decodes its answer into out (nil: none).
 func (p *searchPods) call(ctx context.Context, pod, action string, in, out any) error {
+	return p.callWith(ctx, p.client, pod, action, in, out)
+}
+
+func (p *searchPods) callWith(ctx context.Context, client *http.Client, pod, action string, in, out any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
@@ -153,8 +184,8 @@ func (p *searchPods) call(ctx context.Context, pod, action string, in, out any) 
 	}
 	unix := time.Now().Unix()
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(podSignatureHeader, strconv.FormatInt(unix, 10)+":"+podSignature(urlPath, unix, body))
-	resp, err := p.client.Do(req)
+	req.Header.Set(podSignatureHeader, strconv.FormatInt(unix, 10)+":"+podSignature(req.URL.Host, urlPath, unix, body))
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("search pod %s: %w", pod, err)
 	}
@@ -165,36 +196,48 @@ func (p *searchPods) call(ctx context.Context, pod, action string, in, out any) 
 	} else if len(data) > podMaxResponse {
 		return fmt.Errorf("search pod %s: answer over %d bytes", pod, podMaxResponse)
 	}
-	switch resp.StatusCode {
-	case http.StatusOK:
+	if resp.StatusCode == http.StatusOK {
 		if out == nil {
 			return nil
 		}
 		return json.Unmarshal(data, out)
-	case http.StatusServiceUnavailable:
-		return ErrSearchBusy
-	case http.StatusConflict:
-		return errIndexBusy
-	case http.StatusUnprocessableEntity:
-		var e podErrorResponse
-		_ = json.Unmarshal(data, &e)
-		if e.Error == "too_expensive" {
+	}
+	// only the pod's own answers mean busy or a bad query: a 503 of a proxy or a pod starting up is an error
+	var e podErrorResponse
+	if json.Unmarshal(data, &e) == nil {
+		switch {
+		case resp.StatusCode == http.StatusServiceUnavailable && e.Error == "busy":
+			return ErrSearchBusy
+		case resp.StatusCode == http.StatusConflict && e.Error == "busy":
+			return errIndexBusy
+		case resp.StatusCode == http.StatusUnprocessableEntity && e.Error == "too_expensive":
 			return internal.ErrQueryTooExpensive
+		case resp.StatusCode == http.StatusUnprocessableEntity && e.Error == "invalid":
+			return fmt.Errorf("%w: %s", internal.ErrInvalidQuery, e.Message)
 		}
-		return fmt.Errorf("%w: %s", internal.ErrInvalidQuery, e.Message)
 	}
 	return fmt.Errorf("search pod %s: %s %s", pod, action, resp.Status)
 }
 
 func (p *searchPods) Init(context.Context) (bool, error) { return true, nil }
 
+// Ping asks every pod at once, waits podPingTimeout at most, and keeps the answer for podPingTTL.
 func (p *searchPods) Ping(ctx context.Context) error {
-	for _, pod := range p.pods {
-		if err := p.call(ctx, pod, "ping", struct{}{}, nil); err != nil {
-			return err
-		}
+	p.pingMu.Lock()
+	defer p.pingMu.Unlock()
+	if !p.pingAt.IsZero() && time.Since(p.pingAt) < podPingTTL {
+		return p.pingErr
 	}
-	return nil
+	ctx, cancel := context.WithTimeout(ctx, podPingTimeout)
+	defer cancel()
+	errs := make([]error, len(p.pods))
+	var wg sync.WaitGroup
+	for i, pod := range p.pods {
+		wg.Go(func() { errs[i] = p.call(ctx, pod, "ping", struct{}{}, nil) })
+	}
+	wg.Wait()
+	p.pingAt, p.pingErr = time.Now(), errors.Join(errs...)
+	return p.pingErr
 }
 
 func (p *searchPods) Close() { p.client.CloseIdleConnections() }
@@ -210,7 +253,9 @@ func (p *searchPods) Index(context.Context, *repo_model.Repository, string, stri
 
 // indexOnPod has the repository's pod run the queue item.
 func (p *searchPods) indexOnPod(ctx context.Context, repoID int64, reindex bool) error {
-	return p.call(ctx, p.pod(repoID), "index", podRepoRequest{RepoID: repoID, Reindex: reindex}, nil)
+	ctx, cancel := context.WithTimeout(ctx, podIndexTimeout)
+	defer cancel()
+	return p.callWith(ctx, p.indexClient, p.pod(repoID), "index", podRepoRequest{RepoID: repoID, Reindex: reindex}, nil)
 }
 
 func (p *searchPods) Delete(ctx context.Context, repoID int64) error {
@@ -225,7 +270,10 @@ func (p *searchPods) DeleteBranch(ctx context.Context, repoID int64, branch stri
 	return p.call(ctx, p.pod(repoID), "delete", podRepoRequest{RepoID: repoID, Branch: branch}, nil)
 }
 
-// IndexedRepoIDs lists the repositories of every pod; one that doesn't answer fails the list.
+// IndexedRepoIDs lists the repositories every pod holds documents of; one that doesn't answer fails the list. A pod's
+// documents of a repository that belongs to another pod (left there when the number of pods changed) are deleted
+// on that pod at once, as nothing would ever search or update them, and they could come back stale if the number
+// changed back; so the list holds only repositories on their own pod, and a delete routed by ID reaches them.
 func (p *searchPods) IndexedRepoIDs(ctx context.Context) ([]int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, podCallTimeout)
 	defer cancel()
@@ -235,7 +283,13 @@ func (p *searchPods) IndexedRepoIDs(ctx context.Context) ([]int64, error) {
 		if err := p.call(ctx, pod, "list", struct{}{}, &resp); err != nil {
 			return nil, err
 		}
-		ids = append(ids, resp.RepoIDs...)
+		for _, id := range resp.RepoIDs {
+			if p.pod(id) == pod {
+				ids = append(ids, id)
+			} else if err := p.call(ctx, pod, "delete", podRepoRequest{RepoID: id}, nil); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return ids, nil
 }
@@ -254,11 +308,15 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 	ctx, cancel := context.WithTimeout(ctx, podSearchTimeout)
 	defer cancel()
 
-	answers := make([]podSearchResponse, 0, len(byPod))
-	errs := make([]error, 0, len(byPod))
-	var mu sync.Mutex
+	// answers and errors by pod position, so the merge sees them in one order however the pods answer
+	answers := make([]*podSearchResponse, len(p.pods))
+	errs := make([]error, len(p.pods))
 	var wg sync.WaitGroup
-	for pod, ids := range byPod {
+	for i, pod := range p.pods {
+		ids := byPod[pod]
+		if len(ids) == 0 {
+			continue
+		}
 		wg.Go(func() {
 			var resp podSearchResponse
 			err := p.call(ctx, pod, "search", podSearchRequest{
@@ -274,21 +332,25 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 					}
 				}
 			}
-			mu.Lock()
-			defer mu.Unlock()
 			if err != nil {
 				cancel() // the search fails as a whole: a part of the results would rank and count wrong
-				errs = append(errs, err)
+				errs[i] = err
 			} else {
-				answers = append(answers, resp)
+				answers[i] = &resp
 			}
 		})
 	}
 	wg.Wait()
-	if len(errs) > 0 {
+	if errs := slices.DeleteFunc(errs, func(err error) bool { return err == nil }); len(errs) > 0 {
 		return 0, nil, nil, mergePodErrors(errs)
 	}
-	return mergePodAnswers(answers, skip, take)
+	var got []podSearchResponse
+	for _, a := range answers {
+		if a != nil {
+			got = append(got, *a)
+		}
+	}
+	return mergePodAnswers(got, skip, take)
 }
 
 // mergePodErrors returns the error the caller can act on first: busy, then an invalid query, then the first one.
@@ -326,24 +388,30 @@ func mergePodAnswers(answers []podSearchResponse, skip, take int) (int64, []*int
 			}
 		}
 	}
-	if len(answers) > 1 {
-		// a stable sort keeps each pod's own order among equal scores
-		slices.SortStableFunc(results, func(a, b *internal.SearchResult) int {
-			if a.Score != b.Score {
-				if a.Score > b.Score {
-					return -1
-				}
-				return 1
+	// equal scores are ordered by repository, file and position, so a page is the same on every request; each pod
+	// still cuts its own list at skip+take in its engine's order, so which of many equal-score hits of one pod
+	// make it into the window is that engine's choice
+	slices.SortStableFunc(results, func(a, b *internal.SearchResult) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
 			}
-			return 0
-		})
-		slices.SortStableFunc(langs, func(a, b *internal.SearchResultLanguages) int {
-			if a.Count != b.Count {
-				return b.Count - a.Count
-			}
-			return strings.Compare(a.Language, b.Language)
-		})
-	}
+			return 1
+		}
+		if a.RepoID != b.RepoID {
+			return cmp.Compare(a.RepoID, b.RepoID)
+		}
+		if c := strings.Compare(a.Filename, b.Filename); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.StartIndex, b.StartIndex)
+	})
+	slices.SortStableFunc(langs, func(a, b *internal.SearchResultLanguages) int {
+		if a.Count != b.Count {
+			return b.Count - a.Count
+		}
+		return strings.Compare(a.Language, b.Language)
+	})
 	if skip >= len(results) {
 		results = nil
 	} else {
@@ -369,7 +437,7 @@ func PodHandler(idx internal.Indexer) http.Handler {
 			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		if !podSignatureValid(r.URL.Path, r.Header.Get(podSignatureHeader), body) {
+		if !podSignatureValid(r.Host, r.URL.Path, r.Header.Get(podSignatureHeader), body) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -378,7 +446,7 @@ func PodHandler(idx internal.Indexer) http.Handler {
 	})
 }
 
-func podSignatureValid(urlPath, header string, body []byte) bool {
+func podSignatureValid(host, urlPath, header string, body []byte) bool {
 	unixText, sig, ok := strings.Cut(header, ":")
 	if !ok {
 		return false
@@ -387,7 +455,7 @@ func podSignatureValid(urlPath, header string, body []byte) bool {
 	if err != nil || time.Since(time.Unix(unix, 0)).Abs() > podSignatureMaxAge {
 		return false
 	}
-	return hmac.Equal([]byte(sig), []byte(podSignature(urlPath, unix, body)))
+	return hmac.Equal([]byte(sig), []byte(podSignature(host, urlPath, unix, body)))
 }
 
 func servePodAction(ctx context.Context, idx internal.Indexer, action string, body []byte) (any, error) {

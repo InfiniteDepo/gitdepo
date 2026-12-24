@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"forgejo.org/modules/test"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -147,6 +149,7 @@ func TestMaxIndexedBranchesPerRepoIsClamped(t *testing.T) {
 }
 
 func TestRepoSearchPods(t *testing.T) {
+	defer test.MockVariableValue(&SecretKey, "an installation's own key")()
 	cfg, err := NewConfigProviderFromData("[indexer]\nREPO_INDEXER_SEARCH_PODS = http://search-0.search:3000/, https://search-1.search , \n")
 	require.NoError(t, err)
 	loadIndexerFrom(cfg)
@@ -158,4 +161,21 @@ func TestRepoSearchPods(t *testing.T) {
 	loadIndexerFrom(cfg)
 	assert.Empty(t, Indexer.RepoSearchPods)
 	assert.True(t, Indexer.RepoSearchPod)
+}
+
+// Search pod requests are signed with a key derived from SECRET_KEY: the public default, or none, is refused.
+func TestSearchPodsNeedSecretKey(t *testing.T) {
+	defer test.MockProtect(&Indexer.RepoSearchPods)()
+	defer test.MockProtect(&Indexer.RepoSearchPod)()
+	for _, key := range []string{"", defaultSecretKey} {
+		defer test.MockVariableValue(&SecretKey, key)()
+		Indexer.RepoSearchPods, Indexer.RepoSearchPod = nil, false
+		require.NoError(t, searchPodsSecretError(), "without search pods")
+		Indexer.RepoSearchPods = []string{"http://search-0.search:3000"}
+		require.Error(t, searchPodsSecretError(), "an instance, key %q", key)
+		Indexer.RepoSearchPods, Indexer.RepoSearchPod = nil, true
+		require.Error(t, searchPodsSecretError(), "a pod, key %q", key)
+	}
+	defer test.MockVariableValue(&SecretKey, "an installation's own key")()
+	require.NoError(t, searchPodsSecretError())
 }

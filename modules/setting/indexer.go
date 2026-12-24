@@ -181,6 +181,9 @@ func loadIndexerFrom(rootCfg ConfigProvider) {
 	if Indexer.RepoSearchPod && len(Indexer.RepoSearchPods) > 0 {
 		log.Fatal("[indexer] REPO_INDEXER_SEARCH_POD and REPO_INDEXER_SEARCH_PODS can't both be set")
 	}
+	if err := searchPodsSecretError(); err != nil {
+		log.Fatal("%v", err)
+	}
 
 	Indexer.IncludePatterns = IndexerGlobFromString(sec.Key("REPO_INDEXER_INCLUDE").MustString(""))
 	Indexer.ExcludePatterns = IndexerGlobFromString(sec.Key("REPO_INDEXER_EXCLUDE").MustString(""))
@@ -208,4 +211,13 @@ func IndexerGlobFromString(globstr string) []Glob {
 		}
 	}
 	return extarr
+}
+
+// searchPodsSecretError refuses search pods without a SECRET_KEY of the installation's own: the requests between
+// the instances and the pods are signed with a key derived from it, and the default is public.
+func searchPodsSecretError() error {
+	if (Indexer.RepoSearchPod || len(Indexer.RepoSearchPods) > 0) && (SecretKey == "" || SecretKey == defaultSecretKey) {
+		return errors.New("[indexer] REPO_INDEXER_SEARCH_POD and REPO_INDEXER_SEARCH_PODS need a [security] SECRET_KEY of your own, shared by every instance and search pod")
+	}
+	return nil
 }
