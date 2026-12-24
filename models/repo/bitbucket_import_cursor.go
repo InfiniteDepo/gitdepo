@@ -28,6 +28,7 @@ type BitbucketImportCursor struct {
 	RepoID      int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
 	Phase       string             `xorm:"NOT NULL"`
 	PullRequest int64              `xorm:"NOT NULL DEFAULT 0"` // the highest Bitbucket pull request ID imported with its comments and reviews
+	PullUpdated int64              `xorm:"NOT NULL DEFAULT 0"` // Bitbucket ms: the server time, less a minute, at which the first run that stored pull requests listed them
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
@@ -63,14 +64,14 @@ func DeleteBitbucketImportCursor(ctx context.Context, id int64) error {
 
 // UpdateBitbucketImportCursor stores the cursor's repository, phase and pull request.
 func UpdateBitbucketImportCursor(ctx context.Context, c *BitbucketImportCursor) error {
-	_, err := db.GetEngine(ctx).ID(c.ID).Cols("repo_id", "phase", "pull_request").Update(c)
+	_, err := db.GetEngine(ctx).ID(c.ID).Cols("repo_id", "phase", "pull_request", "pull_updated").Update(c)
 	return err
 }
 
 // FinishBitbucketImport records the origin of the imported repository and deletes its cursor, in one transaction.
 func FinishBitbucketImport(ctx context.Context, c *BitbucketImportCursor) error {
 	return db.WithTx(ctx, func(ctx context.Context) error {
-		if err := db.Insert(ctx, &BitbucketOrigin{RepoID: c.RepoID, ProjectKey: c.ProjectKey, Slug: c.Slug, Server: c.Server}); err != nil {
+		if err := db.Insert(ctx, &BitbucketOrigin{RepoID: c.RepoID, ProjectKey: c.ProjectKey, Slug: c.Slug, Server: c.Server, PullUpdated: c.PullUpdated}); err != nil {
 			return err
 		}
 		_, err := db.GetEngine(ctx).ID(c.ID).Delete(new(BitbucketImportCursor))

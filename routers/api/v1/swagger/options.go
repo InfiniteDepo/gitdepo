@@ -110,6 +110,9 @@ type swaggerParameterBodies struct {
 	RestoreTrashOption api.RestoreTrashOption
 
 	// in:body
+	RestoreRepoBundleOption api.RestoreRepoBundleOption
+
+	// in:body
 	EditRepoBranchWorkflowOption api.EditRepoBranchWorkflowOption
 
 	// in:body
