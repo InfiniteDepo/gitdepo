@@ -187,6 +187,7 @@ var Fields = map[string][]string{
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},
 	"cron_task":          {"name"},
+	"code_index":         {"counts"},
 	"id_token_key":       {"kid", "previous_kid", "retire_at"},
 	"azure_storage":      {"account", "share", "resource_id", "location", "sku", "private_endpoint", "record", "quota_gib"},
 	"logger":             {"op", "logger", "writer", "mode", "on"},

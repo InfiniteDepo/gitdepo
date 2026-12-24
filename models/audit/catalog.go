@@ -115,6 +115,8 @@ var Actions = map[string]string{
 	"account.user.updated":                     CategoryAccount,
 
 	"admin.cron.run":                                CategoryAdmin,
+	"admin.code_search.reindexed":                   CategoryAdmin,
+	"admin.code_search.orphans_purged":              CategoryAdmin,
 	"admin.dependency_graph.exported":               CategoryAdmin,
 	"admin.secret_pattern.created":                  CategoryAdmin,
 	"admin.secret_pattern.renamed":                  CategoryAdmin,

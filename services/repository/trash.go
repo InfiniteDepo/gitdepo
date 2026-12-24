@@ -130,14 +130,10 @@ func trashRepositoryRows(ctx context.Context, doer *user_model.User, repo *repo_
 			return err
 		}
 	}
-	if _, err := models.DeleteRepositoryTransfer(ctx, repo.ID); err != nil {
-		return err
-	}
-	// forget what was indexed, so that a restore indexes the code again
-	if _, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repo.ID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus)); err != nil {
-		return err
-	}
-	return repo_model.DeleteIndexerBranches(ctx, repo.ID)
+	// the code indexer rows stay: the code indexer drops the documents and then the rows (afterTrash), so a
+	// restore indexes the code again
+	_, err = models.DeleteRepositoryTransfer(ctx, repo.ID)
+	return err
 }
 
 func afterTrash(ctx context.Context, repo *repo_model.Repository) {

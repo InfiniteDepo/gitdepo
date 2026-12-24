@@ -1030,6 +1030,11 @@ func registerRoutes(m *web.Route) {
 				m.Post("/remove-all-items", admin.QueueRemoveAllItems)
 			})
 			m.Get("/diagnosis", admin.MonitorDiagnosis)
+			m.Group("/code_search", func() {
+				m.Get("", admin.CodeSearch)
+				m.Post("/reindex", admin.CodeSearchReindex)
+				m.Post("/purge", admin.CodeSearchPurge)
+			})
 		})
 
 		m.Group("/users", func() {

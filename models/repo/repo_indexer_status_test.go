@@ -68,3 +68,42 @@ func TestUpdateIndexerStatusChangedMeanwhile(t *testing.T) {
 		assert.Equal(t, []string{"new"}, storedStatus(t, 2))
 	})
 }
+
+// The code status rows are the ledger of the code index: rows of a deleted or trashed repository are orphans, a
+// stats row never is, and each repository counts once.
+func TestCodeIndexOrphans(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	before, err := repo_model.GetCodeIndexStats(ctx)
+	require.NoError(t, err)
+
+	rows := []*repo_model.RepoIndexerStatus{
+		{RepoID: 1, CommitSha: "a"},      // indexed
+		{RepoID: 2, CommitSha: ""},       // started, nothing stored yet
+		{RepoID: 3, CommitSha: "c"},      // trashed below
+		{RepoID: 900001, CommitSha: "d"}, // gone
+		{RepoID: 900001, CommitSha: "d"}, // a second row of the same one
+		{RepoID: 900002, CommitSha: "e", IndexerType: repo_model.RepoIndexerTypeStats},
+	}
+	for _, r := range rows {
+		require.NoError(t, db.Insert(ctx, r))
+	}
+	_, err = db.GetEngine(ctx).Exec("UPDATE repository SET trashed_unix = 1 WHERE id = 3")
+	require.NoError(t, err)
+
+	ids, err := repo_model.FindCodeIndexOrphans(ctx, 0, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{3, 900001}, ids)
+	ids, err = repo_model.FindCodeIndexOrphans(ctx, 3, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{900001}, ids)
+	ids, err = repo_model.FindCodeIndexOrphans(ctx, 0, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{3}, ids)
+
+	stats, err := repo_model.GetCodeIndexStats(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, before.Repositories-1, stats.Repositories, "the trashed one is not to index")
+	assert.Equal(t, before.Indexed+1, stats.Indexed)
+	assert.Equal(t, before.Orphans+2, stats.Orphans)
+}

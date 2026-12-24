@@ -32,6 +32,8 @@ type BranchFiles struct {
 // IndexerData represents data stored in the code indexer
 type IndexerData struct {
 	RepoID int64
+	// Reindex drops what is indexed of the repo and indexes it again from scratch, in the same run.
+	Reindex bool `json:",omitempty"`
 }
 
 // Matches found in code with zoekt indexer

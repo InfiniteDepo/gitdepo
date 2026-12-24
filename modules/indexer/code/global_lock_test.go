@@ -28,7 +28,7 @@ func TestIndexBusyWhileOtherHolderIndexes(t *testing.T) {
 	for _, backend := range globallocktest.Backends() {
 		t.Run(backend, func(t *testing.T) {
 			release := globallocktest.Hold(t, globallocktest.OtherHolder(t, backend), "code_indexer_1")
-			require.ErrorIs(t, index(t.Context(), nil, 1), errIndexBusy)
+			require.ErrorIs(t, index(t.Context(), nil, 1, false), errIndexBusy)
 			release()
 			ok, _, relock, err := globallocktest.OtherHolder(t, backend).TryLock(t.Context(), "code_indexer_1")
 			require.NoError(t, err)
@@ -121,7 +121,7 @@ func TestIndexResetWritesNoBranchRows(t *testing.T) {
 			defer globalIndexer.Store(old)
 			setPatterns(t, 1, "branch2")
 
-			require.NoError(t, index(git.DefaultContext, idx, 1))
+			require.NoError(t, index(git.DefaultContext, idx, 1, false))
 			assert.Equal(t, []int64{1}, deleted, "reset")
 			stored, err := repo_model.GetIndexerBranches(ctx, 1)
 			require.NoError(t, err)

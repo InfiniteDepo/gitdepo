@@ -31,6 +31,7 @@ import (
 	"forgejo.org/models/webhook"
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/git"
+	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
@@ -226,8 +227,8 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&git_model.PushRule{RepoID: repoID},
 			&repo_model.PushMirror{RepoID: repoID},
 			&repo_model.Release{RepoID: repoID},
-			&repo_model.RepoIndexerStatus{RepoID: repoID},
-			&repo_model.RepoIndexerBranch{RepoID: repoID},
+			// (the code indexer rows stay: the code indexer deletes them once the documents are gone)
+			&repo_model.RepoIndexerStatus{RepoID: repoID, IndexerType: repo_model.RepoIndexerTypeStats},
 			&repo_model.Redirect{RedirectRepoID: repoID},
 			&repo_model.Star{RepoID: repoID},
 			&repo_model.BitbucketOrigin{RepoID: repoID},
@@ -407,6 +408,11 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 		return packages_model.UnlinkRepositoryFromAllPackages(ctx, repoID)
 	}); err != nil {
 		return err
+	}
+	if setting.Indexer.RepoIndexerEnabled {
+		// once the row is gone for good (the notifier queues the repository before), so that the code indexer
+		// drops its documents; a crash before that leaves the ledger row for code_indexer.PurgeOrphans
+		db.AfterTx(ctx, func() { code_indexer.UpdateRepoIndexer(repo) })
 	}
 
 	if needRewriteKeysFile {

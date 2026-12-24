@@ -33,7 +33,7 @@ func TestMain(m *testing.M) {
 func testIndexer(name string, t *testing.T, indexer internal.Indexer) {
 	t.Run(name, func(t *testing.T) {
 		var repoID int64 = 1
-		err := index(git.DefaultContext, indexer, repoID)
+		err := index(git.DefaultContext, indexer, repoID, false)
 		require.NoError(t, err)
 		keywords := []struct {
 			RepoIDs  []int64
@@ -225,7 +225,7 @@ func testPunctuation(t *testing.T, indexer internal.Indexer, repoID int64) {
 		files[fmt.Sprintf("miss%d.txt", i)] = c.miss
 	}
 	pushFiles(t, repoID, "", files)
-	require.NoError(t, index(git.DefaultContext, indexer, repoID))
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
 
 	for i, c := range cases {
 		t.Run(c.query, func(t *testing.T) {
@@ -289,7 +289,7 @@ func TestESIndexAndSearch(t *testing.T) {
 // and removing the branch leaves the default one.
 func testBranches(t *testing.T, indexer internal.Indexer, repoID int64) {
 	pushFiles(t, repoID, "", map[string]string{"same.txt": "defaultcontent marker"})
-	require.NoError(t, index(git.DefaultContext, indexer, repoID))
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
 
 	sha := pushFiles(t, repoID, "idxbranch", map[string]string{"same.txt": "branchcontent marker"})
 	repo, err := repo_model.GetRepositoryByID(t.Context(), repoID)
@@ -336,7 +336,7 @@ func TestZoektBranches(t *testing.T) {
 	defer idx.Close()
 	const repoID = 1
 	setPatterns(t, repoID, "branch2")
-	require.NoError(t, index(git.DefaultContext, idx, repoID))
+	require.NoError(t, index(git.DefaultContext, idx, repoID, false))
 
 	found := func(branch string, all bool, keyword string) []string {
 		var names []string
@@ -371,7 +371,7 @@ func TestZoektChunkHighlights(t *testing.T) {
 	}
 	defer idx.Close()
 	const repoID = 1
-	require.NoError(t, index(git.DefaultContext, idx, repoID))
+	require.NoError(t, index(git.DefaultContext, idx, repoID, false))
 
 	var res []*internal.SearchResult
 	require.Eventually(t, func() bool { // the shards are picked up asynchronously

@@ -60,13 +60,13 @@ func TestIndexBranchIndexer(t *testing.T) {
 	rec := &branchRecorder{Indexer: internal.NewDummyIndexer()}
 	const repoID = 1
 
-	require.NoError(t, index(git.DefaultContext, rec, repoID))
+	require.NoError(t, index(git.DefaultContext, rec, repoID, false))
 	assert.Equal(t, 1, rec.indexed)
 	assert.Empty(t, rec.rebuilds)
 
 	// a wanted branch: rebuilt once with default + branch, and not again while nothing changed
 	setPatterns(t, repoID, "branch2")
-	require.NoError(t, index(git.DefaultContext, rec, repoID))
+	require.NoError(t, index(git.DefaultContext, rec, repoID, false))
 	require.Len(t, rec.rebuilds, 1)
 	assert.Equal(t, []string{"master", "branch2"}, names(rec.rebuilds[0]))
 	assert.NotEmpty(t, rec.rebuilds[0][0].Files, "default branch files")
@@ -75,13 +75,13 @@ func TestIndexBranchIndexer(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, stored, "branch2")
 
-	require.NoError(t, index(git.DefaultContext, rec, repoID))
+	require.NoError(t, index(git.DefaultContext, rec, repoID, false))
 	assert.Len(t, rec.rebuilds, 1)
 	assert.Equal(t, 1, rec.indexed)
 
 	// patterns removed: a rebuild with the default branch only drops the branch
 	setPatterns(t, repoID)
-	require.NoError(t, index(git.DefaultContext, rec, repoID))
+	require.NoError(t, index(git.DefaultContext, rec, repoID, false))
 	require.Len(t, rec.rebuilds, 2)
 	assert.Equal(t, []string{"master"}, names(rec.rebuilds[1]))
 	stored, err = repo_model.GetIndexerBranches(t.Context(), repoID)
@@ -89,7 +89,7 @@ func TestIndexBranchIndexer(t *testing.T) {
 	assert.Empty(t, stored)
 
 	// and back to the delta path
-	require.NoError(t, index(git.DefaultContext, rec, repoID))
+	require.NoError(t, index(git.DefaultContext, rec, repoID, false))
 	assert.Len(t, rec.rebuilds, 2)
 }
 
