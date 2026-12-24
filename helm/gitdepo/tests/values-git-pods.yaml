@@ -1,0 +1,10 @@
+# Project Git pods with the example admission policy, on the HA values.
+config:
+  repository:
+    STORAGE_LAYOUT: by-id
+gitPods:
+  enabled: true
+  existingSecret: gitdepo-git-pods
+  storageClassName: gitdepo-git-shares
+  admissionPolicy:
+    enabled: true

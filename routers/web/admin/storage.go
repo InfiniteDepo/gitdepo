@@ -19,10 +19,12 @@ import (
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
 	"forgejo.org/services/cron"
+	"forgejo.org/services/gitpods"
 
 	"xorm.io/builder"
 )
@@ -125,6 +127,24 @@ func Storage(ctx *context.Context) {
 			ctx.ServerError("FindUnusedAzureProjectShares", err)
 			return
 		}
+	}
+	if setting.GitPods.Enabled {
+		rows, err := repo_model.FindGitPodShares(ctx)
+		if err != nil {
+			ctx.ServerError("FindGitPodShares", err)
+			return
+		}
+		type noVolume struct {
+			Share, PV string
+			Since     timeutil.TimeStamp
+		}
+		var shares []noVolume
+		for _, r := range rows {
+			if r.State == repo_model.GitPodNoVolume {
+				shares = append(shares, noVolume{r.Share, gitpods.PVName(r.Share), r.Since})
+			}
+		}
+		ctx.Data["GitPodsNoVolume"] = shares
 	}
 	ctx.Data["Total"] = count
 	ctx.Data["Owners"] = owners

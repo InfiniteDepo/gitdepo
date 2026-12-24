@@ -31,6 +31,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
@@ -507,6 +508,38 @@ func (h *serviceHandler) getRepoDir() string {
 	return h.repo.RepoPath()
 }
 
+// getStorageFolder is the folder of getRepoDir on the repository's share, for its Git pod.
+func (h *serviceHandler) getStorageFolder() string {
+	if h.isWiki {
+		return repostorage.WikiPath(h.repo.StorageFolder)
+	}
+	return h.repo.StorageFolder
+}
+
+// inGitPod reports whether git for the repository runs in its project's Git pod: only once the controller made the
+// pod (a share without a bound volume has none). Otherwise, and when the state can't be read, git runs here on the
+// share's own mount, as with Git pods off.
+func (h *serviceHandler) inGitPod(ctx gocontext.Context) bool {
+	if !gitpod.Routed(h.repo.StorageShare) {
+		return false
+	}
+	has, err := repo_model.HasGitPod(ctx, h.repo.StorageShare)
+	if err != nil {
+		log.Error("Git pod state of %s: %v", h.repo.StorageShare, err)
+	}
+	return has
+}
+
+// refuseGitPod answers a git request whose project Git pod can't be reached, so that git shows why.
+func refuseGitPod(ctx *context.Context, service string) {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(gitpod.UnavailableRetryAfter))
+	if service == "receive-pack" {
+		refuseGitPush(ctx, gitpod.UnavailableMessage)
+		return
+	}
+	ctx.PlainText(http.StatusServiceUnavailable, gitpod.UnavailableMessage)
+}
+
 func setHeaderNoCache(ctx *context.Context) {
 	ctx.Resp.Header().Set("Expires", "Fri, 01 Jan 1980 00:00:00 GMT")
 	ctx.Resp.Header().Set("Pragma", "no-cache")
@@ -592,6 +625,7 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	}
 	defer release()
 
+	var runCtx gocontext.Context = ctx
 	if service == "receive-pack" {
 		// a storage switch waits for the push, and the push goes to where the repository is once it may
 		held, unlock, err := repo_module.LockWrite(ctx, h.repo)
@@ -607,6 +641,7 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 		defer unlock()
 		// git runs with the hold: a lost lock stops the push
 		cmd = git.NewCommand(held, "receive-pack")
+		runCtx = held
 	}
 
 	ctx.Resp.Header().Set("Content-Type", fmt.Sprintf("application/x-git-%s-result", service))
@@ -633,9 +668,23 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	var stderr bytes.Buffer
 	var stdout io.Writer = ctx.Resp
 	counter := &countingWriter{w: ctx.Resp}
-	env := append(os.Environ(), h.environ...)
 	if service == "upload-pack" {
 		stdout = counter // only the git command's output is wrapped, never the response writer in middleware
+	}
+	if h.inGitPod(ctx) {
+		err := gitpod.Run(runCtx, h.repo.StorageShare, h.getStorageFolder(), service, false, h.environ, reqBody, stdout)
+		if errors.Is(err, gitpod.ErrUnavailable) && counter.n == 0 {
+			refuseGitPod(ctx, service)
+		} else if err != nil && ctx.Err() == nil {
+			log.Error("Fail to serve RPC(%s) in the Git pod of %s: %v", service, h.repo.StorageShare, err)
+		}
+		if service == "upload-pack" {
+			common.RecordGitRead(ctx, h.repo, service, "http", counter.n, h.isWiki, err != nil)
+		}
+		return
+	}
+	env := append(os.Environ(), h.environ...)
+	if service == "upload-pack" {
 		env = git.PackCacheEnv(env)
 	}
 	cmd.AddArguments("--stateless-rpc")
@@ -791,11 +840,25 @@ func GetInfoRefs(ctx *context.Context) {
 		if protocol := ctx.Req.Header.Get("Git-Protocol"); protocol != "" && safeGitProtocolHeader.MatchString(protocol) {
 			h.environ = append(h.environ, "GIT_PROTOCOL="+protocol)
 		}
-		h.environ = append(os.Environ(), h.environ...)
-
-		refs, _, err := cmd.AddArguments("--stateless-rpc", "--advertise-refs", ".").RunStdBytes(&git.RunOpts{Env: h.environ, Dir: h.getRepoDir()})
-		if err != nil {
-			log.Error(fmt.Sprintf("%v - %s", err, string(refs)))
+		var refs []byte
+		if h.inGitPod(ctx) {
+			var out bytes.Buffer
+			err = gitpod.Run(ctx, h.repo.StorageShare, h.getStorageFolder(), service, true, h.environ, nil, &out)
+			if errors.Is(err, gitpod.ErrUnavailable) {
+				refuseGitPod(ctx, service)
+				return
+			} else if err != nil {
+				log.Error("Advertise refs in the Git pod of %s: %v", h.repo.StorageShare, err)
+				ctx.PlainText(http.StatusInternalServerError, "the project's Git server failed")
+				return
+			}
+			refs = out.Bytes()
+		} else {
+			h.environ = append(os.Environ(), h.environ...)
+			refs, _, err = cmd.AddArguments("--stateless-rpc", "--advertise-refs", ".").RunStdBytes(&git.RunOpts{Env: h.environ, Dir: h.getRepoDir()})
+			if err != nil {
+				log.Error(fmt.Sprintf("%v - %s", err, string(refs)))
+			}
 		}
 
 		ctx.Resp.Header().Set("Content-Type", fmt.Sprintf("application/x-git-%s-advertisement", service))

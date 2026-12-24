@@ -65,6 +65,8 @@ The Helm chart (`helm/gitdepo`) sets all of the above with `ha.enabled: true` an
 
 `contrib/ha/kind-smoke.sh` runs the chart with two instances on a local kind cluster (PostgreSQL, Redis and a shared host directory as the `ReadWriteMany` volume), pushes over HTTP and opens a pull request through the API, then keeps cloning and calling the API through the Service while one pod is deleted and another's node is drained, and fails if a request still fails after two retries. It also checks that a `RUN_AT_START` task ran once across the instances and that a task scheduled every 20 seconds ran at most once per tick.
 
+Git over HTTP of repositories in projects can run in project Git pods instead, kept by a controller in the instances: see [git-pods.md](git-pods.md).
+
 ## Locks across instances (`[global_lock]`)
 
 Some changes must never run twice at once for the same object, because they work on one git repository or one set of rows. gitdepo takes a lock for each of them:
@@ -91,6 +93,7 @@ Some changes must never run twice at once for the same object, because they work
 | `bitbucket_import_<organization ID>` | a Bitbucket import runs into an organization (a second one is refused) |
 | `saml_assertion_<source ID>_<hash>`, `saml_logout_<source ID>_<hash>` | a SAML assertion or logout request ID is checked and marked as used (a concurrent second use is refused as a replay) |
 | `secret_poster_notices_<user ID>_<day>` | the daily count of secret alert mails to a poster is read and raised |
+| `git_pods_controller` | an instance is the [Git pods](git-pods.md) controller (the others try again every 5 seconds) |
 
 ```ini
 [global_lock]

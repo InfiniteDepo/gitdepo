@@ -2,6 +2,7 @@
 {{- $_ := required "database.host is required" .Values.database.host }}
 {{- $_ := required "database.existingSecret is required" .Values.database.existingSecret }}
 {{- include "gitdepo.validateHA" . }}
+{{- include "gitdepo.validateGitPods" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -77,6 +78,9 @@ spec:
                   key: {{ .Values.database.secretKey }}
             {{- if .Values.ha.enabled }}
             {{- include "gitdepo.haEnv" . | nindent 12 }}
+            {{- end }}
+            {{- if .Values.gitPods.enabled }}
+            {{- include "gitdepo.gitPodsEnv" . | nindent 12 }}
             {{- end }}
             {{- range $section, $keys := .Values.config }}
             {{- range $key, $value := $keys }}

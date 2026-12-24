@@ -1,0 +1,44 @@
+# StorageClasses for the volumes of project Git pods (gitPods.storageClassName, docs/git-pods.md) on an Azure Files
+# NFS share, through csi-driver-nfs (nfs.csi.k8s.io; install it in the cluster, AKS doesn't ship it).
+#
+# The controller names each PVC after its share (p-12, p-12-o5) and needs it to reach the same directory the instances
+# have at STORAGE_SHARES_ROOT/<share>: these classes give each PVC the sub-directory ${pvc.metadata.name} of the share
+# that holds the shares root, so a Git pod and the instances see one copy of the data. A class that provisions a new,
+# empty share per PVC (file.csi.azure.com with dynamic provisioning) would split it and must not be used.
+#
+# The names start with the release namespace (gitdepo-...): the chart refuses any other, and the example admission
+# policy (gitPods.admissionPolicy.enabled) lets the controller use no other class. reclaimPolicy is Retain: the
+# controller deletes the PVC of a share no repository uses any more, and its data must stay (gitdepo never deletes
+# storage by itself; an administrator removes the directory). Mount options as for the repositories volume
+# (examples/storage-azurefile-nfs.yaml): the Git pods refuse to start without hard, lookupcache=positive and NFS 4.1.
+#
+# The repositories volume of the instances is an Azure Files NFS share (examples/values-aks.yaml), with the default
+# shares root ROOT/.shares, i.e. git/repositories/.shares in that share.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gitdepo-git-shares
+provisioner: nfs.csi.k8s.io
+parameters:
+  # the storage account's NFS endpoint (its private endpoint resolves it in the virtual network) and /<account>/<share>
+  server: gitdepoexample.file.core.windows.net
+  share: /gitdepoexample/repositories
+  subDir: git/repositories/.shares/${pvc.metadata.name}
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4, noresvport, sec=sys]
+---
+# The same with a separate share for the shares root (config.repository.STORAGE_SHARES_ROOT: /mnt/shares, mounted at
+# that path in the instances, e.g. with extra volumes): the shares are its top-level directories.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gitdepo-git-shares-root
+provisioner: nfs.csi.k8s.io
+parameters:
+  server: gitdepoexample.file.core.windows.net
+  share: /gitdepoexample/shares
+  subDir: ${pvc.metadata.name}
+reclaimPolicy: Retain
+volumeBindingMode: Immediate
+mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4, noresvport, sec=sys]

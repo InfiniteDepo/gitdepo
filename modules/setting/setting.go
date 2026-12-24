@@ -211,6 +211,9 @@ func loadCommonSettingsFrom(cfg ConfigProvider) error {
 	if err := loadGlobalLockFrom(cfg); err != nil {
 		return err
 	}
+	if err := loadGitPodsFrom(cfg); err != nil {
+		return err
+	}
 	loadIPAllowlistFrom(cfg)
 	loadAPIFrom(cfg)
 	loadBadgesFrom(cfg)
