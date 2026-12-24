@@ -27,9 +27,11 @@ import (
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/projectsnapshot"
 	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 )
@@ -38,25 +40,11 @@ import (
 const MaxObjects = 1000
 
 // ErrBusy is returned when a push or another change of the repository's git data didn't end in time for a purge.
-var ErrBusy = errors.New("the repository is being changed: try again later")
+var ErrBusy = repo_module.ErrWriteBusy
 
 // ErrMoving is returned for a purge of a repository whose storage move runs: the move copies objects to its target
 // without the write lock, so a purge would miss that copy.
 var ErrMoving = errors.New("the repository is being moved to other storage: purge once the move ended")
-
-// Copy is a stored copy of a repository's data, taken before the purge, that may still hold the objects.
-type Copy struct {
-	ID      string    `json:"id"`
-	Created time.Time `json:"created"`
-}
-
-// CopyStore lists the stored copies of a repository.
-type CopyStore interface {
-	List(ctx context.Context, repo *repo_model.Repository) ([]Copy, error)
-}
-
-// Snapshots is set by the service that keeps snapshots; nil means this instance keeps no list of them.
-var Snapshots CopyStore
 
 // Options choose what Purge does. Without DryRun = false it only reports.
 type Options struct {
@@ -166,7 +154,7 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 			return nil, err
 		}
 		defer releaseBundle()
-		held, release, err := lockExclusive(bundleCtx, repo.ID)
+		held, release, err := repo_module.LockWriteExclusive(bundleCtx, repo.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -477,25 +465,42 @@ func (p *purge) archives() (*Step, error) {
 	return s, nil
 }
 
-// snapshots reports the snapshots taken before now: they may hold the objects, and gitdepo doesn't delete them.
+// snapshots lists the snapshots that hold the repository: each of them, taken before the history was rewritten, may
+// hold the objects. A real run flags the repository in the snapshots gitdepo took, so a project restore never brings
+// it back from them; they still hold the bytes until retention deletes them (or `gitdepo admin project-snapshot
+// delete`), so the purge is not complete while one is left, nor while the share has snapshots gitdepo didn't take.
 func (p *purge) snapshots() (*Step, error) {
 	s := &Step{Name: "snapshots", Items: []string{}}
-	if Snapshots == nil {
+	held, err := projectsnapshot.HoldingRepo(p.ctx, p.repo)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range held {
+		item := fmt.Sprintf("%s (%s)", h.ID, h.Created.UTC().Format(time.RFC3339))
+		if h.Row == nil {
+			item += ", not taken by gitdepo: delete it in Azure"
+		} else {
+			item = fmt.Sprintf("snapshot %d: ", h.Row.ID) + item
+			if !p.opts.DryRun {
+				if err := repo_model.MarkProjectSnapshotPurged(p.ctx, h.Row.ID, p.repo.ID); err != nil {
+					return nil, err
+				}
+				s.Done = true
+			}
+		}
+		s.Items = append(s.Items, item)
+	}
+	if len(held) > 0 {
+		p.left = true
+		s.Note = "these snapshots may still hold the objects: a real run flags the repository in them, so a restore skips it; delete them or let retention delete them"
+	} else if repostorage.GetSnapshotter() == nil {
 		share := p.repo.StorageShare
 		if share == "" {
 			share = "the repository root (" + setting.RepoRootPath + ")"
 		}
-		s.Note = "this instance keeps no list of snapshots: check the snapshots of " + share
-		return s, nil
+		s.Note = "this storage provider takes no snapshots: check the volume snapshots of " + share
 	}
-	copies, err := Snapshots.List(p.ctx, p.repo)
-	for _, c := range copies {
-		s.Items = append(s.Items, fmt.Sprintf("%s (%s)", c.ID, c.Created.UTC().Format(time.RFC3339)))
-	}
-	if len(s.Items) > 0 {
-		s.Note = "these snapshots may still hold the objects: delete them or let them expire"
-	}
-	return s, err
+	return s, nil
 }
 
 // exportChains lists the repository's bundles ([backups]): any of them, written before the history was rewritten,
@@ -569,30 +574,4 @@ func (p *purge) exportChains() (*Step, error) {
 	s.Done = true
 	s.Note = "the next scheduled export writes a new full bundle"
 	return s, nil
-}
-
-// lockExclusive holds the repository's write lock exclusively: every change of git data, a push included, waits.
-// It waits at most [repository] STORAGE_MOVE_LOCK_TIMEOUT for running changes to end.
-func lockExclusive(ctx context.Context, repoID int64) (context.Context, func(), error) {
-	lockCtx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(setting.RepoStorage.MoveLockTimeout, cancel)
-	held, release, err := globallock.WLock(lockCtx, repo_module.WriteLockKey(repoID))
-	if !timer.Stop() {
-		if err == nil {
-			release()
-		}
-		cancel()
-		if ctx.Err() != nil {
-			return nil, nil, ctx.Err()
-		}
-		return nil, nil, ErrBusy
-	}
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
-	return context.WithValue(held, repo_module.WriteHeldKey(repoID), true), func() {
-		release()
-		cancel()
-	}, nil
 }

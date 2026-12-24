@@ -6,6 +6,7 @@ package setting
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,4 +75,26 @@ func TestLoadOffClusterBackups(t *testing.T) {
 			assert.ErrorContains(t, load(tc.ini), tc.err)
 		})
 	}
+}
+
+func TestLoadProjectSnapshots(t *testing.T) {
+	old := Backups
+	t.Cleanup(func() { Backups = old })
+	load := func(ini string) error {
+		Backups = old
+		cfg, err := NewConfigProviderFromData("[backups]\n" + ini)
+		require.NoError(t, err)
+		return loadBackupsFrom(cfg)
+	}
+	require.NoError(t, load(""))
+	assert.False(t, Backups.ProjectSnapshots, "off by default: snapshots are billed")
+	assert.Equal(t, 14, Backups.ProjectSnapshotRetentionDays)
+
+	require.NoError(t, load("PROJECT_SNAPSHOTS = true\nPROJECT_SNAPSHOT_INTERVAL = 6h\nPROJECT_SNAPSHOT_RETENTION_DAYS = 30\n"))
+	assert.True(t, Backups.ProjectSnapshots)
+	assert.Equal(t, 6*time.Hour, Backups.ProjectSnapshotInterval)
+
+	require.ErrorContains(t, load("PROJECT_SNAPSHOT_INTERVAL = 1h\nPROJECT_SNAPSHOT_RETENTION_DAYS = 8\n"), "keeps 192 snapshots per project")
+	require.ErrorContains(t, load("PROJECT_SNAPSHOT_INTERVAL = 10m\n"), "an hour or more")
+	require.ErrorContains(t, load("PROJECT_SNAPSHOT_RETENTION_DAYS = 0\n"), "an hour or more")
 }

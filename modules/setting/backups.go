@@ -20,11 +20,22 @@ var Backups = struct {
 	RetentionWeeks      int
 	Storage             *Storage
 	OffCluster          OffClusterBackups
+	// ProjectSnapshots takes a snapshot of every project's share every ProjectSnapshotInterval, kept
+	// ProjectSnapshotRetentionDays days; only with a provider that takes snapshots (Azure Files).
+	ProjectSnapshots             bool
+	ProjectSnapshotInterval      time.Duration
+	ProjectSnapshotRetentionDays int
 }{
-	IncrementalInterval: 24 * time.Hour,
-	FullInterval:        7 * 24 * time.Hour,
-	RetentionWeeks:      4,
+	ProjectSnapshotInterval:      24 * time.Hour,
+	ProjectSnapshotRetentionDays: 14,
+	IncrementalInterval:          24 * time.Hour,
+	FullInterval:                 7 * 24 * time.Hour,
+	RetentionWeeks:               4,
 }
+
+// MaxProjectSnapshots is the most scheduled snapshots a project's share keeps: Azure allows 200 per share, the rest
+// is left to the operator.
+const MaxProjectSnapshots = 180
 
 func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 	sec, _ := rootCfg.GetSection("backups")
@@ -42,6 +53,18 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 		}
 		if Backups.RetentionWeeks < 1 {
 			return errors.New("[backups] RETENTION_WEEKS must be at least 1")
+		}
+		Backups.ProjectSnapshots = sec.Key("PROJECT_SNAPSHOTS").MustBool(false)
+		if Backups.ProjectSnapshotInterval, err = sec.Key("PROJECT_SNAPSHOT_INTERVAL").MustDuration(24 * time.Hour); err != nil {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_INTERVAL: %w", err)
+		}
+		Backups.ProjectSnapshotRetentionDays = sec.Key("PROJECT_SNAPSHOT_RETENTION_DAYS").MustInt(14)
+		if Backups.ProjectSnapshotInterval < time.Hour || Backups.ProjectSnapshotRetentionDays < 1 {
+			return errors.New("[backups] needs PROJECT_SNAPSHOT_INTERVAL of an hour or more and PROJECT_SNAPSHOT_RETENTION_DAYS of 1 or more")
+		}
+		// Azure keeps at most 200 snapshots per share; leave room for the operator's own
+		if kept := time.Duration(Backups.ProjectSnapshotRetentionDays) * 24 * time.Hour / Backups.ProjectSnapshotInterval; kept > MaxProjectSnapshots {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_RETENTION_DAYS / PROJECT_SNAPSHOT_INTERVAL keeps %d snapshots per project, more than %d", kept, MaxProjectSnapshots)
 		}
 	}
 	if Backups.Storage, err = getStorage(rootCfg, "backups", "", sec); err != nil {

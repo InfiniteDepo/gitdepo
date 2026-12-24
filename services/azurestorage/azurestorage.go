@@ -3,7 +3,8 @@
 
 // Package azurestorage is the Azure Files provider of repository shares ([repository] STORAGE_PROVIDER = azure): it
 // creates a storage account per organization (or uses the operator's pool), its private endpoint and DNS record, and
-// one NFS share per repository share. It never deletes anything. See docs/storage-layout.md.
+// one NFS share per repository share, and takes the snapshots of project shares. It deletes nothing but its share
+// snapshots. See docs/storage-layout.md.
 package azurestorage
 
 import (

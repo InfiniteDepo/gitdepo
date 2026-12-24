@@ -26,6 +26,7 @@ import (
 	"forgejo.org/services/migrations"
 	mirror_service "forgejo.org/services/mirror"
 	packages_cleanup_service "forgejo.org/services/packages/cleanup"
+	"forgejo.org/services/projectsnapshot"
 	"forgejo.org/services/repobundle"
 	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
@@ -127,6 +128,16 @@ func registerRepoBundles() {
 		Schedule:   "@every 1h",
 	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
 		return repobundle.Run(ctx)
+	})
+}
+
+func registerProjectSnapshots() {
+	RegisterTaskFatal("project_snapshots", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: false,
+		Schedule:   "@every 1h",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return projectsnapshot.Run(ctx)
 	})
 }
 
@@ -365,6 +376,9 @@ func initBasicTasks() {
 	}
 	if setting.RepoStorage.Provider == "azure" {
 		registerAzureStorageProvision()
+	}
+	if setting.Backups.ProjectSnapshots {
+		registerProjectSnapshots()
 	}
 	registerSyncExternalUsers()
 	registerDeletedBranchesCleanup()

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -41,19 +42,30 @@ type armClient struct {
 	zoneName  string
 }
 
-// errDeleteRefused is any DELETE the provider would send: it never deletes Azure resources.
-var errDeleteRefused = errors.New("azure storage: DELETE requests are never sent")
+// errDeleteRefused is any DELETE the provider would send but the one of a share snapshot: it never deletes other
+// Azure resources.
+var errDeleteRefused = errors.New("azure storage: DELETE requests are only sent for share snapshots")
 
-// noDeletePolicy refuses every DELETE before it leaves the process: the provider's Azure role has no delete actions,
-// and its code must not need any.
+// noDeletePolicy refuses every DELETE before it leaves the process, but the deletion of one share snapshot (a share
+// path with an x-ms-snapshot header): without that header the same request deletes the share and all its snapshots.
 type noDeletePolicy struct{}
 
 func (noDeletePolicy) Do(req *policy.Request) (*http.Response, error) {
-	if req.Raw().Method == http.MethodDelete {
+	if r := req.Raw(); r.Method == http.MethodDelete && (snapshotHeader(r.Header) == "" || !shareResourcePath.MatchString(r.URL.Path)) {
 		return nil, errDeleteRefused
 	}
 	return req.Next()
 }
+
+// snapshotHeader reads x-ms-snapshot, which the SDK sets without canonicalizing its name.
+func snapshotHeader(h http.Header) string {
+	if v := h["x-ms-snapshot"]; len(v) > 0 { //nolint:staticcheck // the SDK sets it without canonicalizing
+		return v[0]
+	}
+	return h.Get("x-ms-snapshot")
+}
+
+var shareResourcePath = regexp.MustCompile(`^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Storage/storageAccounts/[^/]+/fileServices/default/shares/[^/]+$`)
 
 func newARMClient(cfg setting.RepoStorageAzureConfig, cred azcore.TokenCredential, opts arm.ClientOptions) (*armClient, error) {
 	if cfg.ResourceManagerEndpoint != "" {

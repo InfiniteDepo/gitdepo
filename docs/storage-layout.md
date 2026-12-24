@@ -103,7 +103,7 @@ A failed try is recorded on the share (`azure_storage_share`: `attempts`, `last_
 
 Every Azure change is recorded in the audit log (category Administration): `admin.azure_storage.account_created`, `admin.azure_storage.endpoint_created`, `admin.azure_storage.dns_record_created`, `admin.azure_storage.share_created`, next to Azure's own activity log.
 
-**gitdepo never deletes anything in Azure.** Its HTTP client refuses every `DELETE` before it is sent. Deleting an organization or a project leaves its account and shares; an administrator removes them, but only once nothing uses them any more: a repository transferred to another owner keeps its share (and so the old owner's account), and a [move](#moving-a-repository-to-another-share) keeps its old copy for a while. This lists the shares of an account that are still in use (replace `gdprod3abcd` with the account's name); delete the account (its private endpoint `pe-<account>` and DNS record `<account>` with it) only when it lists nothing, and delete its row in `azure_storage_account` and its shares' rows in `azure_storage_share` afterwards:
+**gitdepo never deletes anything in Azure but its own project snapshots.** Its HTTP client refuses every `DELETE` before it is sent, except one naming a single share snapshot (`x-ms-snapshot`). Deleting an organization or a project leaves its account and shares; an administrator removes them, but only once nothing uses them any more: a repository transferred to another owner keeps its share (and so the old owner's account), and a [move](#moving-a-repository-to-another-share) keeps its old copy for a while. This lists the shares of an account that are still in use (replace `gdprod3abcd` with the account's name); delete the account (its private endpoint `pe-<account>` and DNS record `<account>` with it) only when it lists nothing, and delete its row in `azure_storage_account` and its shares' rows in `azure_storage_share` afterwards:
 
 ```sql
 SELECT s.share FROM azure_storage_share s
@@ -158,6 +158,8 @@ PRIVATE_DNS_ZONE_ID = /subscriptions/.../resourceGroups/network/providers/Micros
 RESOURCE_MANAGER_ENDPOINT =
 ; how often a long-running Azure operation is polled when Azure doesn't say (at least 1s)
 POLL_INTERVAL = 10s
+; where a mounted share shows its snapshots, for project snapshot restores (see docs/backups.md)
+SNAPSHOT_DIR = .snapshot
 ```
 
 An invalid or missing setting stops the server at start.
@@ -189,6 +191,8 @@ gitdepo authenticates with the pods' **workload identity** (`azidentity`'s defau
   "AssignableScopes": ["/subscriptions/<subscription>/resourceGroups/gitdepo-prod", "/subscriptions/<subscription>/resourceGroups/network"]
 }
 ```
+
+[Project snapshots](backups.md#project-snapshots) need `Microsoft.Storage/storageAccounts/fileServices/shares/delete` as well, for their retention: the only `DELETE` gitdepo sends, for one share snapshot at a time.
 
 Recommended guardrails on the resource group: an Azure Policy that allows only `FileStorage` accounts with `Premium_ZRS`, the configured region, public network access and shared-key access disabled and minimum TLS 1.2; and a `CanNotDelete` lock. The Helm example [`values-aks.yaml`](../helm/gitdepo/examples/values-aks.yaml) has the settings.
 

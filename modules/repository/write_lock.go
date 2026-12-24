@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
@@ -93,6 +94,36 @@ func LockWriteWait(ctx context.Context, repo *repo_model.Repository) (context.Co
 		return ctx, func() {}, refreshLocation(ctx, repo)
 	}
 	return lockWrite(ctx, ctx, repo)
+}
+
+// ErrWriteBusy is returned by LockWriteExclusive when the running changes didn't end in time.
+var ErrWriteBusy = errors.New("the repository is being changed: try again later")
+
+// LockWriteExclusive holds the repository's write lock exclusively: every change of git data, a push included, waits
+// (and is refused after [repository] STORAGE_MOVE_LOCK_TIMEOUT), so the repository is read-only until release. It
+// waits at most STORAGE_MOVE_LOCK_TIMEOUT for running changes to end, else ErrWriteBusy.
+func LockWriteExclusive(ctx context.Context, repoID int64) (context.Context, func(), error) {
+	lockCtx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(setting.RepoStorage.MoveLockTimeout, cancel)
+	held, release, err := globallock.WLock(lockCtx, WriteLockKey(repoID))
+	if !timer.Stop() {
+		if err == nil {
+			release()
+		}
+		cancel()
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, nil, ErrWriteBusy
+	}
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	return context.WithValue(held, writeHeldKey(repoID), true), func() {
+		release()
+		cancel()
+	}, nil
 }
 
 // lockWrite waits for the shared lock as long as waitCtx allows; the hold lasts as long as ctx.

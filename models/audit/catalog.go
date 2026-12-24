@@ -317,4 +317,9 @@ var Actions = map[string]string{
 	"org.verified_domain.added":            CategoryOrg,
 	"org.verified_domain.removed":          CategoryOrg,
 	"org.verified_domain.required_changed": CategoryOrg,
+
+	"org.project.restored_from_snapshot":     CategoryOrg,
+	"org.project.snapshot_created":           CategoryOrg,
+	"org.project.snapshot_deleted":           CategoryOrg,
+	"repo.repository.restored_from_snapshot": CategoryRepo,
 }
