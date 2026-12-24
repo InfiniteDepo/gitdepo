@@ -91,19 +91,20 @@ POOL_ACCOUNTS = gdpoola, gdpoolb
 	assert.Equal(t, []string{"gdpoola", "gdpoolb"}, c.PoolAccounts)
 
 	for name, ini := range map[string]string{
-		"no install id":          base,
-		"install id with digit":  base + "INSTALL_ID = prod1\n",
-		"install id too long":    base + "INSTALL_ID = abcdefghijk\n",
-		"install id uppercase":   base + "INSTALL_ID = Prod\n",
-		"standard sku":           base + "INSTALL_ID = p\nSKU = Standard_LRS\n",
-		"small share":            base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 10\n",
-		"zero limit":             base + "INSTALL_ID = p\nACCOUNT_LIMIT = 0\n",
-		"no subnet":              "[repository.azure]\nSUBSCRIPTION_ID = s\nRESOURCE_GROUP = g\nLOCATION = l\nINSTALL_ID = p\n",
-		"no pool":                base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\n",
-		"invalid pool name":      base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\nPOOL_ACCOUNTS = Pool_A\n",
-		"no resource group":      "[repository.azure]\nSUBSCRIPTION_ID = s\nLOCATION = l\nINSTALL_ID = p\n",
-		"negative poll interval": base + "INSTALL_ID = p\nPOLL_INTERVAL = -1s\n",
-		"short poll interval":    base + "INSTALL_ID = p\nPOLL_INTERVAL = 100ms\n",
+		"no install id":                          base,
+		"install id with digit":                  base + "INSTALL_ID = prod1\n",
+		"install id too long":                    base + "INSTALL_ID = abcdefghijk\n",
+		"install id uppercase":                   base + "INSTALL_ID = Prod\n",
+		"standard sku":                           base + "INSTALL_ID = p\nSKU = Standard_LRS\n",
+		"small share":                            base + "INSTALL_ID = p\nSHARE_QUOTA_GIB = 10\n",
+		"zero limit":                             base + "INSTALL_ID = p\nACCOUNT_LIMIT = 0\n",
+		"no subnet":                              "[repository.azure]\nSUBSCRIPTION_ID = s\nRESOURCE_GROUP = g\nLOCATION = l\nINSTALL_ID = p\n",
+		"no pool":                                base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\n",
+		"invalid pool name":                      base + "INSTALL_ID = p\nACCOUNT_PER_ORG = false\nPOOL_ACCOUNTS = Pool_A\n",
+		"invalid pool name with ACCOUNT_PER_ORG": base + "INSTALL_ID = p\nPOOL_ACCOUNTS = Pool_A\n",
+		"no resource group":                      "[repository.azure]\nSUBSCRIPTION_ID = s\nLOCATION = l\nINSTALL_ID = p\n",
+		"negative poll interval":                 base + "INSTALL_ID = p\nPOLL_INTERVAL = -1s\n",
+		"short poll interval":                    base + "INSTALL_ID = p\nPOLL_INTERVAL = 100ms\n",
 	} {
 		_, err := load(t, ini)
 		assert.Error(t, err, name)

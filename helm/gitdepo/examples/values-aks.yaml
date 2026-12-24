@@ -65,7 +65,8 @@ podLabels:
 #     RESOURCE_GROUP: gitdepo-prod
 #     LOCATION: eastus2
 #     INSTALL_ID: prod
-#     # storage.accountPerOrg: false uses the operator's POOL_ACCOUNTS instead
+#     # "false" puts every share in the operator's POOL_ACCOUNTS; with "true" they take new owners' shares once
+#     # ACCOUNT_LIMIT is reached
 #     ACCOUNT_PER_ORG: "true"
 #     POOL_ACCOUNTS: ""
 #     ACCOUNT_LIMIT: "250"

@@ -87,9 +87,9 @@ With `STORAGE_PROVIDER = azure`, gitdepo creates the Azure resources a share nee
 | Private DNS A record | one per account it creates, in the `privatelink.file.core.windows.net` zone | `<account>` |
 | File share (NFS, no root squash) | one per share: project, organization's repositories outside projects, user | `p-<project id>`, `o-<org id>-direct`, `u-<user id>` |
 
-Every account is created with `Premium_ZRS` (or `Premium_LRS`), public network access disabled, shared-key access disabled, minimum TLS 1.2, blob public access disabled and the network rules denying by default; it is reachable only through its private endpoint. Secure transfer is off on the account because Azure Files refuses NFS shares otherwise. An account of the same name that doesn't carry this installation's `gitdepo-install` tag, or that has other settings, is never used: the preparation stops with an error.
+Every account is created with `Premium_ZRS` (or `Premium_LRS`), public network access disabled, shared-key access disabled, minimum TLS 1.2, blob public access disabled and the network rules denying by default; it is reachable only through its private endpoint. Secure transfer (HTTPS only) is off on the account because Azure Files refuses NFS shares otherwise: NFS 4.1 has no encryption in transit. The account is still closed to everything but its private endpoint: public network access is off, the network rules deny by default and shared-key access is off, so NFS traffic only travels inside the virtual network. An account of the same name that doesn't carry this installation's `gitdepo-install` tag, or that has other settings, is never used: the preparation stops with an error.
 
-**Until a share is ready, creating a repository in it answers with a retryable refusal:** `503 Service Unavailable` with `Retry-After: 30` and "Storage for this repository is being prepared, try again in a minute" on the web and the API, the same text in git's output for a push that creates a repository, and the SSH equivalent. A new organization's first repository usually waits 1 to 3 minutes (the account, its endpoint and DNS record); a new project's first repository a few seconds (the share). A [move](#moving-a-repository-to-another-share) to a share that isn't ready waits and goes on once it is.
+**Until a share is ready, creating a repository in it answers with a retryable refusal:** `503 Service Unavailable` with `Retry-After: 30` and "Storage for this repository is being prepared, try again in a minute" on the web and the API, the same text in git's output for a push that creates a repository, and the SSH equivalent. A new organization's first repository usually waits 1 to 3 minutes (the account, its endpoint and DNS record); a new project's first repository a few seconds (the share). A push that creates a repository in the pusher's own namespace is checked when git first asks for the references, so git shows the message before it sends anything; elsewhere the refusal comes with the push. A [move](#moving-a-repository-to-another-share) to a share that isn't ready waits and goes on once it is.
 
 The preparation runs one step at a time: account, private endpoint, DNS record, share. Each step is recorded in the database (`azure_storage_account`, `azure_storage_share`) once Azure says it succeeded, so a preparation interrupted by a crash, a restart or an Azure error goes on from there; the cron task `azure_storage_provision` (every minute) resumes them. Each step first reads what exists in Azure, so a resource created just before a crash is not created again. gitdepo follows Azure's long-running operations (202 and `Azure-AsyncOperation`/`Location` polling), retries 429 and 5xx answers after their `Retry-After`, and treats an "already exists" conflict as success once it has read the resource back. One preparation takes at most 30 minutes; the next run continues it.
 
@@ -115,11 +115,14 @@ LOCATION = eastus2
 INSTALL_ID = prod
 ; true (default): one storage account per organization, one for personal repositories.
 ; false: every share goes to the POOL_ACCOUNTS (the one holding the fewest shares), accounts the operator created
-; with their own private endpoints; gitdepo only creates shares in them
+; with their own private endpoints and DNS records; gitdepo only creates shares in them, never an endpoint or record.
+; With ACCOUNT_PER_ORG, POOL_ACCOUNTS (if set) take the shares of owners whose account would be new once
+; ACCOUNT_LIMIT is reached
 ACCOUNT_PER_ORG = true
 POOL_ACCOUNTS =
 ; storage accounts gitdepo may create: an administrator notice (Site administration -> System notices) and a
-; warning in the log at 80%, no new account at 100%. Azure's default is 250 per region and subscription.
+; warning in the log for each new account from 80%. At 100% no new account is created and one notice says so (again
+; only after the limit was raised and reached anew): new organizations go to POOL_ACCOUNTS if set, else they wait. Azure's default is 250 per region and subscription.
 ACCOUNT_LIMIT = 250
 ; Premium_ZRS (default) or Premium_LRS
 SKU = Premium_ZRS
@@ -138,7 +141,7 @@ An invalid or missing setting stops the server at start.
 
 ### Identity and rights
 
-gitdepo authenticates with the pods' **workload identity** (`azidentity`'s default credential: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`, set by the AKS workload identity webhook); no key is ever stored. Give the identity a custom role, scoped to the installation's resource group (and the DNS zone), with no delete action:
+gitdepo authenticates with the pods' **workload identity** (`azidentity`'s default credential: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_FEDERATED_TOKEN_FILE`, set by the AKS workload identity webhook); no key is ever stored. Give the identity a custom role, scoped to the installation's resource group and to the resource group of the virtual network and DNS zone (often another one, shared with the cluster's network), with no delete action:
 
 ```json
 {

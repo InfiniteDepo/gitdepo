@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzmAzureStorageAccount struct {
+type v18zzzoAzureStorageAccount struct {
 	ID      int64              `xorm:"pk autoincr"`
 	Name    string             `xorm:"VARCHAR(24) UNIQUE NOT NULL"`
 	OwnerID int64              `xorm:"INDEX NOT NULL DEFAULT 0"`
@@ -25,11 +25,11 @@ type v18zzzmAzureStorageAccount struct {
 	Updated timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzmAzureStorageAccount) TableName() string {
+func (v18zzzoAzureStorageAccount) TableName() string {
 	return "azure_storage_account"
 }
 
-type v18zzzmAzureStorageShare struct {
+type v18zzzoAzureStorageShare struct {
 	ID      int64              `xorm:"pk autoincr"`
 	Share   string             `xorm:"VARCHAR(64) UNIQUE NOT NULL"`
 	Account string             `xorm:"VARCHAR(24) INDEX NOT NULL"`
@@ -38,10 +38,10 @@ type v18zzzmAzureStorageShare struct {
 	Updated timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzmAzureStorageShare) TableName() string {
+func (v18zzzoAzureStorageShare) TableName() string {
 	return "azure_storage_share"
 }
 
 func addAzureStorage(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzmAzureStorageAccount), new(v18zzzmAzureStorageShare))
+	return x.Sync(new(v18zzzoAzureStorageAccount), new(v18zzzoAzureStorageShare))
 }

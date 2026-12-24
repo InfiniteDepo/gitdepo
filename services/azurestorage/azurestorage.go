@@ -235,25 +235,46 @@ func Provision(ctx context.Context, share string) error {
 }
 
 // newShareRow records the account a share goes to: its organization's (or the personal one), or the pool account
-// holding the fewest shares.
+// holding the fewest shares. With ACCOUNT_PER_ORG, an owner whose account doesn't exist yet goes to the pool once
+// ACCOUNT_LIMIT is reached, when POOL_ACCOUNTS are set.
 func newShareRow(ctx context.Context, share string, t *target) (*repo_model.AzureStorageShare, error) {
 	row := &repo_model.AzureStorageShare{Share: share}
-	if setting.RepoStorage.Azure.AccountPerOrg {
+	cfg := setting.RepoStorage.Azure
+	if cfg.AccountPerOrg {
 		var err error
 		if row.Account, err = accountName(t); err != nil {
 			return nil, err
 		}
-	} else {
-		pool := setting.RepoStorage.Azure.PoolAccounts
-		counts, err := repo_model.CountAzureStorageSharesByAccount(ctx, pool)
+		if len(cfg.PoolAccounts) == 0 {
+			return row, db.Insert(ctx, row)
+		}
+		acc, err := repo_model.GetAzureStorageAccount(ctx, row.Account)
 		if err != nil {
 			return nil, err
 		}
-		row.Account = pool[0]
-		for _, a := range pool[1:] {
-			if counts[a] < counts[row.Account] {
-				row.Account = a
-			}
+		if acc != nil {
+			return row, db.Insert(ctx, row)
+		}
+		var reached bool
+		if err := withLimitLock(ctx, func(ctx context.Context) (err error) {
+			_, reached, err = accountLimitReached(ctx)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+		if !reached {
+			return row, db.Insert(ctx, row)
+		}
+	}
+	pool := cfg.PoolAccounts
+	counts, err := repo_model.CountAzureStorageSharesByAccount(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	row.Account = pool[0]
+	for _, a := range pool[1:] {
+		if counts[a] < counts[row.Account] {
+			row.Account = a
 		}
 	}
 	return row, db.Insert(ctx, row)
@@ -274,14 +295,7 @@ func prepareAccount(ctx context.Context, c *armClient, name string, t *target) e
 		return err
 	}
 	if acc == nil {
-		if err := checkAccountLimit(ctx); err != nil {
-			return err
-		}
-		acc = &repo_model.AzureStorageAccount{Name: name, OwnerID: t.ownerID}
-		if t.personal {
-			acc.OwnerID = 0
-		}
-		if err := db.Insert(ctx, acc); err != nil {
+		if acc, err = newAccountRow(ctx, name, t); err != nil {
 			return err
 		}
 	}
@@ -340,21 +354,82 @@ func markStep(ctx context.Context, acc *repo_model.AzureStorageAccount, step int
 	return nil
 }
 
-func checkAccountLimit(ctx context.Context) error {
-	limit := int64(setting.RepoStorage.Azure.AccountLimit)
-	n, err := repo_model.CountAzureStorageAccounts(ctx)
+// newAccountRow records a new account, unless ACCOUNT_LIMIT is reached; an administrator notice warns from 80%.
+func newAccountRow(ctx context.Context, name string, t *target) (*repo_model.AzureStorageAccount, error) {
+	var acc *repo_model.AzureStorageAccount
+	err := withLimitLock(ctx, func(ctx context.Context) error {
+		n, reached, err := accountLimitReached(ctx)
+		if err != nil {
+			return err
+		} else if reached {
+			return fmt.Errorf("the limit of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: raise it, set POOL_ACCOUNTS or set ACCOUNT_PER_ORG = false", setting.RepoStorage.Azure.AccountLimit)
+		}
+		acc = &repo_model.AzureStorageAccount{Name: name, OwnerID: t.ownerID}
+		if t.personal {
+			acc.OwnerID = 0
+		}
+		if err := db.Insert(ctx, acc); err != nil {
+			return err
+		}
+		if limit := int64(setting.RepoStorage.Azure.AccountLimit); (n+1)*5 >= limit*4 {
+			msg := fmt.Sprintf("Azure storage: %d of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) are in use", n+1, limit)
+			log.Warn("%s", msg)
+			return system_model.CreateNotice(ctx, system_model.NoticeRepository, msg)
+		}
+		return nil
+	})
+	return acc, err
+}
+
+// withLimitLock runs f under the lock of ACCOUNT_LIMIT, so counting the accounts and adding one (or posting the
+// "limit reached" notice) is one step across instances.
+func withLimitLock(ctx context.Context, f func(context.Context) error) error {
+	held, release, err := globallock.Lock(ctx, "azure_storage_account_limit")
 	if err != nil {
 		return err
 	}
-	if n >= limit {
-		return fmt.Errorf("the limit of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: raise it or set ACCOUNT_PER_ORG = false", limit)
+	defer release()
+	return f(held)
+}
+
+// limitNoticeKey is the app_state row holding the ACCOUNT_LIMIT for which the "limit reached" notice was posted, so
+// it is posted once each time the limit is reached, not on every try.
+const limitNoticeKey = "azure_storage.account_limit_notice"
+
+// accountLimitReached counts the accounts gitdepo created and reports whether that is ACCOUNT_LIMIT. The first time
+// it finds the limit reached (again: after the limit was raised, or after it found it not reached), it posts an
+// administrator notice. Call it under withLimitLock.
+func accountLimitReached(ctx context.Context) (int64, bool, error) {
+	limit := int64(setting.RepoStorage.Azure.AccountLimit)
+	n, err := repo_model.CountAzureStorageAccounts(ctx)
+	if err != nil {
+		return 0, false, err
 	}
-	if (n+1)*5 >= limit*4 {
-		msg := fmt.Sprintf("Azure storage: %d of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) are in use", n+1, limit)
-		log.Warn("%s", msg)
-		return system_model.CreateNotice(ctx, system_model.NoticeRepository, msg)
+	noticed, err := system_model.GetAppStateContent(ctx, limitNoticeKey)
+	if err != nil {
+		return 0, false, err
 	}
-	return nil
+	if n < limit {
+		if noticed != "" {
+			err = system_model.SaveAppStateContent(ctx, limitNoticeKey, "")
+		}
+		return n, false, err
+	}
+	if noticed == strconv.FormatInt(limit, 10) {
+		return n, true, nil
+	}
+	next := "no new storage account is created, so new organizations wait until it is raised"
+	if len(setting.RepoStorage.Azure.PoolAccounts) > 0 {
+		next = "new organizations' repositories go to the POOL_ACCOUNTS"
+	}
+	msg := fmt.Sprintf("Azure storage: the limit of %d storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: %s", limit, next)
+	log.Error("%s", msg)
+	return n, true, db.WithTx(ctx, func(ctx context.Context) error {
+		if err := system_model.CreateNotice(ctx, system_model.NoticeRepository, msg); err != nil {
+			return err
+		}
+		return system_model.SaveAppStateContent(ctx, limitNoticeKey, strconv.FormatInt(limit, 10))
+	})
 }
 
 func record(ctx context.Context, action string, t *target, name string, data map[string]any) error {

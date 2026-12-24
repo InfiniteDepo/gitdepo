@@ -141,6 +141,11 @@ func loadRepoStorageAzure(sec ConfigSection) (RepoStorageAzureConfig, error) {
 	if c.ShareQuotaGiB < 32 || c.ShareQuotaGiB > 102400 {
 		return c, fmt.Errorf("SHARE_QUOTA_GIB must be between 32 and 102400")
 	}
+	for _, name := range c.PoolAccounts {
+		if !azureAccountNamePattern.MatchString(name) {
+			return c, fmt.Errorf("POOL_ACCOUNTS: %q is no storage account name (3 to 24 lowercase letters and digits)", name)
+		}
+	}
 	if c.AccountPerOrg {
 		if c.AccountLimit <= 0 {
 			return c, fmt.Errorf("ACCOUNT_LIMIT must be positive")
@@ -152,11 +157,6 @@ func loadRepoStorageAzure(sec ConfigSection) (RepoStorageAzureConfig, error) {
 	}
 	if len(c.PoolAccounts) == 0 {
 		return c, fmt.Errorf("POOL_ACCOUNTS is required when ACCOUNT_PER_ORG is false")
-	}
-	for _, name := range c.PoolAccounts {
-		if !azureAccountNamePattern.MatchString(name) {
-			return c, fmt.Errorf("POOL_ACCOUNTS: %q is no storage account name (3 to 24 lowercase letters and digits)", name)
-		}
 	}
 	return c, nil
 }

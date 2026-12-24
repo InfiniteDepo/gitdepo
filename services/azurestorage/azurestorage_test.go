@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,7 @@ var (
 // setup points the provider at a new fake ARM, with a clean database.
 func setup(t *testing.T, mutate ...func(*setting.RepoStorageAzureConfig)) *fakeARM {
 	require.NoError(t, unittest.PrepareTestDatabase())
+	require.NoError(t, system_model.SaveAppStateContent(db.DefaultContext, limitNoticeKey, "")) // no fixture clears it
 	audit_model.ResetActivity()
 	f := newFakeARM(t)
 	cfg := setting.RepoStorageAzureConfig{
@@ -370,12 +372,56 @@ func TestAccountLimit(t *testing.T) {
 	t.Run("at the limit", func(t *testing.T) {
 		f := setup(t, func(c *setting.RepoStorageAzureConfig) { c.AccountLimit = 10 })
 		fill(t, 10)
+		before := notices(t)
 		require.ErrorContains(t, Provision(ctx, orgShare), "ACCOUNT_LIMIT")
 		assert.Zero(t, f.count(http.MethodPut, pathAccount.String()))
+		const reached = "Azure storage: the limit of 10 storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: no new storage account is created, so new organizations wait until it is raised"
+		unittest.AssertExistsAndLoadBean(t, &system_model.Notice{Description: reached})
+		// once per crossing, not on every try (the cron task retries every minute)
+		require.ErrorContains(t, Provision(ctx, orgShare), "ACCOUNT_LIMIT")
+		require.NoError(t, ResumeAll(ctx))
+		assert.Equal(t, before+1, notices(t))
 		// an existing account still gets its new shares
 		require.NoError(t, db.Insert(ctx, &repo_model.AzureStorageAccount{Name: userAcct}))
 		require.NoError(t, Provision(ctx, userShare))
 		assertReady(t, userShare, userAcct)
+
+		// a raised limit lets the organization's account be created; reaching the new limit is a new crossing
+		setting.RepoStorage.Azure.AccountLimit = 13
+		require.NoError(t, Provision(ctx, orgShare))
+		assertReady(t, orgShare, orgAcct)
+		before = notices(t)
+		require.NoError(t, db.Insert(ctx, &repo_model.AzureStorageAccount{Name: "gdtestfillx", OwnerID: 999}))
+		require.ErrorContains(t, Provision(ctx, "o-17-direct"), "ACCOUNT_LIMIT") // org17's account would be the 14th
+		require.NoError(t, ResumeAll(ctx))
+		assert.Equal(t, before+1, notices(t))
+		unittest.AssertExistsAndLoadBean(t, &system_model.Notice{Description: strings.Replace(reached, " 10 ", " 13 ", 1)})
+	})
+	t.Run("at the limit with a pool", func(t *testing.T) {
+		f := setup(t, func(c *setting.RepoStorageAzureConfig) {
+			c.AccountLimit, c.PoolAccounts = 10, []string{"gdpoola", "gdpoolb"}
+		})
+		f.putAccount("gdpoola", "Succeeded", map[string]any{})
+		f.putAccount("gdpoolb", "Succeeded", map[string]any{})
+		fill(t, 9)
+		before := notices(t)
+		require.NoError(t, Provision(ctx, orgShare)) // the 10th of 10: still the organization's own account
+		assertReady(t, orgShare, orgAcct)
+		require.NoError(t, Provision(ctx, userShare)) // limit reached: the personal account would be new, so the pool
+		assertReady(t, userShare, "gdpoola")
+		unittest.AssertExistsAndLoadBean(t, &system_model.Notice{
+			Description: "Azure storage: the limit of 10 storage accounts ([repository.azure] ACCOUNT_LIMIT) is reached: new organizations' repositories go to the POOL_ACCOUNTS",
+		})
+		// a new project of an organization that has its account stays there
+		group := &repo_model.RepoGroup{OwnerID: 3, Name: "proj", LowerName: "proj"}
+		require.NoError(t, db.Insert(ctx, group))
+		projShare := "p-" + strconv.FormatInt(group.ID, 10)
+		require.NoError(t, Provision(ctx, projShare))
+		assertReady(t, projShare, orgAcct)
+		require.NoError(t, Provision(ctx, "o-17-direct"))
+		assertReady(t, "o-17-direct", "gdpoolb")
+		assert.Equal(t, before+2, notices(t)) // 80% warning for the 10th account, then the limit once
+		assert.Equal(t, 1, f.count(http.MethodPut, pathAccount.String()))
 	})
 }
 
