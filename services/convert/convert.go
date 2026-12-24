@@ -174,7 +174,7 @@ func ToOrgBranchProtection(ctx context.Context, bp *git_model.ProtectedBranch, r
 	}
 	repoNames := make([]string, 0, len(repos))
 	for _, repo := range repos {
-		repoNames = append(repoNames, repo.Name)
+		repoNames = append(repoNames, repo.PathInOwner())
 	}
 	return &api.OrgBranchProtection{
 		BranchProtection:     *toBranchProtection(ctx, bp, users, teams),

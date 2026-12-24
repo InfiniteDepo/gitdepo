@@ -98,6 +98,9 @@ func TestOrgSecurityTab(t *testing.T) {
 			secGet(t, loginUser(t, "user2"), strings.Replace(p, "org3", "privated_org", 1), http.StatusNotFound)
 		}
 		secGet(t, loginUser(t, "user4"), "/org/org3/security", http.StatusNotFound)
+		// CocoaPods has no advisories: the vulnerability search doesn't offer it
+		assert.Contains(t, secGet(t, owner, "/org/org3/security/dependencies", http.StatusOK).Body.String(), `<option value="CocoaPods"`)
+		assert.NotContains(t, secGet(t, owner, "/org/org3/security/vulnerabilities", http.StatusOK).Body.String(), `<option value="CocoaPods"`)
 	})
 
 	t.Run("hidden while the graph is off", func(t *testing.T) {

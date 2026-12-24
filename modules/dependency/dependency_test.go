@@ -65,6 +65,10 @@ func TestRealFixtures(t *testing.T) {
 		"pdm/pdm.lock":                    90,
 		"solr/gradle.lockfile":            20,
 		"solr/solr/solrj/gradle.lockfile": 150,
+		"ios-oss/Package.resolved":        40,
+		"eigen/Podfile.lock":              15,
+		"gallery/pubspec.lock":            90,
+		"hexpm/mix.lock":                  150,
 		"ripgrep/Cargo.lock":              30,
 		"webgoat/pom.xml":                 10,
 		"eshop/src/Web/Web.csproj":        10,
@@ -392,6 +396,10 @@ func TestPURL(t *testing.T) {
 		{Cargo, "serde", "1.0.0", "pkg:cargo/serde@1.0.0"},
 		{RubyGems, "rails", "7.0.0", "pkg:gem/rails@7.0.0"},
 		{Packagist, "Laravel/Framework", "v10.0.0", "pkg:composer/laravel/framework@v10.0.0"},
+		{SwiftURL, "github.com/apple/swift-nio", "2.0.0", "pkg:swift/github.com/apple/swift-nio@2.0.0"},
+		{CocoaPods, "Expecta+Snapshots", "3.2.0", "pkg:cocoapods/Expecta%2BSnapshots@3.2.0"},
+		{Pub, "Http", "1.0.0+1", "pkg:pub/http@1.0.0%2B1"},
+		{Hex, "Plug", "1.0.0", "pkg:hex/plug@1.0.0"},
 		{NPM, "a b/<x>", "1 2", "pkg:npm/a%20b/%3Cx%3E@1%202"},
 		{"Nope", "x", "1", ""},
 	} {
@@ -496,7 +504,7 @@ func TestHostile(t *testing.T) {
 	})
 	t.Run("broken input is a parse error, never a panic", func(t *testing.T) {
 		inputs := []string{"", "\x00\xff\xfe", "{", "[[[[", strings.Repeat(`{"a":`, 20000), strings.Repeat("x", 100000), "[[package]]\nname", "module", "\"@\":\n  version"}
-		for _, name := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "a.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "package.json", "composer.json", "Cargo.toml", "pyproject.toml", "Gemfile", "uv.lock", "pdm.lock", "gradle.lockfile"} {
+		for _, name := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "a.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "package.json", "composer.json", "Cargo.toml", "pyproject.toml", "Gemfile", "uv.lock", "pdm.lock", "gradle.lockfile", "Package.resolved", "Podfile.lock", "pubspec.lock", "mix.lock"} {
 			for _, in := range inputs {
 				_, _ = FormatFor(name).Parse(t.Context(), []byte(in), nil)
 			}
@@ -518,10 +526,10 @@ func TestHostile(t *testing.T) {
 }
 
 func TestFormatFor(t *testing.T) {
-	for _, n := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "x.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "uv.lock", "pdm.lock", "gradle.lockfile", "buildscript-gradle.lockfile"} {
+	for _, n := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "x.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "uv.lock", "pdm.lock", "gradle.lockfile", "buildscript-gradle.lockfile", "Package.resolved", "Podfile.lock", "pubspec.lock", "mix.lock"} {
 		assert.NotNil(t, FormatFor(n), n)
 	}
-	for _, n := range []string{"go.sum", "Go.mod", "requirements.md", "x.csproj.user", "gemfile", "UV.lock", "gradle.lockfile.bak", "settings-gradle.lockfile", ""} {
+	for _, n := range []string{"go.sum", "Go.mod", "requirements.md", "x.csproj.user", "gemfile", "UV.lock", "gradle.lockfile.bak", "settings-gradle.lockfile", "package.resolved", "Podfile", "pubspec.yaml", "mix.exs", ""} {
 		assert.Nil(t, FormatFor(n), n)
 	}
 }

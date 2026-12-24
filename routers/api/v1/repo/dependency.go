@@ -73,7 +73,7 @@ func ListDependencies(ctx *context.APIContext) {
 	//   type: string
 	// - name: ecosystem
 	//   in: query
-	//   description: only this ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems or Packagist)
+	//   description: only this ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems, Packagist, SwiftURL, CocoaPods, Pub or Hex)
 	//   type: string
 	// - name: direct
 	//   in: query

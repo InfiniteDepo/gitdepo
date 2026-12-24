@@ -290,7 +290,7 @@ type OrgBranchProtection struct {
 	BranchProtection
 	// Apply the rule to the repositories in `repos` only, instead of all repositories of the organization
 	ApplyToSelectedRepos bool `json:"apply_to_selected_repos"`
-	// Names of the selected repositories
+	// Paths of the selected repositories in the organization, "repo" or "project/repo"
 	Repos []string `json:"repos"`
 }
 
@@ -298,14 +298,16 @@ type OrgBranchProtection struct {
 // Deploy keys are not supported.
 type CreateOrgBranchProtectionOption struct {
 	CreateBranchProtectionOption
-	ApplyToSelectedRepos bool     `json:"apply_to_selected_repos"`
-	Repos                []string `json:"repos"`
+	ApplyToSelectedRepos bool `json:"apply_to_selected_repos"`
+	// Paths of the repositories in the organization to apply the rule to, "repo" or "project/repo"
+	Repos []string `json:"repos"`
 }
 
 // EditOrgBranchProtectionOption options for editing a branch protection rule of an organization.
 // Only fields that are set are changed.
 type EditOrgBranchProtectionOption struct {
 	EditBranchProtectionOption
-	ApplyToSelectedRepos *bool    `json:"apply_to_selected_repos"`
-	Repos                []string `json:"repos"`
+	ApplyToSelectedRepos *bool `json:"apply_to_selected_repos"`
+	// Paths of the repositories in the organization to apply the rule to, "repo" or "project/repo"
+	Repos []string `json:"repos"`
 }

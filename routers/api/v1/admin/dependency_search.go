@@ -25,7 +25,7 @@ func SearchDependencies(ctx *context.APIContext) {
 	//   type: string
 	// - name: ecosystem
 	//   in: query
-	//   description: the ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems or Packagist); needed with name
+	//   description: the ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems, Packagist, SwiftURL, CocoaPods, Pub or Hex); needed with name
 	//   type: string
 	// - name: name
 	//   in: query
@@ -89,7 +89,7 @@ func SearchVulnerabilityAlerts(ctx *context.APIContext) {
 	//   type: string
 	// - name: ecosystem
 	//   in: query
-	//   description: the ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems or Packagist); empty matches every ecosystem
+	//   description: the ecosystem (Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems, Packagist, SwiftURL, CocoaPods, Pub or Hex); empty matches every ecosystem
 	//   type: string
 	// - name: name
 	//   in: query

@@ -43,6 +43,8 @@
 							<div class="notifications-icon tw-ml-2 tw-mr-1 tw-self-start tw-mt-1">
 								{{if .Issue}}
 									{{template "shared/issueicon" .Issue}}
+								{{else if eq .Source 5}}{{/* NotificationSourceVulnerabilityAlert */}}
+									{{svg "octicon-shield" 16 "text red"}}
 								{{else}}
 									{{svg "octicon-repo" 16 "text grey"}}
 								{{end}}
@@ -58,6 +60,8 @@
 									<span class="issue-title tw-break-anywhere">
 										{{if .Issue}}
 											{{RenderRefIssueTitle $.Context .Issue.Title}}
+										{{else if eq .Source 5}}
+											{{ctx.Locale.Tr "notification.vulnerability_alerts"}}
 										{{else}}
 											{{.Repository.FullName}}
 										{{end}}

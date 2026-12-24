@@ -664,7 +664,7 @@ func TestLostWriteRequeuesWhenHeadMoved(t *testing.T) {
 		err     error
 	}, 1)
 	go func() {
-		r, err := scan(t.Context(), repo.ID, new(bool))
+		r, err := scan(t.Context(), repo.ID, new(bool), new(bool))
 		done <- struct {
 			requeue bool
 			err     error
@@ -692,7 +692,7 @@ func TestScanRequeuesWhenHeadUnreadable(t *testing.T) {
 		require.NoError(t, err, string(out))
 		return orig(ctx, f, data, find, maxRows)
 	})()
-	requeue, err := scan(t.Context(), repo.ID, new(bool))
+	requeue, err := scan(t.Context(), repo.ID, new(bool), new(bool))
 	require.NoError(t, err)
 	assert.True(t, requeue)
 	assert.Len(t, rowsOf(t, repo.ID), 2, "the scan of the commit read at the start is stored")
@@ -798,8 +798,15 @@ func TestScanFallbackManifests(t *testing.T) {
 		"py-pdm/pyproject.toml":              "[project]\ndependencies = [\"attrs\"]\n",
 		"py-pdm/sub/pyproject.toml":          "[project]\ndependencies = [\"click\"]\n",
 		"php/composer.json":                  `{"require":{"monolog/monolog":"^3"}}`,
-		"vendor/lib/package.json":            `{"dependencies":{"vendored":"1"}}`,
-		"node_modules/package-lock.json":     lockV3, // excluded: covers nothing
+		// the lock files of the app ecosystems; a registry pin can't be named, so its file is read in part
+		"ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved": `{"version":2,"pins":[` +
+			`{"identity":"swift-log","kind":"remoteSourceControl","location":"https://github.com/apple/swift-log.git","state":{"version":"1.4.2"}},` +
+			`{"identity":"x.y","kind":"registry","location":"","state":{"version":"1.0.0"}}]}`,
+		"ios/Podfile.lock":               "PODS:\n  - Alamofire (5.8.0)\n\nDEPENDENCIES:\n  - Alamofire (~> 5.8)\n\nCOCOAPODS: 1.16.2\n",
+		"app/pubspec.lock":               "packages:\n  http:\n    dependency: \"direct main\"\n    description:\n      url: \"https://pub.dev\"\n    source: hosted\n    version: \"1.2.0\"\n",
+		"ex/mix.lock":                    "%{\n  \"plug\": {:hex, :plug, \"1.20.6\", \"00\", [:mix], [], \"hexpm\", \"00\"},\n}\n",
+		"vendor/lib/package.json":        `{"dependencies":{"vendored":"1"}}`,
+		"node_modules/package-lock.json": lockV3, // excluded: covers nothing
 	}, nil)
 	require.NoError(t, Scan(t.Context(), repo.ID))
 	rows := rowsOf(t, repo.ID)
@@ -822,7 +829,13 @@ func TestScanFallbackManifests(t *testing.T) {
 		"PyPI|attrs@23.2.0|py-pdm/pdm.lock",
 		"PyPI|click@|py-pdm/sub/pyproject.toml", // pdm.lock covers only the pyproject.toml next to it
 		"Packagist|monolog/monolog@|php/composer.json",
+		"SwiftURL|github.com/apple/swift-log@1.4.2|ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved",
+		"CocoaPods|Alamofire@5.8.0|ios/Podfile.lock",
+		"Pub|http@1.2.0|app/pubspec.lock",
+		"Hex|plug@1.20.6|ex/mix.lock",
 	}, keys(rows))
+	assert.True(t, rows["CocoaPods|Alamofire@5.8.0|ios/Podfile.lock"].Direct)
+	assert.True(t, rows["Pub|http@1.2.0|app/pubspec.lock"].Direct)
 	assert.Equal(t, "1", rows["crates.io|serde@|crates/x/Cargo.toml"].Requirement)
 	assert.Equal(t, "~> 7.1", rows["RubyGems|rails@|ruby/Gemfile"].Requirement)
 	assert.Equal(t, ">=2", rows["PyPI|requests@|py/pyproject.toml"].Requirement)
@@ -833,6 +846,7 @@ func TestScanFallbackManifests(t *testing.T) {
 	// the unread lock stays in the list, and so does a Gemfile read in part
 	assert.Equal(t, []repo_model.SkippedManifest{
 		{Path: "bad/package-lock.json", Code: repo_model.DependencySkipParse},
+		{Path: "ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", Code: repo_model.DependencySkipPartial, Lines: 1},
 		{Path: "ruby/Gemfile", Code: repo_model.DependencySkipPartial, Lines: 1},
 	}, scan.SkippedManifests())
 
@@ -887,7 +901,7 @@ func TestFailedRefreshRequeuesWithoutDeadlock(t *testing.T) {
 				return result.stats, result.err
 			})()
 			var rematched atomic.Int32
-			defer test.MockVariableValue(&RematchAlerts, func(id int64) {
+			defer test.MockVariableValue(&RematchAlerts, func(id int64, _ bool) {
 				// what Rematch does, run synchronously as an immediate queue does
 				ctx, unlock, err := LockRepoScan(t.Context(), id)
 				defer unlock()
@@ -966,4 +980,33 @@ func TestAcquireSlotLiveLimit(t *testing.T) {
 	scanSlots.Lock()
 	assert.Zero(t, scanSlots.running)
 	scanSlots.Unlock()
+}
+
+// The first scan that stores dependencies (also the first after the rows were deleted) opens its alerts without a
+// notification, and a rematch it asks for is silent too; later scans name what they open.
+func TestFirstScanNamesNoAlerts(t *testing.T) {
+	repo := enable(t)
+	var requeue bool
+	defer test.MockVariableValue(&refreshAlerts, func(context.Context, int64, func(context.Context) (bool, error)) (vulnerability_model.ApplyStats, error) {
+		return vulnerability_model.ApplyStats{NotifyIdentities: []string{"x"}, Requeue: requeue}, nil
+	})()
+	var named int
+	defer test.MockVariableValue(&AlertsOpened, func(context.Context, int64, []string) { named++ })()
+	var silent []bool
+	defer test.MockVariableValue(&RematchAlerts, func(_ int64, s bool) { silent = append(silent, s) })()
+
+	commitFiles(t, repo, map[string]string{"go.mod": goMod}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Zero(t, named, "first scan")
+
+	commitFiles(t, repo, map[string]string{"go.mod": goMod + "\n"}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Equal(t, 1, named, "a later scan")
+
+	require.NoError(t, DeleteRepoRows(t.Context(), repo.ID)) // the graph turned off, then on again
+	requeue = true
+	commitFiles(t, repo, map[string]string{"go.mod": goMod + "\n\n"}, nil)
+	require.NoError(t, Scan(t.Context(), repo.ID))
+	assert.Equal(t, 1, named, "first scan after the rows were deleted")
+	assert.Equal(t, []bool{true}, silent, "its rematch is silent")
 }

@@ -170,17 +170,22 @@ func releaseSlot() {
 // refreshAlerts is the alert refresh after a scan (tests replace it).
 var refreshAlerts = vulnerability_model.RefreshAlerts
 
-// RematchAlerts queues a repository for a rematch of its vulnerability alerts; services/vulnerability sets it.
-var RematchAlerts = func(repoID int64) {}
+// RematchAlerts queues a repository for a rematch of its vulnerability alerts, one that names no alerts if silent;
+// services/vulnerability sets it.
+var RematchAlerts = func(repoID int64, silent bool) {}
+
+// AlertsOpened tells the people who see the alerts about the ones a refresh after a scan opened (after its commit);
+// services/vulnerability sets it.
+var AlertsOpened = func(ctx context.Context, repoID int64, identities []string) {}
 
 // Scan reads the manifests of the repository's default branch, at the head as it is when the scan starts, and
 // replaces the stored dependencies. A scan that fails keeps the old dependencies and records an error code.
 func Scan(ctx context.Context, repoID int64) error {
-	var rematch bool
-	requeue, err := scan(ctx, repoID, &rematch)
+	var rematch, first bool
+	requeue, err := scan(ctx, repoID, &rematch, &first)
 	// after the scan's lock and slot are released: with immediate queues these run at once, and a rematch waits for both
 	if rematch {
-		RematchAlerts(repoID)
+		RematchAlerts(repoID, first)
 	}
 	if requeue {
 		Enqueue(repoID)
@@ -189,8 +194,10 @@ func Scan(ctx context.Context, repoID int64) error {
 }
 
 // scan is Scan; requeue is true when the branch moved while it ran, and *rematch is set when the alerts must be
-// matched again (the refresh failed or was overtaken by newer advisory data).
-func scan(ctx context.Context, repoID int64, rematch *bool) (requeue bool, err error) {
+// matched again (the refresh failed or was overtaken by newer advisory data). *first is set for the first scan that
+// stores dependencies (also the first after the rows were deleted, e.g. the graph turned off and on): its alerts are
+// all new to the repository, so they open without a notification.
+func scan(ctx context.Context, repoID int64, rematch, first *bool) (requeue bool, err error) {
 	if !SiteEnabled(ctx) {
 		return false, nil
 	}
@@ -260,11 +267,14 @@ func scan(ctx context.Context, repoID int64, rematch *bool) (requeue bool, err e
 		return false, err
 	}
 	if written {
+		*first = old == nil || old.CommitSHA == "" // nothing stored before, or only a failure
 		// the alerts follow the rows, under the same check of the switches; if this fails, the rows are right and the
 		// repository is queued for a rematch
 		st, err := refreshAlerts(ctx, repo.ID, stillOn(repo.ID))
 		if err != nil {
 			log.Error("vulnerability alerts: refresh repository %d: %v", repo.ID, err)
+		} else if !*first {
+			AlertsOpened(ctx, repo.ID, st.NotifyIdentities)
 		}
 		*rematch = err != nil || st.Requeue
 	}

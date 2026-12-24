@@ -13,6 +13,7 @@ import (
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
 	"forgejo.org/routers/api/v1/repo"
+	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
 	pull_service "forgejo.org/services/pull"
@@ -278,16 +279,17 @@ func getOrgRule(ctx *context.APIContext, groupID int64) *git_model.ProtectedBran
 	return rule
 }
 
-// getRepoIDs resolves the names of repositories of the organization, or writes 422.
+// getRepoIDs resolves the paths of repositories of the organization ("project/repo" or "repo",
+// utils.RepoByPathInOwner); an unknown, foreign or malformed path is one plain 422.
 func getRepoIDs(ctx *context.APIContext, names []string) ([]int64, bool) {
 	ids := make([]int64, 0, len(names))
 	for _, name := range names {
-		r, err := repo_model.GetRepositoryByName(ctx, ctx.Org().Organization.ID, name)
+		r, err := utils.RepoByPathInOwner(ctx, ctx.Org().Organization.Name, name)
 		if repo_model.IsErrRepoNotExist(err) {
-			ctx.Error(http.StatusUnprocessableEntity, "", "Repository does not exist: "+name)
+			ctx.Error(http.StatusUnprocessableEntity, "", "a repository is not found in the organization")
 			return nil, false
 		} else if err != nil {
-			ctx.Error(http.StatusInternalServerError, "GetRepositoryByName", err)
+			ctx.Error(http.StatusInternalServerError, "RepoByPathInOwner", err)
 			return nil, false
 		}
 		ids = append(ids, r.ID)

@@ -156,6 +156,12 @@ func (app *OAuth2Application) TableName() string {
 	return "oauth2_application"
 }
 
+// IsMetadataDocumentClient reports whether the client is named by the https URL of its metadata document (see
+// services/auth/clientmetadata) rather than registered: it has no owner and its redirect URIs come from the document.
+func (app *OAuth2Application) IsMetadataDocumentClient() bool {
+	return strings.HasPrefix(app.ClientID, "https://")
+}
+
 // ContainsRedirectURI checks if redirectURI is allowed for app
 func (app *OAuth2Application) ContainsRedirectURI(redirectURI string) bool {
 	// OAuth2 requires the redirect URI to be an exact match, no dynamic parts are allowed.
@@ -177,7 +183,7 @@ func (app *OAuth2Application) ContainsRedirectURI(redirectURI string) bool {
 		// ignore port for http loopback uris following https://datatracker.ietf.org/doc/html/rfc8252#section-7.3
 		if err == nil && uri.Scheme == "http" && uri.Port() != "" {
 			ip := net.ParseIP(uri.Hostname())
-			if ip != nil && ip.IsLoopback() {
+			if ip != nil && ip.IsLoopback() || strings.EqualFold(uri.Hostname(), "localhost") {
 				// strip port
 				uri.Host = uri.Hostname()
 				if contains(uri.String()) {
@@ -231,10 +237,10 @@ func (app *OAuth2Application) MatchesExpiredClientSecret(secret []byte) bool {
 	return app.ClientSecretExpired() && bcrypt.CompareHashAndPassword([]byte(app.ClientSecret), secret) == nil
 }
 
-// GetGrantByUserID returns a OAuth2Grant by its user and application ID
-func (app *OAuth2Application) GetGrantByUserID(ctx context.Context, userID int64) (grant *OAuth2Grant, err error) {
+// GetGrantByUserID returns the OAuth2Grant of a user, the application and a resource ("" for the API)
+func (app *OAuth2Application) GetGrantByUserID(ctx context.Context, userID int64, resource string) (grant *OAuth2Grant, err error) {
 	grant = new(OAuth2Grant)
-	if has, err := db.GetEngine(ctx).Where("user_id = ? AND application_id = ?", userID, app.ID).Get(grant); err != nil {
+	if has, err := db.GetEngine(ctx).Where("user_id = ? AND application_id = ? AND resource = ?", userID, app.ID, resource).Get(grant); err != nil {
 		return nil, err
 	} else if !has {
 		return nil, nil
@@ -242,12 +248,13 @@ func (app *OAuth2Application) GetGrantByUserID(ctx context.Context, userID int64
 	return grant, nil
 }
 
-// CreateGrant generates a grant for an user
-func (app *OAuth2Application) CreateGrant(ctx context.Context, userID int64, scope string) (*OAuth2Grant, error) {
+// CreateGrant generates a grant for an user, for a resource ("" for the API)
+func (app *OAuth2Application) CreateGrant(ctx context.Context, userID int64, scope, resource string) (*OAuth2Grant, error) {
 	grant := &OAuth2Grant{
 		ApplicationID: app.ID,
 		UserID:        userID,
 		Scope:         scope,
+		Resource:      resource,
 	}
 	return grant, db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.Insert(ctx, grant); err != nil {
@@ -261,10 +268,14 @@ func (app *OAuth2Application) CreateGrant(ctx context.Context, userID int64, sco
 func GetOAuth2ApplicationByClientID(ctx context.Context, clientID string) (app *OAuth2Application, err error) {
 	app = new(OAuth2Application)
 	has, err := db.GetEngine(ctx).Where("client_id = ?", clientID).Get(app)
-	if !has {
+	if err != nil {
+		return nil, err
+	}
+	// a case-insensitive collation (MySQL) matches another case: a client ID is compared byte for byte
+	if !has || app.ClientID != clientID {
 		return nil, ErrOAuthClientIDInvalid{ClientID: clientID}
 	}
-	return app, err
+	return app, nil
 }
 
 // GetOAuth2ApplicationByID returns the oauth2 application with the given id. Returns an error if not found.
@@ -327,7 +338,7 @@ func UpdateOAuth2Application(ctx context.Context, opts UpdateOAuth2ApplicationOp
 	if err != nil {
 		return nil, err
 	}
-	if app.UID != opts.UserID {
+	if app.UID != opts.UserID || app.IsMetadataDocumentClient() {
 		return nil, errors.New("UID mismatch")
 	}
 	builtinApps := BuiltinApplications()
@@ -436,8 +447,9 @@ func (code *OAuth2AuthorizationCode) TableName() string {
 	return "oauth2_authorization_code"
 }
 
-// GenerateRedirectURI generates a redirect URI for a successful authorization request. State will be used if not empty.
-func (code *OAuth2AuthorizationCode) GenerateRedirectURI(state string) (*url.URL, error) {
+// GenerateRedirectURI generates a redirect URI for a successful authorization request. State and issuer will be used
+// if not empty.
+func (code *OAuth2AuthorizationCode) GenerateRedirectURI(state, issuer string) (*url.URL, error) {
 	redirect, err := url.Parse(code.RedirectURI)
 	if err != nil {
 		return nil, err
@@ -447,6 +459,10 @@ func (code *OAuth2AuthorizationCode) GenerateRedirectURI(state string) (*url.URL
 		q.Set("state", state)
 	}
 	q.Set("code", code.Code)
+	if issuer != "" {
+		// so a client that talks to several authorization servers knows which one answered (RFC 9207)
+		q.Set("iss", issuer)
+	}
 	redirect.RawQuery = q.Encode()
 	return redirect, err
 }
@@ -512,14 +528,17 @@ func GetOAuth2AuthorizationByCode(ctx context.Context, code string) (auth *OAuth
 // OAuth2Grant represents the permission of an user for a specific application to access resources
 type OAuth2Grant struct {
 	ID            int64              `xorm:"pk autoincr"`
-	UserID        int64              `xorm:"INDEX unique(user_application)"`
+	UserID        int64              `xorm:"INDEX unique(user_application_resource)"`
 	Application   *OAuth2Application `xorm:"-"`
-	ApplicationID int64              `xorm:"INDEX unique(user_application)"`
-	Counter       int64              `xorm:"NOT NULL DEFAULT 1"`
-	Scope         string             `xorm:"TEXT"`
-	Nonce         string             `xorm:"TEXT"`
-	CreatedUnix   timeutil.TimeStamp `xorm:"created"`
-	UpdatedUnix   timeutil.TimeStamp `xorm:"updated"`
+	ApplicationID int64              `xorm:"INDEX unique(user_application_resource)"`
+	// Resource is the resource indicator (RFC 8707) the grant's tokens are for, their audience: "" for the API, else
+	// the MCP endpoint. A grant per resource, so each has its own scopes and refresh counter.
+	Resource    string             `xorm:"VARCHAR(255) NOT NULL DEFAULT '' unique(user_application_resource)"`
+	Counter     int64              `xorm:"NOT NULL DEFAULT 1"`
+	Scope       string             `xorm:"TEXT"`
+	Nonce       string             `xorm:"TEXT"`
+	CreatedUnix timeutil.TimeStamp `xorm:"created"`
+	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
 // TableName sets the table name to `oauth2_grant`

@@ -101,15 +101,20 @@ var OAuth2 = struct {
 	MaxTokenLength              int
 	DefaultApplications         []string
 	EnableAdditionalGrantScopes bool
-	KeyCfg                      *jwtx.KeyCfg
+	// EnableClientIDMetadataDocuments lets an OAuth client name itself by the https URL of its metadata document
+	EnableClientIDMetadataDocuments bool `ini:"ENABLE_CLIENT_ID_METADATA_DOCUMENTS"`
+	// ClientIDMetadataDocumentHosts limits those clients to the hosts it lists (glob patterns); empty = any public host
+	ClientIDMetadataDocumentHosts string `ini:"CLIENT_ID_METADATA_DOCUMENT_HOSTS"`
+	KeyCfg                        *jwtx.KeyCfg
 }{
-	Enabled:                     true,
-	AccessTokenExpirationTime:   3600,
-	RefreshTokenExpirationTime:  730,
-	InvalidateRefreshTokens:     true,
-	MaxTokenLength:              math.MaxInt16,
-	DefaultApplications:         []string{"git-credential-oauth", "git-credential-manager", "tea"},
-	EnableAdditionalGrantScopes: false,
+	Enabled:                         true,
+	AccessTokenExpirationTime:       3600,
+	RefreshTokenExpirationTime:      730,
+	InvalidateRefreshTokens:         true,
+	MaxTokenLength:                  math.MaxInt16,
+	DefaultApplications:             []string{"git-credential-oauth", "git-credential-manager", "tea"},
+	EnableAdditionalGrantScopes:     false,
+	EnableClientIDMetadataDocuments: false,
 }
 
 func loadOAuth2From(rootCfg ConfigProvider) {

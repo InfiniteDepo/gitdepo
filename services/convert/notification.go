@@ -74,6 +74,12 @@ func ToNotificationThread(ctx context.Context, n *activities_model.Notification)
 			URL:     n.Repository.Link(),
 			HTMLURL: n.Repository.HTMLURL(),
 		}
+	case activities_model.NotificationSourceVulnerabilityAlert:
+		result.Subject = &api.NotificationSubject{
+			Type:    api.NotifySubjectVulnerabilityAlert,
+			Title:   n.Repository.FullName(),
+			HTMLURL: n.HTMLURL(ctx),
+		}
 	}
 
 	return result
