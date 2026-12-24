@@ -1725,6 +1725,10 @@ func Routes() *web.Route {
 				m.Post("/{type}/{id}/restore", admin.RestoreTrash)
 				m.Delete("/{type}/{id}", admin.PurgeTrash)
 			})
+			m.Group("/repo-bundles", func() {
+				m.Get("", admin.ListRepoBundles)
+				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
+			})
 			m.Group("/users", func() {
 				m.Get("", admin.SearchUsers)
 				m.Post("", bind(api.CreateUserOption{}), admin.CreateUser)

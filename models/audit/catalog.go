@@ -268,6 +268,7 @@ var Actions = map[string]string{
 	"repo.repository.moved":                CategoryRepo,
 	"repo.repository.renamed":              CategoryRepo,
 	"repo.repository.restored":             CategoryRepo,
+	"repo.repository.restored_from_bundle": CategoryRepo,
 	"repo.repository.transferred":          CategoryRepo,
 	"repo.repository.trashed":              CategoryRepo,
 	"repo.repository.unarchived":           CategoryRepo,
