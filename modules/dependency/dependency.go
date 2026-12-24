@@ -30,14 +30,28 @@ const (
 	Cargo     = "crates.io"
 	RubyGems  = "RubyGems"
 	Packagist = "Packagist"
+	SwiftURL  = "SwiftURL" // Swift packages, named by their repository URL without the scheme
+	CocoaPods = "CocoaPods"
+	Pub       = "Pub"
+	Hex       = "Hex"
 )
 
 // Ecosystems lists every ecosystem.
-var Ecosystems = []string{Go, NPM, PyPI, Maven, NuGet, Cargo, RubyGems, Packagist}
+var Ecosystems = []string{Go, NPM, PyPI, Maven, NuGet, Cargo, RubyGems, Packagist, SwiftURL, CocoaPods, Pub, Hex}
+
+// AdvisoryEcosystems lists the ecosystems OSV publishes advisories for: the advisory mirror downloads these, and
+// only their packages can have vulnerability alerts. CocoaPods has no OSV ecosystem: its packages are in the
+// dependency graph and the SBOMs, never in an alert.
+var AdvisoryEcosystems = []string{Go, NPM, PyPI, Maven, NuGet, Cargo, RubyGems, Packagist, SwiftURL, Pub, Hex}
 
 // IsEcosystem reports whether e is one of Ecosystems.
 func IsEcosystem(e string) bool {
 	return slices.Contains(Ecosystems, e)
+}
+
+// IsAdvisoryEcosystem reports whether e is one of AdvisoryEcosystems.
+func IsAdvisoryEcosystem(e string) bool {
+	return slices.Contains(AdvisoryEcosystems, e)
 }
 
 // Limits of one stored row, in bytes.
@@ -381,10 +395,10 @@ func PURL(eco, name, version string) string {
 	switch eco {
 	case Go:
 		typ = "golang"
-		ns, n = splitLast(strings.ToLower(name), "/")
+		ns, n = splitLast(strings.ToLower(name))
 	case NPM:
 		typ = "npm"
-		ns, n = splitLast(strings.ToLower(name), "/")
+		ns, n = splitLast(strings.ToLower(name))
 	case PyPI:
 		typ = "pypi"
 		n = strings.ReplaceAll(strings.ToLower(name), "_", "-")
@@ -402,7 +416,16 @@ func PURL(eco, name, version string) string {
 		typ, n = "gem", name
 	case Packagist:
 		typ = "composer"
-		ns, n = splitLast(strings.ToLower(name), "/")
+		ns, n = splitLast(strings.ToLower(name))
+	case SwiftURL:
+		typ = "swift" // pkg:swift/github.com/apple/swift-nio: the host and owner are the namespace
+		ns, n = splitLast(name)
+	case CocoaPods:
+		typ, n = "cocoapods", name
+	case Pub:
+		typ, n = "pub", strings.ToLower(name)
+	case Hex:
+		typ, n = "hex", strings.ToLower(name)
 	default:
 		return ""
 	}
@@ -423,9 +446,10 @@ func PURL(eco, name, version string) string {
 	return b.String()
 }
 
-func splitLast(s, sep string) (string, string) {
-	if i := strings.LastIndex(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):]
+// splitLast splits s at its last "/".
+func splitLast(s string) (string, string) {
+	if i := strings.LastIndexByte(s, '/'); i >= 0 {
+		return s[:i], s[i+1:]
 	}
 	return "", s
 }

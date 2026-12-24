@@ -393,7 +393,7 @@ func TestSBOMMoreLockfiles(t *testing.T) {
 	defer test.MockVariableValue(&setting.AppURL, "https://git.example.com/")()
 	now := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	id := uuid.MustParse("11111111-2222-3333-4444-555555555555")
-	for _, rel := range []string{"solr/solr/solrj/gradle.lockfile", "pydantic/uv.lock", "pdm/pdm.lock"} {
+	for _, rel := range []string{"solr/solr/solrj/gradle.lockfile", "pydantic/uv.lock", "pdm/pdm.lock", "ios-oss/Package.resolved", "eigen/Podfile.lock", "gallery/pubspec.lock", "hexpm/mix.lock"} {
 		t.Run(rel, func(t *testing.T) {
 			dir := filepath.Join("..", "..", "modules", "dependency", "testdata")
 			data, err := os.ReadFile(filepath.Join(dir, rel))

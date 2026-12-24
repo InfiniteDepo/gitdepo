@@ -8,7 +8,7 @@ import "time"
 // Dependency is a package that a manifest of the repository's default branch declares.
 // swagger:model
 type Dependency struct {
-	// The ecosystem, named as OSV names it: Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems or Packagist
+	// The ecosystem, named as OSV names it: Go, npm, PyPI, Maven, NuGet, crates.io, RubyGems, Packagist, SwiftURL, CocoaPods, Pub or Hex
 	Ecosystem string `json:"ecosystem"`
 	Name      string `json:"name"`
 	// The version, empty if the manifest doesn't fix it
