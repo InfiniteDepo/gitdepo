@@ -10,7 +10,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,4 +255,51 @@ func TestRepoBundleOffClusterRetention(t *testing.T) {
 		assert.False(t, exists(b.Path))
 	}
 	unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: fulls[3].ID})
+}
+
+// fakeImmutableOffCluster points the off-cluster bundle store at a fake blob service whose container has
+// version-level immutability (Azurite has none). It answers deletes, and lists two earlier versions of every blob;
+// requests returns the deletes it got, as "DELETE <blob>[ <version>]".
+func fakeImmutableOffCluster(t *testing.T) (requests func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		blob := strings.TrimPrefix(r.URL.Path, "/devstoreaccount1/c/")
+		switch {
+		case r.Method == http.MethodGet && q.Get("restype") == "container" && q.Get("comp") == "list":
+			w.Header().Set("Content-Type", "application/xml")
+			prefix := q.Get("prefix")
+			fmt.Fprintf(w, `<?xml version="1.0" encoding="utf-8"?><EnumerationResults ContainerName="c"><Prefix>%[1]s</Prefix><Blobs>`+
+				`<Blob><Name>%[1]s</Name><VersionId>v1</VersionId><Properties/></Blob>`+
+				`<Blob><Name>%[1]s</Name><VersionId>v2</VersionId><Properties/></Blob>`+
+				`<Blob><Name>%[1]s.other</Name><VersionId>v3</VersionId><Properties/></Blob>`+
+				`</Blobs><NextMarker/></EnumerationResults>`, prefix)
+		case q.Get("restype") == "container":
+			w.Header().Set("x-ms-immutable-storage-with-versioning-enabled", "true")
+		case r.Method == http.MethodDelete:
+			mu.Lock()
+			got = append(got, strings.TrimSpace("DELETE "+blob+" "+q.Get("versionid")))
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	off, err := storage.NewBackupsOffCluster(t.Context(), &setting.Storage{
+		Type: setting.AzureBlobStorageType,
+		AzureBlobConfig: setting.AzureBlobStorageConfig{
+			Endpoint: srv.URL + "/devstoreaccount1/", AccountName: "devstoreaccount1", AccountKey: azuriteKey, Container: "c",
+		},
+	}, false)
+	require.NoError(t, err)
+	require.True(t, off.Immutable())
+	t.Cleanup(test.MockVariableValue(&repobundle.OffClusterStore, func() *storage.AzureBlobStorage { return off }))
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
 }

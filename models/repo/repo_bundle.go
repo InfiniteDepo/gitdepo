@@ -161,6 +161,12 @@ func SetRepoBundleCopied(ctx context.Context, id int64, copied, until timeutil.T
 	return err
 }
 
+// SetRepoBundleLocalGone marks one bundle whose local file was deleted while its row stays.
+func SetRepoBundleLocalGone(ctx context.Context, id int64) error {
+	_, err := db.GetEngine(ctx).ID(id).Cols("local_gone").Update(&RepoBundle{LocalGone: true})
+	return err
+}
+
 // SetRepoBundleCopyFailed records a failed off-cluster copy of a bundle.
 func SetRepoBundleCopyFailed(ctx context.Context, id int64, reason string) error {
 	_, err := db.GetEngine(ctx).ID(id).Where("off_cluster_unix = 0").Incr("off_cluster_attempts").

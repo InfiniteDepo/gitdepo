@@ -441,3 +441,40 @@ func (a *AzureBlobStorage) RetainUntil(ctx context.Context, path string, until t
 	}
 	return until, nil
 }
+
+// Immutable reports whether the container had version-level immutability when the storage was opened.
+func (a *AzureBlobStorage) Immutable() bool {
+	return a.immutable
+}
+
+// DeleteAllVersions deletes the blob at path and every earlier version of it, which blob versioning keeps after a
+// delete or an overwrite. A version that an immutability policy still holds can't be deleted: Azure refuses it.
+func (a *AzureBlobStorage) DeleteAllVersions(ctx context.Context, path string) error {
+	name := a.buildAzureBlobPath(path)
+	client := a.getBlobClient(name)
+	if _, err := client.Delete(ctx, nil); err != nil && !errors.Is(convertAzureBlobErr(err), os.ErrNotExist) {
+		return err
+	}
+	pager := a.client.NewListBlobsFlatPager(a.cfg.Container, &container.ListBlobsFlatOptions{
+		Prefix: &name, Include: container.ListBlobsInclude{Versions: true},
+	})
+	for pager.More() {
+		resp, err := pager.NextPage(ctx)
+		if err != nil {
+			return convertAzureBlobErr(err)
+		}
+		for _, item := range resp.Segment.BlobItems {
+			if item.Name == nil || *item.Name != name || item.VersionID == nil {
+				continue // another blob with this prefix
+			}
+			version, err := client.WithVersionID(*item.VersionID)
+			if err != nil {
+				return err
+			}
+			if _, err := version.Delete(ctx, nil); err != nil && !errors.Is(convertAzureBlobErr(err), os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
