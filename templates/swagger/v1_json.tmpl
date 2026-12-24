@@ -2630,6 +2630,142 @@
         }
       }
     },
+    "/admin/repos/{id}/pulls/export": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Export the pull requests of a repository, with their comments, reviews, tasks and head refs",
+        "operationId": "adminExportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullExportDocument"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/pulls/import": {
+      "post": {
+        "description": "Numbers the repository already uses are skipped. Users are matched by ID and name, then by name; the others become the ghost user, with their name kept as the original author.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore the pull requests of an export into a restored repository, with their numbers",
+        "operationId": "adminImportPulls",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "description": "the document GET /admin/repos/{id}/pulls/export returned",
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/PullImportReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repos/{id}/secret-purge": {
+      "post": {
+        "description": "Only reports what it would do unless dry_run is false. The report lists the refs that still reach each object, the snapshots and export chains that may hold them, and whether every object is gone.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Remove objects rewritten out of a repository's history from its reflogs, trial-merge refs and packs",
+        "operationId": "adminPurgeObjects",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the repository",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SecretPurgeOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/SecretPurgeReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/roles/org-admin/exclusions": {
       "get": {
         "produces": [
@@ -45969,6 +46105,34 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "SecretPurgeOption": {
+      "description": "SecretPurgeOption options for removing objects rewritten out of a repository's history",
+      "type": "object",
+      "required": [
+        "objects"
+      ],
+      "properties": {
+        "drop_export_chains": {
+          "description": "Also drop the repository's export chains",
+          "type": "boolean",
+          "x-go-name": "DropExportChains"
+        },
+        "dry_run": {
+          "description": "Only report what the purge would do. Defaults to true: set it to false to purge.",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "objects": {
+          "description": "Full IDs of the commits or blobs to remove; at most 1000",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Objects"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "SecretScanningAlert": {
       "description": "SecretScanningAlert is a secret found in the code or wiki of a repository. It never holds the secret. The shape\nfollows GitHub's secret scanning alerts.",
       "type": "object",
@@ -49128,6 +49292,20 @@
         }
       }
     },
+    "PullExportDocument": {
+      "description": "PullExportDocument is a versioned JSON document of a repository's pull requests (format gitdepo.pull-requests)",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
+    "PullImportReport": {
+      "description": "PullImportReport says which pull requests were restored, which numbers were skipped and which users became ghosts",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
     "PullMergeCheck": {
       "description": "PullMergeCheck",
       "schema": {
@@ -49536,6 +49714,13 @@
           "format": "int64",
           "description": "The total number of secrets"
         }
+      }
+    },
+    "SecretPurgeReport": {
+      "description": "SecretPurgeReport lists each step of a purge and whether every object is gone",
+      "schema": {
+        "type": "object",
+        "additionalProperties": {}
       }
     },
     "SecretScanningAlert": {
