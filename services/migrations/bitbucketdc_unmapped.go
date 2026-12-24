@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	base "forgejo.org/modules/migration"
 )
 
 // BitbucketPartial is the status of an item imported with parts gitdepo doesn't map, listed in its reason.
@@ -15,9 +17,9 @@ const BitbucketPartial = "partial"
 
 // bitbucketPRNote counts what a pull request carried that gitdepo imports only in part.
 type bitbucketPRNote struct {
-	Number   int64
-	Tasks    int // imported as comments: their open or resolved state is lost
-	Outdated int // inline comments imported as outdated
+	Number       int64
+	Outdated     int // inline comments imported as outdated
+	DroppedTasks int // open tasks on inline comments the uploader couldn't place
 }
 
 // bitbucketNotes collects the notes of the pull requests of one repository while it is migrated.
@@ -43,15 +45,46 @@ func bitbucketNotesFrom(ctx context.Context) *bitbucketNotes {
 	return notes
 }
 
+// noteDroppedOpenTasks notes the open tasks among inline comments the uploader drops (it has no diff to anchor them
+// to), so the report says why "all tasks resolved" no longer counts them. It does nothing outside a Bitbucket import.
+func noteDroppedOpenTasks(ctx context.Context, prNumber int64, comments ...*base.ReviewComment) {
+	notes := bitbucketNotesFrom(ctx)
+	if notes == nil {
+		return
+	}
+	n := 0
+	for _, c := range comments {
+		if c.Task == base.TaskOpen {
+			n++
+		}
+	}
+	if n > 0 {
+		notes.add(bitbucketPRNote{Number: prNumber, DroppedTasks: n})
+	}
+}
+
 // addBitbucketPRNotes reports the pull requests of a migrated repository that were imported in part.
 func addBitbucketPRNotes(report *BitbucketImportReport, repo *BitbucketImportItem, notes *bitbucketNotes) {
-	for _, n := range notes.prs {
-		var parts []string
-		if n.Tasks > 0 {
-			parts = append(parts, fmt.Sprintf("%d task(s) imported as comments, open or resolved state not kept", n.Tasks))
+	byNumber := map[int64]*bitbucketPRNote{}
+	var order []int64
+	for _, n := range notes.prs { // the downloader and the uploader note the same pull request apart
+		sum := byNumber[n.Number]
+		if sum == nil {
+			sum = &bitbucketPRNote{Number: n.Number}
+			byNumber[n.Number] = sum
+			order = append(order, n.Number)
 		}
+		sum.Outdated += n.Outdated
+		sum.DroppedTasks += n.DroppedTasks
+	}
+	for _, number := range order {
+		n := byNumber[number]
+		var parts []string
 		if n.Outdated > 0 {
 			parts = append(parts, fmt.Sprintf("%d outdated inline comment(s), shown as outdated", n.Outdated))
+		}
+		if n.DroppedTasks > 0 {
+			parts = append(parts, fmt.Sprintf("%d open task(s) on inline comments dropped (no merge base or head commit to anchor them to)", n.DroppedTasks))
 		}
 		report.Items = append(report.Items, &BitbucketImportItem{
 			Kind: "pull_request", Bitbucket: fmt.Sprintf("%s #%d", repo.Bitbucket, n.Number), Name: fmt.Sprintf("%s#%d", repo.Name, n.Number),

@@ -799,12 +799,9 @@ func InsertReviews(ctx context.Context, reviews []*Review) error {
 			return err
 		}
 
-		for _, c := range review.Comments {
+		for _, c := range review.Comments { // one by one, so each gets its ID
 			c.ReviewID = review.ID
-		}
-
-		if len(review.Comments) > 0 {
-			if _, err := sess.NoAutoTime().Insert(review.Comments); err != nil {
+			if _, err := sess.NoAutoTime().Insert(c); err != nil {
 				return err
 			}
 		}
