@@ -51,6 +51,15 @@ func GetProvider() Provider {
 	return localProvider{}
 }
 
+// ProjectShareFollowsOwner reports whether a project moved to another organization must move to a new share: a
+// provider that places shares by their owner (e.g. one storage account per organization) answers yes by having a
+// ProjectShareFollowsOwner() bool method. The local provider keeps every share under one root, so a moved project
+// keeps its share. A variable so tests can change the answer.
+var ProjectShareFollowsOwner = func() bool {
+	p, ok := GetProvider().(interface{ ProjectShareFollowsOwner() bool })
+	return ok && p.ProjectShareFollowsOwner()
+}
+
 // Path returns the directory of a folder on a share.
 func Path(share, folder string) string {
 	root := setting.RepoRootPath

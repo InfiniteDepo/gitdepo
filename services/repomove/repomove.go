@@ -10,14 +10,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/queue"
@@ -46,6 +49,9 @@ func Init(ctx context.Context) error {
 				log.Error("Repository move %d: %v", id, err)
 			}
 		}
+		if err := Dispatch(graceful.GetManager().ShutdownContext()); err != nil {
+			log.Error("Starting waiting repository moves: %v", err)
+		}
 		return nil
 	})
 	if moveQueue == nil {
@@ -67,7 +73,45 @@ func Resume(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return Dispatch(ctx)
+}
+
+// Dispatch starts waiting moves (the ones a project's move to another organization queued) while fewer than
+// STORAGE_PROJECT_MOVE_CONCURRENCY of them run and, with STORAGE_PROJECT_MOVE_BANDWIDTH set, while they copied less
+// than an hour of it in the last hour. It runs after every move, at start and from the cron task; on one instance at a
+// time, so the slots hold across instances.
+func Dispatch(ctx context.Context) error {
+	ok, held, release, err := globallock.TryLock(ctx, "repo_move_dispatch")
+	if err != nil || !ok {
+		return err // busy: the instance holding it dispatches
+	}
+	defer release()
+	for {
+		running, err := repo_model.CountRunningProjectMoves(held)
+		if err != nil || running >= int64(setting.RepoStorage.ProjectMoveConcurrency) {
+			return err
+		}
+		if limit := setting.RepoStorage.ProjectMoveBandwidth; limit > 0 {
+			copied, err := repo_model.ProjectMoveBytesSince(held, timeutil.TimeStampNow().AddDuration(-time.Hour))
+			if err != nil || copied >= limit*3600 {
+				return err
+			}
+		}
+		m, err := repo_model.NextWaitingRepoMove(held)
+		if err != nil || m == nil {
+			return err
+		}
+		m.State = repo_model.RepoMoveQueued
+		if err := repo_model.UpdateRepoMove(held, m, []string{repo_model.RepoMoveWaiting}); err != nil {
+			if errors.Is(err, repo_model.ErrRepoMoveStateChanged) {
+				continue // cancelled meanwhile
+			}
+			return err
+		}
+		if err := Enqueue(held, m.ID); err != nil {
+			return err // queued: Resume picks it up
+		}
+	}
 }
 
 // ErrMoveRefused is a move, cancel or rollback that isn't possible; its message is for the user.
@@ -146,11 +190,12 @@ func Cancel(ctx context.Context, repo *repo_model.Repository, moveID int64) (*re
 	if err != nil {
 		return nil, err
 	}
-	if m.State != repo_model.RepoMoveQueued && m.State != repo_model.RepoMoveCopying {
+	cancellable := []string{repo_model.RepoMoveWaiting, repo_model.RepoMoveQueued, repo_model.RepoMoveCopying}
+	if !slices.Contains(cancellable, m.State) {
 		return nil, ErrMoveRefused{"only a move that hasn't started its cutover can be cancelled"}
 	}
 	m.State = repo_model.RepoMoveCancelling
-	if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveQueued, repo_model.RepoMoveCopying}); err != nil {
+	if err := repo_model.UpdateRepoMove(ctx, m, cancellable); err != nil {
 		if errors.Is(err, repo_model.ErrRepoMoveStateChanged) {
 			return nil, ErrMoveRefused{"only a move that hasn't started its cutover can be cancelled"}
 		}
@@ -182,14 +227,16 @@ func checkTarget(ctx context.Context, doer *user_model.User, repo *repo_model.Re
 	var orgID, userID int64
 	switch {
 	case strings.HasPrefix(share, "p-"):
-		id, err := strconv.ParseInt(strings.TrimPrefix(share, "p-"), 10, 64)
+		// p-<project> or, after a move to another organization, p-<project>-o<organization>: only the project's own
+		idText, _, _ := strings.Cut(strings.TrimPrefix(share, "p-"), "-")
+		id, err := strconv.ParseInt(idText, 10, 64)
 		if err != nil {
 			return ErrMoveRefused{"unknown share"}
 		}
 		group := new(repo_model.RepoGroup)
 		if has, err := db.GetEngine(ctx).ID(id).Get(group); err != nil {
 			return err
-		} else if !has {
+		} else if !has || group.StorageShare() != share {
 			return ErrMoveRefused{"unknown share"}
 		}
 		orgID = group.OwnerID

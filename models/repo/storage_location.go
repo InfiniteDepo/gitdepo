@@ -56,12 +56,12 @@ func SyncLegacyStorageFolders(ctx context.Context, cond builder.Cond) error {
 	return nil
 }
 
-// ByIDShare returns the share of a repository in the by-id layout: its project's, its organization's for
-// repositories outside projects, or its user's.
-func ByIDShare(owner *user_model.User, groupID int64) string {
+// ByIDShare returns the share of a repository in the by-id layout: its project's (group, nil outside projects), its
+// organization's for repositories outside projects, or its user's.
+func ByIDShare(owner *user_model.User, group *RepoGroup) string {
 	switch {
-	case groupID != 0:
-		return fmt.Sprintf("p-%d", groupID)
+	case group != nil:
+		return group.StorageShare()
 	case owner.IsOrganization():
 		return fmt.Sprintf("o-%d-direct", owner.ID)
 	}
@@ -75,7 +75,14 @@ func AssignStorageLocation(ctx context.Context, owner *user_model.User, repo *Re
 		repo.StorageShare = repostorage.LegacyShare
 		repo.FollowNames()
 	} else {
-		repo.StorageShare = ByIDShare(owner, repo.GroupID)
+		var group *RepoGroup
+		if repo.GroupID != 0 {
+			var err error
+			if group, err = GetRepoGroupByID(ctx, owner.ID, repo.GroupID); err != nil {
+				return err
+			}
+		}
+		repo.StorageShare = ByIDShare(owner, group)
 		repo.StorageFolder = fmt.Sprintf("%d.git", repo.ID)
 		if err := repostorage.GetProvider().CreateShare(ctx, repo.StorageShare); err != nil {
 			return fmt.Errorf("create share %s: %w", repo.StorageShare, err)

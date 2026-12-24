@@ -31,11 +31,17 @@ var RepoStorage = struct {
 	MoveLockTimeout time.Duration
 	// MoveRetention is how long the old copy of a moved repository is kept, read-only, for a rollback.
 	MoveRetention time.Duration
+	// ProjectMoveConcurrency is how many repositories of projects moved to another organization are copied at once.
+	ProjectMoveConcurrency int
+	// ProjectMoveBandwidth roughly caps those copies in bytes per second, averaged over an hour; 0 = no cap.
+	ProjectMoveBandwidth int64
 }{
 	Layout:          RepoStorageLegacy,
 	Provider:        "local",
 	MoveLockTimeout: time.Minute,
 	MoveRetention:   7 * 24 * time.Hour,
+
+	ProjectMoveConcurrency: 2,
 }
 
 func loadRepoStorageFrom(rootCfg ConfigProvider) {
@@ -53,6 +59,16 @@ func loadRepoStorageFrom(rootCfg ConfigProvider) {
 	RepoStorage.MoveRetention, errRetention = sec.Key("STORAGE_MOVE_RETENTION").MustDuration(7 * 24 * time.Hour)
 	if errTimeout != nil || errRetention != nil || RepoStorage.MoveLockTimeout <= 0 || RepoStorage.MoveRetention < 0 {
 		log.Fatal("Invalid [repository] STORAGE_MOVE_LOCK_TIMEOUT or STORAGE_MOVE_RETENTION: the timeout must be positive, the retention not negative")
+	}
+	RepoStorage.ProjectMoveConcurrency = sec.Key("STORAGE_PROJECT_MOVE_CONCURRENCY").MustInt(2)
+	if RepoStorage.ProjectMoveConcurrency < 1 {
+		log.Fatal("Invalid [repository] STORAGE_PROJECT_MOVE_CONCURRENCY: must be at least 1")
+	}
+	RepoStorage.ProjectMoveBandwidth = 0
+	if sec.Key("STORAGE_PROJECT_MOVE_BANDWIDTH").String() != "" {
+		if RepoStorage.ProjectMoveBandwidth = mustBytes(sec, "STORAGE_PROJECT_MOVE_BANDWIDTH"); RepoStorage.ProjectMoveBandwidth < 0 {
+			log.Fatal("Invalid [repository] STORAGE_PROJECT_MOVE_BANDWIDTH: must be a size in bytes per second, e.g. 50MB")
+		}
 	}
 	RepoStorage.SharesRoot = sec.Key("STORAGE_SHARES_ROOT").String()
 	if RepoStorage.SharesRoot != "" {

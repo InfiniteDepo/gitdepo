@@ -60,7 +60,7 @@ type ProjectTransferRule struct {
 
 // ProjectTransferConflict is one reason a project can't move
 type ProjectTransferConflict struct {
-	// name_taken, repo_busy or approval_rule
+	// name_taken, repo_busy, approval_rule or storage_taken
 	Kind string `json:"kind"`
 	// the project, repository or "branch rule/approval rule" concerned
 	Name string `json:"name"`
@@ -82,6 +82,10 @@ type ProjectTransferPreview struct {
 	DeletedRepoTokens []string `json:"deleted_repo_tokens"`
 	// collaborators who are members of the new organization, removed ("repository: user")
 	RemovedCollaborators []string `json:"removed_collaborators"`
+	// the project's storage share in the new organization; empty when it keeps its share
+	NewShare string `json:"new_share"`
+	// repositories whose git data is copied to the new share after the move, a few at a time
+	StorageMoves []string `json:"storage_moves"`
 	// what the old organization defines for all its repositories, which stops applying to these
 	OldOrgCounts map[string]int64 `json:"old_org_counts"`
 	// what the project owns and takes along
