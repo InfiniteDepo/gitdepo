@@ -110,7 +110,7 @@
 							{{svg "octicon-pencil"}}
 						</span>
 					{{end}}
-					{{if .CanDeleteFile}}
+					{{if and .CanDeleteFile (not .RepoDeletesLocked)}}
 						<a class="btn-octicon btn-octicon-danger" href="{{.RepoLink}}/_delete/{{PathEscapeSegments .BranchName}}/{{PathEscapeSegments .TreePath}}" data-tooltip-content="{{.DeleteFileTooltip}}">
 							{{svg "octicon-trash"}}
 						</a>

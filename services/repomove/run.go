@@ -26,6 +26,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+	pull_service "forgejo.org/services/pull"
 	repo_service "forgejo.org/services/repository"
 	shared_automerge "forgejo.org/services/shared/automerge"
 	shared_mergequeue "forgejo.org/services/shared/mergequeue"
@@ -485,11 +486,16 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 	return after(m, StepSwitched)
 }
 
-// wakeMerges looks again at the auto merges and merge queues of the repository that a read-only move m held back, once
-// it ended. It must not run under the repository's locks: with immediate queues the merges run right here.
+// wakeMerges looks again at the auto merges, merge queues and heads of pull requests from forks of the repository that
+// a read-only move m held back, once it ended. It must not run under the repository's locks: with immediate queues
+// the merges run right here.
 func wakeMerges(ctx context.Context, m *repo_model.RepoMove) {
 	if !m.ReadOnly {
 		return
+	}
+	// first the heads of pull requests from forks pushed meanwhile, so an auto merge never merges an old one
+	if err := pull_service.RefreshForkHeads(ctx, m.RepoID); err != nil {
+		log.Error("Repository move %d: heads of pull requests from forks: %v", m.ID, err)
 	}
 	ids, err := pull_model.FindAutoMergePullIDsByBaseRepoID(ctx, m.RepoID)
 	if err != nil {

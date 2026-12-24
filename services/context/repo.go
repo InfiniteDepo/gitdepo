@@ -724,6 +724,7 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 	}
 	ctx.Data["ReadOnlyMove"] = ctx.Repo.ReadOnlyMove
 	ctx.Data["RepoWritesLocked"] = ctx.Repo.WritesLocked()
+	ctx.Data["RepoDeletesLocked"] = ctx.Repo.ReadOnlyMove // a personal repository lock still allows deletes
 
 	canSignedUserFork, err := repo_module.CanUserForkRepo(ctx, ctx.Doer, ctx.Repo.Repository)
 	if err != nil {
