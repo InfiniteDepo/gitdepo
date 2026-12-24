@@ -50,10 +50,18 @@ type bitbucketDelta struct {
 	created  int // new pull requests
 	baseline int // pull requests imported before the import recorded them, recorded as they are
 	conflict map[int64][]string
+	// stateKept: pull requests whose Bitbucket state wasn't applied
+	stateKept map[int64]bool
 }
 
 func (x *bitbucketDelta) refuse(number int64, format string, args ...any) {
 	x.conflict[number] = append(x.conflict[number], fmt.Sprintf(format, args...))
+}
+
+// keepState refuses Bitbucket's state of a pull request: its merge, decline and reopen entries wait with it.
+func (x *bitbucketDelta) keepState(number int64, reason string) {
+	x.refuse(number, "%s", reason)
+	x.stateKept[number] = true
 }
 
 // importBitbucketDelta reads again the pull requests of an imported repository that changed in Bitbucket since the
@@ -79,7 +87,7 @@ func importBitbucketDelta(ctx context.Context, doer *user_model.User, run *Bitbu
 	if err != nil {
 		return err
 	}
-	x := &bitbucketDelta{ctx: ctx, doer: doer, repo: repo, conflict: map[int64][]string{}}
+	x := &bitbucketDelta{ctx: ctx, doer: doer, repo: repo, conflict: map[int64][]string{}, stateKept: map[int64]bool{}}
 	defer func() { addBitbucketDeltaReport(report, ritem, x) }()
 	if err := x.reportDeleted(pulls, listed); err != nil {
 		return err
@@ -395,11 +403,11 @@ func (x *bitbucketDelta) updateFields(row *repo_model.BitbucketImported, issue *
 	}
 	oldHead, _ := gitRefCommit(x.ctx, x.repo, gpr.GetGitRefName())
 	if bitbucketPullLocal(issue, gpr, oldHead) != row.Local {
-		x.refuse(pr.Number, "the title, description, state or head changed in gitdepo: Bitbucket's changes to them not applied")
+		x.keepState(pr.Number, "the title, description, state or head changed in gitdepo: Bitbucket's changes to them not applied")
 		return false, nil
 	}
 	if gpr.HasMerged && !pr.Merged {
-		x.refuse(pr.Number, "merged in gitdepo, but no longer merged in Bitbucket: not changed")
+		x.keepState(pr.Number, "merged in gitdepo, but no longer merged in Bitbucket: not changed")
 		return false, nil
 	}
 
@@ -415,7 +423,7 @@ func (x *bitbucketDelta) updateFields(row *repo_model.BitbucketImported, issue *
 			kept.FromRef.LatestCommit = oldHead
 			source = bitbucketPullSource(kept)
 		} else if err := x.moveHead(gpr, oldHead, pr.Head.SHA); err != nil {
-			x.refuse(pr.Number, "the head changed in gitdepo meanwhile: Bitbucket's changes to the title, description, state or head not applied")
+			x.keepState(pr.Number, "the head changed in gitdepo meanwhile: Bitbucket's changes to the title, description, state or head not applied")
 			return false, nil
 		} else {
 			head, moved = pr.Head.SHA, true
@@ -464,7 +472,7 @@ func (x *bitbucketDelta) updateFields(row *repo_model.BitbucketImported, issue *
 			}
 		}
 		if errors.Is(err, errBitbucketChangedMeanwhile) {
-			x.refuse(pr.Number, "the title, description or state changed in gitdepo meanwhile: Bitbucket's changes to them not applied")
+			x.keepState(pr.Number, "the title, description or state changed in gitdepo meanwhile: Bitbucket's changes to them not applied")
 			return false, nil
 		}
 		return false, err
@@ -501,6 +509,9 @@ func (x *bitbucketDelta) updateComments(issue *issues_model.Issue, gpr *issues_m
 	current := map[int64]bitbucketCurrent{}
 	var plain []*base.Comment
 	for _, c := range prCtx.comments {
+		if c.Index < 0 && x.stateKept[number] && rows[c.Index] == nil {
+			continue // a merge, decline or reopen entry of a state not applied: read again with it
+		}
 		current[c.Index] = bitbucketCurrent{c.Content, c.Task}
 		if rows[c.Index] == nil {
 			plain = append(plain, c)

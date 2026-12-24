@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
@@ -767,6 +768,13 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 	}
 }
 
+// bitbucketEventTypes are the pull request activities imported as timeline entries.
+var bitbucketEventTypes = map[string]issues_model.CommentType{
+	"MERGED":   issues_model.CommentTypeMergePull,
+	"DECLINED": issues_model.CommentTypeClose,
+	"REOPENED": issues_model.CommentTypeReopen,
+}
+
 type bitbucketActivity struct {
 	ID            int64             `json:"id"`
 	Action        string            `json:"action"`
@@ -847,6 +855,17 @@ func (d *BitbucketDataCenterDownloader) fetchPullRequestActivities(prID int64) (
 					break
 				}
 			}
+		case "MERGED", "DECLINED", "REOPENED":
+			// a timeline entry; keyed by the negative activity ID, so it never meets a comment ID
+			prCtx.comments = append(prCtx.comments, &base.Comment{
+				IssueIndex:  prID,
+				Index:       -act.ID,
+				CommentType: bitbucketEventTypes[act.Action].String(),
+				PosterID:    act.User.ID,
+				PosterName:  act.User.Name,
+				PosterEmail: act.User.EmailAddress,
+				Created:     time.UnixMilli(act.CreatedDate),
+			})
 		case "COMMENTED":
 			if act.Comment == nil || act.CommentAction != "ADDED" {
 				continue

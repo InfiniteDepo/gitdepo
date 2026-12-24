@@ -116,6 +116,9 @@ func serveBitbucketDeltaPulls(m *bitbucketMock, srv *bitbucketDeltaServer, maste
 		if len(rest) == 7 && rest[6] == "activities" {
 			id, _ := strconv.ParseInt(rest[5], 10, 64)
 			values := []map[string]any{}
+			if p := pulls[id]; p.State == "MERGED" || p.State == "DECLINED" { // the newest activity
+				values = append(values, map[string]any{"id": id*1000 + 1, "action": p.State, "createdDate": p.Updated, "user": bitbucketDeltaUser(9, "alice")})
+			}
 			for _, c := range slices.Backward(pulls[id].Comments) { // newest first
 				values = append(values, map[string]any{"id": c.ID * 100, "action": "COMMENTED", "commentAction": "ADDED", "createdDate": c.Created, "user": c.Author, "comment": c})
 			}
@@ -180,7 +183,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 		origin := unittest.AssertExistsAndLoadBean(t, &repo_model.BitbucketOrigin{RepoID: svc.ID})
 		assert.EqualValues(t, 1700000200000, origin.PullUpdated, "the cursor is the server's time of the listing, less a minute")
 		assert.Equal(t, 3, unittest.GetCount(t, &repo_model.BitbucketImported{RepoID: svc.ID, Kind: repo_model.BitbucketImportedPull}))
-		assert.Equal(t, 5, unittest.GetCount(t, &repo_model.BitbucketImported{RepoID: svc.ID, Kind: repo_model.BitbucketImportedComment}))
+		assert.Equal(t, 6, unittest.GetCount(t, &repo_model.BitbucketImported{RepoID: svc.ID, Kind: repo_model.BitbucketImportedComment}), "5 comments and the merge of #3")
 
 		pull := func(index int64) (*issues_model.Issue, *issues_model.PullRequest) {
 			issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{RepoID: svc.ID, Index: index})
@@ -197,6 +200,18 @@ func TestBitbucketImportDelta(t *testing.T) {
 			return out
 		}
 		require.Equal(t, []string{"Comment", "@alice wrote in <link>:\n> Comment\n\nReply", "Fix the build"}, texts(1))
+		events := func(index int64) []issues_model.CommentType {
+			issue, _ := pull(index)
+			var comments []*issues_model.Comment
+			require.NoError(t, db.GetEngine(db.DefaultContext).Where("issue_id = ?", issue.ID).
+				In("type", issues_model.CommentTypeMergePull, issues_model.CommentTypeClose, issues_model.CommentTypeReopen).OrderBy("id").Find(&comments))
+			var out []issues_model.CommentType
+			for _, c := range comments {
+				out = append(out, c.Type)
+			}
+			return out
+		}
+		assert.Equal(t, []issues_model.CommentType{issues_model.CommentTypeMergePull}, events(3), "the merge is on the timeline")
 
 		t.Run("a run with nothing changed in Bitbucket writes nothing", func(t *testing.T) {
 			before := countBitbucketImportRows(t)
@@ -258,6 +273,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 			issue2, _ = pull(2)
 			assert.Equal(t, "Two (gitdepo)", issue2.Title)
 			assert.False(t, issue2.IsClosed, "the state isn't applied over a local change")
+			assert.Empty(t, events(2), "nor its decline entry")
 			assert.Equal(t, []string{"Twenty (gitdepo)"}, texts(2))
 
 			issue4, _ := pull(4)
@@ -290,6 +306,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 			assert.True(t, issue1.IsClosed)
 			assert.True(t, pr1.HasMerged)
 			assert.EqualValues(t, 1700000400, pr1.MergedUnix)
+			assert.Equal(t, []issues_model.CommentType{issues_model.CommentTypeMergePull}, events(1))
 		})
 
 		run := func(t *testing.T, clock int64) map[string]string {
