@@ -85,6 +85,11 @@ jobs:
           kubectl version --client
           helm version
           jq --version
+      - name: Kernel NFS server modules (nfs leg)
+        if: matrix.nfs == '1'
+        # The in-cluster NFS server runs the kernel's nfsd in a privileged container, which needs these loaded on the
+        # runner. nfs-ganesha's VFS export inside a kind node gave EREMOTEIO on every file.
+        run: sudo modprobe -a nfsd nfs nfsv4
       - name: Smoke test
         env:
           NFS: ${{ matrix.nfs }}
