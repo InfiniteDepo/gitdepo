@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
@@ -27,18 +28,20 @@ func TestMain(m *testing.M) {
 	unittest.MainTest(m)
 }
 
-// fakeKube keeps objects in memory and selects them by their labels like the API server.
+// fakeKube keeps objects in memory and selects them by their labels like the API server. A PVC is bound when it
+// names no volume (a StorageClass provisions one) or names one of pvs.
 type fakeKube struct {
 	mu      sync.Mutex
 	objs    map[Kind]map[string]Object
+	pvs     map[string]bool
 	applies int
 }
 
 func newFakeKube() *fakeKube {
-	return &fakeKube{objs: map[Kind]map[string]Object{}}
+	return &fakeKube{objs: map[Kind]map[string]Object{}, pvs: map[string]bool{}}
 }
 
-func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) error {
+func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) (Object, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.objs[kind] == nil {
@@ -46,7 +49,22 @@ func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) 
 	}
 	f.objs[kind][name] = obj
 	f.applies++
-	return nil
+	stored := maps.Clone(obj)
+	if kind == PVCs {
+		volume, _ := obj["spec"].(map[string]any)["volumeName"].(string)
+		phase := "Pending"
+		if volume == "" || f.pvs[volume] {
+			phase = "Bound"
+		}
+		stored["status"] = map[string]any{"phase": phase}
+	}
+	return stored, nil
+}
+
+func (f *fakeKube) setPV(name string, exists bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pvs[name] = exists
 }
 
 func (f *fakeKube) List(_ context.Context, kind Kind, selector string) ([]string, error) {
@@ -111,7 +129,8 @@ func TestReconcile(t *testing.T) {
 	// an object of another installation in the namespace is never touched
 	other := deployment("p-99")
 	other["metadata"].(map[string]any)["labels"].(map[string]any)[labelInstance] = "other"
-	require.NoError(t, kube.Apply(ctx, Deployments, "git-p-99", other))
+	_, err := kube.Apply(ctx, Deployments, "git-p-99", other)
+	require.NoError(t, err)
 
 	require.NoError(t, Reconcile(ctx, kube))
 	assert.Empty(t, kube.names(PVCs), "no repository is on a project share")
@@ -162,6 +181,79 @@ func TestReconcile(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, Reconcile(ctx, kube))
 		assert.Equal(t, []string{"p-1-o3"}, kube.names(PVCs))
+	})
+}
+
+func gitPodStates(t *testing.T) map[string]string {
+	rows, err := repo_model.FindGitPodShares(t.Context())
+	require.NoError(t, err)
+	states := map[string]string{}
+	for _, r := range rows {
+		states[r.Share] = r.State
+	}
+	return states
+}
+
+func TestReconcilePersistentVolumes(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.StorageClass, ""))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.PersistentVolumes, true))
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	kube.setPV("gitdepo-p-1", true)
+
+	require.NoError(t, Reconcile(ctx, kube))
+	spec := kube.objs[PVCs]["p-1"]["spec"].(map[string]any)
+	assert.Equal(t, "gitdepo-p-1", spec["volumeName"], "bound to the operator's PV of the share")
+	assert.Empty(t, spec["storageClassName"], "never provisioned by a StorageClass")
+	assert.Equal(t, []string{"p-1", "p-2"}, kube.names(PVCs), "the claim waits for its PV")
+	assert.Equal(t, []string{"git-p-1"}, kube.names(Deployments), "no Git pod without a bound volume")
+	assert.Equal(t, []string{"git-p-1"}, kube.names(Services))
+	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "p-2": repo_model.GitPodNoVolume}, gitPodStates(t))
+	has, err := repo_model.HasGitPod(ctx, "p-2")
+	require.NoError(t, err)
+	assert.False(t, has, "git for p-2 stays on the main instances")
+
+	// the missing PV is logged when the state changes, not on every reconcile
+	changed, err := repo_model.SetGitPodShares(ctx, gitPodStates(t))
+	require.NoError(t, err)
+	assert.Empty(t, changed)
+	logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.WARN)
+	defer cleanup()
+	logChecker.Filter("PersistentVolume gitdepo-p-2")
+	require.NoError(t, Reconcile(ctx, kube))
+	filtered, _ := logChecker.Check(time.Second)
+	assert.False(t, filtered[0], "logged once")
+
+	t.Run("PV created", func(t *testing.T) {
+		kube.setPV("gitdepo-p-2", true)
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, []string{"git-p-1", "git-p-2"}, kube.names(Deployments))
+		assert.Equal(t, repo_model.GitPodReady, gitPodStates(t)["p-2"])
+	})
+
+	t.Run("PV lost", func(t *testing.T) {
+		kube.setPV("gitdepo-p-1", false)
+		logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.WARN)
+		defer cleanup()
+		logChecker.Filter("PersistentVolume gitdepo-p-1")
+		require.NoError(t, Reconcile(ctx, kube))
+		filtered, _ := logChecker.Check(time.Second)
+		assert.True(t, filtered[0], "the lost volume is logged")
+		assert.Equal(t, []string{"git-p-2"}, kube.names(Deployments), "the pods of a share without volume go")
+		assert.Equal(t, []string{"git-p-2"}, kube.names(Services))
+		assert.Equal(t, []string{"p-1", "p-2"}, kube.names(PVCs), "the claim stays for the PV to come back")
+		assert.Equal(t, repo_model.GitPodNoVolume, gitPodStates(t)["p-1"])
+	})
+
+	t.Run("deleted project", func(t *testing.T) {
+		setShare(t, 3, "")
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, map[string]string{"p-1": repo_model.GitPodNoVolume}, gitPodStates(t))
+		assert.Equal(t, []string{"p-1"}, kube.names(PVCs))
 	})
 }
 

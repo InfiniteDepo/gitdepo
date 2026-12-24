@@ -37,7 +37,8 @@ var (
 
 // Client is what the controller does in its namespace. Server-side apply makes Apply both a create and an update.
 type Client interface {
-	Apply(ctx context.Context, kind Kind, name string, obj Object) error
+	// Apply returns the object as the API server stored it, status included.
+	Apply(ctx context.Context, kind Kind, name string, obj Object) (Object, error)
 	// List returns the names of the objects of kind matching a label selector.
 	List(ctx context.Context, kind Kind, selector string) ([]string, error)
 	// Delete deletes an object; one that doesn't exist is no error.
@@ -119,17 +120,21 @@ func (c *restClient) do(ctx context.Context, method, u, contentType string, body
 	return b, resp.StatusCode, nil
 }
 
-func (c *restClient) Apply(ctx context.Context, kind Kind, name string, obj Object) error {
+func (c *restClient) Apply(ctx context.Context, kind Kind, name string, obj Object) (Object, error) {
 	body, err := json.Marshal(obj)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, status, err := c.do(ctx, http.MethodPatch, c.url(kind, name, url.Values{"fieldManager": {"gitdepo"}, "force": {"true"}}),
+	b, status, err := c.do(ctx, http.MethodPatch, c.url(kind, name, url.Values{"fieldManager": {"gitdepo"}, "force": {"true"}}),
 		"application/apply-patch+yaml", body)
-	if err == nil && status == http.StatusNotFound {
-		err = fmt.Errorf("apply %s %s: not found", kind.Resource, name)
+	if err != nil {
+		return nil, err
 	}
-	return err
+	if status == http.StatusNotFound {
+		return nil, fmt.Errorf("apply %s %s: not found", kind.Resource, name)
+	}
+	var stored Object
+	return stored, json.Unmarshal(b, &stored)
 }
 
 func (c *restClient) List(ctx context.Context, kind Kind, selector string) ([]string, error) {

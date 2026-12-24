@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
@@ -107,30 +108,50 @@ func wantedShares(ctx context.Context) (pods, volumes []string, err error) {
 	return pods, volumes, nil
 }
 
-// Reconcile makes the objects in the namespace match the wanted shares: it applies the PVC, Deployment and Service
-// of each, then deletes the Deployments and Services of shares no longer wanted and the PVCs of shares that keep no
-// data any more. Nothing is deleted when the wanted shares can't be read.
+// Reconcile makes the objects in the namespace match the wanted shares: it applies the PVC of each, and the Deployment
+// and Service of each whose PVC can be used, records which shares have Git pods (git goes to them only then), then
+// deletes the Deployments and Services of the other shares and the PVCs of shares that keep no data any more.
+// Nothing is deleted when the wanted shares can't be read.
 func Reconcile(ctx context.Context, c Client) error {
 	pods, volumes, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}
+	bound := make(map[string]bool, len(volumes))
 	for _, share := range volumes {
-		if err := c.Apply(ctx, PVCs, share, pvc(share)); err != nil {
+		stored, err := c.Apply(ctx, PVCs, share, pvc(share))
+		if err != nil {
 			return err
 		}
+		status, _ := stored["status"].(map[string]any)
+		phase, _ := status["phase"].(string)
+		bound[share] = !setting.GitPods.PersistentVolumes || phase == "Bound"
 	}
-	for _, share := range pods {
-		if err := c.Apply(ctx, Deployments, gitpod.ServiceName(share), deployment(share)); err != nil {
-			return err
-		}
-		if err := c.Apply(ctx, Services, gitpod.ServiceName(share), service(share)); err != nil {
-			return err
-		}
-	}
+	states := make(map[string]string, len(pods))
 	podNames := make([]string, 0, len(pods))
 	for _, share := range pods {
+		if !bound[share] {
+			states[share] = repo_model.GitPodNoVolume
+			continue
+		}
+		if _, err := c.Apply(ctx, Deployments, gitpod.ServiceName(share), deployment(share)); err != nil {
+			return err
+		}
+		if _, err := c.Apply(ctx, Services, gitpod.ServiceName(share), service(share)); err != nil {
+			return err
+		}
+		states[share] = repo_model.GitPodReady
 		podNames = append(podNames, gitpod.ServiceName(share))
+	}
+	// git leaves the pods before they are deleted
+	changed, err := repo_model.SetGitPodShares(ctx, states)
+	if err != nil {
+		return err
+	}
+	for _, share := range changed {
+		if states[share] == repo_model.GitPodNoVolume {
+			log.Warn("Git pods: the PVC %s is not bound to the PersistentVolume %s: git for the share runs on the main instances", share, PVName(share))
+		}
 	}
 	// the pods before their volumes
 	for _, gc := range []struct {
@@ -154,6 +175,12 @@ func Reconcile(ctx context.Context, c Client) error {
 	return nil
 }
 
+// PVName is the PersistentVolume a share's PVC is bound to with [git_pods] PERSISTENT_VOLUMES: the operator creates
+// it (`gitdepo admin git-pods pv-manifests`), the controller only claims it.
+func PVName(share string) string {
+	return gitpod.Namespace() + "-" + share
+}
+
 func selector() string {
 	return labelManagedBy + "=" + managedBy + "," + labelInstance + "=" + setting.GitPods.Instance + "," + labelName + "=" + podName
 }
@@ -167,16 +194,19 @@ func meta(name, share string) map[string]any {
 }
 
 // pvc is the share's volume. It is named like the share, so a StorageClass can name its directory or file share
-// after ${pvc.metadata.name}: the same storage the main instances mount at STORAGE_SHARES_ROOT/<share>.
+// after ${pvc.metadata.name}: the same storage the main instances mount at STORAGE_SHARES_ROOT/<share>. With
+// PERSISTENT_VOLUMES it claims the PersistentVolume PVName(share) and no StorageClass.
 func pvc(share string) Object {
-	return Object{
-		"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(share, share),
-		"spec": map[string]any{
-			"accessModes":      []string{"ReadWriteMany"},
-			"storageClassName": setting.GitPods.StorageClass,
-			"resources":        map[string]any{"requests": map[string]any{"storage": setting.GitPods.StorageSize}},
-		},
+	spec := map[string]any{
+		"accessModes":      []string{"ReadWriteMany"},
+		"storageClassName": setting.GitPods.StorageClass,
+		"resources":        map[string]any{"requests": map[string]any{"storage": setting.GitPods.StorageSize}},
 	}
+	if setting.GitPods.PersistentVolumes {
+		spec["storageClassName"] = ""
+		spec["volumeName"] = PVName(share)
+	}
+	return Object{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(share, share), "spec": spec}
 }
 
 func service(share string) Object {

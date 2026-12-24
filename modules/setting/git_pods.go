@@ -14,11 +14,15 @@ import (
 // instances run git over HTTP for repositories on a project share (p-...) in that project's Git pods, and one of them
 // (the leader) keeps a PVC, a Deployment and a Service per project share in NAMESPACE.
 var GitPods = struct {
-	Enabled           bool
-	Namespace         string // empty: the namespace of the service account the instance runs as
-	Instance          string // value of the app.kubernetes.io/instance label of every object the controller makes
-	Image             string
-	StorageClass      string
+	Enabled      bool
+	Namespace    string // empty: the namespace of the service account the instance runs as
+	Instance     string // value of the app.kubernetes.io/instance label of every object the controller makes
+	Image        string
+	StorageClass string
+	// PersistentVolumes binds each project's PVC to a PersistentVolume the operator created, <namespace>-<share>,
+	// instead of having STORAGE_CLASS provision one: the controller never needs a cluster role, and the PV can point
+	// at storage gitdepo created itself (an Azure Files share of an organization's account).
+	PersistentVolumes bool
 	StorageSize       string
 	Port              int
 	MainURL           string // LOCAL_ROOT_URL of the Git pods: where their hooks reach the internal API
@@ -38,6 +42,7 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	GitPods.Instance = sec.Key("INSTANCE").MustString("gitdepo")
 	GitPods.Image = sec.Key("IMAGE").String()
 	GitPods.StorageClass = sec.Key("STORAGE_CLASS").String()
+	GitPods.PersistentVolumes = sec.Key("PERSISTENT_VOLUMES").MustBool(false)
 	GitPods.StorageSize = sec.Key("STORAGE_SIZE").MustString("100Gi")
 	GitPods.Port = sec.Key("PORT").MustInt(3000)
 	GitPods.MainURL = sec.Key("MAIN_URL").String()
@@ -51,11 +56,16 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 		return nil
 	}
 	switch {
-	case GitPods.Image == "", GitPods.StorageClass == "", GitPods.MainURL == "", GitPods.SecretName == "":
-		return errors.New("[git_pods] ENABLED needs IMAGE, STORAGE_CLASS, MAIN_URL and SECRET_NAME")
+	case GitPods.Image == "", GitPods.MainURL == "", GitPods.SecretName == "":
+		return errors.New("[git_pods] ENABLED needs IMAGE, MAIN_URL and SECRET_NAME")
+	case GitPods.PersistentVolumes == (GitPods.StorageClass != ""):
+		return errors.New("[git_pods] ENABLED needs either STORAGE_CLASS or PERSISTENT_VOLUMES = true")
+	case RepoStorage.Provider == "azure" && !GitPods.PersistentVolumes:
+		// a StorageClass would make a new share per PVC: the Git pods wouldn't see the share gitdepo created
+		return errors.New("[git_pods] with [repository] STORAGE_PROVIDER = azure needs PERSISTENT_VOLUMES = true")
 	case len(GitPods.TokenKey) < 32:
 		return errors.New("[git_pods] ENABLED needs a TOKEN_KEY of at least 32 characters")
-	case !gitPodsNamePattern.MatchString(GitPods.Instance), !gitPodsNamePattern.MatchString(GitPods.StorageClass),
+	case !gitPodsNamePattern.MatchString(GitPods.Instance), GitPods.StorageClass != "" && !gitPodsNamePattern.MatchString(GitPods.StorageClass),
 		!gitPodsNamePattern.MatchString(GitPods.SecretName), GitPods.Namespace != "" && !gitPodsNamePattern.MatchString(GitPods.Namespace):
 		return errors.New("[git_pods] NAMESPACE, INSTANCE, STORAGE_CLASS and SECRET_NAME must be Kubernetes names")
 	case GitPods.Port < 1 || GitPods.Port > 65535, GitPods.ReconcileInterval < time.Second:

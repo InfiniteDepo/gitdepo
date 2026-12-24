@@ -42,6 +42,7 @@ func cmdAdmin() *cli.Command {
 			subcmdSecretPurge(),
 			subcmdRepoBundle(),
 			subcmdRules(),
+			subcmdGitPods(),
 		},
 	}
 }

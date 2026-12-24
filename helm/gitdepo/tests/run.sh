@@ -42,6 +42,7 @@ golden ha-off                               # one instance: unchanged by the HA 
 golden ha-shared -f "$tests/values-ha.yaml" # several instances, in-chart Redis, data on the shared volume
 golden aks -f "$chart/examples/values-aks.yaml"
 golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
+golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" --set gitPods.persistentVolumes=true --set gitPods.storageClassName=
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
@@ -57,6 +58,7 @@ refused "gitPods.existingSecret (TOKEN_KEY) is required" "${pods[@]}" --set gitP
 refused "gitPods.storageClassName is required" "${pods[@]}" --set gitPods.storageClassName=
 refused "gitPods.storageClassName must start with gitdepo- (the release namespace)" "${pods[@]}" --set gitPods.storageClassName=azurefile-csi-nfs
 refused "gitPods.enabled needs persistence.accessModes [ReadWriteMany]" -f "$tests/values-git-pods.yaml"
+refused "gitPods.storageClassName must be empty with gitPods.persistentVolumes" "${pods[@]}" --set gitPods.persistentVolumes=true
 
 # an existing claim isn't checked for ReadWriteMany (its access modes aren't known here)
 render "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}' --set persistence.existingClaim=shared >/dev/null

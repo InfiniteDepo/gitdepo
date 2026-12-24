@@ -265,21 +265,30 @@ func provisionInBackground(share string) {
 	}
 }
 
-// Usage returns the bytes the share holds, as Azure reports them.
-func (provider) Usage(ctx context.Context, share string) (int64, error) {
+// Location returns the storage account and the Azure share name of a share once it is ready in Azure ("" before).
+func Location(ctx context.Context, share string) (account, name string, err error) {
 	row, err := repo_model.GetAzureStorageShare(ctx, share)
 	if err != nil || row == nil || !row.Ready {
-		return 0, err // a share that doesn't exist yet holds 0 bytes
+		return "", "", err
 	}
 	acc, err := repo_model.GetAzureStorageAccount(ctx, row.Account)
 	if err != nil {
-		return 0, err
+		return "", "", err
+	}
+	return row.Account, azureShareName(acc != nil, share), nil
+}
+
+// Usage returns the bytes the share holds, as Azure reports them.
+func (provider) Usage(ctx context.Context, share string) (int64, error) {
+	account, name, err := Location(ctx, share)
+	if err != nil || account == "" {
+		return 0, err // a share that doesn't exist yet holds 0 bytes
 	}
 	c, err := getClient()
 	if err != nil {
 		return 0, err
 	}
-	return c.shareUsage(ctx, row.Account, azureShareName(acc != nil, share))
+	return c.shareUsage(ctx, account, name)
 }
 
 // ResumeAll prepares every share whose preparation stopped (a crash, a restart, an Azure error) and whose next try is

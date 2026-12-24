@@ -29,7 +29,9 @@ func TestRESTClient(t *testing.T) {
 		case http.MethodPatch:
 			if r.URL.Path == "/api/v1/namespaces/ns/services/forbidden" {
 				http.Error(w, `{"reason":"Forbidden"}`, http.StatusForbidden)
+				return
 			}
+			_, _ = w.Write([]byte(`{"kind":"Deployment","status":{"phase":"Bound"}}`))
 		}
 	}))
 	defer srv.Close()
@@ -37,12 +39,15 @@ func TestRESTClient(t *testing.T) {
 	require.NoError(t, os.WriteFile(tokenFile, []byte("sa-token\n"), 0o600))
 	c := &restClient{base: srv.URL, namespace: "ns", tokenFile: tokenFile, http: srv.Client()}
 
-	require.NoError(t, c.Apply(t.Context(), Deployments, "git-p-1", Object{"kind": "Deployment"}))
+	stored, err := c.Apply(t.Context(), Deployments, "git-p-1", Object{"kind": "Deployment"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"phase": "Bound"}, stored["status"], "the object as the API server stored it")
 	names, err := c.List(t.Context(), Deployments, "a=b,c=d")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"git-p-1", "git-p-2"}, names)
 	require.NoError(t, c.Delete(t.Context(), PVCs, "p-1"))
-	require.ErrorContains(t, c.Apply(t.Context(), Services, "forbidden", Object{}), "403")
+	_, err = c.Apply(t.Context(), Services, "forbidden", Object{})
+	require.ErrorContains(t, err, "403")
 
 	assert.Equal(t, []call{
 		{"PATCH", "/apis/apps/v1/namespaces/ns/deployments/git-p-1?fieldManager=gitdepo&force=true", "application/apply-patch+yaml", "Bearer sa-token", `{"kind":"Deployment"}`},

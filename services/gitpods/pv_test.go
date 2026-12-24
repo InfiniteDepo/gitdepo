@@ -1,0 +1,77 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package gitpods
+
+import (
+	"strings"
+	"testing"
+
+	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
+	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
+)
+
+func decodePVs(t *testing.T, out string) map[string]map[string]any {
+	pvs := map[string]map[string]any{}
+	dec := yaml.NewDecoder(strings.NewReader(out))
+	for {
+		var pv map[string]any
+		if err := dec.Decode(&pv); err != nil {
+			break
+		}
+		if pv != nil {
+			pvs[pv["metadata"].(map[string]any)["name"].(string)] = pv
+		}
+	}
+	return pvs
+}
+
+func TestPVManifests(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.PersistentVolumes, true))
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	setShare(t, 4, "o-3-direct") // no Git pods
+	ctx := t.Context()
+
+	t.Run("local", func(t *testing.T) {
+		var out strings.Builder
+		require.Error(t, PVManifests(ctx, &out, PVOptions{}), "the NFS export is needed")
+		require.NoError(t, PVManifests(ctx, &out, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))
+		pvs := decodePVs(t, out.String())
+		require.Len(t, pvs, 2)
+		spec := pvs["gitdepo-p-1"]["spec"].(map[string]any)
+		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "p-1"}, spec["claimRef"], "only the share's PVC binds it")
+		assert.Equal(t, "Retain", spec["persistentVolumeReclaimPolicy"])
+		assert.Empty(t, spec["storageClassName"])
+		assert.Contains(t, spec["mountOptions"], "hard")
+		assert.Equal(t, map[string]any{"server": "nfs.example", "share": "/export/shares", "subDir": "p-1"},
+			spec["csi"].(map[string]any)["volumeAttributes"])
+		assert.Contains(t, pvs, "gitdepo-p-2")
+	})
+
+	t.Run("azure", func(t *testing.T) {
+		t.Cleanup(test.MockVariableValue(&setting.RepoStorage.Provider, "azure"))
+		t.Cleanup(test.MockVariableValue(&setting.RepoStorage.Azure.ResourceGroup, "rg-git"))
+		require.NoError(t, db.Insert(ctx, &repo_model.AzureStorageAccount{Name: "gdorg1abcd", OwnerID: 1}))
+		require.NoError(t, db.Insert(ctx, &repo_model.AzureStorageShare{Share: "p-1", Account: "gdorg1abcd", Ready: true}))
+		require.NoError(t, db.Insert(ctx, &repo_model.AzureStorageShare{Share: "p-2", Account: "gdpool", Ready: false}))
+		var out strings.Builder
+		require.NoError(t, PVManifests(ctx, &out, PVOptions{}))
+		assert.Contains(t, out.String(), "# p-2: not ready in Azure yet")
+		pvs := decodePVs(t, out.String())
+		require.Len(t, pvs, 1)
+		csi := pvs["gitdepo-p-1"]["spec"].(map[string]any)["csi"].(map[string]any)
+		assert.Equal(t, "file.csi.azure.com", csi["driver"])
+		assert.Equal(t, map[string]any{"resourceGroup": "rg-git", "storageAccount": "gdorg1abcd", "shareName": "p-1", "protocol": "nfs"},
+			csi["volumeAttributes"])
+	})
+}

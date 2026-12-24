@@ -309,7 +309,8 @@ spec:
 ---
 # Source: gitdepo/templates/git-pods.yaml
 # An example: everything the controller creates or changes must be a labelled Git pod object of this release, PVCs
-# only of StorageClasses named for the release namespace, Services only ClusterIP, and Deployments only of the
+# only of StorageClasses named for the release namespace (with persistentVolumes: only of the PersistentVolume named
+# for the release namespace and the PVC, and no StorageClass), Services only ClusterIP, and Deployments only of the
 # release's image, non-root, without host access or a service account token, with emptyDir and PVC volumes only.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy

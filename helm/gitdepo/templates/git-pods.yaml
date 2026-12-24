@@ -34,7 +34,8 @@ subjects:
 {{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
 ---
 # An example: everything the controller creates or changes must be a labelled Git pod object of this release, PVCs
-# only of StorageClasses named for the release namespace, Services only ClusterIP, and Deployments only of the
+# only of StorageClasses named for the release namespace (with persistentVolumes: only of the PersistentVolume named
+# for the release namespace and the PVC, and no StorageClass), Services only ClusterIP, and Deployments only of the
 # release's image, non-root, without host access or a service account token, with emptyDir and PVC volumes only.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -69,11 +70,20 @@ spec:
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == {{ .Release.Name | quote }} &&
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod'
       message: only labelled Git pod objects of this release
+    {{- if .Values.gitPods.persistentVolumes }}
+    - expression: >-
+        request.resource.resource != 'persistentvolumeclaims' ||
+        (has(object.spec.storageClassName) && object.spec.storageClassName == '' &&
+        has(object.spec.volumeName) && object.spec.volumeName == {{ printf "%s-" .Release.Namespace | quote }} + object.metadata.name &&
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource))
+      message: PVCs only of the PersistentVolume {{ .Release.Namespace }}-<PVC name>, ReadWriteMany, without StorageClass
+    {{- else }}
     - expression: >-
         request.resource.resource != 'persistentvolumeclaims' ||
         (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith({{ printf "%s-" .Release.Namespace | quote }}) &&
         object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.volumeName) && !has(object.spec.dataSource))
       message: PVCs only of StorageClasses named {{ .Release.Namespace }}-..., ReadWriteMany, never bound to an existing volume
+    {{- end }}
     - expression: "request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
       message: Services only of type ClusterIP
     - expression: >-

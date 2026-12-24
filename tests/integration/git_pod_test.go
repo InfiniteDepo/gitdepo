@@ -70,6 +70,25 @@ func TestGitPodRouting(t *testing.T) {
 		repoURL.User = url.UserPassword(user2.Name, userPassword)
 		dst := t.TempDir()
 
+		// until the controller made the pod (or while its volume is missing), git runs on the main instance's mount
+		t.Run("no Git pod yet", func(t *testing.T) {
+			defer test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })()
+			for _, state := range map[string]string{"none": "", "no volume": repo_model.GitPodNoVolume} {
+				states := map[string]string{}
+				if state != "" {
+					states[share] = state
+				}
+				_, err := repo_model.SetGitPodShares(ctx, states)
+				require.NoError(t, err)
+				doGitClone(t.TempDir(), &repoURL)(t)
+			}
+			// Site administration names the share and the PV it waits for
+			resp := loginUser(t, "user1").MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+			assert.Contains(t, NewHTMLParser(t, resp.Body).Find("table.git-pods-no-volume").Text(), share)
+		})
+		_, err = repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+		require.NoError(t, err)
+
 		t.Run("clone", doGitClone(dst, &repoURL))
 		t.Run("push", func(t *testing.T) {
 			doGitCreateBranch(dst, "from-pod")(t)
