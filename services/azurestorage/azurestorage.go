@@ -137,7 +137,7 @@ func (t *target) accountOwner() int64 {
 // organization: its account), o-<org>-direct or u-<user>.
 func resolveShare(ctx context.Context, share string) (*target, error) {
 	if len(share) > 63 || !shareNamePattern.MatchString(share) {
-		return nil, fmt.Errorf("invalid Azure share name %q", share)
+		return nil, permanent(fmt.Errorf("invalid Azure share name %q", share))
 	}
 	var t target
 	switch share[0] {
@@ -226,7 +226,8 @@ func (provider) ProjectShareFollowsOwner() bool { return setting.RepoStorage.Azu
 // CreateShare answers whether the share is ready. It never waits for Azure (a new account takes minutes, and it runs
 // inside the transaction that creates a repository): it starts the preparation in the background, unless a failed
 // one waits for its next try, and returns repostorage.ErrShareNotReady, so the creation is refused with a retryable
-// answer until the share is ready.
+// answer until the share is ready. A share that can never be ready (abandoned, its project or owner gone, a name of the
+// wrong kind) returns that error instead.
 func (provider) CreateShare(ctx context.Context, share string) error {
 	row, err := repo_model.GetAzureStorageShare(ctx, share)
 	if err != nil {
@@ -235,7 +236,15 @@ func (provider) CreateShare(ctx context.Context, share string) error {
 	if row != nil && row.Ready {
 		return nil
 	}
-	if row == nil || !row.Abandoned && row.NextAttempt <= timeutil.TimeStampNow() {
+	if row != nil && row.Abandoned {
+		return fmt.Errorf("share %s: %w", share, errOwnerGone)
+	}
+	// a share that can never be prepared (its project or owner is gone, or not of its kind) is an error at once, not
+	// "not ready" for ever: a move to it fails instead of waiting; this reads only the database
+	if _, err := resolveShare(ctx, share); errors.Is(err, errOwnerGone) || isPermanent(err) {
+		return err
+	}
+	if row == nil || row.NextAttempt <= timeutil.TimeStampNow() {
 		go provisionInBackground(share)
 	}
 	return repostorage.ErrShareNotReady{Share: share}

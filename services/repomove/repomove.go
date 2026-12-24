@@ -112,11 +112,17 @@ func Dispatch(ctx context.Context) error {
 		}
 		// a move takes a slot only once its target share is there: an account being created (or held back by its
 		// limit) would hold the slot for minutes, for every project of the installation
-		if err := repostorage.GetProvider().CreateShare(held, m.TargetShare); err != nil {
-			if !repostorage.IsErrShareNotReady(err) {
-				log.Warn("Repository move %d: target share %s: %v", m.ID, m.TargetShare, err)
-			}
+		if err := repostorage.GetProvider().CreateShare(held, m.TargetShare); repostorage.IsErrShareNotReady(err) {
 			notReady = append(notReady, m.TargetShare)
+			continue
+		} else if err != nil {
+			// it will never be ready (e.g. the destination organization was deleted): the move fails, as it did when
+			// the copy prepared its target
+			log.Error("Repository move %d: prepare the target: %v", m.ID, err)
+			if err := stop(held, m, repo_model.RepoMoveFailed, fmt.Sprintf("prepare the target: %v", err)); err != nil &&
+				!errors.Is(err, repo_model.ErrRepoMoveStateChanged) {
+				return err
+			}
 			continue
 		}
 		m.State = repo_model.RepoMoveQueued

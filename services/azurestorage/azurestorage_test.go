@@ -610,7 +610,7 @@ func TestFailureBackoff(t *testing.T) {
 		assert.Equal(t, before, system_model.CountNotices(db.DefaultContext))
 		due(t)
 		require.NoError(t, ResumeAll(t.Context()))
-		require.ErrorAs(t, provider{}.CreateShare(t.Context(), share), &repostorage.ErrShareNotReady{})
+		require.ErrorIs(t, provider{}.CreateShare(t.Context(), share), errOwnerGone, "never ready: a move to it fails")
 		assert.Equal(t, requests, f.requestCount(), "an abandoned share is never tried again")
 	})
 }
@@ -733,5 +733,12 @@ func TestProjectMovedShare(t *testing.T) {
 	for _, share := range []string{"p-" + id + "-o2", "p-" + id + "-o999999", "p-999999-o17"} {
 		assert.Zero(t, unittest.GetCount(t, &repo_model.AzureStorageShare{Share: share}), share)
 	}
+	assert.Equal(t, requests, f.requestCount(), "no ARM request")
+
+	// CreateShare answers them with the error at once, not "not ready": a move there fails instead of waiting
+	require.ErrorIs(t, provider{}.CreateShare(t.Context(), "p-"+id+"-o999999"), errOwnerGone)
+	require.ErrorIs(t, provider{}.CreateShare(t.Context(), "p-999999-o17"), errOwnerGone)
+	assert.True(t, isPermanent(provider{}.CreateShare(t.Context(), "p-"+id+"-o2")))
+	time.Sleep(100 * time.Millisecond) // a background try would have asked Azure by now
 	assert.Equal(t, requests, f.requestCount(), "no ARM request")
 }
