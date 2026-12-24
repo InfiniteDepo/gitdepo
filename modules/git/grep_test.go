@@ -5,10 +5,13 @@ package git
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -186,10 +189,69 @@ func TestGrepLongFiles(t *testing.T) {
 	err = CommitChanges(tmpDir, CommitChangesOptions{Message: "Long file"})
 	require.NoError(t, err)
 
+	// a long line is found, but only its start is kept
 	res, err := GrepSearch(t.Context(), gitRepo, "a", GrepOptions{})
 	require.NoError(t, err)
 	assert.Len(t, res, 1)
-	assert.Len(t, res[0].LineCodes[0], 65*1024)
+	assert.LessOrEqual(t, len(res[0].LineCodes[0]), grepMaxLineBytes)
+	assert.Greater(t, len(res[0].LineCodes[0]), grepMaxLineBytes-16) // less the line number and column
+}
+
+func TestGrepLimits(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(DefaultContext, tmpDir, false, Sha1ObjectFormat.Name()))
+	gitRepo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	// a line of multi-byte runes is cut at a rune start
+	require.NoError(t, os.WriteFile(path.Join(tmpDir, "runes"), []byte("x"+strings.Repeat("é", 2000)), 0o666))
+	for i := range 20 {
+		require.NoError(t, os.WriteFile(path.Join(tmpDir, fmt.Sprintf("file%02d", i)), bytes.Repeat([]byte("needle\n"), 100), 0o666))
+	}
+	require.NoError(t, AddChanges(tmpDir, true))
+	require.NoError(t, CommitChanges(tmpDir, CommitChangesOptions{Message: "fixtures"}))
+
+	res, err := GrepSearch(t.Context(), gitRepo, "xé", GrepOptions{})
+	require.NoError(t, err)
+	require.Len(t, res, 1)
+	assert.True(t, utf8.ValidString(res[0].LineCodes[0]))
+	assert.LessOrEqual(t, len(res[0].LineCodes[0]), grepMaxLineBytes)
+
+	res, err = GrepSearch(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 3})
+	require.NoError(t, err)
+	assert.Len(t, res, 3)
+
+	// the output limit stops reading early
+	res, err = GrepSearch(t.Context(), gitRepo, "needle", GrepOptions{MaxResultLimit: 100, MatchesPerFile: 100, MaxOutputBytes: 2000})
+	require.NoError(t, err)
+	assert.NotEmpty(t, res)
+	assert.Less(t, len(res), 20)
+}
+
+func TestGrepNoOptionInjection(t *testing.T) {
+	tmpDir := t.TempDir()
+	require.NoError(t, InitRepository(DefaultContext, tmpDir, false, Sha1ObjectFormat.Name()))
+	gitRepo, err := openRepositoryWithDefaultContext(tmpDir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	require.NoError(t, os.WriteFile(path.Join(tmpDir, "README"), []byte("call --open-files-in-pager=x\nuse -P here\n"), 0o666))
+	require.NoError(t, AddChanges(tmpDir, true))
+	require.NoError(t, CommitChanges(tmpDir, CommitChangesOptions{Message: "fixtures"}))
+
+	for _, mode := range []GrepMode{FixedGrepMode, FixedAnyGrepMode, RegExpGrepMode} {
+		for _, q := range []string{"--open-files-in-pager=x", "-P"} {
+			res, err := GrepSearch(t.Context(), gitRepo, q, GrepOptions{Mode: mode})
+			require.NoError(t, err, "%s %v", q, mode)
+			require.Len(t, res, 1, "%s %v", q, mode)
+			assert.Equal(t, "README", res[0].Filename)
+		}
+	}
+
+	// a ref that looks like an option is refused, never run
+	_, err = GrepSearch(t.Context(), gitRepo, "x", GrepOptions{RefName: "--open-files-in-pager=touch"})
+	require.Error(t, err)
 }
 
 func TestGrepRefs(t *testing.T) {
@@ -251,4 +313,31 @@ func TestGrepCanHazRegexOnDemand(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, res, 1)
 	assert.Equal(t, "matching", res[0].Filename)
+
+	// extended expressions, never Perl ones
+	res, err = GrepSearch(t.Context(), gitRepo, "ma(t|x)ch!", GrepOptions{Mode: RegExpGrepMode})
+	require.NoError(t, err)
+	assert.Len(t, res, 1)
+	res, err = GrepSearch(t.Context(), gitRepo, "a(?=tch)", GrepOptions{Mode: RegExpGrepMode})
+	if err == nil {
+		assert.Empty(t, res)
+	}
+}
+
+func TestGrepRefCommit(t *testing.T) {
+	repo, err := openRepositoryWithDefaultContext(filepath.Join(testReposDir, "language_stats_repo"))
+	require.NoError(t, err)
+	defer repo.Close()
+
+	head, err := repo.GetBranchCommit("master")
+	require.NoError(t, err)
+	for _, ref := range []string{"master", head.ID.String(), head.ID.String()[:10]} {
+		c, err := GrepRefCommit(repo, ref)
+		require.NoError(t, err, ref)
+		assert.Equal(t, head.ID, c.ID)
+	}
+	for _, ref := range []string{"", "missing", "-P", "--open-files-in-pager=x", "master~1", "master:README", "master\nHEAD", "HEAD@{1}", "0000000000"} {
+		_, err := GrepRefCommit(repo, ref)
+		assert.True(t, IsErrNotExist(err), "%q: %v", ref, err)
+	}
 }

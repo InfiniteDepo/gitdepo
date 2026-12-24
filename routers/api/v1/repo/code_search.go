@@ -9,11 +9,17 @@ import (
 	"slices"
 	"strings"
 
+	access_model "forgejo.org/models/perm/access"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
+	"forgejo.org/modules/git"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
+
+	"xorm.io/builder"
 )
 
 // SearchCode searches the indexed code of a repository
@@ -22,6 +28,9 @@ func SearchCode(ctx *context.APIContext) {
 	// ---
 	// summary: Search the code of a repository
 	// description: Only the default branch and the branches repo admins chose for code search are indexed.
+	//   With `ref`, the search runs on that branch, tag or commit with git grep instead of the index; it
+	//   finds at most 500 files and 20 lines per file, stops after 4 MiB of output or the git grep timeout, and
+	//   `regex` means POSIX extended expressions.
 	// produces:
 	// - application/json
 	// parameters:
@@ -44,9 +53,13 @@ func SearchCode(ctx *context.APIContext) {
 	//   in: query
 	//   description: an indexed branch, or "all" for every indexed branch. Default is the default branch.
 	//   type: string
+	// - name: ref
+	//   in: query
+	//   description: a branch, tag or commit ID to search exactly with git grep, indexed or not. Not with `branch`.
+	//   type: string
 	// - name: mode
 	//   in: query
-	//   description: how to match the term. "fuzzy" needs fuzzy search to be enabled, "regex" a code indexer that supports it.
+	//   description: how to match the term. "fuzzy" needs fuzzy search to be enabled and no `ref`, "regex" a code indexer that supports it or a `ref`.
 	//   type: string
 	//   enum: [exact, union, fuzzy, regex]
 	//   default: exact
@@ -70,37 +83,24 @@ func SearchCode(ctx *context.APIContext) {
 	//   "503":
 	//     description: the code indexer is not available
 
+	keyword := strings.TrimSpace(ctx.FormString("q"))
+	if ctx.FormString("ref") != "" {
+		grepSearchCode(ctx, keyword)
+		return
+	}
+
 	if !setting.Indexer.RepoIndexerEnabled {
 		ctx.Error(http.StatusServiceUnavailable, "", "code search is not enabled")
 		return
 	}
 
-	keyword := strings.TrimSpace(ctx.FormString("q"))
 	if keyword == "" {
 		ctx.Error(http.StatusUnprocessableEntity, "", "q is required")
 		return
 	}
 
-	var mode code_indexer.SearchMode
-	switch m := ctx.FormString("mode"); m {
-	case "", "exact":
-		mode = code_indexer.SearchModeExact
-	case "union":
-		mode = code_indexer.SearchModeUnion
-	case "fuzzy":
-		if !setting.Indexer.RepoIndexerEnableFuzzy {
-			ctx.Error(http.StatusUnprocessableEntity, "", "fuzzy search is not enabled")
-			return
-		}
-		mode = code_indexer.SearchModeFuzzy
-	case "regex":
-		if !code_indexer.SupportsRegex() {
-			ctx.Error(http.StatusUnprocessableEntity, "", "regex search is not supported by the code indexer")
-			return
-		}
-		mode = code_indexer.SearchModeRegex
-	default:
-		ctx.Error(http.StatusUnprocessableEntity, "", "unknown mode "+m)
+	mode, ok := indexerSearchMode(ctx)
+	if !ok {
 		return
 	}
 
@@ -163,5 +163,234 @@ func SearchCode(ctx *context.APIContext) {
 
 	ctx.SetTotalCountHeader(int64(total))
 	ctx.SetLinkHeader(total, listOptions.PageSize)
+	ctx.JSON(http.StatusOK, apiResults)
+}
+
+// indexerSearchMode reads the mode of an indexer search; false when it answered the request.
+func indexerSearchMode(ctx *context.APIContext) (code_indexer.SearchMode, bool) {
+	switch m := ctx.FormString("mode"); m {
+	case "", "exact":
+		return code_indexer.SearchModeExact, true
+	case "union":
+		return code_indexer.SearchModeUnion, true
+	case "fuzzy":
+		if !setting.Indexer.RepoIndexerEnableFuzzy {
+			ctx.Error(http.StatusUnprocessableEntity, "", "fuzzy search is not enabled")
+			return 0, false
+		}
+		return code_indexer.SearchModeFuzzy, true
+	case "regex":
+		if !code_indexer.SupportsRegex() {
+			ctx.Error(http.StatusUnprocessableEntity, "", "regex search is not supported by the code indexer")
+			return 0, false
+		}
+		return code_indexer.SearchModeRegex, true
+	default:
+		ctx.Error(http.StatusUnprocessableEntity, "", "unknown mode "+m)
+		return 0, false
+	}
+}
+
+// SearchCodeAll searches the indexed code of every repository the caller can read
+func SearchCodeAll(ctx *context.APIContext) {
+	// swagger:operation GET /search/code repository searchCode
+	// ---
+	// summary: Search the code of every repository the caller can read
+	// description: Searches the default branch of each repository in the code index. Repositories the caller
+	//   (or the token's repository restriction) can't read are left out, also from the total count.
+	// produces:
+	// - application/json
+	// parameters:
+	// - name: q
+	//   in: query
+	//   description: the search term, at most 256 characters
+	//   type: string
+	//   required: true
+	// - name: mode
+	//   in: query
+	//   description: how to match the term. "fuzzy" needs fuzzy search to be enabled, "regex" a code indexer that supports it.
+	//   type: string
+	//   enum: [exact, union, fuzzy, regex]
+	//   default: exact
+	// - name: language
+	//   in: query
+	//   description: only files of this language
+	//   type: string
+	// - name: page
+	//   in: query
+	//   description: page number of results to return (1-based)
+	//   type: integer
+	// - name: limit
+	//   in: query
+	//   description: page size of results
+	//   type: integer
+	// responses:
+	//   "200":
+	//     "$ref": "#/responses/CodeSearchResults"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+	//   "503":
+	//     description: the code indexer is not available
+
+	if !setting.Indexer.RepoIndexerEnabled {
+		ctx.Error(http.StatusServiceUnavailable, "", "code search is not enabled")
+		return
+	}
+	keyword := strings.TrimSpace(ctx.FormString("q"))
+	if keyword == "" {
+		ctx.Error(http.StatusUnprocessableEntity, "", "q is required")
+		return
+	}
+	mode, ok := indexerSearchMode(ctx)
+	if !ok {
+		return
+	}
+
+	cond := repo_model.AccessibleRepositoryCondition(ctx.Doer(), unit.TypeCode).
+		And(builder.Eq{"trashed_unix": 0}, ctx.Reducer().RepoReadAccessFilter())
+	if ctx.PublicOnly() {
+		cond = cond.And(builder.Eq{"is_private": false})
+	}
+	repoIDs, err := repo_model.SearchRepositoryIDsByCondition(ctx, cond)
+	if err != nil {
+		ctx.InternalServerError(err)
+		return
+	}
+
+	listOptions := utils.GetListOptions(ctx)
+	apiResults := []api.CodeSearchResult{}
+	total := 0
+	if len(repoIDs) > 0 {
+		var results code_indexer.Results
+		total, results, _, err = code_indexer.PerformSearch(ctx, &code_indexer.SearchOptions{
+			RepoIDs:   repoIDs,
+			Keyword:   keyword,
+			Mode:      mode,
+			Language:  ctx.FormString("language"),
+			Paginator: &listOptions,
+		})
+		if errors.Is(err, code_indexer.ErrInvalidQuery) {
+			ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+			return
+		} else if err != nil {
+			if !code_indexer.IsAvailable(ctx) {
+				ctx.Error(http.StatusServiceUnavailable, "", "the code indexer is not available")
+				return
+			}
+			ctx.InternalServerError(err)
+			return
+		}
+
+		repos, err := repo_model.GetRepositoriesMapByIDs(ctx, results.RepoIDs())
+		if err != nil {
+			ctx.InternalServerError(err)
+			return
+		}
+		readable := make(map[int64]bool, len(repos))
+		for id, repo := range repos {
+			perm, err := access_model.GetUserRepoPermissionWithReducer(ctx, repo, ctx.Doer(), ctx.Reducer())
+			if err != nil {
+				ctx.InternalServerError(err)
+				return
+			}
+			readable[id] = perm.CanRead(unit.TypeCode)
+		}
+		for _, r := range results {
+			if !readable[r.RepoID] {
+				continue // the index is behind the database: the repository went away or the caller lost access
+			}
+			repo := repos[r.RepoID]
+			if r.Branch == "" || r.Branch == "HEAD" {
+				r.Branch = repo.DefaultBranch
+			}
+			lines := make([]int, 0, len(r.Lines))
+			for _, l := range r.Lines {
+				lines = append(lines, l.Num)
+			}
+			apiResults = append(apiResults, api.CodeSearchResult{
+				Repository:  repo.FullName(),
+				Filename:    r.Filename,
+				Branch:      r.Branch,
+				CommitID:    r.CommitID,
+				Language:    r.Language,
+				LineNumbers: lines,
+			})
+		}
+	}
+
+	ctx.SetTotalCountHeader(int64(total))
+	ctx.SetLinkHeader(total, listOptions.PageSize)
+	ctx.JSON(http.StatusOK, apiResults)
+}
+
+// grepMaxFiles is the most files a search at a ref finds.
+const grepMaxFiles = 500
+
+// grepSearchCode searches the repository at the ref of the request with git grep.
+func grepSearchCode(ctx *context.APIContext, keyword string) {
+	if keyword == "" {
+		ctx.Error(http.StatusUnprocessableEntity, "", "q is required")
+		return
+	}
+	if len(keyword) > 256 { // the indexer's limit
+		ctx.Error(http.StatusUnprocessableEntity, "", "q is too long")
+		return
+	}
+	if ctx.FormString("branch") != "" {
+		ctx.Error(http.StatusUnprocessableEntity, "", "ref and branch can't be used together")
+		return
+	}
+	var mode git.GrepMode
+	switch m := ctx.FormString("mode"); m {
+	case "", "exact":
+		mode = git.FixedGrepMode
+	case "union":
+		mode = git.FixedAnyGrepMode
+	case "regex":
+		mode = git.RegExpGrepMode
+	default:
+		ctx.Error(http.StatusUnprocessableEntity, "", "mode "+m+" can't be used with ref")
+		return
+	}
+
+	commit, err := git.GrepRefCommit(ctx.Repo().GitRepo, ctx.FormString("ref"))
+	if git.IsErrNotExist(err) {
+		ctx.NotFound()
+		return
+	} else if err != nil {
+		ctx.InternalServerError(err)
+		return
+	}
+
+	res, err := git.GrepSearch(ctx, ctx.Repo().GitRepo, keyword, git.GrepOptions{
+		RefName:        commit.ID.String(),
+		MaxResultLimit: grepMaxFiles,
+		Mode:           mode,
+	})
+	if err != nil {
+		if mode == git.RegExpGrepMode && git.IsErrorExitCode(err, 128) {
+			ctx.Error(http.StatusUnprocessableEntity, "", "invalid regular expression")
+			return
+		}
+		ctx.InternalServerError(err)
+		return
+	}
+
+	listOptions := utils.GetListOptions(ctx)
+	skip, take := listOptions.GetSkipTake()
+	start := min(skip, len(res))
+	end := min(start+take, len(res))
+	apiResults := make([]api.CodeSearchResult, 0, end-start)
+	for _, r := range res[start:end] {
+		apiResults = append(apiResults, api.CodeSearchResult{
+			Filename:    r.Filename,
+			CommitID:    commit.ID.String(),
+			LineNumbers: r.LineNumbers,
+			Lines:       r.LineCodes,
+		})
+	}
+
+	ctx.SetTotalCountHeader(int64(len(res)))
+	ctx.SetLinkHeader(len(res), listOptions.PageSize)
 	ctx.JSON(http.StatusOK, apiResults)
 }

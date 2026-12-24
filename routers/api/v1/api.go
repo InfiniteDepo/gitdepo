@@ -927,6 +927,7 @@ func Routes() *web.Route {
 		}, func() []any { return []any{repoAccess()} })
 
 		// Repos (requires repo scope)
+		m.Get("/search/code", tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), common.RateLimitAPIHeavy, repo.SearchCodeAll)
 		m.Group("/repos", func() {
 			m.Get("/search", repo.Search)
 
@@ -1185,7 +1186,7 @@ func Routes() *web.Route {
 				}, reqAdmin(), reqToken())
 
 				m.Get("/editorconfig/{filename}", context.ReferencesGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetEditorconfig)
-				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, repo.SearchCode)
+				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(), repo.SearchCode)
 				m.Get("/merge-queue/*", reqRepoReader(unit.TypePullRequests), repo.ListMergeQueue)
 				m.Group("/pulls", func() {
 					m.Combo("").Get(repo.ListPullRequests).

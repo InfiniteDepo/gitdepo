@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
@@ -50,12 +51,45 @@ type GrepOptions struct {
 	ContextLineNumber int
 	Mode              GrepMode
 	Filename          string
+	MaxOutputBytes    int // stop reading git's output after this many bytes
 }
+
+// grepMaxLineBytes is the most of one matched line that is kept; the rest of a longer line is skipped.
+const grepMaxLineBytes = 1024
 
 func (opts *GrepOptions) ensureDefaults() {
 	opts.RefName = cmp.Or(opts.RefName, "HEAD")
 	opts.MaxResultLimit = cmp.Or(opts.MaxResultLimit, 50)
 	opts.MatchesPerFile = cmp.Or(opts.MatchesPerFile, 20)
+	opts.MaxOutputBytes = cmp.Or(opts.MaxOutputBytes, 4<<20)
+}
+
+// readGrepLine reads one line without its newline, keeping at most grepMaxLineBytes of it (cut at a
+// rune start) and counting every byte read in *n, so a very long line never sits in memory whole.
+func readGrepLine(r *bufio.Reader, n *int) (string, error) {
+	var line []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		*n += len(chunk)
+		if len(line) < grepMaxLineBytes+utf8.UTFMax {
+			line = append(line, chunk[:min(len(chunk), grepMaxLineBytes+utf8.UTFMax-len(line))]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		if err != nil && (err != io.EOF || len(line) == 0) {
+			return "", err
+		}
+		line = bytes.TrimSuffix(line, []byte{'\n'})
+		if len(line) > grepMaxLineBytes {
+			cut := grepMaxLineBytes
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut]
+		}
+		return string(line), nil
+	}
 }
 
 func hasPrefixFold(s, t string) bool {
@@ -96,7 +130,8 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 		// No `--column` -- regexp mode does not support highlighting in the
 		// current implementation as the length of the match is unknown from
 		// `grep` but required for highlighting.
-		cmd.AddArguments("--perl-regexp")
+		// POSIX extended expressions only: PCRE has no bound on backtracking.
+		cmd.AddArguments("--extended-regexp")
 	} else {
 		cmd.AddArguments("--fixed-strings", "--column")
 	}
@@ -170,17 +205,18 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 			isInBlock := false
 			scanner := bufio.NewReader(stdoutReader)
 			var res *GrepResult
+			read := 0
 			for {
-				line, err := scanner.ReadString('\n')
+				if read > opts.MaxOutputBytes {
+					cancel()
+					break
+				}
+				line, err := readGrepLine(scanner, &read)
 				if err != nil {
 					if err == io.EOF {
 						return nil
 					}
 					return err
-				}
-				// Remove delimiter.
-				if len(line) > 0 {
-					line = line[:len(line)-1]
 				}
 
 				if !isInBlock {
@@ -208,8 +244,8 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 					// We support highlighting only when `--column` parameter is used.
 					if lineCol, lineCode2, ok := strings.Cut(lineCode, "\x00"); ok {
 						lineColInt, _ := strconv.Atoi(lineCol)
-						start := lineColInt - 1
-						matchLen := len(lineCode2)
+						start := min(max(lineColInt-1, 0), len(lineCode2))
+						matchLen := len(lineCode2) - start
 						for _, word := range words {
 							if hasPrefixFold(lineCode2[start:], word) {
 								matchLen = len(word)
@@ -242,4 +278,20 @@ func GrepSearch(ctx context.Context, repo *Repository, search string, opts GrepO
 		return nil, fmt.Errorf("unable to run git grep: %w, stderr: %s", err, stderr.String())
 	}
 	return results, nil
+}
+
+// GrepRefCommit resolves the branch, tag or commit ID a search runs at. Anything else (revision syntax,
+// names that read as options) is not found, so the commit ID is all that reaches git grep.
+func GrepRefCommit(repo *Repository, ref string) (*Commit, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") || !IsValidRefPattern(ref) {
+		return nil, ErrNotExist{ID: ref}
+	}
+	commit, err := repo.GetBranchCommit(ref)
+	if IsErrNotExist(err) {
+		commit, err = repo.GetTagCommit(ref)
+	}
+	if IsErrNotExist(err) && sha256Pattern.MatchString(ref) {
+		commit, err = repo.GetCommit(ref)
+	}
+	return commit, err
 }
