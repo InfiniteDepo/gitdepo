@@ -397,6 +397,28 @@ func TestMergeForward(t *testing.T) {
 			assert.Empty(t, comments(pr, issues_model.CommentTypePRMergeForwardStopped))
 		})
 
+		t.Run("a read-only storage move holds it", func(t *testing.T) {
+			pr, row := mergedWithoutCascade(t, "fix-ro", "fixro.txt")
+			var end func()
+			defer test.MockVariableValue(&mergeforward.BeforeStepPush, func(_ context.Context, target string) {
+				if end == nil {
+					end = readOnlyMove(t, repo)
+				}
+			})()
+			ran, err := mergeforward.Run(t.Context(), row.ID)
+			require.NoError(t, err)
+			assert.False(t, ran, "the queue retries it")
+			assert.False(t, has(t, "release/2.0", "fixro.txt"))
+			assert.Empty(t, comments(pr, issues_model.CommentTypePRMergeForwardStopped))
+
+			end()
+			ran, err = mergeforward.Run(t.Context(), row.ID)
+			require.NoError(t, err)
+			assert.True(t, ran)
+			assert.True(t, has(t, "develop", "fixro.txt"))
+			require.Len(t, comments(pr, issues_model.CommentTypePRMergedForward), 1)
+		})
+
 		t.Run("a target that keeps moving stops it", func(t *testing.T) {
 			pr, row := mergedWithoutCascade(t, "fix-moving", "fixmoving.txt")
 			moves := 0

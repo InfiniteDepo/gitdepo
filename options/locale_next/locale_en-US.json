@@ -2398,6 +2398,8 @@
 	"admin.audit.action.repo.repository.transferred": "Transferred repository %s",
 	"repo.switching_storage": "This repository is switching storage, try again in a moment",
 	"repo.storage_preparing": "Storage for this repository is being prepared, try again in a minute",
+	"repo.read_only_move_banner": "This repository is moving to another storage location and is read-only until the move has finished: pushes, merges and edits are refused, comments and reviews still work.",
+	"repo.read_only_move": "This repository is read-only while it moves to another storage location, try again once the move has finished",
 	"admin.audit.action.repo.storage.move_started": "Started moving repository %s to another storage location",
 	"admin.audit.action.repo.storage.cutover": "Switched repository %s to its new storage location",
 	"admin.audit.action.repo.storage.move_finished": "Finished moving repository %s to another storage location",

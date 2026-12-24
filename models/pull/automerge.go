@@ -12,6 +12,8 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/timeutil"
+
+	"xorm.io/builder"
 )
 
 // AutoMerge represents a pull request scheduled for merging when checks succeed
@@ -147,7 +149,10 @@ func TakeDueScheduledAutoMerges(ctx context.Context, now timeutil.TimeStamp) ([]
 // A row is only returned by the caller that deleted it.
 func TakeExpiredScheduledAutoMerges(ctx context.Context, now timeutil.TimeStamp) ([]*AutoMerge, error) {
 	var expired []*AutoMerge
-	if err := db.GetEngine(ctx).Where("give_up_after_unix > 0 AND give_up_after_unix <= ?", now).Find(&expired); err != nil {
+	// a read-only storage move of the repository holds them until it ends
+	inReadOnlyMove := builder.Exists(builder.Select("1").From("pull_request").InnerJoin("repo_move", "repo_move.active = pull_request.base_repo_id").
+		Where(builder.Expr("pull_request.id = pull_auto_merge.pull_id").And(builder.Eq{"repo_move.read_only": true})))
+	if err := db.GetEngine(ctx).Where("give_up_after_unix > 0 AND give_up_after_unix <= ?", now).And(builder.Not{inReadOnlyMove}).Find(&expired); err != nil {
 		return nil, err
 	}
 	taken := make([]*AutoMerge, 0, len(expired))
@@ -161,6 +166,13 @@ func TakeExpiredScheduledAutoMerges(ctx context.Context, now timeutil.TimeStamp)
 		}
 	}
 	return taken, nil
+}
+
+// FindAutoMergePullIDsByBaseRepoID lists the pull requests of a repository with an auto merge.
+func FindAutoMergePullIDsByBaseRepoID(ctx context.Context, repoID int64) ([]int64, error) {
+	var ids []int64
+	return ids, db.GetEngine(ctx).Table("pull_auto_merge").Join("INNER", "pull_request", "pull_request.id = pull_auto_merge.pull_id").
+		Where("pull_request.base_repo_id = ?", repoID).Cols("pull_auto_merge.pull_id").Find(&ids)
 }
 
 // GetScheduleByBaseRepoID returns the auto merges of a repository that have a time or a deadline, keyed by pull ID

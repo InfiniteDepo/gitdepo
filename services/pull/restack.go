@@ -90,6 +90,12 @@ func Restack(ctx context.Context, doer *user_model.User, pr *issues_model.PullRe
 		return "", err
 	}
 
+	// the head repository takes the push, as in Update (CanRestack loaded it)
+	ctx, unlock, err := repo_module.LockWrite(ctx, pr.HeadRepo)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	ctx, release, err := lockPull(ctx, pr.ID)
 	if err != nil {
 		return "", err

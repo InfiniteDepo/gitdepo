@@ -685,8 +685,13 @@ func SyncPullMirror(ctx context.Context, repoID int64) bool {
 	if m.Repo == nil { // trashed
 		return false
 	}
-	if m.Repo.IsArchived { // read-only repositories are not synced, like push mirrors
-		log.Trace("SyncMirrors [repo: %-v]: archived, skipping", m.Repo)
+	readOnly, err := repo_model.IsReadOnlyForMove(ctx, repoID)
+	if err != nil {
+		log.Error("SyncMirrors [repo: %-v]: IsReadOnlyForMove: %v", m.Repo, err)
+		return false
+	}
+	if m.Repo.IsArchived || readOnly { // read-only repositories are not synced, like push mirrors
+		log.Trace("SyncMirrors [repo: %-v]: archived or read-only for a move, skipping", m.Repo)
 		if err = repo_model.TouchMirror(ctx, m); err != nil {
 			log.Error("SyncMirrors [repo: %-v]: failed to TouchMirror: %v", m.Repo, err)
 		}

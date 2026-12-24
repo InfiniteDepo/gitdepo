@@ -587,7 +587,7 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 		held, unlock, err := repo_module.LockWrite(ctx, h.repo)
 		if err != nil {
 			if repo_model.IsErrSwitchingStorage(err) {
-				refuseSwitching(ctx)
+				refuseSwitching(ctx, err)
 			} else if ctx.Err() == nil {
 				log.Error("Lock the repository for a push: %v", err)
 				ctx.Resp.WriteHeader(http.StatusInternalServerError)
@@ -680,10 +680,12 @@ func gitOperationHolder(ctx *context.Context) string {
 	return "ip:" + common.ClientIP(ctx.Req).String()
 }
 
-// refuseSwitching refuses a push that waited too long for the repository's storage switch.
-func refuseSwitching(ctx *context.Context) {
-	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
-	ctx.PlainText(http.StatusServiceUnavailable, repo_model.SwitchingStorageMessage)
+// refuseSwitching refuses a push that waited too long for the repository's storage switch, or came while the
+// repository is read-only during a move (err, a repo_model.ErrSwitchingStorage).
+func refuseSwitching(ctx *context.Context, err error) {
+	refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
+	ctx.PlainText(http.StatusServiceUnavailable, refusal.Error())
 }
 
 func refuseBusy(ctx *context.Context) {
@@ -765,8 +767,9 @@ func GetInfoRefs(ctx *context.Context) {
 			_, unlock, err := repo_module.LockWrite(ctx, h.repo)
 			if err != nil {
 				if repo_model.IsErrSwitchingStorage(err) {
-					ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
-					refuseGitPush(ctx, repo_model.SwitchingStorageMessage)
+					refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
+					ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
+					refuseGitPush(ctx, refusal.Error())
 				} else if ctx.Err() == nil {
 					log.Error("Lock the repository for a push: %v", err)
 					ctx.Resp.WriteHeader(http.StatusInternalServerError)

@@ -189,7 +189,7 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 	view.Parent = rowsByIndex[stack.Entries[current].ParentIndex]
 	view.Chain = view.Rows[:current+1]
 	ctx.Data["Stack"] = view
-	if ctx.Doer != nil && !ctx.Repo.PersonalRepoLocked && !ctx.Repo.Repository.IsArchived && len(view.Chain) <= pull_service.MaxMergeStackSize {
+	if ctx.Doer != nil && !ctx.Repo.WritesLocked() && !ctx.Repo.Repository.IsArchived && len(view.Chain) <= pull_service.MaxMergeStackSize {
 		if view.CanRestack, err = canRestackChain(ctx, stack.Entries[:current+1]); err != nil {
 			ctx.ServerError("canRestackChain", err)
 			return
@@ -268,7 +268,7 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 		ctx.ServerError("StackRequiresMergeQueue", err)
 		return
 	}
-	view.CanMerge = allowMerge && !view.MergeQueue && !ctx.Repo.PersonalRepoLocked && len(view.Styles) > 0
+	view.CanMerge = allowMerge && !view.MergeQueue && !ctx.Repo.WritesLocked() && len(view.Styles) > 0
 	if view.CanMerge && !view.TooLong && view.Blocked == "" {
 		prepareStackChildren(ctx, view, stack, current)
 	}
@@ -385,6 +385,11 @@ func stackCause(ctx *context.Context, issue *issues_model.Issue, stopped int64, 
 		return ctx.Tr("repo.pulls.stack.disallowed", lowerFirst(disallowed.Reason)), false, true
 	case errors.Is(cause, pull_service.ErrIsChecking):
 		return ctx.Tr("repo.pulls.stack.checking"), false, true
+	case repo_model.IsErrSwitchingStorage(cause):
+		if refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](cause); refusal.ReadOnly {
+			return ctx.Tr("repo.read_only_move"), true, true
+		}
+		return ctx.Tr("repo.switching_storage"), true, true
 	}
 	if message, ok := mergeCheckMessage(ctx, issue, cause); ok {
 		return message, false, true

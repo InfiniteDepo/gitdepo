@@ -774,7 +774,7 @@ func ServWriteLock(ctx *context.PrivateContext) {
 	held, release, err := repo_module.LockWrite(ctx, repo)
 	if err != nil {
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.JSON(http.StatusServiceUnavailable, private.Response{UserMsg: repo_model.SwitchingStorageMessage})
+			ctx.JSON(http.StatusServiceUnavailable, private.Response{UserMsg: err.Error()})
 			return
 		}
 		if ctx.Err() == nil {

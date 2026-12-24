@@ -387,22 +387,24 @@ func (ctx *APIContext) Error(status int, title string, obj any) {
 	})
 }
 
-// SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
-// Retry-After.
-func (ctx *APIContext) SwitchingStorage() {
-	ctx.storageUnavailable(repo_model.ErrSwitchingStorage{})
+// SwitchingStorage answers a change of git data refused by err, a repo_model.ErrSwitchingStorage (it waited too long
+// for its repository's storage switch, or the repository is read-only during a move): 503 with Retry-After.
+func (ctx *APIContext) SwitchingStorage(err error) {
+	ctx.storageUnavailable(err)
 }
 
-// storageUnavailable answers a change refused for its storage (a switch, or a share being prepared): 503 with
-// Retry-After.
+// storageUnavailable answers a change refused for its storage (a switch or read-only move, or a share being
+// prepared): 503 with Retry-After.
 func (ctx *APIContext) storageUnavailable(err error) {
-	retryAfter, msg := repo_model.SwitchingStorageRetryAfter, repo_model.SwitchingStorageMessage
 	if repostorage.IsErrShareNotReady(err) {
-		retryAfter, msg = repostorage.ShareNotReadyRetryAfter, repostorage.ShareNotReadyMessage
+		ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repostorage.ShareNotReadyRetryAfter))
+		ctx.JSON(http.StatusServiceUnavailable, api.APIError{Message: repostorage.ShareNotReadyMessage, URL: setting.API.SwaggerURL})
+		return
 	}
-	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
 	ctx.JSON(http.StatusServiceUnavailable, api.APIError{
-		Message: msg,
+		Message: refusal.Error(),
 		URL:     setting.API.SwaggerURL,
 	})
 }

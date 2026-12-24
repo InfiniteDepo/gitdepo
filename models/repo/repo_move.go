@@ -44,9 +44,11 @@ type RepoMove struct { //revive:disable-line:exported
 	TargetShare  string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 	TargetFolder string `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
 	// RollbackOf is the move this one reverses: its target is that move's kept source, which it fills again.
-	RollbackOf int64  `xorm:"NOT NULL DEFAULT 0"`
-	Rounds     int    `xorm:"NOT NULL DEFAULT 0"` // fetches into the target so far
-	Error      string `xorm:"TEXT"`
+	RollbackOf int64 `xorm:"NOT NULL DEFAULT 0"`
+	// ReadOnly makes the repository refuse changes of its git data until the move ends (see IsReadOnlyForMove).
+	ReadOnly bool   `xorm:"NOT NULL DEFAULT false"`
+	Rounds   int    `xorm:"NOT NULL DEFAULT 0"` // fetches into the target so far
+	Error    string `xorm:"TEXT"`
 	// RetainUntil is when the kept source of a done move is removed; 0 once it is (or for a move that never switched).
 	RetainUntil timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 	Created     timeutil.TimeStamp `xorm:"created NOT NULL DEFAULT 0"`
@@ -142,6 +144,12 @@ func FindActiveRepoMoveIDs(ctx context.Context) ([]int64, error) {
 // HasActiveRepoMove reports whether the repository is being moved, for maintenance that skips it meanwhile.
 func HasActiveRepoMove(ctx context.Context, repoID int64) (bool, error) {
 	return db.GetEngine(ctx).Where("active = ?", repoID).Exist(new(RepoMove))
+}
+
+// IsReadOnlyForMove reports whether the repository refuses changes of its git data because a move asked for it: from
+// the move's start until it ends (switched, failed or cancelled).
+func IsReadOnlyForMove(ctx context.Context, repoID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("active = ? AND read_only = ?", repoID, true).Exist(new(RepoMove))
 }
 
 // FindExpiredRepoMoves lists the done moves whose kept source is due for removal: its retention ended or the
