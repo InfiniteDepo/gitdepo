@@ -14,13 +14,13 @@ func init() {
 	})
 }
 
-type v18zzzkOAuth2Grant struct {
+type v18zzzlOAuth2Grant struct {
 	UserID        int64  `xorm:"INDEX unique(user_application_resource)"`
 	ApplicationID int64  `xorm:"INDEX unique(user_application_resource)"`
 	Resource      string `xorm:"VARCHAR(255) NOT NULL DEFAULT '' unique(user_application_resource)"`
 }
 
-func (v18zzzkOAuth2Grant) TableName() string {
+func (v18zzzlOAuth2Grant) TableName() string {
 	return "oauth2_grant"
 }
 
@@ -30,7 +30,7 @@ func addOAuth2GrantResource(x *xorm.Engine) error {
 	if exists, err := x.IsTableExist("oauth2_grant"); err != nil || !exists {
 		return err
 	}
-	if _, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzkOAuth2Grant)); err != nil {
+	if _, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzlOAuth2Grant)); err != nil {
 		return err
 	}
 	// the new unique key holds the old one's columns, so every existing row fits it

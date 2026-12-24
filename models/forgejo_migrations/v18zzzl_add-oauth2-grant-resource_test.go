@@ -12,16 +12,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type v18zzzkGrantBefore struct {
+type v18zzzlGrantBefore struct {
 	ID            int64
 	UserID        int64 `xorm:"INDEX unique(user_application)"`
 	ApplicationID int64 `xorm:"INDEX unique(user_application)"`
 }
 
-func (v18zzzkGrantBefore) TableName() string { return "oauth2_grant" }
+func (v18zzzlGrantBefore) TableName() string { return "oauth2_grant" }
 
 func Test_addOAuth2GrantResource(t *testing.T) {
-	x, deferable := migration_tests.PrepareTestEnv(t, 0, new(v18zzzkGrantBefore))
+	x, deferable := migration_tests.PrepareTestEnv(t, 0, new(v18zzzlGrantBefore))
 	defer deferable()
 	require.NotNil(t, x)
 	_, err := x.Exec("INSERT INTO oauth2_grant (user_id, application_id) VALUES (1, 2)")
