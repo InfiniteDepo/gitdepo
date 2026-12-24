@@ -266,8 +266,11 @@ func copyRounds(ctx context.Context, m *repo_model.RepoMove) error {
 			return err
 		}
 		m.Rounds++
-		if m.BytesCopied, err = copiedBytes(m); err != nil {
-			return err
+		// only for the progress: a failure to measure keeps the last value
+		if n, err := copiedBytes(m); err != nil {
+			log.Warn("Repository move %d: measure the copy: %v", m.ID, err)
+		} else {
+			m.BytesCopied = n
 		}
 		if err := repo_model.UpdateRepoMove(ctx, m, []string{repo_model.RepoMoveCopying}, "rounds", "bytes_copied"); err != nil {
 			return err

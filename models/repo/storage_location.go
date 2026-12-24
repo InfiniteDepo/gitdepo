@@ -92,6 +92,9 @@ const SwitchingStorageMessage = "This repository is switching storage, try again
 const SwitchingStorageRetryAfter = 10
 
 // MoveRunningMessage is what git shows after a push while the repository's storage move runs.
+// MoveFailedMessage is the error of a failed move shown to anyone but a site admin: the error itself can hold paths.
+const MoveFailedMessage = "The move failed. A site administrator can see why."
+
 const MoveRunningMessage = "This repository is moving to another storage location. A push or merge may pause for a few seconds while it switches over."
 
 // ReadOnlyMoveMessage is what a change of git data answers while its repository is read-only during a move.

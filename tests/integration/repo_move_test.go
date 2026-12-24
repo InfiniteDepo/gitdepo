@@ -795,6 +795,8 @@ func TestRepoMove(t *testing.T) {
 			assert.Equal(t, repo_model.RepoMoveCancelled, moveOf(m.ID).State)
 			htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name), http.StatusOK).Body)
 			htmlDoc.AssertElement(t, "#repo-move-banner", false)
+			// the poll that sees it ended tells htmx to stop
+			session.MakeRequest(t, NewRequest(t, "GET", page+"?list_inner=true"), 286)
 
 			// while it copies, a push says so in git's output; during the switch the pages show the badge
 			dir := clone(t, repo)
@@ -846,6 +848,56 @@ func TestRepoMove(t *testing.T) {
 
 			// another repository's move is not found through this one
 			session.MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/user2/%s/settings/storage/%d/cancel", newRepo(t, "move-page-other").Name, done.ID)), http.StatusNotFound)
+		})
+
+		t.Run("progress page, who sees what", func(t *testing.T) {
+			// an organization owner gets the organization's shares and its projects, an outside collaborator who is an
+			// admin of the repository none of them, nor a project name
+			org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+			user5 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 5})
+			orgRepo := forgery.CreateRepository(t, org3, &forgery.CreateRepositoryOptions{
+				Name: "move-page-org", Files: forgery.MapFS{"README.md": forgery.MapFile("# org")}, DefaultBranch: "main",
+				Collaborators: map[*user_model.User]perm.AccessMode{user5: perm.AccessModeAdmin},
+			})
+			group, err := repo_model.CreateRepoGroup(db.DefaultContext, org3, "move-page-unseen", "")
+			require.NoError(t, err)
+			page := fmt.Sprintf("/org3/%s/settings/storage", orgRepo.Name)
+			htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, `#target_share option[value="o-3-direct"]`, true)
+			htmlDoc.AssertElement(t, fmt.Sprintf(`#target_share option[value="p-%d"]`, group.ID), true)
+			outside := loginUser(t, "user5")
+			resp := outside.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK)
+			assert.NotContains(t, resp.Body.String(), group.Name)
+			NewHTMLParser(t, resp.Body).AssertElement(t, "#target_share", false)
+			// a user's own share only for that user
+			repo := newRepo(t, "move-page-collab")
+			testCtx := NewAPITestContext(t, "user2", repo.Name, auth_model.AccessTokenScopeWriteRepository)
+			doAPIAddCollaborator(testCtx, "user5", perm.AccessModeAdmin)(t)
+			NewHTMLParser(t, outside.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/user2/%s/settings/storage", repo.Name)), http.StatusOK).Body).
+				AssertElement(t, "#target_share", false)
+
+			// the error of a failed move can hold paths of the server: only site admins read it
+			failed := &repo_model.RepoMove{RepoID: repo.ID, Active: repo.ID, State: repo_model.RepoMoveFailed, TargetShare: "u-2", Error: "mkdir /srv/shares/secret-path: permission denied"}
+			_, err = db.GetEngine(db.DefaultContext).Insert(failed)
+			require.NoError(t, err)
+			_, err = db.GetEngine(db.DefaultContext).ID(failed.ID).Cols("active").Update(&repo_model.RepoMove{Active: -failed.ID})
+			require.NoError(t, err)
+			ownPage := fmt.Sprintf("/user2/%s/settings/storage", repo.Name)
+			body := session.MakeRequest(t, NewRequest(t, "GET", ownPage), http.StatusOK).Body.String()
+			assert.NotContains(t, body, "secret-path")
+			assert.Contains(t, body, repo_model.MoveFailedMessage)
+			resp = MakeRequest(t, NewRequest(t, "GET", apiURL(repo, "")).AddTokenAuth(token), http.StatusOK)
+			var list []api.RepoStorageMove
+			DecodeJSON(t, resp, &list)
+			require.Len(t, list, 1)
+			assert.Equal(t, repo_model.MoveFailedMessage, list[0].Error)
+			admin := loginUser(t, "user1")
+			assert.Contains(t, admin.MakeRequest(t, NewRequest(t, "GET", ownPage), http.StatusOK).Body.String(), "secret-path")
+			adminToken := getTokenForLoggedInUser(t, admin, auth_model.AccessTokenScopeReadRepository)
+			resp = MakeRequest(t, NewRequest(t, "GET", apiURL(repo, "")).AddTokenAuth(adminToken), http.StatusOK)
+			DecodeJSON(t, resp, &list)
+			require.Len(t, list, 1)
+			assert.Contains(t, list[0].Error, "secret-path")
 		})
 
 		// the writers that wait for a cutover rather than being refused leave a read-only repository alone too

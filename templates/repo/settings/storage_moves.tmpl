@@ -16,7 +16,7 @@
 						{{ctx.Locale.Tr (print "repo.settings.storage.state." .State)}}
 						{{if .ReadOnly}}<span class="ui small label">{{ctx.Locale.Tr "repo.settings.storage.moves.read_only"}}</span>{{end}}
 						{{if .RollbackOf}}<span class="ui small label">{{ctx.Locale.Tr "repo.settings.storage.moves.rollback"}}</span>{{end}}
-						{{if .Error}}<div class="help">{{.Error}}</div>{{end}}
+						{{if .Error}}<div class="help">{{if $.ShowMoveErrors}}{{.Error}}{{else}}{{ctx.Locale.Tr "repo.settings.storage.moves.error_hidden"}}{{end}}</div>{{end}}
 					</td>
 					<td>{{or .SourceShare (ctx.Locale.Tr "repo.settings.storage.legacy")}} → {{or .TargetShare (ctx.Locale.Tr "repo.settings.storage.legacy")}}</td>
 					<td>

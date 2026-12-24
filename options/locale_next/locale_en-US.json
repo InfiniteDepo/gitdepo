@@ -2418,6 +2418,7 @@
 	"repo.settings.storage.moves.shares": "From → to",
 	"repo.settings.storage.moves.progress": "Progress",
 	"repo.settings.storage.moves.copied": "%[1]s of %[2]s copied, %[3]d rounds",
+	"repo.settings.storage.moves.error_hidden": "The move failed. A site administrator can see why.",
 	"repo.settings.storage.moves.copied_short": "Copied",
 	"repo.settings.storage.moves.started": "Started",
 	"repo.settings.storage.moves.finished": "finished %s",

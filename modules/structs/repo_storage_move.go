@@ -19,8 +19,9 @@ type RepoStorageMove struct {
 	// fetches into the target so far
 	Rounds int `json:"rounds"`
 	// size of the copy so far, with the wiki, in bytes
-	BytesCopied int64  `json:"bytes_copied"`
-	Error       string `json:"error,omitempty"`
+	BytesCopied int64 `json:"bytes_copied"`
+	// why the move failed; only site admins get the reason, which can name paths of the server
+	Error string `json:"error,omitempty"`
 	// swagger:strfmt date-time
 	Created time.Time `json:"created_at"`
 	// swagger:strfmt date-time

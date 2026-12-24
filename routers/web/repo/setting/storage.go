@@ -9,6 +9,8 @@ import (
 	"html/template"
 	"net/http"
 
+	"forgejo.org/models/db"
+	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/util"
@@ -19,6 +21,9 @@ import (
 const (
 	tplStorage      base.TplName = "repo/settings/storage"
 	tplStorageInner base.TplName = "repo/settings/storage_moves"
+
+	// htmxStopPolling answers a poll whose content no longer changes: htmx swaps it in and stops polling
+	htmxStopPolling = 286
 )
 
 // storageShare is a share the page offers as a move target.
@@ -38,10 +43,16 @@ func Storage(ctx *context.Context) {
 		return
 	}
 	ctx.Data["Moves"] = moves
-	ctx.Data["MoveActive"] = len(moves) > 0 && moves[0].IsActive()
+	active := len(moves) > 0 && moves[0].IsActive()
+	ctx.Data["MoveActive"] = active
+	ctx.Data["ShowMoveErrors"] = ctx.Doer.IsAdmin // an error can hold paths of the server
 	ctx.Data["RepoBytes"] = ctx.Repo.Repository.GitSize + ctx.Repo.Repository.WikiSize
 	if ctx.FormBool("list_inner") {
-		ctx.HTML(http.StatusOK, tplStorageInner)
+		status := http.StatusOK
+		if !active {
+			status = htmxStopPolling
+		}
+		ctx.HTML(status, tplStorageInner)
 		return
 	}
 
@@ -54,15 +65,25 @@ func Storage(ctx *context.Context) {
 	ctx.HTML(http.StatusOK, tplStorage)
 }
 
-// storageShares lists the by-id shares of the repository's owner other than the repository's own: its user's, or its
-// organization's direct share and the share of each of its projects. Site admins move elsewhere with the API.
+// storageShares lists the by-id shares of the repository's owner, other than the repository's own, that the doer may
+// move it to (the rules of repomove.Start): the user's own share, or, where the doer may create repositories in the
+// organization, its direct share and the share of each project the doer can see. Site admins move elsewhere with the
+// API.
 func storageShares(ctx *context.Context, repo *repo_model.Repository) ([]storageShare, error) {
 	var shares []storageShare
+	doer := ctx.Doer
 	if !repo.Owner.IsOrganization() {
-		shares = append(shares, storageShare{ID: fmt.Sprintf("u-%d", repo.OwnerID)})
+		if doer.ID == repo.OwnerID {
+			shares = append(shares, storageShare{ID: fmt.Sprintf("u-%d", repo.OwnerID)})
+		}
 	} else {
+		if !doer.IsAdmin {
+			if ok, err := organization.CanCreateOrgRepo(ctx, repo.OwnerID, doer.ID); err != nil || !ok {
+				return nil, err
+			}
+		}
 		shares = append(shares, storageShare{ID: fmt.Sprintf("o-%d-direct", repo.OwnerID)})
-		groups, err := repo_model.GetRepoGroupsByOwnerIDs(ctx, []int64{repo.OwnerID})
+		groups, _, err := repo_model.FindVisibleRepoGroups(ctx, doer, repo.OwnerID, "", db.ListOptions{})
 		if err != nil {
 			return nil, err
 		}
