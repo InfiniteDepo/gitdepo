@@ -410,9 +410,9 @@ func HookPostReceive(ctx *app_context.PrivateContext) {
 
 // moveNotice is what git shows after a push to a repository whose storage move runs.
 func moveNotice(ctx context.Context, repoID int64) string {
-	move, err := repo_model.GetActiveRepoMove(ctx, repoID)
+	move, err := repo_model.GetRunningRepoMove(ctx, repoID)
 	if err != nil {
-		log.Error("GetActiveRepoMove: %v", err)
+		log.Error("GetRunningRepoMove: %v", err)
 	}
 	if move == nil {
 		return ""

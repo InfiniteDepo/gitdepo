@@ -8,8 +8,10 @@ import "time"
 // RepoStorageMove is a move of a repository to another storage location (share)
 type RepoStorageMove struct {
 	ID int64 `json:"id"`
-	// queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back
-	State       string `json:"state"`
+	// waiting, queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back
+	State string `json:"state"`
+	// the project whose move to another organization queued this move (it waits for a slot first)
+	ProjectID   int64  `json:"project_id,omitempty"`
 	SourceShare string `json:"source_share"`
 	TargetShare string `json:"target_share"`
 	// the move this one rolls back, if any

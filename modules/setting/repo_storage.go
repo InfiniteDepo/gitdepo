@@ -35,6 +35,10 @@ var RepoStorage = struct {
 	// MoveRetention is how long the old copy of a moved repository is kept, read-only, for a rollback.
 	MoveRetention time.Duration
 	Azure         RepoStorageAzureConfig
+	// ProjectMoveConcurrency is how many repositories of projects moved to another organization are copied at once.
+	ProjectMoveConcurrency int
+	// ProjectMoveBandwidth roughly caps those copies in bytes per second, averaged over an hour; 0 = no cap.
+	ProjectMoveBandwidth int64
 	// MountCheck is what the server does at start when a repository mount lacks the NFS options git needs:
 	// MountCheckRefuse or MountCheckWarn (CheckRepoMounts).
 	MountCheck string
@@ -44,6 +48,8 @@ var RepoStorage = struct {
 	MoveLockTimeout: time.Minute,
 	MoveRetention:   7 * 24 * time.Hour,
 	MountCheck:      MountCheckRefuse,
+
+	ProjectMoveConcurrency: 2,
 }
 
 // RepoStorageAzureConfig is [repository.azure]: where the Azure Files provider creates its storage accounts, private
@@ -107,6 +113,16 @@ func loadRepoStorageFrom(rootCfg ConfigProvider) {
 	RepoStorage.MountCheck = sec.Key("STORAGE_MOUNT_CHECK").MustString(MountCheckRefuse)
 	if RepoStorage.MountCheck != MountCheckRefuse && RepoStorage.MountCheck != MountCheckWarn {
 		log.Fatal("Invalid [repository] STORAGE_MOUNT_CHECK %q: must be %s or %s", RepoStorage.MountCheck, MountCheckRefuse, MountCheckWarn)
+	}
+	RepoStorage.ProjectMoveConcurrency = sec.Key("STORAGE_PROJECT_MOVE_CONCURRENCY").MustInt(2)
+	if RepoStorage.ProjectMoveConcurrency < 1 {
+		log.Fatal("Invalid [repository] STORAGE_PROJECT_MOVE_CONCURRENCY: must be at least 1")
+	}
+	RepoStorage.ProjectMoveBandwidth = 0
+	if sec.Key("STORAGE_PROJECT_MOVE_BANDWIDTH").String() != "" {
+		if RepoStorage.ProjectMoveBandwidth = mustBytes(sec, "STORAGE_PROJECT_MOVE_BANDWIDTH"); RepoStorage.ProjectMoveBandwidth < 0 {
+			log.Fatal("Invalid [repository] STORAGE_PROJECT_MOVE_BANDWIDTH: must be a size in bytes per second, e.g. 50MB")
+		}
 	}
 	RepoStorage.SharesRoot = sec.Key("STORAGE_SHARES_ROOT").String()
 	if RepoStorage.SharesRoot != "" {

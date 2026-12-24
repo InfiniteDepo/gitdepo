@@ -183,6 +183,9 @@ func transferOwnership(ctx context.Context, doer *user_model.User, newOwnerName 
 	if err := repo_model.ReleaseRepoName(ctx, repo); err != nil {
 		return err
 	}
+	if err := repo_model.CancelWaitingRepoMove(ctx, repo, "the repository went to another owner"); err != nil {
+		return err
+	}
 
 	// Note: we have to set value here to make sure recalculate accesses is based on
 	// new owner.

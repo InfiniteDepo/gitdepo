@@ -4,9 +4,11 @@
 package admin
 
 import (
+	"errors"
 	"net/http"
 
 	repo_model "forgejo.org/models/repo"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/container"
 	"forgejo.org/services/context"
@@ -22,7 +24,21 @@ func RepoMoves(ctx *context.Context) {
 	ctx.Data["Title"] = ctx.Tr("admin.repo_moves")
 	ctx.Data["PageIsAdminRepoMoves"] = true
 
-	moves, err := repo_model.FindRecentRepoMoves(ctx, maxListedRepoMoves)
+	projectID := ctx.FormInt64("project")
+	if projectID != 0 {
+		project, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, projectID)
+		if err != nil {
+			ctx.NotFoundOrServerError("GetRepoGroupByIDAnyOwner", func(err error) bool { return errors.Is(err, repo_model.ErrRepoGroupNotExist) }, err)
+			return
+		}
+		owner, err := user_model.GetUserByID(ctx, project.OwnerID)
+		if err != nil {
+			ctx.ServerError("GetUserByID", err)
+			return
+		}
+		ctx.Data["Project"], ctx.Data["ProjectLink"] = owner.Name+"/"+project.Name, project.Link(owner.Name)
+	}
+	moves, err := repo_model.FindRecentRepoMoves(ctx, projectID, maxListedRepoMoves)
 	if err != nil {
 		ctx.ServerError("FindRecentRepoMoves", err)
 		return

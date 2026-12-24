@@ -5,6 +5,9 @@
 		</h4>
 		<div class="ui attached segment">
 			<p>{{ctx.Locale.Tr "admin.repo_moves.desc"}}</p>
+			{{if .Project}}
+				<p id="repo-moves-project">{{ctx.Locale.Tr "admin.repo_moves.project" .Project}} <a href="{{AppSubUrl}}/admin/storage/moves">{{ctx.Locale.Tr "admin.repo_moves.all"}}</a></p>
+			{{end}}
 			{{if .Moves}}
 				<table class="ui very basic table" id="repo-moves">
 					<thead>

@@ -28,7 +28,7 @@
 						{{if .RetainUntil}}<div class="help">{{ctx.Locale.Tr "repo.settings.storage.moves.retained" (DateUtils.AbsoluteShort .RetainUntil)}}</div>{{end}}
 					</td>
 					<td>
-						{{if or (eq .State "queued") (eq .State "copying")}}
+						{{if or (eq .State "waiting") (eq .State "queued") (eq .State "copying")}}
 							<form method="post" action="{{$.RepoLink}}/settings/storage/{{.ID}}/cancel">
 								<button class="ui small button">{{ctx.Locale.Tr "repo.settings.storage.cancel"}}</button>
 							</form>
