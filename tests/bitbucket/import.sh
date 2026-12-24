@@ -107,7 +107,7 @@ expect '^required_builds +created +PRJ/api required builds [0-9]+: ci-build on b
 expect '^required_builds +skipped +PRJ/api required builds [0-9]+: release-build on branch release/1.0 .*: unmapped: the branch rule \{release/\*,\*\*/release/\*\} could match the same branches'
 expect '^merge_strategies +partial +PRJ/api merge strategies no-ff, ff, rebase-no-ff, squash, squash-ff-only, default squash -> merge styles merge, rebase-merge, squash, default squash .*: unmapped: the merge strategy "ff" is not supported'
 expect '^merge_strategies +partial +OPS/deploy merge strategies ff, rebase-ff-only, default rebase-ff-only \(from the project\) -> merge styles rebase, default rebase .*: unmapped: the merge strategy "ff" is not supported'
-expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
+expect '^merge_checks +partial +PRJ/api merge checks: 1 approval\(s\), all reviewers approve, no "needs work", all tasks resolved -> branch rules main, hotfix/\*\*, \{release/\*,\*\*/release/\*\} .*"all reviewers approve" mapped to blocking on review requests'
 expect '^build_statuses +created +PRJ/api build statuses -> imported/platform-team/api: 3 commit status\(es\)'
 # a branch type of Bitbucket's default branching model, which PRJ/api keeps: a rule on its prefix, combined with the
 # repository's other rules since it is a pattern
