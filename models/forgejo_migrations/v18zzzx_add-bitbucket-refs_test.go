@@ -47,7 +47,7 @@ func Test_addBitbucketRefs(t *testing.T) {
 	require.Error(t, err, "bitbucket_origin keeps its unique key")
 	_, err = x.Exec("INSERT INTO bitbucket_import_user (server, bitbucket_id, user_id) VALUES ('https://bb', 3, 5)")
 	require.Error(t, err, "bitbucket_import_user keeps its unique key")
-	_, err = x.Exec("INSERT INTO bitbucket_ref (repo_id, name, bitbucket) VALUES (7, 'refs/heads/main', 'abc')")
+	_, err = x.Exec("INSERT INTO bitbucket_ref (repo_id, name, bitbucket, sync_from) VALUES (7, 'refs/heads/main', 'abc', 'def')")
 	require.NoError(t, err)
 	_, err = x.Exec("INSERT INTO bitbucket_ref (repo_id, name) VALUES (7, 'refs/heads/main')")
 	require.Error(t, err, "one row per repository and ref")

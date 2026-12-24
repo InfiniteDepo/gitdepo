@@ -34,6 +34,7 @@ type v18zzzxBitbucketRef struct {
 	Name      string `xorm:"VARCHAR(255) UNIQUE(s) NOT NULL"`
 	Bitbucket string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 	Reported  string `xorm:"VARCHAR(160) NOT NULL DEFAULT ''"`
+	SyncFrom  string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 }
 
 func (v18zzzxBitbucketRef) TableName() string {

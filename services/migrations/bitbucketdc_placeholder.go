@@ -83,6 +83,7 @@ func MergeBitbucketPlaceholder(ctx context.Context, placeholderName, intoName st
 			// request's poster, as the import set them; read them before the comments and issues are handed over
 			n, err := db.GetEngine(ctx).Table("pull_task").Where(builder.In("comment_id",
 				builder.Select("id").From("comment").Where(builder.In("issue_id", issues).And(authored("poster_id"))))).
+				In("creator_id", user_model.GhostUserID, placeholder.ID). // a task someone else made from it stays theirs
 				Update(map[string]any{"creator_id": into.ID})
 			if err != nil {
 				return err

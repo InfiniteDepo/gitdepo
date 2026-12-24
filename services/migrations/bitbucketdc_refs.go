@@ -90,22 +90,24 @@ var bitbucketRefKept = map[string]string{
 	"both":      "moved in gitdepo and rewritten in Bitbucket: gitdepo's kept",
 }
 
-// bitbucketRefState is the state a kept ref's record stores: why, Bitbucket's tip and gitdepo's.
+// bitbucketRefState is the state a ref's record stores when the tips differ: why ("ahead" when gitdepo's contains
+// Bitbucket's, not reported), Bitbucket's tip and gitdepo's.
 func bitbucketRefState(code, bitbucket, local string) string {
 	return code + ":" + bitbucket + ":" + local
 }
 
-// note records what was seen of the ref: synced, the Bitbucket tip gitdepo's ref was last in step with, and, for a
-// kept ref, its state, which is reported only when it differs from the one last reported.
+// note records what was seen of the ref: synced, the Bitbucket tip gitdepo's ref was last in step with, and, when
+// the tips differ, its state; a kept ref is reported only when its state differs from the one last recorded.
 func (r *bitbucketRefs) note(ctx context.Context, repoID int64, rec *repo_model.BitbucketRef, ref, synced, code, bitbucket, local string) error {
 	state := ""
 	if code != "" {
 		state = bitbucketRefState(code, bitbucket, local)
-		if rec == nil || rec.Reported != state {
-			r.keep(ref, bitbucketRefKept[code])
+		if why, ok := bitbucketRefKept[code]; ok && (rec == nil || rec.Reported != state) {
+			r.keep(ref, why)
 		}
 	}
-	return repo_model.SetBitbucketRef(ctx, repoID, rec, ref, synced, state)
+	_, err := repo_model.SetBitbucketRef(ctx, repoID, rec, ref, synced, state)
+	return err
 }
 
 // refreshBitbucketRefs brings the branches and tags of an imported repository up to Bitbucket's: new ones are added,
@@ -139,7 +141,11 @@ func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo
 	owed := origin != nil && origin.RefsSyncOwed
 	for _, name := range slices.Sorted(maps.Keys(records)) {
 		if rec := records[name]; rec.Bitbucket != "" && remote[name] == "" {
-			if err := r.note(ctx, repo.ID, rec, name, "", "deleted", "", local[name]); err != nil {
+			code := "deleted"
+			if local[name] == "" {
+				code = "" // deleted on both sides: nothing to report
+			}
+			if err := r.note(ctx, repo.ID, rec, name, "", code, "", local[name]); err != nil {
 				return nil, err
 			}
 		}
@@ -157,7 +163,16 @@ func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo
 				return nil, err
 			}
 		case rec != nil && rec.Reported != "" && strings.HasSuffix(rec.Reported, ":"+tip+":"+old):
-			// kept and reported as it is: nothing new on either side
+			// recorded as it is: nothing new on either side, unless the branch was kept for a rule that is gone
+			if strings.HasPrefix(rec.Reported, "protected:") {
+				protected, err := git_model.IsBranchProtected(ctx, repo.ID, strings.TrimPrefix(ref, "refs/heads/"))
+				if err != nil {
+					return nil, err
+				}
+				if !protected {
+					pending = append(pending, ref)
+				}
+			}
 		default:
 			pending = append(pending, ref)
 		}
@@ -171,54 +186,49 @@ func refreshBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo
 		return nil, err
 	}
 	defer release()
-	var moved []bitbucketMovedRef
+	moved := false
 	if len(pending) > 0 {
 		if moved, err = applyBitbucketRefs(ctx, r, repo, cloneURL, token, remote, records, pending); err != nil {
 			return nil, err
 		}
 	}
-	if len(moved) > 0 || owed {
-		if err := syncBitbucketRefs(ctx, doer, repo, moved); err != nil {
+	if moved || owed {
+		if err := syncBitbucketRefs(ctx, doer, repo); err != nil {
 			return nil, err
 		}
 	}
 	return r, nil
 }
 
-type bitbucketMovedRef struct {
-	ref      string
-	old, tip string
-}
-
 // applyBitbucketRefs fetches the pending refs into the temporary namespace and applies each one's tip, under the
-// write lock. It records that a sync is owed before it moves the first ref.
-func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.Repository, cloneURL, token string, remote map[string]string, records map[string]*repo_model.BitbucketRef, pending []string) ([]bitbucketMovedRef, error) {
+// write lock. Before it moves a ref it records that a sync is owed and the tip the ref had, so a run that fails
+// later leaves the sync and the push events to the next one.
+func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.Repository, cloneURL, token string, remote map[string]string, records map[string]*repo_model.BitbucketRef, pending []string) (bool, error) {
 	defer func() {
 		if err := dropBitbucketDeltaRefs(context.WithoutCancel(ctx), repo); err != nil {
 			log.Error("Bitbucket import: removing %s of %s: %v", bitbucketDeltaRef, repo.FullName(), err)
 		}
 	}()
 	if err := dropBitbucketDeltaRefs(ctx, repo); err != nil {
-		return nil, err
+		return false, err
 	}
 	cmd, env, err := bitbucketRemote(ctx, cloneURL, token)
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	if _, err := runBitbucketRemote(repo, cmd.AddArguments("fetch", "--no-tags", "--quiet").
 		AddDashesAndList(cloneURL, "+refs/heads/*:"+bitbucketDeltaRef+"heads/*", "+refs/tags/*:"+bitbucketDeltaRef+"tags/*"), env); err != nil {
-		return nil, fmt.Errorf("fetching the branches and tags: %w", err)
+		return false, fmt.Errorf("fetching the branches and tags: %w", err)
 	}
 	fetched, err := localRefs(ctx, repo, bitbucketDeltaRef+"heads/", bitbucketDeltaRef+"tags/")
 	if err != nil {
-		return nil, err
+		return false, err
 	}
 	local, err := localRefs(ctx, repo, "refs/heads/", "refs/tags/") // as it is under the lock
 	if err != nil {
-		return nil, err
+		return false, err
 	}
-	owed := false
-	var moved []bitbucketMovedRef
+	owed, moved := false, false
 	for _, ref := range pending {
 		tip, old, rec := remote[ref], local[ref], records[ref]
 		if fetched[bitbucketDeltaRef+strings.TrimPrefix(ref, "refs/")] != tip {
@@ -239,13 +249,13 @@ func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.
 			base = strings.TrimSpace(base)
 			switch {
 			case err == nil && base == tip:
-				code = "-" // gitdepo is ahead: in step with Bitbucket's tip, nothing to take
+				code = "ahead" // gitdepo's tip contains Bitbucket's: nothing to take
 			case err == nil && base == old: // a fast-forward
 			default:
 				protected, err := git_model.IsBranchProtected(ctx, repo.ID, strings.TrimPrefix(ref, "refs/heads/"))
 				switch {
 				case err != nil:
-					return nil, err
+					return false, err
 				case protected:
 					code = "protected"
 				case rec == nil || rec.Bitbucket != old:
@@ -258,6 +268,8 @@ func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.
 		switch code {
 		case "-":
 			err = r.note(ctx, repo.ID, rec, ref, tip, "", "", "")
+		case "ahead":
+			err = r.note(ctx, repo.ID, rec, ref, tip, code, tip, old)
 		case "":
 			err = nil
 		default:
@@ -269,13 +281,13 @@ func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.
 		}
 		if err != nil || code != "" {
 			if err != nil {
-				return nil, err
+				return false, err
 			}
 			continue
 		}
 		if !owed {
 			if err := repo_model.SetBitbucketRefsSyncOwed(ctx, repo.ID, true); err != nil {
-				return nil, err
+				return false, err
 			}
 			owed = true
 		}
@@ -284,12 +296,23 @@ func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.
 		if old == "" {
 			expected = zero
 		}
+		first := rec == nil || rec.SyncFrom == "" // a move of an earlier run whose events aren't sent keeps its start
+		if first {
+			if rec, err = repo_model.SetBitbucketRefSyncFrom(ctx, repo.ID, rec, ref, expected); err != nil {
+				return false, err
+			}
+		}
 		if _, _, err := git.NewCommand(ctx, "update-ref", "--no-deref").AddDynamicArguments(ref, tip, expected).RunStdString(&git.RunOpts{Dir: repo.RepoPath()}); err != nil {
 			r.keep(ref, "changed in gitdepo meanwhile: Bitbucket's tip not applied")
+			if first {
+				if _, err := repo_model.SetBitbucketRefSyncFrom(ctx, repo.ID, rec, ref, ""); err != nil {
+					return false, err
+				}
+			}
 			continue
 		}
 		if err := r.note(ctx, repo.ID, rec, ref, tip, "", "", ""); err != nil {
-			return nil, err
+			return false, err
 		}
 		switch {
 		case tag:
@@ -299,15 +322,16 @@ func applyBitbucketRefs(ctx context.Context, r *bitbucketRefs, repo *repo_model.
 		default:
 			r.updated++
 		}
-		moved = append(moved, bitbucketMovedRef{ref: ref, old: expected, tip: tip})
+		moved = true
 	}
 	return moved, nil
 }
 
-// syncBitbucketRefs brings the branch and release rows in step with the refs, then sends the push events of the
-// moved refs as a mirror sync does and checks the pull requests from and into the moved branches, which moves the
-// heads of the pull requests from them. Once done, no sync is owed.
-func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, moved []bitbucketMovedRef) error {
+// syncBitbucketRefs brings the branch and release rows in step with the refs, then sends the push events of the refs
+// moved since their recorded start (this run's and those a failed run left) as a mirror sync does, by the repository
+// owner, and checks the pull requests from and into the moved branches, which moves the heads of the pull requests
+// from them. Once done, no sync and no event is owed.
+func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_model.Repository) error {
 	gitRepo, err := gitrepo.OpenRepository(ctx, repo)
 	if err != nil {
 		return err
@@ -322,13 +346,24 @@ func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_mo
 	if err := repo_module.UpdateRepoSize(ctx, repo); err != nil {
 		log.Error("Bitbucket import: size of %s: %v", repo.FullName(), err)
 	}
-	if err := repo_model.SetBitbucketRefsSyncOwed(ctx, repo.ID, false); err != nil {
+	records, err := repo_model.FindBitbucketRefs(ctx, repo.ID)
+	if err != nil {
 		return err
 	}
-	for _, m := range moved {
-		refName := git.RefName(m.ref)
+	local, err := localRefs(ctx, repo, "refs/heads/", "refs/tags/")
+	if err != nil {
+		return err
+	}
+	pusher := repo.MustOwner(ctx)
+	zero := git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String()
+	for _, name := range slices.Sorted(maps.Keys(records)) {
+		m := struct{ old, tip string }{records[name].SyncFrom, local[name]}
+		if m.old == "" || m.tip == "" || m.tip == m.old {
+			continue
+		}
+		refName := git.RefName(name)
 		commits := repo_module.NewPushCommits()
-		if m.old != git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String() {
+		if m.old != zero {
 			if list, err := gitRepo.CommitsBetweenIDs(m.tip, m.old); err == nil {
 				commits = repo_module.GitToPushCommits(list)
 				if len(commits.Commits) > setting.UI.FeedMaxCommitNum {
@@ -340,15 +375,18 @@ func syncBitbucketRefs(ctx context.Context, doer *user_model.User, repo *repo_mo
 		if head, err := gitRepo.GetCommit(m.tip); err == nil {
 			commits.HeadCommit = repo_module.CommitToPushCommit(head)
 		}
-		notify_service.SyncPushCommits(ctx, doer, repo, &repo_module.PushUpdateOptions{RefFullName: refName, OldCommitID: m.old, NewCommitID: m.tip}, commits)
+		notify_service.SyncPushCommits(ctx, pusher, repo, &repo_module.PushUpdateOptions{RefFullName: refName, OldCommitID: m.old, NewCommitID: m.tip}, commits)
 		if commits.CompareURL == "" {
-			notify_service.SyncCreateRef(ctx, doer, repo, refName, m.tip)
+			notify_service.SyncCreateRef(ctx, pusher, repo, refName, m.tip)
 		}
 		if refName.IsBranch() {
-			pull.AddTestPullRequestTask(ctx, doer, repo.ID, refName.BranchName(), true, m.old, m.tip, time.Now().UnixNano())
+			pull.AddTestPullRequestTask(ctx, pusher, repo.ID, refName.BranchName(), true, m.old, m.tip, time.Now().UnixNano())
 		}
 	}
-	return nil
+	if err := repo_model.ClearBitbucketRefsSyncFrom(ctx, repo.ID); err != nil {
+		return err
+	}
+	return repo_model.SetBitbucketRefsSyncOwed(ctx, repo.ID, false)
 }
 
 // addBitbucketRefsReport adds what the refresh did and kept to the report.
@@ -380,7 +418,7 @@ func recordBitbucketRefs(ctx context.Context, repo *repo_model.Repository) {
 		var records map[string]*repo_model.BitbucketRef
 		if records, err = repo_model.FindBitbucketRefs(ctx, repo.ID); err == nil {
 			for _, ref := range slices.Sorted(maps.Keys(local)) {
-				if err = repo_model.SetBitbucketRef(ctx, repo.ID, records[ref], ref, local[ref], ""); err != nil {
+				if _, err = repo_model.SetBitbucketRef(ctx, repo.ID, records[ref], ref, local[ref], ""); err != nil {
 					break
 				}
 			}

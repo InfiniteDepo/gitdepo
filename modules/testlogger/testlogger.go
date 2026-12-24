@@ -62,6 +62,12 @@ var ignoredErrorMessage = []string{
 	// TestPullWIPConvertSidebar
 	`:PullRequestPushCommits() [E] comment.LoadIssue: issue does not exist [id:`,
 
+	// TestBitbucketImportDelta: the merge-user CLI refuses a site administrator as the target
+	`admin bitbucket-merge-user --placeholder bb-bob --into user1] exit on error internal API error response, status=400, err=user1 is a site administrator or a restricted user`,
+
+	// TestBitbucketDeltaRefsReserved: the pre-receive hook refuses a push into the import's namespace
+	`SSHLog() [E] ssh: refs/bitbucket-delta/ is written by the server only. HookPreReceive(last) failed: internal API error response, status=403`,
+
 	// TestAPIDeleteReleaseByTagName
 	// action notification were a commit cannot be computed (because the commit got deleted)
 	`Notify() [E] an error occurred while executing the DeleteRelease actions method: gitRepo.GetCommit: object does not exist [id: refs/tags/release-tag, rel_path: ]`,

@@ -12,14 +12,16 @@ import (
 // BitbucketRef is what a Bitbucket import last saw of a branch or tag of an imported repository in Bitbucket: the tip
 // Bitbucket had ("" once Bitbucket no longer has it) and what the import last reported about it. A later run follows
 // a branch rewritten in Bitbucket only while gitdepo's tip is still the recorded one, counts as deleted in Bitbucket
-// only refs Bitbucket once had, and reports a ref it keeps once per state. A ref name longer than the column has no
-// row, which counts as "never seen".
+// only refs Bitbucket once had, and reports a ref it keeps once per state. SyncFrom is the tip a ref had before an
+// import moved it, kept until the push events of the move are sent. A ref name longer than the column has no row,
+// which counts as "never seen".
 type BitbucketRef struct {
 	ID        int64  `xorm:"pk autoincr"`
 	RepoID    int64  `xorm:"UNIQUE(s) NOT NULL"`
 	Name      string `xorm:"VARCHAR(255) UNIQUE(s) NOT NULL"`
 	Bitbucket string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 	Reported  string `xorm:"VARCHAR(160) NOT NULL DEFAULT ''"`
+	SyncFrom  string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 }
 
 // BitbucketRefNameMax is the longest ref name a BitbucketRef holds.
@@ -42,18 +44,41 @@ func FindBitbucketRefs(ctx context.Context, repoID int64) (map[string]*Bitbucket
 	return refs, nil
 }
 
-// SetBitbucketRef stores what was seen of the ref, given its recorded row (nil if none). A name too long to record is
-// not stored.
-func SetBitbucketRef(ctx context.Context, repoID int64, row *BitbucketRef, name, bitbucket, reported string) error {
+// SetBitbucketRef stores what was seen of the ref, given its recorded row (nil if none), and returns the row as
+// stored. A name too long to record is not stored: its row has no ID, and writes through it change nothing.
+func SetBitbucketRef(ctx context.Context, repoID int64, row *BitbucketRef, name, bitbucket, reported string) (*BitbucketRef, error) {
 	switch {
 	case len(name) > BitbucketRefNameMax:
-		return nil
+		return &BitbucketRef{RepoID: repoID, Name: name}, nil
 	case row == nil:
-		return db.Insert(ctx, &BitbucketRef{RepoID: repoID, Name: name, Bitbucket: bitbucket, Reported: reported})
+		row = &BitbucketRef{RepoID: repoID, Name: name, Bitbucket: bitbucket, Reported: reported}
+		return row, db.Insert(ctx, row)
 	case row.Bitbucket == bitbucket && row.Reported == reported:
-		return nil
+		return row, nil
 	}
-	_, err := db.GetEngine(ctx).ID(row.ID).Cols("bitbucket", "reported").Update(&BitbucketRef{Bitbucket: bitbucket, Reported: reported})
+	row.Bitbucket, row.Reported = bitbucket, reported
+	_, err := db.GetEngine(ctx).ID(row.ID).Cols("bitbucket", "reported").Update(row)
+	return row, err
+}
+
+// SetBitbucketRefSyncFrom records the tip a ref had before the import moves it, given its recorded row (nil if
+// none), and returns the row as stored (see SetBitbucketRef for a name too long to record).
+func SetBitbucketRefSyncFrom(ctx context.Context, repoID int64, row *BitbucketRef, name, from string) (*BitbucketRef, error) {
+	switch {
+	case len(name) > BitbucketRefNameMax:
+		return &BitbucketRef{RepoID: repoID, Name: name}, nil
+	case row == nil:
+		row = &BitbucketRef{RepoID: repoID, Name: name, SyncFrom: from}
+		return row, db.Insert(ctx, row)
+	}
+	row.SyncFrom = from
+	_, err := db.GetEngine(ctx).ID(row.ID).Cols("sync_from").Update(row)
+	return row, err
+}
+
+// ClearBitbucketRefsSyncFrom records that the push events of every moved ref of the repository were sent.
+func ClearBitbucketRefsSyncFrom(ctx context.Context, repoID int64) error {
+	_, err := db.GetEngine(ctx).Where("repo_id = ? AND sync_from <> ''", repoID).Cols("sync_from").Update(&BitbucketRef{})
 	return err
 }
 
