@@ -116,6 +116,8 @@ type purge struct {
 	// left is set when a copy that may hold the objects (an old copy of a storage move, a bundle) remains
 	left           bool
 	bundlesDeleted int
+	// pruning is set once a real run starts to remove objects
+	pruning bool
 }
 
 func (p *purge) exec(cmd *git.Command) (string, error) {
@@ -184,6 +186,12 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 	}
 	p.report.Steps = append(p.report.Steps, move)
 	if err := p.run(); err != nil {
+		if p.pruning {
+			// objects may be gone already: a snapshot started before now must not bring them back
+			if recErr := repo_model.RecordProjectSnapshotPurge(context.WithoutCancel(ctx), repo.ID, timeutil.TimeStampNow()); recErr != nil {
+				log.Error("Recording the purge of repository %d: %v", repo.ID, recErr)
+			}
+		}
 		return nil, err
 	}
 	if !opts.DryRun {
@@ -333,10 +341,27 @@ func (p *purge) deleteTrialRefs(refs map[string]bool) (*Step, error) {
 	return s, nil
 }
 
+// BeforePrune runs in a real run with the repository's write lock held, before anything is removed; tests use it to
+// act at that moment.
+var BeforePrune = func(context.Context, *repo_model.Repository) {}
+
+// startPruning records the purge before a real run removes objects: a snapshot started before then may hold them,
+// whether or not the run ends.
+func (p *purge) startPruning() error {
+	BeforePrune(p.ctx, p.repo)
+	p.pruning = true
+	return repo_model.RecordProjectSnapshotPurge(p.ctx, p.repo.ID, timeutil.TimeStampNow())
+}
+
 // prunePacks finds the packs and loose files that hold the objects, removes the keep files of those packs (a kept
 // pack is never repacked), then runs `git gc --prune=now`, which drops every unreachable object, cruft packs
 // included.
 func (p *purge) prunePacks() (*Step, error) {
+	if !p.opts.DryRun {
+		if err := p.startPruning(); err != nil {
+			return nil, err
+		}
+	}
 	s := &Step{Name: "retired_packs", Items: []string{}}
 	objectsDir := filepath.Join(p.dir, "objects")
 	want := map[string]bool{}
@@ -502,6 +527,20 @@ func (p *purge) snapshots() (*Step, error) {
 			}
 		}
 		s.Items = append(s.Items, item)
+	}
+	// a repository restored from a snapshot of this one holds its old objects too: it has its own purge
+	restored, err := repo_model.ProjectSnapshotDescendants(ctx, p.repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range restored[1:] {
+		if _, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, id); repo_model.IsErrRepoNotExist(err) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		s.Items = append(s.Items, fmt.Sprintf("repository %d was restored from a snapshot that holds this repository: purge it too", id))
+		p.left = true
 	}
 	if len(held) > 0 {
 		p.left = true

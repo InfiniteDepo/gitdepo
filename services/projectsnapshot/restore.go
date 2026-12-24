@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,6 +78,9 @@ type checked struct {
 	entry  repo_model.ProjectSnapshotRepo
 	src    string
 	target *repo_model.Repository // nil: create it
+	// live is the repository a restore into a new project copies, while it exists: its write lock is held shared, so
+	// a secret purge of it doesn't run meanwhile
+	live *repo_model.Repository
 	// archive the created repository: its live copy is archived (a restore into a new project)
 	archive bool
 	out     *Outcome
@@ -168,20 +172,27 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		return nil, err
 	}
 
-	// read-only from here: every existing target's write lock, by ascending ID (the order of s.Repos)
+	// read-only from here: every existing target's write lock, by ascending ID (the order of s.Repos); into a new
+	// project, the copied repositories' write locks shared
 	held := ctx
 	locked := map[int64]bool{}
 	for _, c := range todo {
-		if c.target == nil {
+		var lockCtx context.Context
+		var release func()
+		switch {
+		case c.target != nil:
+			lockCtx, release, err = repo_module.LockWriteExclusive(held, c.target.ID)
+		case c.live != nil:
+			lockCtx, release, err = repo_module.LockWrite(held, c.live)
+		default:
 			continue
 		}
-		lockCtx, release, err := repo_module.LockWriteExclusive(held, c.target.ID)
 		if err != nil {
 			return report, err
 		}
 		defer release()
 		held = lockCtx
-		locked[c.target.ID] = true
+		locked[c.lockedID()] = true
 	}
 	// a purge, move or delete that held a lock meanwhile has ended: decide again on the rows as they are now
 	if s, err = repo_model.GetProjectSnapshot(held, s.ID); err != nil {
@@ -194,22 +205,32 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		} else if skip {
 			continue
 		}
-		if c.target != nil && !locked[c.target.ID] {
-			return report, fmt.Errorf("repository %d changed while the restore started: run it again", c.target.ID)
+		if id := c.lockedID(); id != 0 && !locked[id] {
+			return report, fmt.Errorf("repository %d changed while the restore started: run it again", id)
 		}
 		run = append(run, c)
 	}
 	for _, c := range run {
 		if err := restoreOne(held, doer, owner, group, s, c); err != nil {
-			c.out.Result = ""
 			return report, fmt.Errorf("repository %d (%s): %w; so far:\n%s", c.entry.ID, c.entry.Name, err, strings.Join(report.Lines(), "\n"))
 		}
 	}
 	return report, nil
 }
 
-// snapshotCopy returns the directory of a repository in the snapshot at root (symlinks resolved): it must be inside
-// the snapshot, so a symlink in the share can't point a restore at other files.
+// lockedID is the repository whose write lock the restore holds for c, 0 for none.
+func (c *checked) lockedID() int64 {
+	switch {
+	case c.target != nil:
+		return c.target.ID
+	case c.live != nil:
+		return c.live.ID
+	}
+	return 0
+}
+
+// snapshotCopy returns the directory of a repository in the snapshot at root (symlinks resolved): it and its objects
+// must be inside the snapshot, so a symlink or an alternates file in the share can't point a restore at other files.
 func snapshotCopy(root, folder string) (string, error) {
 	if !repostorage.ValidFolder(folder) {
 		return "", errors.New("the snapshot names an invalid folder")
@@ -218,10 +239,27 @@ func snapshotCopy(root, folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if rel, err := filepath.Rel(root, src); err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !inside(root, src) {
 		return "", fmt.Errorf("%s is outside the snapshot", folder)
 	}
+	// a copy without objects is left to the fsck that follows
+	if objects, err := filepath.EvalSymlinks(filepath.Join(src, "objects")); err != nil && !os.IsNotExist(err) {
+		return "", err
+	} else if err == nil && !inside(src, objects) {
+		return "", fmt.Errorf("the objects of %s are outside the snapshot", folder)
+	}
+	if _, err := os.Lstat(filepath.Join(src, "objects", "info", "alternates")); err == nil {
+		return "", fmt.Errorf("%s borrows objects from another repository (objects/info/alternates)", folder)
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 	return src, nil
+}
+
+// inside reports whether path is below dir (both resolved).
+func inside(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 // newProject creates the project a restore goes to. A project of that name is taken only if a restore of this
@@ -255,7 +293,7 @@ func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_
 // check decides what the restore does with a repository of the snapshot: skip (c.out says why), or restore it into
 // c.target (nil: create it). inPlace is the snapshot's project for an in-place restore, nil for a new project.
 func check(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPlace *repo_model.RepoGroup) (bool, error) {
-	c.target, c.archive = nil, false
+	c.target, c.live, c.archive = nil, nil, false
 	reason, err := checkReason(ctx, s, c, inPlace)
 	if err != nil {
 		return false, err
@@ -270,15 +308,7 @@ func check(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPla
 }
 
 func checkReason(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPlace *repo_model.RepoGroup) (string, error) {
-	if s.IsPurged(c.entry.ID) {
-		return "purged", nil
-	}
-	// flagged or not: a purge of the repository, or of one restored from it, that ended after the snapshot started
-	ids, err := repo_model.ProjectSnapshotDescendants(ctx, c.entry.ID)
-	if err != nil {
-		return "", err
-	}
-	if purged, err := repo_model.PurgedSince(ctx, ids, s.CreatedUnix); err != nil || purged {
+	if purged, err := purgedIn(ctx, s, c.entry.ID); err != nil || purged {
 		return "purged", err
 	}
 	repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, c.entry.ID)
@@ -306,7 +336,7 @@ func checkReason(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked,
 	case repo.IsMirror:
 		return "mirror", nil
 	case inPlace == nil:
-		c.archive = repo.IsArchived // copied into the new project as it is now
+		c.live, c.archive = repo, repo.IsArchived // copied into the new project as it is now
 		return "", nil
 	case repo.IsArchived:
 		return "archived", nil
@@ -319,17 +349,35 @@ func checkReason(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked,
 	return "", nil
 }
 
+// purgedIn reports whether the repository's copy in the snapshot may hold objects a secret purge removed: flagged,
+// or a purge of the repository (or of one restored from it) ended after the snapshot started.
+func purgedIn(ctx context.Context, s *repo_model.ProjectSnapshot, repoID int64) (bool, error) {
+	if s.IsPurged(repoID) {
+		return true, nil
+	}
+	ids, err := repo_model.ProjectSnapshotDescendants(ctx, repoID)
+	if err != nil {
+		return false, err
+	}
+	return repo_model.PurgedSince(ctx, ids, s.CreatedUnix)
+}
+
 // restoreOne fills one repository from its copy in the snapshot, creating it first when needed.
 func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_model.RepoGroup, s *repo_model.ProjectSnapshot, c *checked) error {
 	data := map[string]any{"snapshot_id": s.ID, "source_repo_id": c.entry.ID}
 	if c.target != nil {
 		c.out.Result = "restored"
-		return repobundle.Fill(ctx, doer, c.target, c.src, c.entry.DefaultBranch, true, "repo.repository.restored_from_snapshot", data)
+		if err := repobundle.Fill(ctx, doer, c.target, c.src, c.entry.DefaultBranch, true, "repo.repository.restored_from_snapshot", data); err != nil {
+			c.out.Result = "partly restored"
+			return err
+		}
+		return nil
 	}
 	repo, err := repo_service.CreateRepositoryDirectly(ctx, doer, owner, repo_service.CreateRepoOptions{
 		Name: c.entry.Name, GroupID: group.ID, IsPrivate: true, DefaultBranch: c.entry.DefaultBranch, ObjectFormatName: c.entry.ObjectFormat,
 	})
 	if err != nil {
+		c.out.Result = "not restored"
 		return err
 	}
 	c.out.Result, c.out.NewRepoID = "recreated", repo.ID
@@ -343,15 +391,29 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	if err == nil && c.archive {
 		err = repo_service.SetArchiveRepoState(ctx, repo, true)
 	}
-	if err != nil {
-		// the request may be gone: the cleanup must not stop with it
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		if err := repo_service.DeleteRepositoryDirectly(cleanupCtx, repo.ID, repo_service.DeleteRepositoryOpts{}); err != nil {
-			log.Error("Delete repository %d after a failed restore: %v", repo.ID, err)
+	// a second look, should a purge of the source have run anyway: the copy must not outlive it
+	purged := false
+	if err == nil {
+		var now *repo_model.ProjectSnapshot
+		if now, err = repo_model.GetProjectSnapshot(ctx, s.ID); err == nil {
+			purged, err = purgedIn(ctx, now, c.entry.ID)
 		}
-		c.out.NewRepoID = 0
-		return err
 	}
-	return nil
+	if err == nil && !purged {
+		return nil
+	}
+	c.out.Result, c.out.Reason = "not restored", ""
+	if purged {
+		c.out.Result, c.out.Reason = "skipped", "purged"
+	}
+	// the request may be gone: the cleanup must not stop with it
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	if delErr := repo_service.DeleteRepositoryDirectly(cleanupCtx, repo.ID, repo_service.DeleteRepositoryOpts{}); delErr != nil {
+		log.Error("Delete repository %d after a failed restore: %v", repo.ID, delErr)
+		c.out.Reason = strings.TrimPrefix(c.out.Reason+", ", ", ") + fmt.Sprintf("left over as repository %d: delete it", repo.ID)
+		return errors.Join(err, delErr)
+	}
+	c.out.NewRepoID = 0
+	return err
 }

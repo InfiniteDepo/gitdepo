@@ -5,6 +5,7 @@ package repo
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"forgejo.org/models/db"
@@ -84,13 +85,19 @@ func ProjectSnapshotSources(ctx context.Context, repoID int64) ([]int64, error) 
 		}
 		ids = append(ids, l.SourceRepoID)
 	}
+	if len(ids) >= maxLineage {
+		return nil, fmt.Errorf("repository %d: restore lineage longer than %d", repoID, maxLineage)
+	}
 	return ids, nil
 }
 
 // ProjectSnapshotDescendants returns repoID and the repositories restored from it, from those, and so on.
 func ProjectSnapshotDescendants(ctx context.Context, repoID int64) ([]int64, error) {
 	ids := []int64{repoID}
-	for i := 0; i < len(ids) && len(ids) < maxLineage; i++ {
+	for i := 0; i < len(ids); i++ {
+		if len(ids) >= maxLineage {
+			return nil, fmt.Errorf("repository %d: more than %d restored from it", repoID, maxLineage)
+		}
 		var next []int64
 		if err := db.GetEngine(ctx).Table("project_snapshot_lineage").Where("source_repo_id = ?", ids[i]).Cols("repo_id").Find(&next); err != nil {
 			return nil, err

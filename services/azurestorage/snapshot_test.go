@@ -20,6 +20,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/globallock"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
@@ -233,9 +234,10 @@ func TestProjectSnapshotRestore(t *testing.T) {
 		report, err := secretpurge.Purge(ctx, api, secretpurge.Options{Objects: []string{missing}, DryRun: true})
 		require.NoError(t, err)
 		step := purgeStep(t, report, "snapshots")
-		require.Len(t, step.Items, 1)
+		require.Len(t, step.Items, 2, "the snapshot, and the repository restored from it")
 		assert.False(t, step.Done)
 		assert.Contains(t, step.Items[0], s.SnapshotID)
+		assert.Contains(t, step.Items[1], "was restored from a snapshot that holds this repository")
 
 		report, err = secretpurge.Purge(ctx, api, secretpurge.Options{Objects: []string{missing}})
 		require.NoError(t, err)
@@ -260,14 +262,37 @@ func restoreNew(t *testing.T, snapshotID int64, name string) *projectsnapshot.Re
 	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
 	report, err := projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
 	if repostorage.IsErrShareNotReady(err) {
-		require.Eventually(t, func() bool {
-			row, err := repo_model.GetAzureStorageShare(db.DefaultContext, fmt.Sprintf("p-%d", report.GroupID))
-			return err == nil && row != nil && row.Ready
-		}, 10*time.Second, 10*time.Millisecond)
+		waitShare(t, report.GroupID)
 		report, err = projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
 	}
 	require.NoError(t, err)
 	return report
+}
+
+// newProjectFor creates the project a restore of the snapshot goes to, with its share ready, and restores nothing.
+func newProjectFor(t *testing.T, snapshotID int64, name string) {
+	t.Helper()
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	report, err := projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+	require.True(t, repostorage.IsErrShareNotReady(err), "%v", err)
+	waitShare(t, report.GroupID)
+}
+
+// held reports whether someone else holds the global lock key.
+func held(key string) bool {
+	ok, _, release, err := globallock.TryLock(context.Background(), key)
+	if ok {
+		release()
+	}
+	return err == nil && !ok
+}
+
+func waitShare(t *testing.T, groupID int64) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		row, err := repo_model.GetAzureStorageShare(db.DefaultContext, fmt.Sprintf("p-%d", groupID))
+		return err == nil && row != nil && row.Ready
+	}, 10*time.Second, 10*time.Millisecond)
 }
 
 // outcomes maps each repository of a report to its result and reason.
@@ -527,7 +552,8 @@ func TestProjectSnapshotRaces(t *testing.T) {
 			_, err := projectsnapshot.Take(context.Background(), group, "manual")
 			taken <- err
 		}()
-		time.Sleep(200 * time.Millisecond)
+		// Take holds the project's lock once it runs, and waits for the share's after it
+		require.Eventually(t, func() bool { return held(fmt.Sprintf("project_snapshot_%d", group.ID)) }, 10*time.Second, time.Millisecond)
 		f.mu.Lock()
 		n := len(f.snapshots[key])
 		f.mu.Unlock()
@@ -579,4 +605,205 @@ func TestProjectSnapshotRaces(t *testing.T) {
 		_, err := projectsnapshot.Take(ctx, group, "manual")
 		require.ErrorContains(t, err, "takes none past")
 	})
+}
+
+func TestProjectSnapshotNewProjectDuringPurge(t *testing.T) {
+	_, group, org, admin := snapshotEnv(t)
+	defer test.MockVariableValue(&setting.RepoStorage.MoveLockTimeout, time.Minute)()
+	api := newRepo(t, admin, org, group, "api")
+	s, err := projectsnapshot.Take(t.Context(), group, "manual")
+	require.NoError(t, err)
+	newProjectFor(t, s.ID, "during-purge")
+
+	// a real purge of api holds its write lock and waits before it removes anything
+	pruning, prune := make(chan struct{}), make(chan struct{})
+	defer test.MockVariableValue(&secretpurge.BeforePrune, func(context.Context, *repo_model.Repository) {
+		close(pruning)
+		<-prune
+	})()
+	purged := make(chan error)
+	go func() {
+		_, err := secretpurge.Purge(context.Background(), api, secretpurge.Options{Objects: []string{strings.Repeat("0", 39) + "1"}})
+		purged <- err
+	}()
+	<-pruning
+
+	recorded := func() int64 {
+		n, err := db.GetEngine(db.DefaultContext).Count(&audit_model.Entry{Action: "org.project.restored_from_snapshot"})
+		require.NoError(t, err)
+		return n
+	}
+	before := recorded()
+	restored := make(chan *projectsnapshot.Report)
+	go func() {
+		report, err := projectsnapshot.Restore(context.Background(), admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID, NewProject: "during-purge"})
+		assert.NoError(t, err)
+		restored <- report
+	}()
+	require.Eventually(t, func() bool {
+		n, _ := db.GetEngine(db.DefaultContext).Count(&audit_model.Entry{Action: "org.project.restored_from_snapshot"})
+		return n > before // checked and recorded, so it waits for api's write lock next
+	}, 10*time.Second, time.Millisecond)
+	close(prune)
+	require.NoError(t, <-purged)
+	report := <-restored
+	require.NotNil(t, report)
+	assert.Equal(t, map[string]string{"api": "skipped purged"}, outcomes(report), "never a copy of the objects the purge removed")
+	assert.Zero(t, unittest.GetCount(t, &repo_model.Repository{GroupID: report.GroupID}))
+}
+
+func TestProjectSnapshotRestoreFailures(t *testing.T) {
+	_, group, org, admin := snapshotEnv(t)
+	ctx := t.Context()
+	api := newRepo(t, admin, org, group, "api")
+	web := newRepo(t, admin, org, group, "web")
+	s, err := projectsnapshot.Take(ctx, group, "manual")
+	require.NoError(t, err)
+	copyOf := func(name string) string {
+		for _, e := range s.Repos {
+			if e.Name == name {
+				return filepath.Join(provider{}.SnapshotPath(s.Share, s.SnapshotID), e.Folder)
+			}
+		}
+		require.FailNow(t, name)
+		return ""
+	}
+	// damages a copy once it passed the checks, while the first repository is filled
+	damage := func(name string) func() {
+		objects := filepath.Join(copyOf(name), "objects")
+		done := false
+		restore := test.MockVariableValue(&repobundle.AfterEmptyCheck, func(context.Context, *repo_model.Repository) {
+			if !done {
+				done = true
+				require.NoError(t, os.Rename(objects, objects+".gone"))
+			}
+		})
+		return func() {
+			restore()
+			require.NoError(t, os.Rename(objects+".gone", objects))
+		}
+	}
+
+	t.Run("a repository that fails is reported with what came before", func(t *testing.T) {
+		require.NoError(t, repo_service.DeleteRepositoryDirectly(db.DefaultContext, web.ID, repo_service.DeleteRepositoryOpts{}))
+		defer damage("web")()
+		_, err := projectsnapshot.Restore(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.ErrorContains(t, err, "api ("+fmt.Sprint(api.ID)+"): restored")
+		require.ErrorContains(t, err, "web ("+fmt.Sprint(web.ID)+"): not restored")
+		assert.Zero(t, unittest.GetCount(t, &repo_model.Repository{GroupID: group.ID, LowerName: "web"}), "the new repository is deleted again")
+	})
+
+	t.Run("a forced fill that fails is partly restored", func(t *testing.T) {
+		defer damage("api")()
+		_, err := projectsnapshot.Restore(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.ErrorContains(t, err, "api ("+fmt.Sprint(api.ID)+"): partly restored")
+		require.ErrorContains(t, err, "web ("+fmt.Sprint(web.ID)+"): not restored")
+	})
+
+	t.Run("a purge that slips through after the copy deletes it", func(t *testing.T) {
+		defer test.MockVariableValue(&repobundle.AfterEmptyCheck, func(_ context.Context, repo *repo_model.Repository) {
+			if repo.ID != api.ID {
+				require.NoError(t, repo_model.RecordProjectSnapshotPurge(db.DefaultContext, api.ID, s.CreatedUnix))
+			}
+		})()
+		report := restoreNew(t, s.ID, "slipped")
+		assert.Equal(t, "skipped purged", outcomes(report)["api"])
+		assert.Equal(t, "recreated", outcomes(report)["web"])
+		assert.Equal(t, 1, unittest.GetCount(t, &repo_model.Repository{GroupID: report.GroupID}), "only web")
+		_, err := db.GetEngine(db.DefaultContext).Exec("DELETE FROM project_snapshot_purge")
+		require.NoError(t, err)
+	})
+
+	t.Run("a copy that borrows objects is refused", func(t *testing.T) {
+		alternates := filepath.Join(copyOf("api"), "objects", "info", "alternates")
+		require.NoError(t, os.MkdirAll(filepath.Dir(alternates), 0o755))
+		require.NoError(t, os.WriteFile(alternates, []byte(web.RepoPath()+"/objects\n"), 0o644))
+		defer func() { require.NoError(t, os.Remove(alternates)) }()
+		_, err := projectsnapshot.Restore(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.ErrorContains(t, err, "alternates")
+	})
+}
+
+func TestProjectSnapshotLineage(t *testing.T) {
+	_, group, org, admin := snapshotEnv(t)
+	ctx := t.Context()
+	missing := strings.Repeat("0", 39) + "1"
+	r1 := newRepo(t, admin, org, group, "lib")
+	s1, err := projectsnapshot.Take(ctx, group, "manual")
+	require.NoError(t, err)
+
+	// lib is deleted and restored twice, from s1 and then from a snapshot of the restored copy
+	hop := func(s *repo_model.ProjectSnapshot, gone *repo_model.Repository) *repo_model.Repository {
+		require.NoError(t, repo_service.DeleteRepositoryDirectly(db.DefaultContext, gone.ID, repo_service.DeleteRepositoryOpts{}))
+		report, err := projectsnapshot.Restore(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.NoError(t, err)
+		require.Equal(t, "recreated", outcomes(report)["lib"])
+		return unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: report.Repos[0].NewRepoID})
+	}
+	timeutil.MockSet(time.Now().Add(time.Minute))
+	r2 := hop(s1, r1)
+	s2, err := projectsnapshot.Take(ctx, group, "manual")
+	require.NoError(t, err)
+	timeutil.MockSet(time.Now().Add(2 * time.Minute))
+	r3 := hop(s2, r2)
+	timeutil.MockSet(time.Now().Add(3 * time.Minute))
+	defer timeutil.MockUnset()
+	sources, err := repo_model.ProjectSnapshotSources(db.DefaultContext, r3.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{r3.ID, r2.ID, r1.ID}, sources)
+
+	report, err := secretpurge.Purge(ctx, r3, secretpurge.Options{Objects: []string{missing}})
+	require.NoError(t, err)
+	assert.Len(t, purgeStep(t, report, "snapshots").Items, 2, "both snapshots of its sources")
+	for _, s := range []*repo_model.ProjectSnapshot{s1, s2} {
+		flagged, err := repo_model.GetProjectSnapshot(db.DefaultContext, s.ID)
+		require.NoError(t, err)
+		assert.Len(t, flagged.PurgedRepoIDs, 1, "snapshot %d", s.ID)
+	}
+
+	t.Run("a purge of a descendant keeps an unflagged snapshot from being restored", func(t *testing.T) {
+		_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE project_snapshot SET purged_repo_ids = '[]'")
+		require.NoError(t, err)
+		report := restoreNew(t, s1.ID, "lineage-copy")
+		assert.Equal(t, map[string]string{"lib": "skipped purged"}, outcomes(report), "r3, restored from r1 through r2, was purged after s1 started")
+	})
+
+	t.Run("a purge of the source names the repositories restored from it", func(t *testing.T) {
+		live := newRepo(t, admin, org, group, "app")
+		s3, err := projectsnapshot.Take(ctx, group, "manual")
+		require.NoError(t, err)
+		copied := restoreNew(t, s3.ID, "app-copy")
+		var copyID int64
+		for _, o := range copied.Repos {
+			if o.Name == "app" {
+				copyID = o.NewRepoID
+			}
+		}
+		require.NotZero(t, copyID)
+		report, err := secretpurge.Purge(ctx, live, secretpurge.Options{Objects: []string{missing}, DryRun: true})
+		require.NoError(t, err)
+		assert.Contains(t, purgeStep(t, report, "snapshots").Items, fmt.Sprintf("repository %d was restored from a snapshot that holds this repository: purge it too", copyID))
+	})
+}
+
+func TestProjectSnapshotFailedPurgeIsRecorded(t *testing.T) {
+	_, group, org, admin := snapshotEnv(t)
+	api := newRepo(t, admin, org, group, "api")
+	s, err := projectsnapshot.Take(t.Context(), group, "manual")
+	require.NoError(t, err)
+
+	// the run stops once it started to remove objects
+	ctx, cancel := context.WithCancel(t.Context())
+	defer test.MockVariableValue(&secretpurge.BeforePrune, func(context.Context, *repo_model.Repository) { cancel() })()
+	_, err = secretpurge.Purge(ctx, api, secretpurge.Options{Objects: []string{strings.Repeat("0", 39) + "1"}})
+	require.Error(t, err)
+	has, err := db.GetEngine(db.DefaultContext).Exist(&repo_model.ProjectSnapshotPurge{RepoID: api.ID})
+	require.NoError(t, err)
+	require.True(t, has, "the purge time is recorded")
+	flagged, err := repo_model.GetProjectSnapshot(db.DefaultContext, s.ID)
+	require.NoError(t, err)
+	require.Empty(t, flagged.PurgedRepoIDs, "it never reached the snapshots")
+
+	report := restoreNew(t, s.ID, "after-failed-purge")
+	assert.Equal(t, map[string]string{"api": "skipped purged"}, outcomes(report))
 }
