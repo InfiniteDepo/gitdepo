@@ -40,7 +40,7 @@ func subcmdBitbucketImport() *cli.Command {
 			&cli.BoolFlag{Name: "dry-run", Usage: "List what would be imported and change nothing"},
 			&cli.BoolFlag{Name: "no-pull-requests", Usage: "Don't import pull requests, their comments and reviews"},
 			&cli.StringFlag{Name: "csv", Usage: "Write the old and new URLs of the repositories to this CSV file"},
-			&cli.BoolFlag{Name: "skip-unmapped", Usage: "Import the rest when a branch permission can't be mapped (branch model, tags, other refs) instead of stopping"},
+			&cli.BoolFlag{Name: "skip-unmapped", Usage: "Import the rest when a branch permission can't be mapped (any ref, tags, other refs, a branching model matcher the model doesn't have, or one on a project) instead of stopping"},
 			&cli.BoolFlag{Name: "archive-source", Usage: "Archive (make read-only) each Bitbucket repository once it is imported whole; needs admin rights on it"},
 			&cli.BoolFlag{Name: "import-users", Usage: "Import the users, user groups, group memberships and user SSH keys of the imported content through Bitbucket's admin API, creating missing users without a password; needs a site administrator as --doer and a token with Bitbucket admin rights"},
 			&cli.StringFlag{Name: "report-dir", Value: ".", Usage: "Directory of the run reports: each run adds a timestamped JSON file, which also sums up the earlier runs"},

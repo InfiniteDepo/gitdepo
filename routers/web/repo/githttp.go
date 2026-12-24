@@ -23,6 +23,7 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
 	quota_model "forgejo.org/models/quota"
@@ -33,6 +34,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -333,6 +335,23 @@ func httpBase(ctx *context.Context) *serviceHandler {
 				return nil
 			}
 		}
+		// a share still being prepared (a new Azure storage account) is refused in the advertisement, where git shows
+		// why, to whoever may create the repository there; the upload is refused with 503 by the creation
+		if ctx.Req.Method == http.MethodGet && setting.RepoStorage.Layout == setting.RepoStorageByID {
+			mayCreate := ctx.Doer.ID == owner.ID || ctx.Doer.IsAdmin
+			if !mayCreate && owner.IsOrganization() {
+				if mayCreate, err = organization.CanCreateOrgRepo(ctx, owner.ID, ctx.Doer.ID); err != nil {
+					ctx.ServerError("CanCreateOrgRepo", err)
+					return nil
+				}
+			}
+			if mayCreate {
+				if err := repostorage.GetProvider().CreateShare(ctx, repo_model.ByIDShare(owner, nil)); repostorage.IsErrShareNotReady(err) {
+					refuseGitPush(ctx, err.Error())
+					return nil
+				}
+			}
+		}
 
 		// Return dummy payload if GET receive-pack
 		if ctx.Req.Method == http.MethodGet {
@@ -343,6 +362,11 @@ func httpBase(ctx *context.Context) *serviceHandler {
 		repo, err = repo_service.PushCreateRepo(ctx, ctx.Doer, owner, reponame)
 		if errors.As(err, &repo_module.ErrPersonalRepoPolicy{}) || errors.As(err, &quota_model.ErrPersonalRepoLimit{}) {
 			refuseGitPush(ctx, err.Error())
+			return nil
+		}
+		if repostorage.IsErrShareNotReady(err) {
+			ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repostorage.ShareNotReadyRetryAfter))
+			ctx.PlainText(http.StatusServiceUnavailable, repostorage.ShareNotReadyMessage)
 			return nil
 		}
 		if err != nil {

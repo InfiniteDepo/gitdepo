@@ -137,8 +137,8 @@ func Run(ctx context.Context, id int64) error {
 				return errors.Join(err, getErr)
 			}
 			continue
-		case errors.Is(err, errStopped), ctx.Err() != nil:
-			return err // as if the process died: the move resumes from its state
+		case errors.Is(err, errStopped), repostorage.IsErrShareNotReady(err), ctx.Err() != nil:
+			return err // as if the process died: the move resumes from its state (once its target share is ready)
 		default:
 			log.Error("Repository move %d failed: %v", m.ID, err)
 			m.State = from // a step may have set the next state in memory before it failed
