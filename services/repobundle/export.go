@@ -38,6 +38,10 @@ import (
 // run (every hour) tries again.
 var ErrBusy = errors.New("the repository is being moved")
 
+// Store is the storage target every bundle is written to, read from and deleted from: the [backups] storage. It is
+// the one place to point bundle writing at another store (an off-cluster copy).
+var Store = func() storage.ObjectStorage { return storage.Backups }
+
 // ErrNotDue is returned by Export when no bundle of the repository is due: the last one is recent enough, or nothing
 // changed since.
 var ErrNotDue = errors.New("no bundle is due")
@@ -133,7 +137,7 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 	}
 	if err := repo_model.InsertRepoBundle(ctx, b); err != nil {
 		if b.Path != "" {
-			_ = storage.Backups.Delete(b.Path)
+			_ = Store().Delete(b.Path)
 		}
 		return nil, err
 	}
@@ -200,7 +204,7 @@ func createBundle(ctx context.Context, repoPath, file string, refs map[string]st
 	return false, git.ConcatenateError(err, stderr.String())
 }
 
-// upload saves file in the backups storage and returns its checksum and size.
+// upload saves file in the bundle store and returns its checksum and size.
 func upload(file, path string) (string, int64, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -212,7 +216,7 @@ func upload(file, path string) (string, int64, error) {
 		return "", 0, err
 	}
 	h := sha256.New()
-	if _, err := storage.Backups.Save(path, io.TeeReader(f, h), fi.Size()); err != nil {
+	if _, err := Store().Save(path, io.TeeReader(f, h), fi.Size()); err != nil {
 		return "", 0, err
 	}
 	return hex.EncodeToString(h.Sum(nil)), fi.Size(), nil
@@ -243,7 +247,7 @@ func deleteChain(ctx context.Context, full *repo_model.RepoBundle) error {
 		if b.ChainID() != full.ID || b.Path == "" {
 			continue
 		}
-		if err := storage.Backups.Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("delete bundle %d: %w", b.ID, err) // its rows stay, the next run tries again
 		}
 	}

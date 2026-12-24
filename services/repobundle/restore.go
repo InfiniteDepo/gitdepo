@@ -24,7 +24,6 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
-	"forgejo.org/modules/storage"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 	repo_service "forgejo.org/services/repository"
@@ -174,9 +173,9 @@ func prepare(ctx context.Context, tmp, staging string, chain []*repo_model.RepoB
 	return nil
 }
 
-// download copies a bundle from the backups storage to file and checks its size and checksum.
+// download copies a bundle from the bundle store to file and checks its size and checksum.
 func download(b *repo_model.RepoBundle, file string) error {
-	obj, err := storage.Backups.Open(b.Path)
+	obj, err := Store().Open(b.Path)
 	if err != nil {
 		return fmt.Errorf("open bundle %d: %w", b.ID, err)
 	}
