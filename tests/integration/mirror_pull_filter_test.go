@@ -472,6 +472,8 @@ func TestMirrorPullFilterMigrateAPI(t *testing.T) {
 
 func TestMirrorPullFilterMigrateWeb(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
+	// allowed by name, so the form checks run without resolving it; the migration is refused before any clone
+	allowMigrationsFrom(t, "example.com")
 	session := loginUser(t, "user2")
 	migrate := func(values map[string]string) string {
 		if values["service"] == "" {

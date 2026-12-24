@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
 	"forgejo.org/routers"
+	migrations_allowlist "forgejo.org/services/migrations/allowlist"
 	"forgejo.org/tests"
 	"forgejo.org/tests/internaltest"
 )
@@ -84,6 +85,25 @@ func TestMain(m *testing.M) {
 	os.Exit(exitVal)
 }
 
+// allowMigrationsFrom lets migrations reach only the host name of rawURL, also over http, until the returned function runs.
+func allowMigrationsFrom(t *testing.T, rawURL string) func() {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevDomains, prevUnencrypted := setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted
+	setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = u.Hostname(), true
+	if err := migrations_allowlist.Init(); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = prevDomains, prevUnencrypted
+		if err := migrations_allowlist.Init(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestE2e should be the only test e2e necessary. It will collect all "*.test.e2e.ts" files in this directory and build a test for each.
 func TestE2e(t *testing.T) {
 	internaltest.NewInternalTestServer(t, nil)
@@ -139,6 +159,10 @@ func TestE2e(t *testing.T) {
 			}
 			if strings.HasPrefix(testname, "secret-alerts") {
 				defer test.MockVariableValue(&setting.SecretScanning.Enabled, true)()
+			}
+			if testname == "repo-migrate.test.e2e" {
+				// Migrate from this server only (a missing repository, so the migration fails fast), never from the internet.
+				defer allowMigrationsFrom(t, setting.AppURL)()
 			}
 			if testname == "runner-management.test.e2e" {
 				defer unittest.OverrideFixtures("tests/e2e/fixtures/runner-management")()

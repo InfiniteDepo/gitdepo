@@ -64,7 +64,7 @@ test('Migration Progress Page', async ({page, browser}) => {
 
   const form = page.locator('form');
   await form.getByRole('textbox', {name: 'Repository Name'}).fill(repoName);
-  await form.getByRole('textbox', {name: 'Migrate / Clone from URL'}).fill(`https://codeberg.org/forgejo/${repoName}`);
+  await form.getByRole('textbox', {name: 'Migrate / Clone from URL'}).fill(`${new URL(page.url()).origin}/user2/${repoName}-missing.git`);
   await screenshot(page);
   await form.locator('button.primary').click({timeout: 5000 * timeoutScale});
   await expect(page).toHaveURL(`user2/${repoName}`);
