@@ -4,6 +4,7 @@
 package common
 
 import (
+	gocontext "context"
 	"errors"
 
 	code_indexer "forgejo.org/modules/indexer/code"
@@ -68,6 +69,8 @@ func CodeSearchError(ctx *context.Context, err error) bool {
 		ctx.Data["CodeSearchError"] = err.Error()
 	case errors.Is(err, code_indexer.ErrSearchBusy):
 		ctx.Data["CodeSearchError"] = ctx.Locale.TrString("search.code_search_busy")
+	case errors.Is(err, gocontext.Canceled):
+		return false // the client is gone
 	case code_indexer.IsAvailable(ctx):
 		ctx.ServerError("SearchResults", err)
 		return false

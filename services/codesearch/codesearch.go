@@ -29,6 +29,10 @@ type readableKey struct {
 	admin, restricted bool
 }
 
+// maxCachedIDs bounds one cached set: a larger one (a site admin's on a big instance) is computed per search, so the
+// cache holds at most 128 × maxCachedIDs IDs.
+const maxCachedIDs = 10000
+
 var readableCache = expirable.NewLRU[readableKey, []int64](128, nil, readableTTL)
 
 // ReadableRepoIDs returns the repositories (of ownerID, every owner if 0) whose code doer (nil: anonymous) may read:
@@ -55,7 +59,9 @@ func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) 
 	if err != nil {
 		return nil, err
 	}
-	readableCache.Add(key, ids)
+	if len(ids) <= maxCachedIDs {
+		readableCache.Add(key, ids)
+	}
 	return ids, nil
 }
 

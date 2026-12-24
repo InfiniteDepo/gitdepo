@@ -151,3 +151,18 @@ func TestPerformSearchConcurrencyLimit(t *testing.T) {
 	require.NoError(t, search(&SearchOptions{Keyword: "a", Paginator: &db.ListOptions{Page: 1, PageSize: 10}}))
 	assert.Empty(t, searchSlots)
 }
+
+type panickingIndexer struct{ internal.Indexer }
+
+func (panickingIndexer) Search(context.Context, *internal.SearchOptions) (int64, []*internal.SearchResult, []*internal.SearchResultLanguages, error) {
+	panic("search failed")
+}
+
+// A search that panics gives its slot back: recovered panics never leave every later search busy.
+func TestPerformSearchPanicReleasesSlot(t *testing.T) {
+	useIndexer(t, panickingIndexer{internal.NewDummyIndexer()})
+	for range cap(searchSlots) + 1 {
+		assert.Panics(t, func() { _ = search(&SearchOptions{Keyword: "a", Paginator: &db.ListOptions{Page: 1, PageSize: 10}}) })
+		assert.Empty(t, searchSlots)
+	}
+}

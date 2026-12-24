@@ -47,3 +47,44 @@ func TestSendBulkReportsFailedItems(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "id is too long")
 }
+
+// A repository filter longer than index.max_terms_count is split into terms queries that each stay within it.
+func TestRepoIDsQuerySplit(t *testing.T) {
+	ids := func(n int) []int64 {
+		out := make([]int64, n)
+		for i := range out {
+			out[i] = int64(i + 1)
+		}
+		return out
+	}
+	termsOf := func(src any) [][]any {
+		m := src.(map[string]any)
+		if terms, ok := m["terms"]; ok {
+			return [][]any{terms.(map[string]any)["repo_id"].([]any)}
+		}
+		b := m["bool"].(map[string]any)
+		assert.Equal(t, "1", b["minimum_should_match"])
+		var out [][]any
+		for _, c := range b["should"].([]any) {
+			out = append(out, c.(map[string]any)["terms"].(map[string]any)["repo_id"].([]any))
+		}
+		return out
+	}
+
+	for _, n := range []int{1, maxTermsCount, maxTermsCount + 1, 2*maxTermsCount + 5} {
+		src, err := repoIDsQuery(ids(n)).Source()
+		require.NoError(t, err)
+		clauses := termsOf(src)
+		assert.Len(t, clauses, (n+maxTermsCount-1)/maxTermsCount, n)
+		total, next := 0, int64(1)
+		for _, c := range clauses {
+			assert.LessOrEqual(t, len(c), maxTermsCount)
+			for _, v := range c {
+				assert.Equal(t, next, v, "every ID once, in order")
+				next++
+			}
+			total += len(c)
+		}
+		assert.Equal(t, n, total)
+	}
+}

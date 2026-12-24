@@ -256,8 +256,8 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	defer release()
 	total, results, resultLanguages, err := (*globalIndexer.Load()).Search(ctx, opts)
-	release()
 	if err != nil {
 		return 0, nil, nil, err
 	}
