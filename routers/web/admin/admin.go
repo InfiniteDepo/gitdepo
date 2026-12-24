@@ -16,6 +16,7 @@ import (
 	activities_model "forgejo.org/models/activities"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/graceful"
@@ -27,6 +28,7 @@ import (
 	"forgejo.org/services/cron"
 	"forgejo.org/services/forms"
 	release_service "forgejo.org/services/release"
+	"forgejo.org/services/repobundle"
 	repo_service "forgejo.org/services/repository"
 )
 
@@ -136,6 +138,15 @@ func Dashboard(ctx *context.Context) {
 	ctx.Data["PageIsAdminDashboard"] = true
 	updateSystemStatus()
 	ctx.Data["SysStatus"] = sysStatus
+
+	if repobundle.OffClusterStore() != nil {
+		failed, err := repo_model.FindFailedRepoBundleCopies(ctx, 20)
+		if err != nil {
+			ctx.ServerError("FindFailedRepoBundleCopies", err)
+			return
+		}
+		ctx.Data["FailedBundleCopies"] = failed
+	}
 
 	// A result stored while the checker was enabled (or by Forgejo's) is stale once it is off.
 	if task := cron.GetTask("update_checker"); task != nil && task.IsEnabled() {

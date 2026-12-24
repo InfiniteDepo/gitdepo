@@ -4,6 +4,7 @@
 package setting
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,4 +33,44 @@ AZURE_BLOB_CONTAINER = backups-container
 	assert.Equal(t, "https://account.blob.core.windows.net/", Backups.Storage.AzureBlobConfig.Endpoint)
 	assert.Equal(t, "account", Backups.Storage.AzureBlobConfig.AccountName)
 	assert.Equal(t, "backups-container", Backups.Storage.AzureBlobConfig.Container)
+}
+
+func TestLoadOffClusterBackups(t *testing.T) {
+	oldBackups := Backups
+	t.Cleanup(func() { Backups = oldBackups })
+
+	load := func(ini string) error {
+		Backups = oldBackups
+		cfg, err := NewConfigProviderFromData(ini)
+		require.NoError(t, err)
+		return loadBackupsFrom(cfg)
+	}
+	const local = "[backups]\nENABLED = true\n[storage.backups]\nSTORAGE_TYPE = azureblob\nAZURE_BLOB_ENDPOINT = https://local.blob.core.windows.net/\n"
+	const offcluster = "[backups_offcluster]\nENABLED = true\n[storage.backups_offcluster]\nSTORAGE_TYPE = azureblob\nAZURE_BLOB_ENDPOINT = https://offsite.blob.core.windows.net/\nAZURE_BLOB_CONTAINER = bundles\n"
+
+	require.NoError(t, load(local))
+	assert.False(t, Backups.OffCluster.Enabled)
+	require.NoError(t, load(local+strings.Replace(offcluster, "ENABLED = true\n", "", 1)))
+	assert.False(t, Backups.OffCluster.Enabled, "off unless its own section turns it on")
+
+	require.NoError(t, load(local+offcluster))
+	assert.True(t, Backups.OffCluster.Enabled)
+	assert.False(t, Backups.OffCluster.AllowMutable)
+	assert.Equal(t, 13, Backups.OffCluster.RetentionWeeks)
+	assert.Equal(t, "https://offsite.blob.core.windows.net/", Backups.OffCluster.Storage.AzureBlobConfig.Endpoint)
+	assert.Equal(t, "bundles", Backups.OffCluster.Storage.AzureBlobConfig.Container)
+
+	for name, tc := range map[string]struct{ ini, err string }{
+		"backups off":       {offcluster, "needs [backups] ENABLED"},
+		"not azure blob":    {local + "[backups_offcluster]\nENABLED = true\n[storage.backups_offcluster]\nSTORAGE_TYPE = minio\n", "must be azureblob"},
+		"account key":       {local + offcluster + "AZURE_BLOB_ACCOUNT_KEY = a-key\n", "must not use AZURE_BLOB_ACCOUNT_KEY"},
+		"inherited key":     {"[storage]\nAZURE_BLOB_ACCOUNT_KEY = a-key\n" + local + offcluster, "must not use AZURE_BLOB_ACCOUNT_KEY"},
+		"SAS token":         {local + strings.Replace(offcluster, "windows.net/", "windows.net/?sv=1&sig=x", 1), "must not carry a query"},
+		"same account":      {local + strings.Replace(offcluster, "offsite", "local", 1), "another storage account"},
+		"too short to keep": {local + offcluster[:len("[backups_offcluster]\nENABLED = true\n")] + "RETENTION_WEEKS = 0\n" + offcluster[len("[backups_offcluster]\nENABLED = true\n"):], "at least 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorContains(t, load(tc.ini), tc.err)
+		})
+	}
 }

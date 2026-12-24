@@ -102,6 +102,7 @@ type AzureBlobStorage struct {
 	ctx       context.Context
 	client    *azblob.Client
 	sharedKey *azblob.SharedKeyCredential // nil when using the default azure credential
+	immutable bool                        // the container has version-level immutability (off-cluster bundles)
 
 	udcMu     sync.Mutex
 	udc       *service.UserDelegationCredential
@@ -385,4 +386,35 @@ func (a *AzureBlobStorage) IterateObjects(dirName string, fn func(path string, o
 
 func init() {
 	RegisterStorageType(setting.AzureBlobStorageType, NewAzureBlobStorage)
+}
+
+// VersionLevelImmutable reports whether the container has version-level immutability, which Azure allows only with
+// blob versioning on: every blob version can then carry its own time-based retention policy.
+func (a *AzureBlobStorage) VersionLevelImmutable(ctx context.Context) (bool, error) {
+	props, err := a.client.ServiceClient().NewContainerClient(a.cfg.Container).GetProperties(ctx, nil)
+	if err != nil {
+		return false, convertAzureBlobErr(err)
+	}
+	return props.IsImmutableStorageWithVersioningEnabled != nil && *props.IsImmutableStorageWithVersioningEnabled, nil
+}
+
+// RetainUntil makes sure the blob at path can't be changed or deleted before until and returns the time its
+// retention ends: the container's default policy when that lasts long enough, else a policy set on the blob. On a
+// container without version-level immutability nothing holds the blob and the zero time is returned.
+func (a *AzureBlobStorage) RetainUntil(ctx context.Context, path string, until time.Time) (time.Time, error) {
+	if !a.immutable {
+		return time.Time{}, nil
+	}
+	client := a.getBlobClient(path)
+	props, err := client.GetProperties(ctx, nil)
+	if err != nil {
+		return time.Time{}, convertAzureBlobErr(err)
+	}
+	if props.ImmutabilityPolicyExpiresOn != nil && !props.ImmutabilityPolicyExpiresOn.Before(until) {
+		return *props.ImmutabilityPolicyExpiresOn, nil
+	}
+	if _, err := client.SetImmutabilityPolicy(ctx, until, nil); err != nil {
+		return time.Time{}, err
+	}
+	return until, nil
 }

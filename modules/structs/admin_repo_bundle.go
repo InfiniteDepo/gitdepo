@@ -23,6 +23,14 @@ type RepoBundle struct {
 	SHA256 string `json:"sha256"`
 	// swagger:strfmt date-time
 	Created time.Time `json:"created"`
+	// whether the local file is deleted (the local retention passed) while the off-cluster copy is kept
+	LocalGone bool `json:"local_gone"`
+	// when the file was copied off-cluster; absent if it wasn't (yet)
+	// swagger:strfmt date-time
+	OffClusterCopied *time.Time `json:"off_cluster_copied,omitempty"`
+	// failed off-cluster copy attempts, and the last failure, while the copy isn't done
+	OffClusterAttempts int    `json:"off_cluster_attempts"`
+	OffClusterError    string `json:"off_cluster_error,omitempty"`
 }
 
 // RestoreRepoBundleOption names the point to restore and the repository to restore it into

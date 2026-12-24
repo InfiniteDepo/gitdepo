@@ -6,6 +6,7 @@ package setting
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -17,6 +18,7 @@ var Backups = struct {
 	FullInterval        time.Duration
 	RetentionWeeks      int
 	Storage             *Storage
+	OffCluster          OffClusterBackups
 }{
 	IncrementalInterval: 24 * time.Hour,
 	FullInterval:        7 * 24 * time.Hour,
@@ -41,6 +43,61 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 			return errors.New("[backups] RETENTION_WEEKS must be at least 1")
 		}
 	}
-	Backups.Storage, err = getStorage(rootCfg, "backups", "", sec)
-	return err
+	if Backups.Storage, err = getStorage(rootCfg, "backups", "", sec); err != nil {
+		return err
+	}
+	return loadOffClusterBackupsFrom(rootCfg)
+}
+
+// OffClusterBackups is the opt-in copy of every bundle to a separate Azure Blob storage account
+// ([backups_offcluster], storage in [storage.backups_offcluster]), kept RETENTION_WEEKS weeks and never deleted before
+// the blob's immutability policy expires.
+type OffClusterBackups struct {
+	Enabled        bool
+	RetentionWeeks int
+	// AllowMutable lets the copy start on a container without version-level immutability (a warning instead of a
+	// refusal), for test servers such as Azurite.
+	AllowMutable bool
+	Storage      *Storage
+}
+
+func loadOffClusterBackupsFrom(rootCfg ConfigProvider) (err error) {
+	c := &Backups.OffCluster
+	sec, _ := rootCfg.GetSection("backups_offcluster")
+	if sec == nil || !sec.Key("ENABLED").MustBool(false) {
+		*c = OffClusterBackups{}
+		return nil
+	}
+	if !Backups.Enabled {
+		return errors.New("[backups_offcluster] needs [backups] ENABLED")
+	}
+	c.Enabled = true
+	c.AllowMutable = sec.Key("ALLOW_MUTABLE_CONTAINER").MustBool(false)
+	if c.RetentionWeeks = sec.Key("RETENTION_WEEKS").MustInt(13); c.RetentionWeeks < 1 {
+		return errors.New("[backups_offcluster] RETENTION_WEEKS must be at least 1")
+	}
+	if c.Storage, err = getStorage(rootCfg, "backups_offcluster", "", sec); err != nil {
+		return err
+	}
+	return checkOffClusterStorage(c.Storage, Backups.Storage)
+}
+
+// checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
+// (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
+// allowed), or that is the storage account of the local bundles.
+func checkOffClusterStorage(s, local *Storage) error {
+	if s.Type != AzureBlobStorageType {
+		return fmt.Errorf("[storage.backups_offcluster] STORAGE_TYPE must be %s, not %q", AzureBlobStorageType, s.Type)
+	}
+	cfg := s.AzureBlobConfig
+	if cfg.AccountKey != "" {
+		return errors.New("[storage.backups_offcluster] must not use AZURE_BLOB_ACCOUNT_KEY (also inherited from [storage]): it signs in with the default Azure credential, such as workload identity")
+	}
+	if strings.ContainsAny(cfg.Endpoint, "?#") {
+		return errors.New("[storage.backups_offcluster] AZURE_BLOB_ENDPOINT must not carry a query (a SAS token): it signs in with the default Azure credential, such as workload identity")
+	}
+	if local != nil && local.Type == AzureBlobStorageType && strings.EqualFold(strings.TrimSuffix(local.AzureBlobConfig.Endpoint, "/"), strings.TrimSuffix(cfg.Endpoint, "/")) {
+		return errors.New("[storage.backups_offcluster] must be another storage account than the [backups] storage")
+	}
+	return nil
 }

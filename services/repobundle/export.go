@@ -63,6 +63,9 @@ func Run(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if err := queueMissingCopies(ctx); err != nil {
+		return err
+	}
 	return DeleteExpired(ctx)
 }
 
@@ -144,6 +147,7 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 		}
 		return nil, err
 	}
+	queueCopy(b)
 	return b, nil
 }
 
@@ -271,7 +275,8 @@ func upload(file, path string) (string, int64, error) {
 }
 
 // DeleteExpired deletes the chains none of whose bundles is younger than [backups] RETENTION_WEEKS and that a newer
-// chain replaced (or whose repository is gone): their files, then their rows.
+// chain replaced (or whose repository is gone): their files, then their rows. With an off-cluster copy the rows stay
+// until the copies are past [backups_offcluster] RETENTION_WEEKS and their immutability.
 func DeleteExpired(ctx context.Context) error {
 	cutoff := timeutil.TimeStampNow().AddDuration(-time.Duration(setting.Backups.RetentionWeeks) * 7 * 24 * time.Hour)
 	fulls, err := repo_model.FindExpiredRepoBundleChains(ctx, cutoff)
@@ -283,21 +288,52 @@ func DeleteExpired(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return deleteExpiredOffCluster(ctx)
 }
 
 func deleteChain(ctx context.Context, full *repo_model.RepoBundle) error {
-	chain, err := repo_model.FindRepoBundles(ctx, full.RepoID)
+	if OffClusterStore() == nil {
+		if err := deleteChainFiles(ctx, full, Store()); err != nil {
+			return err
+		}
+		return repo_model.DeleteRepoBundleChain(ctx, full.ID)
+	}
+	// with an off-cluster copy, the rows stay until the copies expire, and the local files go only once every file
+	// of the chain is copied
+	chain, err := chainOf(ctx, full)
 	if err != nil {
 		return err
 	}
 	for _, b := range chain {
-		if b.ChainID() != full.ID || b.Path == "" {
+		if b.Path != "" && b.OffClusterUnix == 0 {
+			log.Warn("Bundle chain %d of repository %d is past the local retention but bundle %d isn't copied off-cluster yet: it is kept", full.ID, full.RepoID, b.ID)
+			return nil
+		}
+	}
+	if err := deleteChainFiles(ctx, full, Store()); err != nil {
+		return err
+	}
+	return repo_model.MarkRepoBundleChainLocalGone(ctx, full.ID)
+}
+
+func chainOf(ctx context.Context, full *repo_model.RepoBundle) ([]*repo_model.RepoBundle, error) {
+	bundles, err := repo_model.FindRepoBundles(ctx, full.RepoID)
+	return slices.DeleteFunc(bundles, func(b *repo_model.RepoBundle) bool { return b.ChainID() != full.ID }), err
+}
+
+// deleteChainFiles deletes the files of a chain from store; its rows stay.
+func deleteChainFiles(ctx context.Context, full *repo_model.RepoBundle, store storage.ObjectStorage) error {
+	chain, err := chainOf(ctx, full)
+	if err != nil {
+		return err
+	}
+	for _, b := range chain {
+		if b.Path == "" {
 			continue
 		}
-		if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := store.Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("delete bundle %d: %w", b.ID, err) // its rows stay, the next run tries again
 		}
 	}
-	return repo_model.DeleteRepoBundleChain(ctx, full.ID)
+	return nil
 }

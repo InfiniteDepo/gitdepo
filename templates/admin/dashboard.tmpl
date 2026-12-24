@@ -13,6 +13,16 @@
 				<p>{{ctx.Locale.Tr "admin.dashboard.update_checker_error" .UpdateCheckerError "https://github.com/InfiniteDepo/gitdepo/releases"}}</p>
 			</div>
 		{{end}}
+		{{if .FailedBundleCopies}}
+			<div class="ui warning message">
+				<p>{{ctx.Locale.Tr "admin.dashboard.bundle_copies_failed"}}</p>
+				<ul>
+					{{range .FailedBundleCopies}}
+						<li>{{ctx.Locale.Tr "admin.dashboard.bundle_copy_failed" .ID .RepoName .OffClusterAttempts .OffClusterError}}</li>
+					{{end}}
+				</ul>
+			</div>
+		{{end}}
 		<h4 class="ui top attached header">
 			{{ctx.Locale.Tr "admin.dashboard.operations"}}
 		</h4>

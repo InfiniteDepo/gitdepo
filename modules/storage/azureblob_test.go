@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -131,4 +132,68 @@ func TestAzureBlobCredential(t *testing.T) {
 	assert.Nil(t, tokenCred)
 	require.NotNil(t, sharedKey)
 	assert.Equal(t, "account", sharedKey.AccountName())
+}
+
+func TestBackupsOffClusterImmutability(t *testing.T) {
+	cfg := azuriteStorageConfig(t, fmt.Sprintf("test-offcluster-%d", time.Now().UnixNano()), "")
+
+	// Azurite has no version-level immutability: refused, unless allowed with a warning
+	_, err := NewBackupsOffCluster(t.Context(), cfg, false)
+	require.ErrorContains(t, err, "has no version-level immutability")
+
+	s, err := NewBackupsOffCluster(t.Context(), cfg, true)
+	require.NoError(t, err)
+	immutable, err := s.VersionLevelImmutable(t.Context())
+	require.NoError(t, err)
+	assert.False(t, immutable)
+
+	// nothing holds a blob of a mutable container
+	_, err = s.Save("a.bundle", strings.NewReader("x"), 1)
+	require.NoError(t, err)
+	until, err := s.RetainUntil(t.Context(), "a.bundle", time.Now().Add(time.Hour))
+	require.NoError(t, err)
+	assert.True(t, until.IsZero())
+}
+
+// TestBackupsOffClusterRetainUntil checks the retention of a container with version-level immutability against a
+// fake blob service (Azurite has no immutability): a blob's own longer policy is kept, a shorter one is extended.
+func TestBackupsOffClusterRetainUntil(t *testing.T) {
+	const policyHeader = "x-ms-immutability-policy-until-date"
+	var policy, set string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("restype") == "container":
+			w.Header().Set("x-ms-immutable-storage-with-versioning-enabled", "true")
+		case r.Method == http.MethodHead:
+			if policy != "" {
+				w.Header().Set(policyHeader, policy)
+			}
+		case r.Method == http.MethodPut && r.URL.Query().Get("comp") == "immutabilityPolicies":
+			set = r.Header.Get(policyHeader)
+			w.Header().Set(policyHeader, set)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.String(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	s, err := NewBackupsOffCluster(t.Context(), &setting.Storage{AzureBlobConfig: setting.AzureBlobStorageConfig{
+		Endpoint: srv.URL + "/devstoreaccount1/", AccountName: "devstoreaccount1", AccountKey: azuriteAccountKey, Container: "c",
+	}}, false)
+	require.NoError(t, err)
+
+	want := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	policy = want.Add(24 * time.Hour).Format(http.TimeFormat)
+	until, err := s.RetainUntil(t.Context(), "a.bundle", want)
+	require.NoError(t, err)
+	assert.Equal(t, want.Add(24*time.Hour), until.UTC())
+	assert.Empty(t, set, "a longer policy is left alone")
+
+	policy = want.Add(-24 * time.Hour).Format(http.TimeFormat)
+	until, err = s.RetainUntil(t.Context(), "a.bundle", want)
+	require.NoError(t, err)
+	assert.Equal(t, want, until)
+	assert.Equal(t, want.Format(http.TimeFormat), set)
 }
