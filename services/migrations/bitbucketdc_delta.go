@@ -224,11 +224,11 @@ func (x *bitbucketDelta) create(pr *base.PullRequest) error {
 	return nil
 }
 
-// setDeltaHead makes the pull request's head the fetched one when Bitbucket still has it: the head commit of an open
-// pull request is there.
+// setDeltaHead takes the head of an open pull request from the fetched heads: fetched after the list was read, it is
+// the newer one when the pull request moved meanwhile (the next run reads it again, by its updatedDate).
 func (x *bitbucketDelta) setDeltaHead(pr *base.PullRequest) error {
-	if fetched, err := gitRefCommit(x.ctx, x.repo, fmt.Sprintf("%s%d", bitbucketDeltaRef, pr.Number)); err == nil && fetched != pr.Head.SHA {
-		return fmt.Errorf("the fetched head %s isn't the listed one %s; run the import again", fetched, pr.Head.SHA)
+	if fetched, err := gitRefCommit(x.ctx, x.repo, fmt.Sprintf("%s%d", bitbucketDeltaRef, pr.Number)); err == nil {
+		pr.Head.SHA = fetched
 	}
 	return nil
 }
