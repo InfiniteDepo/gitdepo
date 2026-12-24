@@ -28,7 +28,8 @@ type RepoBundle struct {
 	// when the file was copied off-cluster; absent if it wasn't (yet)
 	// swagger:strfmt date-time
 	OffClusterCopied *time.Time `json:"off_cluster_copied,omitempty"`
-	// failed off-cluster copy attempts, and the last failure, while the copy isn't done
+	// failed off-cluster copy attempts, and the reason of the last one (local, upload, checksum or retention), while
+	// the copy isn't done; the details are in the server log
 	OffClusterAttempts int    `json:"off_cluster_attempts"`
 	OffClusterError    string `json:"off_cluster_error,omitempty"`
 }

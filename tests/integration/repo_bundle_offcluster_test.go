@@ -121,7 +121,7 @@ func TestRepoBundleOffCluster(t *testing.T) {
 		b = unittest.AssertExistsAndLoadBean(t, &repo_model.RepoBundle{ID: b.ID})
 		assert.Zero(t, b.OffClusterUnix)
 		assert.Equal(t, 1, b.OffClusterAttempts)
-		assert.Equal(t, "the local file is gone", b.OffClusterError)
+		assert.Equal(t, "local", b.OffClusterError, "only the reason code is stored")
 		e := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.bundle.offcluster_copy_failed", RepoID: repo.ID})
 		assert.Equal(t, audit_model.ResultFailure, e.Result)
 		assert.Contains(t, e.Data, fmt.Sprintf(`"bundle_id":%d`, b.ID))
@@ -129,7 +129,7 @@ func TestRepoBundleOffCluster(t *testing.T) {
 
 		session := loginUser(t, admin.Name)
 		resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin"), http.StatusOK)
-		assert.Contains(t, resp.Body.String(), fmt.Sprintf("Bundle %d of %s, 1 attempts: the local file is gone", b.ID, repo.FullName()))
+		assert.Contains(t, resp.Body.String(), fmt.Sprintf("Bundle %d of %s, 1 attempts, reason: local", b.ID, repo.FullName()))
 
 		// the row stays without a file, so no later restore reaches it; drop it for the next subtests
 		_, err = db.GetEngine(db.DefaultContext).ID(b.ID).Delete(new(repo_model.RepoBundle))

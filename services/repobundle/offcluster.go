@@ -22,7 +22,6 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/timeutil"
-	"forgejo.org/modules/util"
 )
 
 // OffClusterStore is the off-cluster copy of the bundles, nil unless [backups_offcluster] is on.
@@ -70,14 +69,15 @@ func handleCopies(ids ...int64) (unhandled []int64) {
 	for _, id := range ids {
 		if busy, err := CopyOffCluster(ctx, id); busy {
 			unhandled = append(unhandled, id) // another instance copies it: the queue tries again after its delay
-		} else if err != nil {
-			log.Error("Off-cluster copy of bundle %d: %v", id, err) // recorded on the row, the hourly run queues it again
+		} else if err != nil && !errors.As(err, new(copyFailure)) {
+			log.Error("Off-cluster copy of bundle %d: %v", id, err) // the hourly run queues it again
 		}
 	}
 	return unhandled
 }
 
-// copyFailure is a failed copy, with a short reason for the audit log and the text shown on the admin page.
+// copyFailure is a failed copy: a short reason code, stored and shown, and its details, which are only logged
+// (storage errors name the account, container and path, credential errors the identity).
 type copyFailure struct{ reason, text string }
 
 func (e copyFailure) Error() string { return e.reason + ": " + e.text }
@@ -105,7 +105,8 @@ func CopyOffCluster(ctx context.Context, id int64) (busy bool, err error) {
 		if !errors.As(err, &failure) {
 			return false, err // the database or the lock failed: nothing to record, the next run tries again
 		}
-		if err := repo_model.SetRepoBundleCopyFailed(held, b.ID, util.StripControl(failure.text)); err != nil {
+		log.Warn("Off-cluster copy of bundle %d failed (%s): %s", b.ID, failure.reason, failure.text)
+		if err := repo_model.SetRepoBundleCopyFailed(held, b.ID, failure.reason); err != nil {
 			return false, err
 		}
 		audit_model.RecordActivity(held, audit_model.Event{

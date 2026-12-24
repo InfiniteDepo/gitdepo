@@ -968,7 +968,7 @@
 	"admin.dashboard.check_repo_stats": "Check all repository statistics",
 	"admin.dashboard.archive_cleanup": "Delete old repository archives",
 	"admin.dashboard.bundle_copies_failed": "These repository backup bundles couldn't be copied off-cluster. Each run of the bundle task tries them again.",
-	"admin.dashboard.bundle_copy_failed": "Bundle %[1]d of %[2]s, %[3]d attempts: %[4]s",
+	"admin.dashboard.bundle_copy_failed": "Bundle %[1]d of %[2]s, %[3]d attempts, reason: %[4]s (the details are in the server log)",
 	"admin.dashboard.repo_bundles": "Write the due backup bundles of repositories and delete chains past their retention",
 	"admin.dashboard.repo_moves": "Resume repository storage moves and remove old copies past their retention",
 	"admin.dashboard.azure_storage_provision": "Finish preparing Azure storage accounts and file shares",

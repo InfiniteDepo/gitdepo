@@ -206,14 +206,13 @@ func initBackups() (err error) {
 	return err
 }
 
-// NewBackupsOffCluster opens the off-cluster bundle store and refuses a container without version-level immutability
+// NewBackupsOffCluster opens the off-cluster bundle store, signed in with workload or managed identity only, and refuses a container without version-level immutability
 // (WORM with blob versioning), unless allowMutable, which only warns.
 func NewBackupsOffCluster(ctx context.Context, cfg *setting.Storage, allowMutable bool) (*AzureBlobStorage, error) {
-	s, err := NewAzureBlobStorage(ctx, cfg)
+	a, err := newAzureBlobStorage(ctx, cfg, true)
 	if err != nil {
 		return nil, err
 	}
-	a := s.(*AzureBlobStorage)
 	immutable, err := a.VersionLevelImmutable(ctx)
 	if err != nil {
 		return nil, err

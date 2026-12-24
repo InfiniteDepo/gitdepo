@@ -33,7 +33,8 @@ type RepoBundle struct { //revive:disable-line:exported
 	CreatedUnix timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 
 	// OffClusterUnix is when the file was copied to the off-cluster store, 0 if it wasn't (yet); the copy may not be
-	// deleted before OffClusterUntil. A failed copy counts OffClusterAttempts and keeps its OffClusterError.
+	// deleted before OffClusterUntil. A failed copy counts OffClusterAttempts and keeps the reason code of the
+	// last failure in OffClusterError (local, upload, checksum or retention; the details are only logged).
 	OffClusterUnix     timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 	OffClusterUntil    timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	OffClusterAttempts int                `xorm:"NOT NULL DEFAULT 0"`
@@ -143,7 +144,7 @@ func MarkRepoBundleChainLocalGone(ctx context.Context, fullID int64) error {
 func FindRepoBundlesToCopy(ctx context.Context, limit int) ([]*RepoBundle, error) {
 	bundles := make([]*RepoBundle, 0, 8)
 	return bundles, db.GetEngine(ctx).Where(builder.Eq{"off_cluster_unix": 0, "local_gone": false}.And(builder.Neq{"path": ""})).
-		Asc("id").Limit(limit).Find(&bundles)
+		Asc("off_cluster_attempts", "id").Limit(limit).Find(&bundles) // failing ones last, so they never starve new ones
 }
 
 // FindFailedRepoBundleCopies lists the bundles whose off-cluster copy failed and isn't done yet, newest first.

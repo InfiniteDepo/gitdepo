@@ -61,13 +61,14 @@ func TestLoadOffClusterBackups(t *testing.T) {
 	assert.Equal(t, "bundles", Backups.OffCluster.Storage.AzureBlobConfig.Container)
 
 	for name, tc := range map[string]struct{ ini, err string }{
-		"backups off":       {offcluster, "needs [backups] ENABLED"},
-		"not azure blob":    {local + "[backups_offcluster]\nENABLED = true\n[storage.backups_offcluster]\nSTORAGE_TYPE = minio\n", "must be azureblob"},
-		"account key":       {local + offcluster + "AZURE_BLOB_ACCOUNT_KEY = a-key\n", "must not use AZURE_BLOB_ACCOUNT_KEY"},
-		"inherited key":     {"[storage]\nAZURE_BLOB_ACCOUNT_KEY = a-key\n" + local + offcluster, "must not use AZURE_BLOB_ACCOUNT_KEY"},
-		"SAS token":         {local + strings.Replace(offcluster, "windows.net/", "windows.net/?sv=1&sig=x", 1), "must not carry a query"},
-		"same account":      {local + strings.Replace(offcluster, "offsite", "local", 1), "another storage account"},
-		"too short to keep": {local + offcluster[:len("[backups_offcluster]\nENABLED = true\n")] + "RETENTION_WEEKS = 0\n" + offcluster[len("[backups_offcluster]\nENABLED = true\n"):], "at least 1"},
+		"backups off":        {offcluster, "needs [backups] ENABLED"},
+		"not azure blob":     {local + "[backups_offcluster]\nENABLED = true\n[storage.backups_offcluster]\nSTORAGE_TYPE = minio\n", "must be azureblob"},
+		"account key":        {local + offcluster + "AZURE_BLOB_ACCOUNT_KEY = a-key\n", "must not use AZURE_BLOB_ACCOUNT_KEY"},
+		"inherited key":      {"[storage]\nAZURE_BLOB_ACCOUNT_KEY = a-key\n" + local + offcluster, "must not use AZURE_BLOB_ACCOUNT_KEY"},
+		"SAS token":          {local + strings.Replace(offcluster, "windows.net/", "windows.net/?sv=1&sig=x", 1), "must not carry a query"},
+		"same account":       {local + strings.Replace(offcluster, "offsite", "local", 1), "another storage account"},
+		"same account, port": {local + strings.Replace(offcluster, "offsite.blob.core.windows.net/", "LOCAL.blob.core.windows.net:443", 1), "another storage account"},
+		"too short to keep":  {local + offcluster[:len("[backups_offcluster]\nENABLED = true\n")] + "RETENTION_WEEKS = 0\n" + offcluster[len("[backups_offcluster]\nENABLED = true\n"):], "at least 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.ErrorContains(t, load(tc.ini), tc.err)

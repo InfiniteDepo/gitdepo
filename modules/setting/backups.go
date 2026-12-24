@@ -6,6 +6,7 @@ package setting
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -85,6 +86,20 @@ func loadOffClusterBackupsFrom(rootCfg ConfigProvider) (err error) {
 // checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
 // (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
 // allowed), or that is the storage account of the local bundles.
+// azureAccount names the storage account of an endpoint: host, port (the scheme's default if none) and path, which
+// holds the account on path-style endpoints such as Azurite's.
+func azureAccount(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return strings.ToLower(endpoint)
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"https": "443", "http": "80"}[strings.ToLower(u.Scheme)]
+	}
+	return strings.ToLower(u.Hostname() + ":" + port + "/" + strings.Trim(u.Path, "/"))
+}
+
 func checkOffClusterStorage(s, local *Storage) error {
 	if s.Type != AzureBlobStorageType {
 		return fmt.Errorf("[storage.backups_offcluster] STORAGE_TYPE must be %s, not %q", AzureBlobStorageType, s.Type)
@@ -96,7 +111,7 @@ func checkOffClusterStorage(s, local *Storage) error {
 	if strings.ContainsAny(cfg.Endpoint, "?#") {
 		return errors.New("[storage.backups_offcluster] AZURE_BLOB_ENDPOINT must not carry a query (a SAS token): it signs in with the default Azure credential, such as workload identity")
 	}
-	if local != nil && local.Type == AzureBlobStorageType && strings.EqualFold(strings.TrimSuffix(local.AzureBlobConfig.Endpoint, "/"), strings.TrimSuffix(cfg.Endpoint, "/")) {
+	if local != nil && local.Type == AzureBlobStorageType && azureAccount(local.AzureBlobConfig.Endpoint) == azureAccount(cfg.Endpoint) {
 		return errors.New("[storage.backups_offcluster] must be another storage account than the [backups] storage")
 	}
 	return nil

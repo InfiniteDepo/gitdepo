@@ -123,18 +123,37 @@ func convertAzureBlobErr(err error) error {
 	return err
 }
 
-// newAzureBlobCredential returns a shared key credential if an account key is set, otherwise the default azure credential (managed identity, workload identity, ...)
-func newAzureBlobCredential(cfg setting.AzureBlobStorageConfig) (azcore.TokenCredential, *azblob.SharedKeyCredential, error) {
+// newAzureBlobCredential returns a shared key credential if an account key is set, otherwise the default azure
+// credential (managed identity, workload identity, ...). With identityOnly it is workload identity, then managed
+// identity: the default credential also signs in with a client secret, a certificate or a password from the
+// environment, or with a cached Azure CLI token.
+func newAzureBlobCredential(cfg setting.AzureBlobStorageConfig, identityOnly bool) (azcore.TokenCredential, *azblob.SharedKeyCredential, error) {
 	if cfg.AccountKey != "" {
 		cred, err := azblob.NewSharedKeyCredential(cfg.AccountName, cfg.AccountKey)
 		return nil, cred, err
 	}
-	cred, err := azidentity.NewDefaultAzureCredential(nil)
+	if !identityOnly {
+		cred, err := azidentity.NewDefaultAzureCredential(nil)
+		return cred, nil, err
+	}
+	var creds []azcore.TokenCredential
+	if wi, err := azidentity.NewWorkloadIdentityCredential(nil); err == nil { // fails without its environment
+		creds = append(creds, wi)
+	}
+	mi, err := azidentity.NewManagedIdentityCredential(nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	cred, err := azidentity.NewChainedTokenCredential(append(creds, mi), nil)
 	return cred, nil, err
 }
 
 // NewAzureBlobStorage returns an azure blob storage
 func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStorage, error) {
+	return newAzureBlobStorage(ctx, cfg, false)
+}
+
+func newAzureBlobStorage(ctx context.Context, cfg *setting.Storage, identityOnly bool) (*AzureBlobStorage, error) {
 	initCtx, cancel := context.WithTimeout(ctx, initializationTimeout)
 	defer cancel()
 
@@ -142,7 +161,7 @@ func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStora
 
 	log.Info("Creating Azure Blob storage at %s:%s with base path %s", config.Endpoint, config.Container, config.BasePath)
 
-	tokenCred, sharedKey, err := newAzureBlobCredential(config)
+	tokenCred, sharedKey, err := newAzureBlobCredential(config, identityOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -154,7 +173,7 @@ func NewAzureBlobStorage(ctx context.Context, cfg *setting.Storage) (ObjectStora
 		log.Info("Azure Blob storage uses a shared key credential")
 		client, err = azblob.NewClientWithSharedKeyCredential(config.Endpoint, sharedKey, opts)
 	} else {
-		log.Info("Azure Blob storage uses the default Azure credential")
+		log.Info("Azure Blob storage uses the default Azure credential (identity only: %t)", identityOnly)
 		client, err = azblob.NewClient(config.Endpoint, tokenCred, opts)
 	}
 	if err != nil {
@@ -400,12 +419,16 @@ func (a *AzureBlobStorage) VersionLevelImmutable(ctx context.Context) (bool, err
 
 // RetainUntil makes sure the blob at path can't be changed or deleted before until and returns the time its
 // retention ends: the container's default policy when that lasts long enough, else a policy set on the blob. On a
-// container without version-level immutability nothing holds the blob and the zero time is returned.
+// container without version-level immutability nothing holds the blob and the zero time is returned; an until that
+// has passed needs no policy (Azure takes only future dates) and is returned as it is.
 func (a *AzureBlobStorage) RetainUntil(ctx context.Context, path string, until time.Time) (time.Time, error) {
 	if !a.immutable {
 		return time.Time{}, nil
 	}
-	client := a.getBlobClient(path)
+	if !until.After(time.Now()) {
+		return until, nil
+	}
+	client := a.getBlobClient(a.buildAzureBlobPath(path))
 	props, err := client.GetProperties(ctx, nil)
 	if err != nil {
 		return time.Time{}, convertAzureBlobErr(err)

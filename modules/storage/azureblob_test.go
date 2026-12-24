@@ -15,6 +15,7 @@ import (
 
 	"forgejo.org/modules/setting"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -122,12 +123,12 @@ func TestAzureBlobStorageURL(t *testing.T) {
 }
 
 func TestAzureBlobCredential(t *testing.T) {
-	tokenCred, sharedKey, err := newAzureBlobCredential(setting.AzureBlobStorageConfig{AccountName: "account"})
+	tokenCred, sharedKey, err := newAzureBlobCredential(setting.AzureBlobStorageConfig{AccountName: "account"}, false)
 	require.NoError(t, err)
 	assert.Nil(t, sharedKey)
 	assert.IsType(t, &azidentity.DefaultAzureCredential{}, tokenCred)
 
-	tokenCred, sharedKey, err = newAzureBlobCredential(setting.AzureBlobStorageConfig{AccountName: "account", AccountKey: azuriteAccountKey})
+	tokenCred, sharedKey, err = newAzureBlobCredential(setting.AzureBlobStorageConfig{AccountName: "account", AccountKey: azuriteAccountKey}, false)
 	require.NoError(t, err)
 	assert.Nil(t, tokenCred)
 	require.NotNil(t, sharedKey)
@@ -156,19 +157,23 @@ func TestBackupsOffClusterImmutability(t *testing.T) {
 }
 
 // TestBackupsOffClusterRetainUntil checks the retention of a container with version-level immutability against a
-// fake blob service (Azurite has no immutability): a blob's own longer policy is kept, a shorter one is extended.
+// fake blob service (Azurite has no immutability): a blob's own longer policy is kept, a shorter one is extended, a
+// past date sets nothing, and the requests name the blob under the base path.
 func TestBackupsOffClusterRetainUntil(t *testing.T) {
 	const policyHeader = "x-ms-immutability-policy-until-date"
 	var policy, set string
+	var blobPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Query().Get("restype") == "container":
 			w.Header().Set("x-ms-immutable-storage-with-versioning-enabled", "true")
 		case r.Method == http.MethodHead:
+			blobPaths = append(blobPaths, r.URL.Path)
 			if policy != "" {
 				w.Header().Set(policyHeader, policy)
 			}
 		case r.Method == http.MethodPut && r.URL.Query().Get("comp") == "immutabilityPolicies":
+			blobPaths = append(blobPaths, r.URL.Path)
 			set = r.Header.Get(policyHeader)
 			w.Header().Set(policyHeader, set)
 		default:
@@ -181,19 +186,60 @@ func TestBackupsOffClusterRetainUntil(t *testing.T) {
 
 	s, err := NewBackupsOffCluster(t.Context(), &setting.Storage{AzureBlobConfig: setting.AzureBlobStorageConfig{
 		Endpoint: srv.URL + "/devstoreaccount1/", AccountName: "devstoreaccount1", AccountKey: azuriteAccountKey, Container: "c",
+		BasePath: "backups_offcluster/",
 	}}, false)
 	require.NoError(t, err)
+	const blobPath = "/devstoreaccount1/c/backups_offcluster/1/a.bundle"
 
-	want := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	want := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
 	policy = want.Add(24 * time.Hour).Format(http.TimeFormat)
-	until, err := s.RetainUntil(t.Context(), "a.bundle", want)
+	until, err := s.RetainUntil(t.Context(), "1/a.bundle", want)
 	require.NoError(t, err)
 	assert.Equal(t, want.Add(24*time.Hour), until.UTC())
 	assert.Empty(t, set, "a longer policy is left alone")
+	assert.Equal(t, []string{blobPath}, blobPaths)
 
 	policy = want.Add(-24 * time.Hour).Format(http.TimeFormat)
-	until, err = s.RetainUntil(t.Context(), "a.bundle", want)
+	until, err = s.RetainUntil(t.Context(), "1/a.bundle", want)
 	require.NoError(t, err)
 	assert.Equal(t, want, until)
 	assert.Equal(t, want.Format(http.TimeFormat), set)
+	assert.Equal(t, []string{blobPath, blobPath, blobPath}, blobPaths)
+
+	// a retention that has ended already (an old bundle, a late retry): Azure takes no past date, and none is needed
+	blobPaths, set = nil, ""
+	past := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	until, err = s.RetainUntil(t.Context(), "1/a.bundle", past)
+	require.NoError(t, err)
+	assert.Equal(t, past, until)
+	assert.Empty(t, blobPaths)
+}
+
+// TestBackupsOffClusterCredential checks that the off-cluster store signs in with managed identity, never with a
+// client secret from the environment, which the default Azure credential would try first.
+func TestBackupsOffClusterCredential(t *testing.T) {
+	var tokenRequests []string
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenRequests = append(tokenRequests, r.URL.Path)
+		if r.Header.Get("X-Identity-Header") == "" {
+			http.Error(w, "not a managed identity request", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprintf(w, `{"access_token":"mi-token","expires_on":"%d","resource":"https://storage.azure.com","token_type":"Bearer"}`, time.Now().Add(time.Hour).Unix())
+	}))
+	defer idp.Close()
+	t.Setenv("AZURE_TENANT_ID", "00000000-0000-0000-0000-000000000000")
+	t.Setenv("AZURE_CLIENT_ID", "00000000-0000-0000-0000-000000000000")
+	t.Setenv("AZURE_CLIENT_SECRET", strings.Repeat("x", 24))
+	t.Setenv("AZURE_AUTHORITY_HOST", idp.URL+"/authority/")
+	t.Setenv("AZURE_FEDERATED_TOKEN_FILE", "")
+	t.Setenv("IDENTITY_ENDPOINT", idp.URL+"/msi/token")
+	t.Setenv("IDENTITY_HEADER", "header")
+
+	cred, _, err := newAzureBlobCredential(setting.AzureBlobStorageConfig{}, true)
+	require.NoError(t, err)
+	tok, err := cred.GetToken(t.Context(), policy.TokenRequestOptions{Scopes: []string{"https://storage.azure.com/.default"}})
+	require.NoError(t, err)
+	assert.Equal(t, "mi-token", tok.Token)
+	assert.Equal(t, []string{"/msi/token"}, tokenRequests, "the client secret is never used")
 }

@@ -45074,7 +45074,7 @@
           "x-go-name": "LocalGone"
         },
         "off_cluster_attempts": {
-          "description": "failed off-cluster copy attempts, and the last failure, while the copy isn't done",
+          "description": "failed off-cluster copy attempts, and the reason of the last one (local, upload, checksum or retention), while\nthe copy isn't done; the details are in the server log",
           "type": "integer",
           "format": "int64",
           "x-go-name": "OffClusterAttempts"
