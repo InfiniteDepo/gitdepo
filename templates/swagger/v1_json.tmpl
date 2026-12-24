@@ -992,6 +992,83 @@
         }
       }
     },
+    "/admin/code_search": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get the state of the code search index",
+        "operationId": "adminGetCodeSearchStatus",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexStatus"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "description": "code search is not enabled"
+          }
+        }
+      }
+    },
+    "/admin/code_search/purge": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Drop deleted and trashed repositories that are still in the code search index",
+        "operationId": "adminCodeSearchPurge",
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchQueued"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/code_search/reindex": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Drop repositories from the code search index and index them again from scratch",
+        "operationId": "adminCodeSearchReindex",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "the repository, as owner/name or owner/project/name; every repository if not given",
+            "name": "repo",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchQueued"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/admin/cron": {
       "get": {
         "produces": [
@@ -35828,6 +35905,59 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CodeSearchIndexStatus": {
+      "description": "CodeSearchIndexStatus is the state of the code search index",
+      "type": "object",
+      "properties": {
+        "available": {
+          "description": "whether the indexer answers",
+          "type": "boolean",
+          "x-go-name": "Available"
+        },
+        "indexed": {
+          "description": "repositories indexed at a commit",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Indexed"
+        },
+        "orphans": {
+          "description": "repositories deleted or in the trash whose documents are still to drop",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Orphans"
+        },
+        "queued": {
+          "description": "repositories waiting in the queue of the instance that answered (-1 if unknown)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Queued"
+        },
+        "repositories": {
+          "description": "repositories that are not empty and not in the trash",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Repositories"
+        },
+        "type": {
+          "description": "the indexer type: bleve, elasticsearch or zoekt",
+          "type": "string",
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchQueued": {
+      "description": "CodeSearchQueued is the number of repositories a code search reindex or purge queued",
+      "type": "object",
+      "properties": {
+        "queued": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Queued"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CodeSearchResult": {
       "description": "CodeSearchResult is a file the code search found",
       "type": "object",
@@ -48479,6 +48609,18 @@
           "format": "int64",
           "description": "Commits per page"
         }
+      }
+    },
+    "CodeSearchIndexStatus": {
+      "description": "CodeSearchIndexStatus",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexStatus"
+      }
+    },
+    "CodeSearchQueued": {
+      "description": "CodeSearchQueued",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchQueued"
       }
     },
     "CodeSearchResults": {

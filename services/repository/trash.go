@@ -133,14 +133,10 @@ func trashRepositoryRows(ctx context.Context, doer *user_model.User, repo *repo_
 	if _, err := models.DeleteRepositoryTransfer(ctx, repo.ID); err != nil {
 		return err
 	}
-	if err := repo_model.CancelWaitingRepoMove(ctx, repo, "the repository went to the trash"); err != nil {
-		return err
-	}
-	// forget what was indexed, so that a restore indexes the code again
-	if _, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repo.ID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus)); err != nil {
-		return err
-	}
-	return repo_model.DeleteIndexerBranches(ctx, repo.ID)
+	// the code indexer rows stay: they record what the index holds, and the code indexer drops the documents and
+	// then the rows once the trash is committed (afterTrash; if that push fails, the orphan purge finds the rows),
+	// so the purge doesn't depend on this transaction beyond the trash itself, and a restore indexes the code again
+	return repo_model.CancelWaitingRepoMove(ctx, repo, "the repository went to the trash")
 }
 
 func afterTrash(ctx context.Context, repo *repo_model.Repository) {

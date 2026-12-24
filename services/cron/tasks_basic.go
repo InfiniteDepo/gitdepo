@@ -12,6 +12,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/models/webhook"
 	"forgejo.org/modules/git"
+	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	actions_service "forgejo.org/services/actions"
 	audit_service "forgejo.org/services/audit"
@@ -334,6 +335,22 @@ func registerCredentialExpiryNotices() {
 	})
 }
 
+// registerPurgeCodeIndexOrphans drops from the code index the repositories that were deleted or trashed while their
+// purge never ran (a crash before it was queued, or an indexer that kept failing).
+func registerPurgeCodeIndexOrphans() {
+	RegisterTaskFatal("purge_code_index_orphans", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: true,
+		Schedule:   "@every 1h",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		if !setting.Indexer.RepoIndexerEnabled {
+			return nil
+		}
+		_, err := code_indexer.PurgeOrphans(ctx)
+		return err
+	})
+}
+
 func initBasicTasks() {
 	if setting.Mirror.Enabled {
 		registerUpdateMirrorTask()
@@ -366,6 +383,7 @@ func initBasicTasks() {
 	registerStartDueDeployments()
 	registerExpireDeploymentReviews()
 	registerReloadLogShipping()
+	registerPurgeCodeIndexOrphans()
 	if setting.Packages.Enabled {
 		registerCleanupPackages()
 	}

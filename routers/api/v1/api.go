@@ -1719,6 +1719,11 @@ func Routes() *web.Route {
 				m.Get("", admin.ListCronTasks)
 				m.Post("/{task}", admin.PostCronTask)
 			})
+			m.Group("/code_search", func() {
+				m.Get("", admin.GetCodeSearchStatus)
+				m.Post("/reindex", admin.PostCodeSearchReindex)
+				m.Post("/purge", admin.PostCodeSearchPurge)
+			})
 			m.Get("/orgs", admin.GetAllOrgs)
 			m.Group("/repos/{id}", func() {
 				m.Get("/pulls/export", admin.ExportPulls)

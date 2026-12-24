@@ -47,7 +47,7 @@ func init() {
 // errIndexBusy means another run indexes the repository: the queue retries it later
 var errIndexBusy = errors.New("the repository is being indexed")
 
-func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
+func index(ctx context.Context, indexer internal.Indexer, repoID int64, reindex bool) error {
 	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and two runs both
 	// start from the stored indexer status, so the one that finishes last could store an older commit as indexed.
 	// A repository being indexed elsewhere goes back to the queue instead of holding a worker here.
@@ -61,8 +61,18 @@ func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
 	}
 	ctx = held
 	repo, err := repo_model.GetRepositoryByID(ctx, repoID)
-	if repo_model.IsErrRepoNotExist(err) {
-		return indexer.Delete(ctx, repoID)
+	if repo_model.IsErrRepoNotExist(err) || (err == nil && reindex) {
+		// deleted or in the trash: the ledger rows go only once the documents are gone, so a failure is retried
+		// here or found again by PurgeOrphans
+		if err := indexer.Delete(ctx, repoID); err != nil {
+			return err
+		}
+		if err := repo_model.DeleteCodeIndexerRows(ctx, repoID); err != nil {
+			return err
+		}
+		if err != nil || !reindex {
+			return nil
+		}
 	}
 	if err != nil {
 		return err
@@ -101,6 +111,15 @@ func index(ctx context.Context, indexer internal.Indexer, repoID int64) error {
 	status, err := repo_model.GetIndexerStatus(ctx, repo, repo_model.RepoIndexerTypeCode)
 	if err != nil {
 		return err
+	}
+	if status.ID == 0 {
+		// the status row is the ledger of what the index holds: it is written before the first document, so a
+		// repository whose documents are in the index always has one for PurgeOrphans to find
+		if err := repo_model.UpdateIndexerStatus(ctx, repo, repo_model.RepoIndexerTypeCode, ""); errors.Is(err, repo_model.ErrIndexerStatusChanged) {
+			return errIndexBusy
+		} else if err != nil {
+			return err
+		}
 	}
 	wanted, err := expandIndexedBranches(ctx, repo)
 	if err != nil {
@@ -240,25 +259,22 @@ func updateIndexerStatus(ctx context.Context, repo *repo_model.Repository, sha s
 		return err
 	}
 	log.Warn("Code indexer: the status of repo %d changed while it was indexed, indexing it again", repo.ID)
-	if err := ResetRepoIndexer(ctx, repo); err != nil {
+	if err := resetRepoIndexer(ctx, repo); err != nil {
 		return err
 	}
 	return errIndexReset
 }
 
-// ResetRepoIndexer drops everything indexed of a repo and indexes it again, for changes
-// that make the stored documents wrong as a whole, like another default branch.
-func ResetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
+// resetRepoIndexer drops everything indexed of a repo and queues it to be indexed again. The caller holds the repo's
+// lock (code_indexer_<id>), so no run writes documents meanwhile; anyone else queues ReindexRepo.
+func resetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return nil
 	}
 	if err := (*globalIndexer.Load()).Delete(ctx, repo.ID); err != nil {
 		return err
 	}
-	if err := repo_model.DeleteIndexerBranches(ctx, repo.ID); err != nil {
-		return err
-	}
-	if _, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repo.ID, repo_model.RepoIndexerTypeCode).Delete(new(repo_model.RepoIndexerStatus)); err != nil {
+	if err := repo_model.DeleteCodeIndexerRows(ctx, repo.ID); err != nil {
 		return err
 	}
 	repo.CodeIndexerStatus = nil
@@ -312,7 +328,7 @@ func Init() {
 			defer finished()
 			for _, indexerData := range items {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
-				if err := index(batchCtx, indexer, indexerData.RepoID); err != nil {
+				if err := index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex); err != nil {
 					unhandled = append(unhandled, indexerData)
 					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
@@ -452,6 +468,70 @@ func UpdateRepoIndexer(repo *repo_model.Repository) {
 	if err := indexerQueue.Push(indexData); err != nil {
 		log.Error("Update repo index data %v failed: %v", indexData, err)
 	}
+}
+
+// ReindexRepo queues a repository to be dropped from the index and indexed again from scratch; one that is gone
+// or in the trash is only dropped.
+func ReindexRepo(repoID int64) error {
+	return push(&internal.IndexerData{RepoID: repoID, Reindex: true})
+}
+
+// push queues an item; one that is already waiting counts as queued.
+func push(data *internal.IndexerData) error {
+	if err := indexerQueue.Push(data); err != nil && !errors.Is(err, queue.ErrAlreadyInQueue) {
+		return err
+	}
+	return nil
+}
+
+// ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and returns how many.
+func ReindexAll(ctx context.Context) (int, error) {
+	n := 0
+	for afterID := int64(0); ; {
+		var ids []int64
+		if err := db.GetEngine(ctx).Table("repository").Where("id > ? AND is_empty = ? AND trashed_unix = 0", afterID, false).
+			Cols("id").OrderBy("id").Limit(1000).Find(&ids); err != nil {
+			return n, err
+		}
+		if len(ids) == 0 {
+			return n, nil
+		}
+		for _, id := range ids {
+			if err := ReindexRepo(id); err != nil {
+				return n, err
+			}
+			n++
+		}
+		afterID = ids[len(ids)-1]
+	}
+}
+
+// PurgeOrphans queues the repositories that are deleted or in the trash but whose documents the index may still
+// hold (a code status row is left: it is only deleted after the documents), so that they are dropped, and returns
+// how many.
+func PurgeOrphans(ctx context.Context) (int, error) {
+	n := 0
+	for afterID := int64(0); ; {
+		ids, err := repo_model.FindCodeIndexOrphans(ctx, afterID, 1000)
+		if err != nil || len(ids) == 0 {
+			return n, err
+		}
+		for _, id := range ids {
+			if err := push(&internal.IndexerData{RepoID: id}); err != nil {
+				return n, err
+			}
+			n++
+		}
+		afterID = ids[len(ids)-1]
+	}
+}
+
+// QueueLength is the number of repositories waiting in this instance's code indexer queue.
+func QueueLength() int {
+	if indexerQueue == nil {
+		return 0
+	}
+	return indexerQueue.GetQueueItemNumber()
 }
 
 // IsAvailable checks if issue indexer is available

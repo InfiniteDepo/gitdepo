@@ -1,0 +1,57 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin monitor")}}
+<div class="admin-setting-content">
+	<h4 class="ui top attached header">
+		{{ctx.Locale.Tr "admin.code_search"}}
+	</h4>
+	<div class="ui attached segment">
+		{{if not .Status}}
+			<p>{{ctx.Locale.Tr "admin.code_search.disabled"}}</p>
+		{{else}}
+			{{if not .Status.Available}}
+				<div class="ui warning message">{{ctx.Locale.Tr "admin.code_search.unavailable"}}</div>
+			{{end}}
+			<dl class="admin-dl-horizontal" id="code-search-status">
+				<dt>{{ctx.Locale.Tr "admin.code_search.type"}}</dt>
+				<dd>{{.Status.Type}}</dd>
+				<dt>{{ctx.Locale.Tr "admin.code_search.repositories"}}</dt>
+				<dd>{{.Status.Repositories}}</dd>
+				<dt>{{ctx.Locale.Tr "admin.code_search.indexed"}}</dt>
+				<dd id="code-search-indexed">{{.Status.Indexed}}</dd>
+				<dt>{{ctx.Locale.Tr "admin.code_search.queued"}}</dt>
+				<dd id="code-search-queued">{{if lt .Status.Queued 0}}-{{else}}{{.Status.Queued}}{{end}}</dd>
+				<dt>{{ctx.Locale.Tr "admin.code_search.orphans"}}</dt>
+				<dd id="code-search-orphans">{{.Status.Orphans}}</dd>
+			</dl>
+		{{end}}
+	</div>
+	{{if .Status}}
+	<h4 class="ui top attached header">
+		{{ctx.Locale.Tr "admin.code_search.reindex"}}
+	</h4>
+	<div class="ui attached segment">
+		<p>{{ctx.Locale.Tr "admin.code_search.reindex.desc"}}</p>
+		<form class="ui form" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/reindex">
+			<div class="inline field">
+				<label for="code-search-repo">{{ctx.Locale.Tr "admin.code_search.reindex.repo"}}</label>
+				<input id="code-search-repo" name="repo" required>
+			</div>
+			<button class="ui primary button">{{ctx.Locale.Tr "admin.code_search.reindex.one"}}</button>
+		</form>
+		<div class="divider"></div>
+		<form class="ui form" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/reindex">
+			<input type="hidden" name="all" value="true">
+			<button class="ui button">{{ctx.Locale.Tr "admin.code_search.reindex.all"}}</button>
+		</form>
+	</div>
+	<h4 class="ui top attached header">
+		{{ctx.Locale.Tr "admin.code_search.purge"}}
+	</h4>
+	<div class="ui attached segment">
+		<p>{{ctx.Locale.Tr "admin.code_search.purge.desc"}}</p>
+		<form class="ui form" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/purge">
+			<button class="ui button">{{ctx.Locale.Tr "admin.code_search.purge"}}</button>
+		</form>
+	</div>
+	{{end}}
+</div>
+{{template "admin/layout_footer" .}}

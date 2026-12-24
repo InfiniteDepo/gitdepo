@@ -300,7 +300,10 @@ func (b *Indexer) Delete(ctx context.Context, repoID int64) error {
 			continue
 		}
 		if strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".zoekt") {
-			_ = os.Remove(filepath.Join(b.indexDir, name))
+			// a shard left behind stays searchable, so the caller must keep the repo's ledger row and retry
+			if err := os.Remove(filepath.Join(b.indexDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove shard: %w", err)
+			}
 		}
 	}
 

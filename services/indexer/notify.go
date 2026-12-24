@@ -146,9 +146,9 @@ func (r *indexerNotifier) deleteBranch(ctx context.Context, repo *repo_model.Rep
 
 func (r *indexerNotifier) ChangeDefaultBranch(ctx context.Context, repo *repo_model.Repository) {
 	if setting.Indexer.RepoIndexerEnabled && !repo.IsEmpty {
-		// every document carries whether its branch is the default one
-		if err := code_indexer.ResetRepoIndexer(ctx, repo); err != nil {
-			log.Error("ResetRepoIndexer(%d) failed: %v", repo.ID, err)
+		// every document carries whether its branch is the default one: drop and rebuild it under the repo's lock
+		if err := code_indexer.ReindexRepo(repo.ID); err != nil {
+			log.Error("ReindexRepo(%d) failed: %v", repo.ID, err)
 		}
 	}
 	if err := stats_indexer.UpdateRepoIndexer(repo); err != nil {

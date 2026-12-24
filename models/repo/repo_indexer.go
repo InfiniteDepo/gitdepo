@@ -181,3 +181,57 @@ func UpdateIndexerStatus(ctx context.Context, repo *Repository, indexerType Repo
 	status.CommitSha = sha
 	return nil
 }
+
+// DeleteCodeIndexerRows forgets everything the code indexer recorded of a repo: its status row (the ledger entry that
+// says the index may hold its documents) and its branch rows. Only the code indexer calls it, once the documents are
+// gone from the index.
+func DeleteCodeIndexerRows(ctx context.Context, repoID int64) error {
+	if err := DeleteIndexerBranches(ctx, repoID); err != nil {
+		return err
+	}
+	_, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repoID, RepoIndexerTypeCode).Delete(new(RepoIndexerStatus))
+	return err
+}
+
+// codeIndexOrphanCond matches the code status rows of repositories that are gone or in the trash. A repo's branch
+// rows are only written after its status row and deleted before it, so the status rows are the whole ledger.
+func codeIndexOrphanCond() builder.Cond {
+	return builder.Eq{"indexer_type": RepoIndexerTypeCode}.And(builder.NotExists(builder.Select("1").From("repository").
+		Where(builder.Expr("`repository`.id = `repo_indexer_status`.repo_id").And(builder.Eq{"`repository`.trashed_unix": 0}))))
+}
+
+// FindCodeIndexOrphans returns, in ascending order and at most limit of them, the IDs above afterID of repositories
+// that the code index may still hold documents of but that are deleted or in the trash.
+func FindCodeIndexOrphans(ctx context.Context, afterID int64, limit int) ([]int64, error) {
+	ids := make([]int64, 0, limit)
+	err := db.GetEngine(ctx).Table("repo_indexer_status").Where(codeIndexOrphanCond().And(builder.Gt{"repo_id": afterID})).
+		Distinct("repo_id").OrderBy("repo_id").Limit(limit).Find(&ids)
+	return ids, err
+}
+
+// CodeIndexStats counts the repositories the code indexer should hold (not empty, not trashed), those of them
+// indexed at a commit, and the orphans: repositories gone or trashed that the index may still hold.
+type CodeIndexStats struct {
+	Repositories int64
+	Indexed      int64
+	Orphans      int64
+}
+
+// GetCodeIndexStats counts what CodeIndexStats describes.
+func GetCodeIndexStats(ctx context.Context) (*CodeIndexStats, error) {
+	stats := &CodeIndexStats{}
+	var err error
+	if stats.Repositories, err = db.GetEngine(ctx).Where(builder.Eq{"is_empty": false, "trashed_unix": 0}).Count(new(Repository)); err != nil {
+		return nil, err
+	}
+	live := builder.In("repo_id", builder.Select("id").From("repository").Where(builder.Eq{"trashed_unix": 0}))
+	if stats.Indexed, err = db.GetEngine(ctx).Table("repo_indexer_status").
+		Where(builder.Eq{"indexer_type": RepoIndexerTypeCode}.And(builder.Neq{"commit_sha": ""}, live)).Count(); err != nil {
+		return nil, err
+	}
+	if stats.Orphans, err = db.GetEngine(ctx).Table("repo_indexer_status").Where(codeIndexOrphanCond()).
+		Distinct("repo_id").Count(); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}

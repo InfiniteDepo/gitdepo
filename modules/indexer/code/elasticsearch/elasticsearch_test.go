@@ -6,6 +6,7 @@ package elasticsearch
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	inner_elasticsearch "forgejo.org/modules/indexer/internal/elasticsearch"
@@ -87,4 +88,35 @@ func TestRepoIDsQuerySplit(t *testing.T) {
 		}
 		assert.Equal(t, n, total)
 	}
+}
+
+// Delete refreshes the index first, so documents of a bulk sent just before are deleted too, and a delete-by-query
+// answer with failures is an error, so the repo's ledger row stays and the queue retries.
+func TestDeleteRefreshesAndReportsFailures(t *testing.T) {
+	var paths []string
+	deleteBody := `{"took":1,"timed_out":false,"deleted":2,"failures":[]}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Elastic-Product", "Elasticsearch")
+		if strings.HasSuffix(r.URL.Path, "/_delete_by_query") {
+			_, _ = w.Write([]byte(deleteBody))
+			return
+		}
+		_, _ = w.Write([]byte(`{"_shards":{"total":1,"successful":1,"failed":0}}`))
+	}))
+	defer ts.Close()
+	client, err := elastic.NewClient(elastic.SetURL(ts.URL), elastic.SetSniff(false), elastic.SetHealthcheck(false))
+	require.NoError(t, err)
+	inner := inner_elasticsearch.NewIndexer(ts.URL, "test", esRepoIndexerLatestVersion, defaultMapping)
+	inner.Client = client
+	b := &Indexer{inner: inner, Indexer: inner}
+
+	require.NoError(t, b.Delete(t.Context(), 1))
+	require.Len(t, paths, 2)
+	assert.True(t, strings.HasSuffix(paths[0], "/_refresh"), paths[0])
+	assert.True(t, strings.HasSuffix(paths[1], "/_delete_by_query"), paths[1])
+
+	deleteBody = `{"took":1,"timed_out":false,"deleted":1,"failures":[{"index":"test","id":"x","cause":{"type":"version_conflict_engine_exception"},"status":409}]}`
+	require.ErrorContains(t, b.Delete(t.Context(), 1), "1 failures")
 }

@@ -4,6 +4,8 @@
 package zoekt
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -360,4 +362,18 @@ func TestConvertZoektResult_ChunksStayOnOwnLines(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []int{1, 20}, nums)
+}
+
+// A shard that can't be removed fails the delete, so the repo's ledger row stays and the queue retries.
+func TestDeleteReportsRemoveError(t *testing.T) {
+	dir := t.TempDir()
+	b := &Indexer{indexDir: dir}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "7_v1.00000.zoekt"), nil, 0o644))
+	require.NoError(t, b.Delete(t.Context(), 7))
+	assert.NoFileExists(t, filepath.Join(dir, "7_v1.00000.zoekt"))
+
+	// a non-empty directory can't be removed, even by root
+	stuck := filepath.Join(dir, "7_v1.00001.zoekt")
+	require.NoError(t, os.MkdirAll(filepath.Join(stuck, "x"), 0o755))
+	require.ErrorContains(t, b.Delete(t.Context(), 7), "remove shard")
 }
