@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 	"forgejo.org/modules/indexer/code/elasticsearch"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/indexer/code/zoekt"
+	"forgejo.org/modules/queue"
+	"forgejo.org/modules/test"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,4 +180,82 @@ func TestESPurge(t *testing.T) {
 	require.NoError(t, err)
 	defer idx.Close()
 	testPurge(t, idx)
+}
+
+// testLeftovers: documents whose ledger row is lost are found by listing the index, once their repository is gone
+// or trashed, and PurgeOrphans and ReindexAll queue them; the queue item then drops them.
+func testLeftovers(t *testing.T, indexer internal.Indexer) {
+	const repoID = 1
+	ctx := t.Context()
+	defer test.MockVariableValue(&indexerQueue, queue.CreateUniqueQueue[*internal.IndexerData](ctx, "code_indexer_leftovers_test", nil))()
+	old := globalIndexer.Load()
+	globalIndexer.Store(&indexer)
+	defer globalIndexer.Store(old)
+	listed := func(want bool) func() bool {
+		return func() bool {
+			ids, err := indexer.(internal.RepoLister).IndexedRepoIDs(db.DefaultContext)
+			return err == nil && slices.Contains(ids, repoID) == want
+		}
+	}
+
+	pushFiles(t, repoID, "", map[string]string{"leftover.txt": "leftovermarker"})
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
+	require.Eventually(t, listed(true), 5*time.Second, 50*time.Millisecond)
+	leftovers, err := IndexLeftovers(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers, "a live repository is no leftover")
+
+	// the ledger row is lost and the repository goes to the trash: only the index knows
+	require.NoError(t, repo_model.DeleteCodeIndexerRows(ctx, repoID))
+	_, err = db.GetEngine(ctx).Exec("UPDATE repository SET trashed_unix = 1 WHERE id = ?", repoID)
+	require.NoError(t, err)
+	assert.Empty(t, orphans(t))
+	leftovers, err = IndexLeftovers(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{repoID}, leftovers)
+
+	n, err := PurgeOrphans(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	n, err = ReindexAll(ctx)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, n, 1)
+
+	require.NoError(t, index(git.DefaultContext, indexer, repoID, false))
+	assert.Eventually(t, listed(false), 5*time.Second, 50*time.Millisecond, "dropped by the queue item")
+	leftovers, err = IndexLeftovers(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, leftovers)
+}
+
+func TestBleveLeftovers(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	idx := bleve.NewIndexer(t.TempDir())
+	_, err := idx.Init(t.Context())
+	require.NoError(t, err)
+	defer idx.Close()
+	testLeftovers(t, idx)
+}
+
+func TestZoektLeftovers(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	idx := zoekt.NewIndexer(t.TempDir())
+	if _, err := idx.Init(t.Context()); err != nil {
+		t.Skipf("zoekt is not available: %v", err)
+	}
+	defer idx.Close()
+	testLeftovers(t, idx)
+}
+
+func TestESLeftovers(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	u := os.Getenv("TEST_INDEXER_CODE_ES_URL")
+	if u == "" {
+		t.Skip("TEST_INDEXER_CODE_ES_URL is not set")
+	}
+	idx := elasticsearch.NewIndexer(u, "gitea_codes_leftovers")
+	_, err := idx.Init(t.Context())
+	require.NoError(t, err)
+	defer idx.Close()
+	testLeftovers(t, idx)
 }

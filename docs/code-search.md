@@ -31,9 +31,11 @@ If the instance stops between the delete and the queue push, or the indexer keep
 one that is gone or in the trash. This works the same way with bleve, Elasticsearch and zoekt, because each of them
 drops a repository through the same `Delete` call.
 
-The ledger can't know about documents written outside gitdepo, for example in an index restored from an older
-backup. Those need a full rebuild: remove the index (the `REPO_INDEXER_PATH` directory, or the Elasticsearch index),
-and gitdepo indexes every repository again at start.
+The same task also asks the index itself which repositories it holds documents of (zoekt: the shard files, bleve:
+the repository IDs in the index, Elasticsearch: an aggregation on `repo_id`), and queues every one that is gone or
+in the trash. This catches documents the ledger lost track of: a purge that dropped the ledger row but not every
+document, or an index restored from an older backup. **Reindex all repositories** runs the same check. Documents of
+a repository that still exists are not leftovers; a reindex of that repository rebuilds them.
 
 ## Reindex and purge
 
@@ -42,8 +44,8 @@ Site administrators find these actions under **Site administration → Monitorin
 - **Reindex repository** (`owner/name` or `owner/project/name`) and **Reindex all repositories** drop each repository
   from the index and index it again from scratch, one repository at a time in the queue. A repository's results stay
   searchable until its own turn.
-- **Purge deleted repositories** queues every deleted or trashed repository that the ledger still lists. It runs the
-  same work as the hourly cron task.
+- **Purge deleted repositories** queues every deleted or trashed repository that the ledger or the index still
+  lists. It runs the same work as the hourly cron task.
 
 The page shows the progress: the number of repositories to index, the ones indexed at a commit, the ones waiting in
 the queue of the instance that answered, and the deleted ones still to drop.

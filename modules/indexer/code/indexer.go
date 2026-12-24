@@ -484,7 +484,8 @@ func push(data *internal.IndexerData) error {
 	return nil
 }
 
-// ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and returns how many.
+// ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and the repositories the index
+// still holds documents of that are gone or trashed (IndexLeftovers) to be dropped, and returns how many.
 func ReindexAll(ctx context.Context) (int, error) {
 	n := 0
 	for afterID := int64(0); ; {
@@ -494,6 +495,16 @@ func ReindexAll(ctx context.Context) (int, error) {
 			return n, err
 		}
 		if len(ids) == 0 {
+			leftovers, err := IndexLeftovers(ctx)
+			if err != nil {
+				return n, err
+			}
+			for _, id := range leftovers {
+				if err := ReindexRepo(id); err != nil {
+					return n, err
+				}
+				n++
+			}
 			return n, nil
 		}
 		for _, id := range ids {
@@ -507,23 +518,53 @@ func ReindexAll(ctx context.Context) (int, error) {
 }
 
 // PurgeOrphans queues the repositories that are deleted or in the trash but whose documents the index may still
-// hold (a code status row is left: it is only deleted after the documents), so that they are dropped, and returns
-// how many.
+// hold, so that they are dropped, and returns how many: those with a code status row left (it is only deleted after
+// the documents), and those the index itself lists (documents a failed purge or a lost ledger row left behind).
 func PurgeOrphans(ctx context.Context) (int, error) {
-	n := 0
+	queued := make(container.Set[int64])
 	for afterID := int64(0); ; {
 		ids, err := repo_model.FindCodeIndexOrphans(ctx, afterID, 1000)
-		if err != nil || len(ids) == 0 {
-			return n, err
+		if err != nil {
+			return len(queued), err
+		} else if len(ids) == 0 {
+			break
 		}
 		for _, id := range ids {
 			if err := push(&internal.IndexerData{RepoID: id}); err != nil {
-				return n, err
+				return len(queued), err
 			}
-			n++
+			queued.Add(id)
 		}
 		afterID = ids[len(ids)-1]
 	}
+	leftovers, err := IndexLeftovers(ctx)
+	if err != nil {
+		return len(queued), err
+	}
+	for _, id := range leftovers {
+		if queued.Contains(id) {
+			continue
+		}
+		if err := push(&internal.IndexerData{RepoID: id}); err != nil {
+			return len(queued), err
+		}
+		queued.Add(id)
+	}
+	return len(queued), nil
+}
+
+// IndexLeftovers lists the repositories the index holds documents of and returns those that are gone or in the
+// trash; nil when the indexer can't list them.
+func IndexLeftovers(ctx context.Context) ([]int64, error) {
+	lister, ok := (*globalIndexer.Load()).(internal.RepoLister)
+	if !ok {
+		return nil, nil
+	}
+	ids, err := lister.IndexedRepoIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list the repositories of the code index: %w", err)
+	}
+	return repo_model.FilterGoneOrTrashed(ctx, ids)
 }
 
 // QueueLength is the number of repositories waiting in this instance's code indexer queue.

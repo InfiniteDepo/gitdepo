@@ -34,6 +34,7 @@ import (
 	tokenizer_regexp "github.com/blevesearch/bleve/v2/analysis/tokenizer/regexp"
 	"github.com/blevesearch/bleve/v2/analysis/tokenizer/unicode"
 	"github.com/blevesearch/bleve/v2/mapping"
+	"github.com/blevesearch/bleve/v2/numeric"
 	"github.com/blevesearch/bleve/v2/search/query"
 	"github.com/go-enry/go-enry/v2"
 )
@@ -444,6 +445,34 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		})
 	}
 	return total, searchResults, searchResultLanguages, nil
+}
+
+// IndexedRepoIDs lists the repositories the index holds documents of, from the terms of the RepoID field.
+func (b *Indexer) IndexedRepoIDs(_ context.Context) ([]int64, error) {
+	dict, err := b.inner.Indexer.FieldDict("RepoID")
+	if err != nil {
+		return nil, err
+	}
+	defer dict.Close()
+	var ids []int64
+	for {
+		entry, err := dict.Next()
+		if err != nil {
+			return nil, err
+		} else if entry == nil {
+			return ids, nil
+		}
+		// a numeric field is indexed at several precisions: shift 0 is the full value
+		term := numeric.PrefixCoded(entry.Term)
+		if shift, err := term.Shift(); err != nil || shift != 0 {
+			continue
+		}
+		v, err := term.Int64()
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, int64(numeric.Int64ToFloat64(v)))
+	}
 }
 
 func (b *Indexer) Formatter() internal.ResultFormatter {

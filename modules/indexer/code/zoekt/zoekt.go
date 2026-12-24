@@ -587,6 +587,26 @@ func normalizeLanguage(lang string) string {
 	return lang
 }
 
+// IndexedRepoIDs lists the repositories with a shard in the index directory (named "<repo ID>_v…", see Delete).
+func (b *Indexer) IndexedRepoIDs(_ context.Context) ([]int64, error) {
+	entries, err := os.ReadDir(b.indexDir)
+	if err != nil {
+		return nil, fmt.Errorf("read index dir: %w", err)
+	}
+	var ids []int64
+	for _, e := range entries {
+		name := e.Name()
+		before, _, ok := strings.Cut(name, "_v")
+		if !ok || !(strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".zoekt")) {
+			continue
+		}
+		if id, err := strconv.ParseInt(before, 10, 64); err == nil && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
 const (
 	shardMaxMatchCount   = 100000
 	totalMaxMatchCount   = 10000
