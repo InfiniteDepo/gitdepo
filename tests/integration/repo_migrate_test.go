@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/translation"
@@ -45,18 +47,31 @@ func testRepoMigrate(t testing.TB, session *TestSession, cloneAddr, repoName str
 func allowMigrationsFrom(t *testing.T, host string) {
 	t.Helper()
 	prevDomains, prevUnencrypted := setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted
-	setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = host, true
-	require.NoError(t, migrations_allowlist.Init())
 	t.Cleanup(func() {
 		setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = prevDomains, prevUnencrypted
 		require.NoError(t, migrations_allowlist.Init())
 	})
+	setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = host, true
+	require.NoError(t, migrations_allowlist.Init())
 }
 
 func TestRepoMigrate(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		allowMigrationsFrom(t, u.Hostname())
 		cloneAddr := u.JoinPath("user2/repo1.git").String()
+
+		// A GitHub Enterprise API with the two calls a migration without issues, labels and so on makes:
+		// the repository (for its info and its topics), whose clone URL is the test server's repo1.
+		fakeGithub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v3/repos/user2/repo1" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"name":"repo1","clone_url":%q,"default_branch":"master","topics":["migrated"]}`, cloneAddr)
+		}))
+		defer fakeGithub.Close()
+
 		session := loginUser(t, "user2")
 		for _, s := range []struct {
 			testName  string
@@ -64,13 +79,18 @@ func TestRepoMigrate(t *testing.T) {
 			repoName  string
 			service   structs.GitServiceType
 		}{
-			{"TestMigrateGithub", cloneAddr, "git", structs.PlainGitService},
-			{"TestMigrateGithub", cloneAddr, "github", structs.GithubService},
+			{"PlainGit", cloneAddr, "git", structs.PlainGitService},
+			{"Github", fakeGithub.URL + "/user2/repo1", "github", structs.GithubService},
 		} {
 			t.Run(s.testName, func(t *testing.T) {
 				testRepoMigrate(t, session, s.cloneAddr, s.repoName, s.service)
+				repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 2, LowerName: s.repoName})
+				assert.Equal(t, repo_model.RepositoryReady, repo.Status)
+				assert.False(t, repo.IsEmpty)
 			})
 		}
+		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 2, LowerName: "github"})
+		assert.Equal(t, []string{"migrated"}, repo.Topics)
 	})
 }
 

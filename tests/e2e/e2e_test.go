@@ -92,16 +92,18 @@ func allowMigrationsFrom(t *testing.T, rawURL string) func() {
 		t.Fatal(err)
 	}
 	prevDomains, prevUnencrypted := setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted
-	setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = u.Hostname(), true
-	if err := migrations_allowlist.Init(); err != nil {
-		t.Fatal(err)
-	}
-	return func() {
+	restore := func() {
 		setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = prevDomains, prevUnencrypted
 		if err := migrations_allowlist.Init(); err != nil {
 			t.Fatal(err)
 		}
 	}
+	setting.Migrations.AllowedDomains, setting.Migrations.AllowUnencrypted = u.Hostname(), true
+	if err := migrations_allowlist.Init(); err != nil {
+		restore()
+		t.Fatal(err)
+	}
+	return restore
 }
 
 // TestE2e should be the only test e2e necessary. It will collect all "*.test.e2e.ts" files in this directory and build a test for each.

@@ -457,10 +457,12 @@ func TestMirrorPullFilterEntryPoints(t *testing.T) {
 
 func TestMirrorPullFilterMigrateAPI(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
+	// an address literal needs no DNS; every request is refused by the filter checks before any clone
+	allowMigrationsFrom(t, "127.0.0.1")
 	session := loginUser(t, "user2")
 	token := getTokenForLoggedInUser(t, session, auth.AccessTokenScopeWriteRepository)
 	migrate := func(body map[string]any, status int) {
-		body["clone_addr"] = "https://example.com/repo.git"
+		body["clone_addr"] = "https://127.0.0.1/repo.git"
 		body["repo_name"] = "migrate-filter"
 		session.MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/migrate", body).AddTokenAuth(token), status)
 	}
@@ -472,14 +474,14 @@ func TestMirrorPullFilterMigrateAPI(t *testing.T) {
 
 func TestMirrorPullFilterMigrateWeb(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
-	// allowed by name, so the form checks run without resolving it; the migration is refused before any clone
-	allowMigrationsFrom(t, "example.com")
+	// an address literal needs no DNS; every request is refused by the filter checks before any clone
+	allowMigrationsFrom(t, "127.0.0.1")
 	session := loginUser(t, "user2")
 	migrate := func(values map[string]string) string {
 		if values["service"] == "" {
 			values["service"] = "1"
 		}
-		values["uid"], values["repo_name"], values["clone_addr"] = "2", "migrate-filter-web", "https://example.com/repo.git"
+		values["uid"], values["repo_name"], values["clone_addr"] = "2", "migrate-filter-web", "https://127.0.0.1/repo.git"
 		return session.MakeRequest(t, NewRequestWithValues(t, "POST", "/repo/migrate", values), http.StatusOK).Body.String()
 	}
 	assert.Contains(t, migrate(map[string]string{"mirror": "on", "mirror_branch_filter": "a:b"}), "a:b")

@@ -695,20 +695,10 @@ func TestPullMirrorRedactCredentials(t *testing.T) {
 }
 
 func TestMirrorPullLFS(t *testing.T) {
-	defer test.MockVariableValue(&setting.Migrations.AllowUnencrypted, true)()
-
-	// Not using MockVariableValue due to need to undo `migrations_allowlist.Init()`
-	prev := setting.Migrations.AllowedDomains
-	setting.Migrations.AllowedDomains = "localhost"
-	migrations_allowlist.Init() // reinitialize for changed allowList
-	defer func() {
-		setting.Migrations.AllowedDomains = prev
-		migrations_allowlist.Init() // reinitialize for changed allowList
-	}()
-
 	defer test.MockVariableValue(&setting.LFS.StartServer, true)()
 
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		allowMigrationsFrom(t, u.Hostname())
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 		session := loginUser(t, user2.LoginName)
 		apiToken := getTokenForLoggedInUser(t, session, auth.AccessTokenScopeWriteRepository)
