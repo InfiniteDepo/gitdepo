@@ -1,0 +1,137 @@
+{{- if .Values.gitPods.enabled }}
+{{- /* What the controller in the instances needs (docs/git-pods.md): in the release namespace only, and only the
+four kinds it makes for each project share (the Secret holds that share's key only). */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "gitdepo.fullname" . }}-git-pods
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, services, secrets]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "gitdepo.fullname" . }}-git-pods
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "gitdepo.fullname" . }}-git-pods
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "gitdepo.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.gitPods.admissionPolicy.enabled }}
+{{- $sa := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "gitdepo.serviceAccountName" .) }}
+{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+---
+# An example: everything the controller creates, changes or deletes must be a labelled Git pod object of this release
+# named <release>-git-<share> after its gitdepo.io/share label; PVCs only of StorageClasses named for the release
+# namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
+# ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
+# non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
+# volumes only.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "gitdepo.fullname" . }}-git-pods
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, services, secrets]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [deployments]
+  matchConditions:
+    - name: the-controller
+      expression: request.userInfo.username == {{ $sa | quote }}
+  variables:
+    # a DELETE has only the old object
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: share
+      expression: "'gitdepo.io/share' in variables.labels ? variables.labels['gitdepo.io/share'] : ''"
+    - name: name
+      expression: "'{{ .Release.Name }}-git-' + variables.share"
+    - name: pod
+      # evaluated only for Deployments: variables are lazy
+      expression: object.spec.template.spec
+  validations:
+    - expression: >-
+        'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
+        'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == {{ .Release.Name | quote }} &&
+        'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
+        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name
+      message: only labelled Git pod objects of this release, named after their share
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
+    {{- if .Values.gitPods.persistentVolumes }}
+        (has(object.spec.storageClassName) && object.spec.storageClassName == '' &&
+        has(object.spec.volumeName) && object.spec.volumeName == {{ printf "%s-" .Release.Namespace | quote }} + variables.name &&
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource))
+      message: PVCs only of the PersistentVolume {{ .Release.Namespace }}-<their name>, ReadWriteMany, without StorageClass
+    {{- else }}
+        (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith({{ printf "%s-" .Release.Namespace | quote }}) &&
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource) &&
+        (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) &&
+        object.spec.volumeName == oldObject.spec.volumeName)))
+      message: >-
+        PVCs only of StorageClasses named {{ .Release.Namespace }}-..., ReadWriteMany, never created bound to an existing
+        volume (an update keeps the volume the binder chose)
+    {{- end }}
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
+      message: Services only of type ClusterIP
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
+      message: Secrets only of type Opaque
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'deployments' || (
+        variables.pod.automountServiceAccountToken == false &&
+        (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
+        !has(variables.pod.serviceAccount) &&
+        !has(variables.pod.hostNetwork) && !has(variables.pod.hostPID) && !has(variables.pod.hostIPC) &&
+        variables.pod.securityContext.runAsNonRoot == true &&
+        !(has(object.spec.template.metadata.labels) && 'azure.workload.identity/use' in object.spec.template.metadata.labels) &&
+        variables.pod.volumes.all(v, has(v.emptyDir) || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == variables.name)) &&
+        !has(variables.pod.initContainers) && !has(variables.pod.ephemeralContainers) &&
+        variables.pod.containers.all(c, c.image == {{ $image | quote }} &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          (!has(c.envFrom)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == variables.name))) &&
+          c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
+      message: >-
+        Git pods only of the release image with their own share's PVC and Secret, non-root, without host access or
+        ports, privileges, a service account or workload identity, or other volume types
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ include "gitdepo.fullname" . }}-git-pods
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Namespace }}-{{ include "gitdepo.fullname" . }}-git-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

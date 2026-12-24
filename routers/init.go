@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/eventsource"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/packcache"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/highlight"
 	code_indexer "forgejo.org/modules/indexer/code"
@@ -53,6 +54,7 @@ import (
 	dependency_service "forgejo.org/services/dependency"
 	federation_service "forgejo.org/services/federation"
 	feed_service "forgejo.org/services/feed"
+	"forgejo.org/services/gitpods"
 	indexer_service "forgejo.org/services/indexer"
 	"forgejo.org/services/mailer"
 	mailer_incoming "forgejo.org/services/mailer/incoming"
@@ -182,6 +184,7 @@ func InitWebInstalled(ctx context.Context) {
 	mustInit(mergequeue.Init)
 	mustInit(mergeforward.Init)
 	mustInitCtx(ctx, repomove.Init)
+	mustInitCtx(ctx, gitpods.Init)
 	mustInit(dependency_service.Init)
 	mustInit(secretscan_service.Init)
 	app_context.SecretScanningEnabled = secretscan_service.Enabled
@@ -245,6 +248,7 @@ func NormalRoutes() *web.Route {
 
 	r.Post("/-/fetch-redirect", common.FetchRedirectDelegate)
 
+	r.Mount(gitpod.RelayPrefix, private.GitPodRelayRoutes())
 	if setting.Indexer.RepoIndexerEnabled && setting.Indexer.RepoSearchPod {
 		// requests of the instances that send code search here, signed (see docs/code-search.md)
 		r.Post("/api/code_search/{action}", code_indexer.ServePod)

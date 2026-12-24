@@ -1,0 +1,412 @@
+---
+# Source: gitdepo/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+---
+# Source: gitdepo/templates/pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  accessModes:
+    - ReadWriteMany
+  resources:
+    requests:
+      storage: 20Gi
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, services, secrets]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, create, patch, delete]
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitdepo-git-pods
+subjects:
+  - kind: ServiceAccount
+    name: gitdepo
+    namespace: gitdepo
+---
+# Source: gitdepo/templates/redis.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-redis
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    app.kubernetes.io/name: gitdepo-redis
+    app.kubernetes.io/instance: gitdepo
+  ports:
+    - {name: redis, port: 6379, targetPort: redis}
+---
+# Source: gitdepo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-http
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      serviceAccountName: gitdepo
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitdepo
+          image: "ghcr.io/infinitedepo/gitdepo:261018.09.04"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: GITEA__SERVER__ROOT_URL, value: "https://git.example.com/"}
+            - {name: GITEA__SERVER__SSH_PORT, value: "22"}
+            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+            # mounted at /run/forgejo: let it create a folder of its own there
+            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+            - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
+            - {name: GITEA__DATABASE__HOST, value: "postgres.example.com:5432"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__USER, value: "gitdepo"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - name: GITEA__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+            # app.ini of each instance, written from this environment at start: a shared one would race
+            - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
+            - name: SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: SECRET_KEY}}
+            - name: GITEA__OAUTH2__JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: JWT_SECRET}}
+            - name: GITEA__SERVER__LFS_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: LFS_JWT_SECRET}}
+            - {name: GITDEPO_REDIS_URL, value: "redis://gitdepo-redis:6379"}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+            - {name: GITEA__QUEUE__TYPE, value: redis}
+            - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
+            - {name: GITEA__CACHE__ADAPTER, value: redis}
+            - {name: GITEA__CACHE__HOST, value: "$(GITDEPO_REDIS_URL)/2"}
+            - {name: GITEA__SESSION__PROVIDER, value: redis}
+            - {name: GITEA__SESSION__PROVIDER_CONFIG, value: "$(GITDEPO_REDIS_URL)/3"}
+            - {name: GITEA__INDEXER__ISSUE_INDEXER_TYPE, value: db}
+            - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "false"}
+            - {name: GITEA__STORAGE__SHARED, value: "true"}
+            - {name: GITEA__GIT_PODS__ENABLED, value: "true"}
+            - {name: GITEA__GIT_PODS__INSTANCE, value: "gitdepo"}
+            - {name: GITEA__GIT_PODS__IMAGE, value: "ghcr.io/infinitedepo/gitdepo:261018.09.04"}
+            - {name: GITEA__GIT_PODS__STORAGE_CLASS, value: "gitdepo-git-shares"}
+            - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: "100Gi"}
+            - {name: GITEA__GIT_PODS__RESOURCES, value: "{\"limits\":{\"memory\":\"2Gi\"},\"requests\":{\"cpu\":\"100m\",\"memory\":\"256Mi\"}}"}
+            - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://gitdepo-http.gitdepo.svc:3000/"}
+            - name: GITEA__GIT_PODS__TOKEN_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-git-pods, key: TOKEN_KEY}}
+            - name: GITEA__REPOSITORY__STORAGE_LAYOUT
+              value: "by-id"
+          ports:
+            - {name: http, containerPort: 3000}
+            - {name: ssh, containerPort: 2222}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gitdepo
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gitdepo
+                    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/redis.yaml
+# A single Redis without a password or persistence, for tests: use ha.redis.existingSecret in production.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo-redis
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-redis
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo-redis
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: "redis:7.4-alpine"
+          args: ["--save", "", "--appendonly", "no"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - {name: redis, containerPort: 6379}
+          readinessProbe:
+            tcpSocket: {port: redis}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+# Source: gitdepo/templates/git-pods.yaml
+# An example: everything the controller creates, changes or deletes must be a labelled Git pod object of this release
+# named <release>-git-<share> after its gitdepo.io/share label; PVCs only of StorageClasses named for the release
+# namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
+# ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
+# non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
+# volumes only.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gitdepo-gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, services, secrets]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [deployments]
+  matchConditions:
+    - name: the-controller
+      expression: request.userInfo.username == "system:serviceaccount:gitdepo:gitdepo"
+  variables:
+    # a DELETE has only the old object
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: share
+      expression: "'gitdepo.io/share' in variables.labels ? variables.labels['gitdepo.io/share'] : ''"
+    - name: name
+      expression: "'gitdepo-git-' + variables.share"
+    - name: pod
+      # evaluated only for Deployments: variables are lazy
+      expression: object.spec.template.spec
+  validations:
+    - expression: >-
+        'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
+        'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&
+        'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
+        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name
+      message: only labelled Git pod objects of this release, named after their share
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
+        (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith("gitdepo-") &&
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource) &&
+        (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) &&
+        object.spec.volumeName == oldObject.spec.volumeName)))
+      message: >-
+        PVCs only of StorageClasses named gitdepo-..., ReadWriteMany, never created bound to an existing
+        volume (an update keeps the volume the binder chose)
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
+      message: Services only of type ClusterIP
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
+      message: Secrets only of type Opaque
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'deployments' || (
+        variables.pod.automountServiceAccountToken == false &&
+        (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
+        !has(variables.pod.serviceAccount) &&
+        !has(variables.pod.hostNetwork) && !has(variables.pod.hostPID) && !has(variables.pod.hostIPC) &&
+        variables.pod.securityContext.runAsNonRoot == true &&
+        !(has(object.spec.template.metadata.labels) && 'azure.workload.identity/use' in object.spec.template.metadata.labels) &&
+        variables.pod.volumes.all(v, has(v.emptyDir) || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == variables.name)) &&
+        !has(variables.pod.initContainers) && !has(variables.pod.ephemeralContainers) &&
+        variables.pod.containers.all(c, c.image == "ghcr.io/infinitedepo/gitdepo:261018.09.04" &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          (!has(c.envFrom)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == variables.name))) &&
+          c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
+      message: >-
+        Git pods only of the release image with their own share's PVC and Secret, non-root, without host access or
+        ports, privileges, a service account or workload identity, or other volume types
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gitdepo-gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  policyName: gitdepo-gitdepo-git-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: gitdepo

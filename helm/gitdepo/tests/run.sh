@@ -36,11 +36,15 @@ refused() { # expected message, helm args...
 helm lint --strict "$chart" -f "$tests/values-base.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$chart/examples/values-aks.yaml"
+helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
+helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" -f "$tests/values-search.yaml"
 
 golden ha-off                               # one instance: unchanged by the HA values
 golden ha-shared -f "$tests/values-ha.yaml" # several instances, in-chart Redis, data on the shared volume
 golden aks -f "$chart/examples/values-aks.yaml"
+golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
+golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" --set gitPods.persistentVolumes=true --set gitPods.storageClassName=
 golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
 
 ha=(-f "$tests/values-ha.yaml")
@@ -58,6 +62,17 @@ refused "ha.storage.azureBlob.endpoint is required" "${ha[@]}" --set ha.storage.
 # the search pods' NetworkPolicy can be turned off (it is in the search-pods golden file when on)
 if render "${ha[@]}" -f "$tests/values-search.yaml" --set ha.indexer.searchPods.networkPolicy.enabled=false | grep -q "kind: NetworkPolicy"; then
 	echo "FAIL: ha.indexer.searchPods.networkPolicy.enabled=false still renders a NetworkPolicy"
+	failed=1
+fi
+pods=(-f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml")
+refused "gitPods.existingSecret (TOKEN_KEY) is required" "${pods[@]}" --set gitPods.existingSecret=
+refused "gitPods.storageClassName is required" "${pods[@]}" --set gitPods.storageClassName=
+refused "gitPods.storageClassName must start with gitdepo- (the release namespace)" "${pods[@]}" --set gitPods.storageClassName=azurefile-csi-nfs
+refused "gitPods.enabled needs persistence.accessModes [ReadWriteMany]" -f "$tests/values-git-pods.yaml"
+refused "gitPods.storageClassName must be empty with gitPods.persistentVolumes" "${pods[@]}" --set gitPods.persistentVolumes=true
+if out=$(helm template gitdepo-with-a-long-name "$chart" -n gitdepo -f "$tests/values-base.yaml" "${pods[@]}" 2>&1) ||
+	! grep -qF "needs a release name of at most 16 characters" <<<"$out"; then
+	echo "FAIL: a long release name with gitPods.enabled should be refused"
 	failed=1
 fi
 
