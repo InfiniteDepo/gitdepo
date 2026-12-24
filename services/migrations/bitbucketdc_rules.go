@@ -31,9 +31,6 @@ import (
 	"forgejo.org/services/branchworkflow"
 	pull_service "forgejo.org/services/pull"
 	webhook_service "forgejo.org/services/webhook"
-
-	"github.com/gobwas/glob"
-	"github.com/gobwas/glob/syntax"
 )
 
 type bitbucketRestriction struct {
@@ -61,26 +58,6 @@ type bitbucketWebhook struct {
 	Configuration map[string]string `json:"configuration"`
 }
 
-// BitbucketGlob turns an Ant-style Bitbucket pattern into a glob with separator "/": every special character is
-// quoted except "*" and "?", which mean the same, and "**" also matches no segment, as in Ant.
-func BitbucketGlob(p string) string {
-	var b strings.Builder
-	for i := 0; i < len(p); i++ {
-		if c := p[i]; c != '*' && c != '?' && (syntax.Special(c) || c == ',' || c == '!') { // "," and "!" mean something in braces and classes
-			b.WriteByte('\\')
-		}
-		b.WriteByte(p[i])
-	}
-	s := strings.ReplaceAll(b.String(), "/**/", "/{,**/}")
-	if strings.HasPrefix(s, "**/") {
-		s = "{,**/}" + s[3:]
-	}
-	if strings.HasSuffix(s, "/**") {
-		s = s[:len(s)-3] + "{,/**}"
-	}
-	return s
-}
-
 // bitbucketBranchRule translates a Bitbucket matcher into the name of a branch rule that matches every branch the
 // matcher matched, or more. Bitbucket matches a pattern against a suffix of the full ref, tags included (tags reports
 // that), and appends "**" to a pattern ending in "/". ok is false for a matcher no branch rule can stand for: a branch
@@ -92,25 +69,9 @@ func bitbucketBranchRule(matcherType, id string) (rule string, tags, ok bool) {
 		if !found || name == "" {
 			return "", false, false
 		}
-		if git_model.IsRuleNameSpecial(name) {
-			name = glob.QuoteMeta(name)
-		}
-		return name, false, true
+		return git_model.BitbucketBranchName(name), false, true
 	case "PATTERN":
-		if strings.HasSuffix(id, "/") {
-			id += "**"
-		}
-		switch {
-		case id == "" || id == "refs/heads/":
-			return "", false, false
-		case strings.HasPrefix(id, "refs/heads/"):
-			return BitbucketGlob(strings.TrimPrefix(id, "refs/heads/")), false, true
-		case strings.HasPrefix(id, "refs/"), strings.HasPrefix(id, "tags/"):
-			return "", false, false
-		case strings.HasPrefix(id, "heads/"):
-			return "{" + BitbucketGlob(strings.TrimPrefix(id, "heads/")) + ",**/" + BitbucketGlob(id) + "}", false, true
-		}
-		return "{" + BitbucketGlob(id) + ",**/" + BitbucketGlob(id) + "}", true, true
+		return git_model.BitbucketPatternRule(id)
 	}
 	return "", false, false
 }

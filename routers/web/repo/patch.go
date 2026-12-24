@@ -8,6 +8,7 @@ import (
 
 	"forgejo.org/models"
 	git_model "forgejo.org/models/git"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/setting"
@@ -102,6 +103,10 @@ func NewDiffPatchPost(ctx *context.Context) {
 		Committer:    gitIdentity,
 	})
 	if err != nil {
+		if repo_model.IsErrSwitchingStorage(err) {
+			ctx.SwitchingStorage()
+			return
+		}
 		if git_model.IsErrBranchAlreadyExists(err) {
 			// User has specified a branch that already exists
 			branchErr := err.(git_model.ErrBranchAlreadyExists)

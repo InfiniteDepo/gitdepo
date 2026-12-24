@@ -395,11 +395,17 @@ func (c *cascade) step(ctx context.Context, source, target string) (sha, sourceS
 		if BeforeStepPush != nil {
 			BeforeStepPush(ctx, target)
 		}
-		err = git.Push(ctx, c.tmp, git.PushOptions{
+		// a step waits for a storage switch, it is never dropped
+		held, unlock, err := repo_module.LockWriteWait(ctx, c.repo)
+		if err != nil {
+			return "", sourceSHA, err
+		}
+		err = git.Push(held, c.tmp, git.PushOptions{
 			Remote: c.repo.RepoPath(),
 			Branch: sha + ":" + git.BranchPrefix + target,
-			Env:    c.pushEnv(ctx),
+			Env:    c.pushEnv(held),
 		})
+		unlock()
 		switch {
 		case err == nil:
 			return sha, sourceSHA, nil

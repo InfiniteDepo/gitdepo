@@ -41,6 +41,12 @@ func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, do
 	if err := pr.LoadIssue(ctx); err != nil {
 		return "", err
 	}
+	// the build is pushed into the base repository; the queue waits for a storage switch, it never drops the entry
+	ctx, unlock, err := repo_module.LockWriteWait(ctx, pr.BaseRepo)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 
 	mergeCtx, cancel, err := createTemporaryRepoForMergeOnto(ctx, pr, doer, expectedHeadCommitID, onto)
 	if err != nil {
@@ -98,6 +104,12 @@ func BuildMergeQueueCommit(ctx context.Context, pr *issues_model.PullRequest, do
 // on top of expectedOld, as doer. The push runs the hooks: they check the branch protection again and mark pr merged.
 // An error after the push is only logged: the branch has moved.
 func MergeQueued(ctx context.Context, pr *issues_model.PullRequest, doer *user_model.User, base, expectedOld, sha string, record bool) error {
+	// the queue waits for a storage switch of the base repository, it never drops the entry
+	ctx, unlock, err := repo_module.LockWriteWait(ctx, &repo_model.Repository{ID: pr.BaseRepoID})
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	ctx, release, err := lockPull(ctx, pr.ID)
 	if err != nil {
 		return err

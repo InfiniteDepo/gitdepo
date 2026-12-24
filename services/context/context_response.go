@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"forgejo.org/models/auth"
+	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/httplib"
@@ -183,6 +184,10 @@ func (ctx *Context) ServerError(logMsg string, logErr error) {
 }
 
 func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
+	if repo_model.IsErrSwitchingStorage(logErr) {
+		ctx.SwitchingStorage()
+		return
+	}
 	if logErr != nil {
 		log.ErrorWithSkip(2, "%s: %v", logMsg, logErr)
 		if _, ok := errors.AsType[*net.OpError](logErr); ok {
@@ -199,6 +204,20 @@ func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
 
 	ctx.validateTwoFactorRequirement()
 	ctx.HTML(http.StatusInternalServerError, tplStatus500)
+}
+
+// SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
+// Retry-After, as JSON to a request that asks for it.
+func (ctx *Context) SwitchingStorage() {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+	msg := ctx.Locale.TrString("repo.switching_storage")
+	if strings.Contains(ctx.Req.Header.Get("Accept"), "application/json") {
+		ctx.JSON(http.StatusServiceUnavailable, map[string]any{"errorMessage": msg, "renderFormat": "text"})
+		return
+	}
+	ctx.Data["Title"] = msg
+	ctx.Data["StatusMessage"] = msg
+	ctx.HTML(http.StatusServiceUnavailable, "status/503")
 }
 
 // NotFoundOrServerError use error check function to determine if the error

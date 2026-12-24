@@ -79,8 +79,13 @@ func splitUserinfo(raw string) (string, string) {
 // UpdateAddress writes new address to Git repository and database
 func UpdateAddress(ctx context.Context, m *repo_model.Mirror, addr string) error {
 	remoteName := m.GetRemoteName()
-	repoPath := m.GetRepository(ctx).RepoPath()
-	_, _, err := git.NewCommand(ctx, "remote", "set-url").
+	ctx, unlock, err := repo_module.LockWrite(ctx, m.GetRepository(ctx))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	repoPath := m.Repo.RepoPath()
+	_, _, err = git.NewCommand(ctx, "remote", "set-url").
 		AddDynamicArguments(remoteName, addr).
 		RunStdString(&git.RunOpts{Dir: repoPath})
 	if err != nil {
@@ -653,7 +658,6 @@ func SyncPullMirror(ctx context.Context, repoID int64) bool {
 		return false
 	}
 	defer release()
-
 	defer func() {
 		err := recover()
 		if err == nil {
@@ -662,6 +666,14 @@ func SyncPullMirror(ctx context.Context, repoID int64) bool {
 		// There was a panic whilst syncMirrors...
 		log.Error("PANIC whilst SyncMirrors[repo_id: %d] Panic: %v\nStacktrace: %s", repoID, err, log.Stack(2))
 	}()
+
+	// a sync waits for a storage switch; the repository is loaded below, once held
+	ctx, unlock, err := repo_module.LockWriteWait(ctx, &repo_model.Repository{ID: repoID})
+	if err != nil {
+		log.Error("SyncMirrors [repo_id: %v]: lock: %v", repoID, err)
+		return false
+	}
+	defer unlock()
 
 	m, err := repo_model.GetMirrorByRepoID(ctx, repoID)
 	if err != nil {
