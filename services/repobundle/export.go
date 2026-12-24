@@ -8,6 +8,7 @@ package repobundle
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
@@ -73,6 +75,12 @@ func Run(ctx context.Context) error {
 // incremental one when the last bundle is older than INCREMENTAL_INTERVAL and a ref changed since. It returns
 // ErrNotDue when none is.
 func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoBundle, error) {
+	// held until the row is written: a purge waits for it, so it never misses a bundle being written
+	ctx, release, err := globallock.Lock(ctx, LockKey(repo.ID))
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	if moving, err := repo_model.HasActiveRepoMove(ctx, repo.ID); err != nil {
 		return nil, err
 	} else if moving {
@@ -143,7 +151,9 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 	}
 	if err := repo_model.InsertRepoBundle(ctx, b); err != nil {
 		if b.Path != "" {
-			_ = Store().Delete(b.Path)
+			if derr := Store().Delete(b.Path); derr != nil {
+				log.Error("Removing bundle file %s of repository %d without a row: %v", b.Path, repo.ID, derr)
+			}
 		}
 		return nil, err
 	}
@@ -336,4 +346,28 @@ func deleteChainFiles(ctx context.Context, full *repo_model.RepoBundle, store st
 		}
 	}
 	return nil
+}
+
+// LockKey is the global lock a repository's bundle is written under, from reading the last bundle to writing the
+// row.
+func LockKey(repoID int64) string {
+	return fmt.Sprintf("repo_bundle_%d", repoID)
+}
+
+// DeleteBundles deletes bundles, file then row, newest first, and returns how many it deleted. It stops at the first
+// file it can't delete; that bundle keeps its row, and so do the older ones, so what stays is the start of a chain.
+func DeleteBundles(ctx context.Context, bundles []*repo_model.RepoBundle) (int, error) {
+	bundles = slices.Clone(bundles)
+	slices.SortFunc(bundles, func(a, b *repo_model.RepoBundle) int { return cmp.Compare(b.ID, a.ID) })
+	for i, b := range bundles {
+		if b.Path != "" {
+			if err := Store().Delete(b.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return i, fmt.Errorf("delete bundle %d: %w", b.ID, err)
+			}
+		}
+		if _, err := db.DeleteByID[repo_model.RepoBundle](ctx, b.ID); err != nil {
+			return i, err
+		}
+	}
+	return len(bundles), nil
 }

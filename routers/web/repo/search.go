@@ -5,7 +5,6 @@
 package repo
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -159,16 +158,8 @@ func Search(ctx *context.Context) {
 				PageSize: setting.UI.RepoSearchPagingNum,
 			},
 		})
-		if errors.Is(err, code_indexer.ErrInvalidQuery) {
-			ctx.Data["CodeSearchError"] = err.Error()
-		} else if err != nil {
-			if code_indexer.IsAvailable(ctx) {
-				ctx.ServerError("SearchResults", err)
-				return
-			}
-			ctx.Data["CodeIndexerUnavailable"] = true
-		} else {
-			ctx.Data["CodeIndexerUnavailable"] = !code_indexer.IsAvailable(ctx)
+		if !common.CodeSearchError(ctx, err) {
+			return
 		}
 	} else {
 		m := mode.ToGitGrep()
