@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
@@ -145,6 +146,25 @@ func TestCodeSearchPermissions(t *testing.T) {
 		assert.Len(t, resultRepos(t, loginUser(t, "user15"), "/explore/code"), 3)
 		assert.Len(t, resultRepos(t, nil, "/org3/-/code"), 1)
 		assert.Len(t, resultRepos(t, loginUser(t, "user29"), "/explore/code"), 1)
+	})
+
+	// a token identity reads only what its token covers, never public repositories; the Actions user reads nothing
+	t.Run("token identities", func(t *testing.T) {
+		newToken := func(ownerType auth_model.AccessTokenOwnerType, ownerID, groupID int64, hash string) *user_model.User {
+			tok := &auth_model.AccessToken{
+				Name: hash, OwnerType: ownerType, OwnerID: ownerID, GroupID: groupID, Mode: perm.AccessModeRead,
+				Scope: auth_model.AccessTokenScopeReadRepository, ResourceAllRepos: true, TokenHash: hash,
+			}
+			require.NoError(t, db.Insert(db.DefaultContext, tok))
+			return user_model.NewAccessTokenBot(tok)
+		}
+		projectToken := newToken(auth_model.AccessTokenOwnerProject, 3, project.ID, "cs657-project")
+		assert.Equal(t, []int64{3}, search(t, projectToken, 0, code_indexer.SearchModeExact, leakMarker))
+		assert.Equal(t, []int64{3}, search(t, projectToken, 3, code_indexer.SearchModeExact, leakMarker))
+		assert.Empty(t, search(t, projectToken, 2, code_indexer.SearchModeExact, leakMarker))
+		assert.Equal(t, []int64{2}, search(t, newToken(auth_model.AccessTokenOwnerRepo, 2, 0, "cs657-repo"), 0, code_indexer.SearchModeExact, leakMarker))
+		assert.Equal(t, []int64{3, 5}, search(t, newToken(auth_model.AccessTokenOwnerOrg, 3, 0, "cs657-org"), 0, code_indexer.SearchModeExact, leakMarker))
+		assert.Empty(t, search(t, user_model.NewActionsUser(), 0, code_indexer.SearchModeExact, leakMarker))
 	})
 
 	// a permission lost while the readable set is cached hides the repository from the results and the counts

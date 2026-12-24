@@ -17,6 +17,7 @@ import (
 	code_indexer "forgejo.org/modules/indexer/code"
 
 	"github.com/hashicorp/golang-lru/v2/expirable"
+	"xorm.io/builder"
 )
 
 // readableTTL is how long a user's readable set is reused: a permission lost meanwhile still hides the
@@ -40,7 +41,17 @@ func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) 
 	if ids, ok := readableCache.Get(key); ok {
 		return ids, nil
 	}
-	ids, err := repo_model.SearchRepositoryIDsByCondition(ctx, repo_model.OrgUnitRepoCond(ctx, ownerID, doer, key.admin, unit.TypeCode))
+	var cond builder.Cond
+	switch {
+	case doer == nil || doer.ID > 0:
+		cond = repo_model.OrgUnitRepoCond(ctx, ownerID, doer, key.admin, unit.TypeCode)
+	case doer.IsAccessTokenBot():
+		// a token identity reads only the repositories its token covers, never public ones (GetUserRepoPermission)
+		cond = repo_model.OrgUnitRepoCond(ctx, ownerID, nil, true, unit.TypeCode).And(doer.BotToken.CoversRepoCond())
+	default:
+		return nil, nil // the Actions user and other system identities read through their task, never by user
+	}
+	ids, err := repo_model.SearchRepositoryIDsByCondition(ctx, cond)
 	if err != nil {
 		return nil, err
 	}
