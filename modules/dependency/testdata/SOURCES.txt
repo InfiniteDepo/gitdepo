@@ -1,9 +1,13 @@
 Files under gin, ripgrep, mastodon, defectdojo, hyper-app, nodegoat, koel, poetry, webgoat, eshop, vite, serde-json,
-sinatra, httpx, pydantic, pdm and solr are copies (some lock files cut to their first entries) of manifests of well-known open-source
+sinatra, httpx, pydantic, pdm, solr, ios-oss, wikipedia-ios, wikipedia-ios-2021, eigen, gallery, hexpm and phoenix are copies (some lock files cut to their first entries) of manifests of well-known open-source
 projects, kept under those projects' licenses: gin-gonic/gin (MIT), BurntSushi/ripgrep (MIT/Unlicense),
 mastodon/mastodon (AGPL-3.0), DefectDojo/django-DefectDojo (BSD-3-Clause), vercel/hyper (MIT), OWASP/NodeGoat
 (Apache-2.0), koel/koel (MIT), python-poetry/poetry (MIT), WebGoat/WebGoat (GPL-2.0), dotnet-architecture/eShopOnWeb
 (MIT), vitejs/vite (MIT), serde-rs/json (MIT/Apache-2.0), sinatra/sinatra (MIT), encode/httpx (BSD-3-Clause),
-pydantic/pydantic (MIT), pdm-project/pdm (MIT), apache/solr (Apache-2.0). The uv.lock and pdm.lock copies leave out
-the wheels, sdist and files lines (file names and hashes); every [[package]] table is kept.
+pydantic/pydantic (MIT), pdm-project/pdm (MIT), apache/solr (Apache-2.0), kickstarter/ios-oss (Apache-2.0),
+wikimedia/wikipedia-ios (MIT; wikipedia-ios-2021 is its Package.resolved of commit 52f7245f71ad, version 1 of the
+format), artsy/eigen (MIT), flutter/gallery (BSD-3-Clause), hexpm/hexpm (Apache-2.0), phoenixframework/phoenix
+(MIT). The uv.lock and pdm.lock copies leave out the wheels, sdist and files lines (file names and hashes); every
+[[package]] table is kept. The eigen Podfile.lock keeps the first 45 pods of PODS and their lines in the other
+sections.
 The other directories are small hand-written files.

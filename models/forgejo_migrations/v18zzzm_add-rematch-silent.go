@@ -12,15 +12,15 @@ func init() {
 	})
 }
 
-type v18zzzlMirrorStatus struct {
+type v18zzzmMirrorStatus struct {
 	RematchSilent bool `xorm:"NOT NULL DEFAULT false"`
 }
 
-func (v18zzzlMirrorStatus) TableName() string {
+func (v18zzzmMirrorStatus) TableName() string {
 	return "vulnerability_mirror_status"
 }
 
 func addRematchSilent(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzlMirrorStatus))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzmMirrorStatus))
 	return err
 }

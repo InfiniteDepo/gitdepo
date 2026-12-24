@@ -2671,6 +2671,9 @@
 	"meta.last_line": "Thank you for translating Forgejo! This line isn't seen by the users but it serves other purposes in the translation management. You can place a fun fact in the translation instead of translating it.",
 	"settings.oauth2_application_admin_only": "A site admin manages OAuth2 applications on this instance. You can view and delete existing ones, but not create or change them.",
 	"auth.authorize_application_by_admin": "This application was registered by a site admin.",
+	"admin.dashboard.cleanup_oauth2_metadata_clients": "Remove OAuth clients named by a metadata document that no one authorized",
+	"settings.oauth2_grant_mcp": "MCP",
+	"auth.authorize_metadata_document": "No one registered this application here: it describes itself at %s, and its name comes from there.",
 	"admin.oauth2_app_policy": "Who can register OAuth2 applications",
 	"admin.oauth2_app_policy.desc": "Creating and changing OAuth2 applications (name, redirect URIs, secret) is restricted to site admins by default. Existing applications keep working whatever you choose.",
 	"admin.oauth2_app_policy.mode.admins": "Site admins only",
@@ -3655,7 +3658,7 @@
 	"repo.dependencies.error.other": "The scan could not finish. It is tried again after the next push.",
 	"repo.dependencies.rescan_failed": "The last scan failed. The list below is from the last scan that worked.",
 	"repo.dependencies.none": "No supported manifests on %s",
-	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, uv.lock, pdm.lock, pom.xml, gradle.lockfile (also buildscript-gradle.lockfile), *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock and composer.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
+	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, uv.lock, pdm.lock, pom.xml, gradle.lockfile (also buildscript-gradle.lockfile), *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock, composer.lock, Package.resolved, Podfile.lock, pubspec.lock and mix.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
 	"repo.dependencies.skipped": {
 		"one": "%d manifest was skipped",
 		"other": "%d manifests were skipped"

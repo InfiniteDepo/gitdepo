@@ -101,7 +101,7 @@ func TestAuditOAuth2App(t *testing.T) {
 	assert.Contains(t, auditData(t, auditOne(t, since, "credential.oauth2_app.secret_regenerated")), "secret_expires")
 
 	// delete with one grant
-	_, err := (&auth_model.OAuth2Application{ID: app.ID}).CreateGrant(asActor(t, 4, "user4"), 4, "openid")
+	_, err := (&auth_model.OAuth2Application{ID: app.ID}).CreateGrant(asActor(t, 4, "user4"), 4, "openid", "")
 	require.NoError(t, err)
 	since = auditMaxID(t)
 	admin.MakeRequest(t, NewRequest(t, "POST", edit+"/delete"), http.StatusOK)

@@ -15,6 +15,7 @@
 				<p>With scopes: {{.Scope}}.</p>
 			</div>
 			<div class="ui attached segment">
+				{{if .ApplicationMetadataURL}}<p>{{ctx.Locale.Tr "auth.authorize_metadata_document" .ApplicationMetadataURL}}</p>{{end}}
 				<p>{{ctx.Locale.Tr "auth.authorize_redirect_notice" .ApplicationRedirectDomainHTML}}</p>
 			</div>
 			<div class="ui attached segment">

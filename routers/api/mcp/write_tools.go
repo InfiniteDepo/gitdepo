@@ -115,6 +115,11 @@ type (
 		prIn
 		TaskID int64 `json:"task_id" jsonschema:"the task (from pr_tasks_list)"`
 	}
+	rulesFileIn struct {
+		repoRef
+		Content string `json:"content,omitempty" jsonschema:"a draft of the file to check, at most 256 KiB"`
+		Ref     string `json:"ref,omitempty" jsonschema:"check the file a pull request into this branch would follow (default: the default branch)"`
+	}
 	statusSetIn struct {
 		repoRef
 		SHA         string `json:"sha" jsonschema:"the commit SHA"`
@@ -190,6 +195,18 @@ func addWriteTools(s *mcp.Server, c *caller) {
 			return nil, err
 		}
 		return map[string]any{"items": body}, nil
+	})
+
+	// a POST of the API, so it needs write:repository, but it only reads
+	add(s, c, "rules_file_validate", "Check a rules file (.gitdepo/rules.yaml): a draft given as content, or the file a pull request into ref would follow.", repoWriteScope, func(k *call, in rulesFileIn) (any, error) {
+		if in.Content != "" && in.Ref != "" {
+			return nil, errors.New("content and ref exclude each other")
+		}
+		p, err := k.repoPath(in.repoRef, "/rules-file/validate")
+		if err != nil {
+			return nil, err
+		}
+		return k.postRead(p, map[string]string{"content": in.Content, "ref": in.Ref})
 	})
 
 	addWrite(s, c, "git_branch_create", "Create a branch.", false, repoWriteScope, func(k *call, in branchCreateIn) (any, error) {
