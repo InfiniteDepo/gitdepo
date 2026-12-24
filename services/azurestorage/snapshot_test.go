@@ -415,7 +415,7 @@ func TestProjectSnapshotRestoreSkips(t *testing.T) {
 	_, group, org, admin := snapshotEnv(t)
 	ctx := t.Context()
 	repos := map[string]*repo_model.Repository{}
-	for _, name := range []string{"plain", "mirror", "archived", "trashed", "elsewhere", "other-org"} {
+	for _, name := range []string{"plain", "mirror", "archived", "trashed", "elsewhere", "at-root", "other-org"} {
 		repos[name] = newRepo(t, admin, org, group, name)
 	}
 	s, err := projectsnapshot.Take(ctx, group, "manual")
@@ -425,7 +425,8 @@ func TestProjectSnapshotRestoreSkips(t *testing.T) {
 	require.NoError(t, err)
 	for name, set := range map[string]string{
 		"mirror": "is_mirror = true", "archived": "is_archived = true", "trashed": "trashed_unix = 1",
-		"elsewhere": fmt.Sprintf("group_id = %d", other.ID), "other-org": "owner_id = 2",
+		"elsewhere": fmt.Sprintf("group_id = %d, group_name = 'other'", other.ID), "other-org": "owner_id = 2",
+		"at-root": "group_id = 0, group_name = ''",
 	} {
 		_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE repository SET "+set+" WHERE id = ?", repos[name].ID)
 		require.NoError(t, err)
@@ -435,15 +436,22 @@ func TestProjectSnapshotRestoreSkips(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{
 		"plain": "restored", "mirror": "skipped mirror", "archived": "skipped archived", "trashed": "skipped trashed",
-		"elsewhere": "skipped moved", "other-org": "skipped moved",
+		"elsewhere": "skipped moved to other", "at-root": "skipped moved to the organization root", "other-org": "skipped moved",
 	}, outcomes(report))
 
 	t.Run("into a new project the live repositories are checked too", func(t *testing.T) {
 		report := restoreNew(t, s.ID, "skips-copy")
 		assert.Equal(t, map[string]string{
 			"plain": "recreated", "mirror": "skipped mirror", "archived": "recreated", "trashed": "skipped trashed",
-			"elsewhere": "recreated", "other-org": "skipped moved",
+			"elsewhere": "skipped moved to other", "at-root": "skipped moved to the organization root", "other-org": "skipped moved",
 		}, outcomes(report))
+		for _, o := range report.Repos {
+			if o.Result == "recreated" {
+				repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: o.NewRepoID})
+				assert.Equal(t, report.GroupID, repo.GroupID)
+				assert.Equal(t, o.Name == "archived", repo.IsArchived, "%s keeps its archived state", o.Name)
+			}
+		}
 	})
 
 	t.Run("an existing project is only taken if a restore created it", func(t *testing.T) {

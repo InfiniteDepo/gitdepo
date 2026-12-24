@@ -38,8 +38,9 @@ type Outcome struct {
 	Name   string `json:"name"`
 	// Result: restored (in place), recreated (deleted since the snapshot, or into a new project), or skipped
 	Result string `json:"result"`
-	// Reason of a skip: purged (a secret purge flagged it), moved (it left the project), trashed, not_ready, mirror,
-	// archived, name_taken; added (in the project now, not in the snapshot: left as it is)
+	// Reason of a skip: purged (a secret purge flagged it), moved (to another organization), "moved to <project>" (or
+	// to the organization root: its live copy is there), trashed, not_ready, mirror, archived (in place), name_taken;
+	// added (in the project now, not in the snapshot: left as it is)
 	Reason string `json:"reason,omitempty"`
 	// NewRepoID is the repository a recreated one is now.
 	NewRepoID int64 `json:"new_repo_id,omitempty"`
@@ -76,15 +77,17 @@ type checked struct {
 	entry  repo_model.ProjectSnapshotRepo
 	src    string
 	target *repo_model.Repository // nil: create it
-	out    *Outcome
+	// archive the created repository: its live copy is archived (a restore into a new project)
+	archive bool
+	out     *Outcome
 }
 
 // Restore restores a project's repositories from a snapshot: in place, or into a new project of its organization.
 // Every repository of the snapshot is checked first (git fsck --connectivity-only of its copy in the snapshot), so a
 // damaged snapshot changes nothing. In place, a repository still in the project gets its branches and tags back
 // (forced), one deleted since is created again under its name; one added since is left as it is. In both modes one
-// that moved to another organization (in place: out of the project), is in the trash, is a mirror, or was purged
-// since the snapshot was started is skipped. The repositories being restored are read-only meanwhile: their write
+// that moved out of the project (its live copy is elsewhere), is in the trash, is a mirror, or was purged since the
+// snapshot was started is skipped; into a new project, one archived now is created archived. The repositories being restored are read-only meanwhile: their write
 // locks are held exclusively for the whole restore, and every check runs again once they are held. Git data only:
 // the wiki, LFS objects, issues and pull requests stay as they are (pull requests: services/pullexport).
 func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*Report, error) {
@@ -252,7 +255,7 @@ func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_
 // check decides what the restore does with a repository of the snapshot: skip (c.out says why), or restore it into
 // c.target (nil: create it). inPlace is the snapshot's project for an in-place restore, nil for a new project.
 func check(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked, inPlace *repo_model.RepoGroup) (bool, error) {
-	c.target = nil
+	c.target, c.archive = nil, false
 	reason, err := checkReason(ctx, s, c, inPlace)
 	if err != nil {
 		return false, err
@@ -292,14 +295,19 @@ func checkReason(ctx context.Context, s *repo_model.ProjectSnapshot, c *checked,
 		return "", err
 	}
 	switch {
-	case repo.OwnerID != s.OwnerID, inPlace != nil && repo.GroupID != inPlace.ID:
+	case repo.OwnerID != s.OwnerID:
 		return "moved", nil
+	case repo.GroupID != s.GroupID && repo.GroupID == 0:
+		return "moved to the organization root", nil
+	case repo.GroupID != s.GroupID:
+		return "moved to " + repo.GroupName, nil
 	case repo.IsTrashed():
 		return "trashed", nil
 	case repo.IsMirror:
 		return "mirror", nil
 	case inPlace == nil:
-		return "", nil // copied into the new project
+		c.archive = repo.IsArchived // copied into the new project as it is now
+		return "", nil
 	case repo.IsArchived:
 		return "archived", nil
 	case repo.Status != repo_model.RepositoryReady:
@@ -331,6 +339,9 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 		err = repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
 			return repobundle.Fill(ctx, doer, repo, c.src, c.entry.DefaultBranch, false, "repo.repository.restored_from_snapshot", data)
 		})
+	}
+	if err == nil && c.archive {
+		err = repo_service.SetArchiveRepoState(ctx, repo, true)
 	}
 	if err != nil {
 		// the request may be gone: the cleanup must not stop with it
