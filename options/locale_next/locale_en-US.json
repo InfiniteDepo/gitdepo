@@ -555,6 +555,7 @@
 	"repo.issue_indexer.title": "Issue Indexer",
 	"search.code_search_busy": "Code search is busy. Try again in a moment.",
 	"search.verb": "Search",
+	"search.invalid_regexp": "The search term is not a valid regular expression.",
 	"search.milestone_kind": "Search milestones…",
 	"search.syntax": "Search syntax",
 	"search.fuzzy": "Fuzzy",

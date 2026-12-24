@@ -25417,7 +25417,7 @@
     },
     "/repos/{owner}/{repo}/search/code": {
       "get": {
-        "description": "Only the default branch and the branches repo admins chose for code search are indexed.",
+        "description": "Only the default branch and the branches repo admins chose for code search are indexed. With `ref`, the search runs on that branch, tag or commit with git grep instead of the index; it finds at most 500 files and 20 lines per file, stops after 4 MiB of output or the git grep timeout, and `regex` means POSIX extended expressions. When a limit cut the search short, the answer sets the header `X-Search-Incomplete` to `true` and holds what was found until then.",
         "produces": [
           "application/json"
         ],
@@ -25455,6 +25455,12 @@
             "in": "query"
           },
           {
+            "type": "string",
+            "description": "a branch, tag or commit ID to search exactly with git grep, indexed or not. Not with `branch`.",
+            "name": "ref",
+            "in": "query"
+          },
+          {
             "enum": [
               "exact",
               "union",
@@ -25463,7 +25469,7 @@
             ],
             "type": "string",
             "default": "exact",
-            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled and no `ref`, \"regex\" a code indexer that supports it or a `ref`.",
             "name": "mode",
             "in": "query"
           },
@@ -28506,6 +28512,73 @@
             "schema": {
               "type": "object"
             }
+          }
+        }
+      }
+    },
+    "/search/code": {
+      "get": {
+        "description": "Searches the default branch of each repository in the code index. Repositories the caller (or the token's repository restriction) can't read are left out, also from the total count. Repository, project, organization and job tokens get 403, as they search one repository at a time.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Search the code of every repository the caller can read",
+        "operationId": "searchCode",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "the search term, at most 256 characters",
+            "name": "q",
+            "in": "query",
+            "required": true
+          },
+          {
+            "enum": [
+              "exact",
+              "union",
+              "fuzzy",
+              "regex"
+            ],
+            "type": "string",
+            "default": "exact",
+            "description": "how to match the term. \"fuzzy\" needs fuzzy search to be enabled, \"regex\" a code indexer that supports it.",
+            "name": "mode",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "only files of this language",
+            "name": "language",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchResults"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the code indexer is not available"
           }
         }
       }
@@ -35579,6 +35652,19 @@
             "format": "int64"
           },
           "x-go-name": "LineNumbers"
+        },
+        "lines": {
+          "description": "the text of those lines, for a search at a ref; a line is cut after 1 KiB",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Lines"
+        },
+        "repository": {
+          "description": "the full name of the repository, for a search over several repositories",
+          "type": "string",
+          "x-go-name": "Repository"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
