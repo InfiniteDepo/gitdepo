@@ -218,6 +218,11 @@
 		{{end}}
 	</overflow-menu>
 	<div class="ui tabs divider"></div>
+	{{if .ReadOnlyMove}}
+		<div class="ui container">
+			<div class="ui warning message" id="read-only-move-banner">{{ctx.Locale.Tr "repo.read_only_move_banner"}}</div>
+		</div>
+	{{end}}
 </div>
 
 {{if .Funding}}

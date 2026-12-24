@@ -288,6 +288,31 @@ func TestPullRestackWeb(t *testing.T) {
 			assert.Zero(t, stackPage(t, owner, repo, prs[2]).Find("#pull-stack-restack").Length())
 		})
 
+		t.Run("ReadOnlyMove", func(t *testing.T) {
+			repo, a, b := newSquashStack(t, user2, nil, "")
+			stackCommit(t, user2, repo, "b", "c", "create", "c.txt", "c")
+			c := stackPull(t, user2, repo, "b", "c")
+			waitChecked(t, c)
+			a = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: a.ID})
+			gitRepo, err := gitrepo.OpenRepository(t.Context(), repo)
+			require.NoError(t, err)
+			require.NoError(t, pull_service.Merge(db.DefaultContext, a, user2, gitRepo, repo_model.MergeStyleSquash, "", "squash a", false))
+			gitRepo.Close()
+			require.NoError(t, pull_service.RetargetChildrenOnMerge(db.DefaultContext, user2, a))
+			waitChecked(t, b, c)
+			heads := restackFormHeads(stackPage(t, owner, repo, c))
+			require.Len(t, heads, 2)
+			oldB := restackBranchCommit(t, repo, "b").ID
+
+			readOnlyMove(t, repo)
+			assert.Zero(t, stackPage(t, owner, repo, c).Find("#pull-stack-restack").Length(), "no restack while the repository is read-only")
+			assert.Contains(t, postRestack(t, c, repo, heads), "read-only while it moves to another storage location")
+			b = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: b.ID})
+			_, err = pull_service.Restack(db.DefaultContext, user2, b, oldB.String(), "")
+			assert.True(t, repo_model.IsErrSwitchingStorage(err), err)
+			assert.Equal(t, oldB, restackBranchCommit(t, repo, "b").ID, "the branch is left alone")
+		})
+
 		t.Run("AfterSquash", func(t *testing.T) {
 			repo, a, b := newSquashStack(t, user2, map[*user_model.User]perm.AccessMode{user4: perm.AccessModeRead}, "")
 			stackCommit(t, user2, repo, "b", "c", "create", "c.txt", "c")

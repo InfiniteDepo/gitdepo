@@ -143,14 +143,14 @@
 					<div class="divider tw-mt-0"></div>
 					{{if .PageIsEditRelease}}
 						<div class="button-sequence tw-justify-between">
-							<a class="danger button delete-button" data-url="{{$.RepoLink}}/releases/delete" data-id="{{.ID}}" data-modal-id="delete-release">
+							{{if not $.RepoDeletesLocked}}<a class="danger button delete-button" data-url="{{$.RepoLink}}/releases/delete" data-id="{{.ID}}" data-modal-id="delete-release">
 								{{ctx.Locale.Tr "repo.release.delete_release"}}
-							</a>
+							</a>{{else}}<span></span>{{end}}
 							<div class="button-sequence">
 								<a class="secondary button" href="{{.RepoLink}}/releases">
 									{{ctx.Locale.Tr "repo.release.cancel"}}
 								</a>
-								{{if $.PersonalRepoLocked}}{{/* only the delete is allowed */}}
+								{{if $.RepoWritesLocked}}{{/* only the delete is allowed, unless a read-only move refuses it too */}}
 								{{else if .IsDraft}}
 									<button class="secondary button" type="submit" name="draft" value="{{ctx.Locale.Tr "repo.release.save_draft"}}">
 										{{ctx.Locale.Tr "repo.release.save_draft"}}

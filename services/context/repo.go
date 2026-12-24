@@ -84,8 +84,17 @@ type Repository struct {
 	// PersonalRepoLocked: the owner's personal repositories reached their size limit, so writes are refused
 	// (deletes aren't); set for signed-in viewers only, every action they can't use is hidden while it is true
 	PersonalRepoLocked bool
+	// ReadOnlyMove: a move to another storage location made the repository read-only until it ends, so every change
+	// of git data is refused (deletes too)
+	ReadOnlyMove bool
 
 	PullRequest *PullRequest
+}
+
+// WritesLocked reports whether changes of the repository's git data are refused for the viewer (see
+// PersonalRepoLocked and ReadOnlyMove); pages hide the actions that would be refused.
+func (r *Repository) WritesLocked() bool {
+	return r.PersonalRepoLocked || r.ReadOnlyMove
 }
 
 // CanWriteToBranch checks if the branch is writable by the user
@@ -707,6 +716,15 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 		ctx.setPersonalRepoLimit(l, repo.OwnerID)
 		ctx.Repo.PersonalRepoLocked = l.Reached()
 	}
+	if ctx.Doer != nil {
+		if ctx.Repo.ReadOnlyMove, err = repo_model.IsReadOnlyForMove(ctx, repo.ID); err != nil {
+			ctx.ServerError("IsReadOnlyForMove", err)
+			return nil
+		}
+	}
+	ctx.Data["ReadOnlyMove"] = ctx.Repo.ReadOnlyMove
+	ctx.Data["RepoWritesLocked"] = ctx.Repo.WritesLocked()
+	ctx.Data["RepoDeletesLocked"] = ctx.Repo.ReadOnlyMove // a personal repository lock still allows deletes
 
 	canSignedUserFork, err := repo_module.CanUserForkRepo(ctx, ctx.Doer, ctx.Repo.Repository)
 	if err != nil {
@@ -1215,7 +1233,7 @@ func RepoRefByType(refType RepoRefType, ignoreNotExistErr ...bool) func(*Context
 		ctx.Data["IsViewBranch"] = ctx.Repo.IsViewBranch
 		ctx.Data["IsViewTag"] = ctx.Repo.IsViewTag
 		ctx.Data["IsViewCommit"] = ctx.Repo.IsViewCommit
-		ctx.Data["CanCreateBranch"] = ctx.Repo.CanCreateBranch() && !ctx.Repo.PersonalRepoLocked
+		ctx.Data["CanCreateBranch"] = ctx.Repo.CanCreateBranch() && !ctx.Repo.WritesLocked()
 
 		ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount()
 		if err != nil {

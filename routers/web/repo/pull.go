@@ -736,6 +736,13 @@ func PrepareViewPullInfo(ctx *context.Context, issue *issues_model.Issue) *git.C
 		} else if l.Reached() {
 			ctx.Data["UpdateAllowed"], ctx.Data["UpdateByRebaseAllowed"] = false, false
 		}
+		// so does a read-only storage move of the head repository
+		if readOnly, err := repo_model.IsReadOnlyForMove(ctx, pull.HeadRepoID); err != nil {
+			ctx.ServerError("IsReadOnlyForMove", err)
+			return nil
+		} else if readOnly {
+			ctx.Data["UpdateAllowed"], ctx.Data["UpdateByRebaseAllowed"] = false, false
+		}
 		ctx.Data["GetCommitMessages"] = pull_service.GetSquashMergeCommitMessages(ctx, pull)
 	} else {
 		ctx.Data["GetCommitMessages"] = ""

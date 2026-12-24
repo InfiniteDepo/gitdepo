@@ -12,16 +12,16 @@ func init() {
 	})
 }
 
-type v18zzzmMergeQueueEntry struct {
+type v18zzznMergeQueueEntry struct {
 	StackParentID   int64  `xorm:"NOT NULL DEFAULT 0"`
 	StackParentHead string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 }
 
-func (v18zzzmMergeQueueEntry) TableName() string {
+func (v18zzznMergeQueueEntry) TableName() string {
 	return "merge_queue_entry"
 }
 
 func addMergeQueueStackParent(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzmMergeQueueEntry))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzznMergeQueueEntry))
 	return err
 }

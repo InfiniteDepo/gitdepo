@@ -14,6 +14,8 @@ type RepoStorageMove struct {
 	TargetShare string `json:"target_share"`
 	// the move this one rolls back, if any
 	RollbackOf int64 `json:"rollback_of,omitempty"`
+	// the repository refuses changes of its git data until the move ends
+	ReadOnly bool `json:"read_only"`
 	// fetches into the target so far
 	Rounds int    `json:"rounds"`
 	Error  string `json:"error,omitempty"`
@@ -33,4 +35,7 @@ type CreateRepoStorageMoveOption struct {
 	// share to move the repository to: p-<project ID>, o-<organization ID>-direct or u-<user ID>
 	// required: true
 	TargetShare string `json:"target_share" binding:"Required"`
+	// refuse pushes, merges and other changes of the repository's git data until the move ends (comments and reviews
+	// still work); the copy is faster then
+	ReadOnly bool `json:"read_only"`
 }

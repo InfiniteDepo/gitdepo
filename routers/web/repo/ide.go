@@ -312,7 +312,7 @@ func WebIDECommit(ctx *context.Context) {
 	if err != nil {
 		switch {
 		case repo_model.IsErrSwitchingStorage(err):
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 		case git.IsErrPushRejected(err):
 			rejectErr := err.(*git.ErrPushRejected)
 			rejectErr.GenerateMessage()

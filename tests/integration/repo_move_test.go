@@ -21,6 +21,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/perm"
 	pull_model "forgejo.org/models/pull"
@@ -28,16 +29,20 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/globallock/globallocktest"
+	"forgejo.org/modules/migration"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/automerge"
 	"forgejo.org/services/forms"
+	"forgejo.org/services/mergequeue"
 	mirror_service "forgejo.org/services/mirror"
 	"forgejo.org/services/repomove"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests/forgery"
 
 	"github.com/stretchr/testify/assert"
@@ -47,6 +52,21 @@ import (
 // A repository moves to another share while users keep working: pushes, merges and auto merges that arrive during the
 // switch wait for it and land at the new location; a move resumes after a stop at any step, can be cancelled before
 // its switch and rolled back while its old copy is kept; a change that waits too long is refused with 503.
+// readOnlyMove marks repo as in a read-only move, without running one, until the returned function or the end of the
+// test ends it.
+func readOnlyMove(t *testing.T, repo *repo_model.Repository) func() {
+	t.Helper()
+	m := &repo_model.RepoMove{RepoID: repo.ID, Active: repo.ID, State: repo_model.RepoMoveQueued, ReadOnly: true}
+	_, err := db.GetEngine(db.DefaultContext).Insert(m)
+	require.NoError(t, err)
+	end := func() {
+		_, err := db.GetEngine(db.DefaultContext).ID(m.ID).Delete(new(repo_model.RepoMove))
+		require.NoError(t, err)
+	}
+	t.Cleanup(end)
+	return end
+}
+
 func TestRepoMove(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		// moves run where the test says, step by step
@@ -621,6 +641,231 @@ func TestRepoMove(t *testing.T) {
 			checkMoved(t, repo, "u-2")
 			assert.NoDirExists(t, filepath.Join(setting.RepoRootPath, ".repo-moves", fmt.Sprintf("%d.git", done.ID)), "nothing keeps it")
 			assert.NoDirExists(t, done.SourcePath())
+		})
+
+		t.Run("read only", func(t *testing.T) {
+			since := auditMaxID(t)
+			repo := newRepo(t, "move-ro")
+			dir := clone(t, repo)
+			apiCtx := NewAPITestContext(t, "user2", repo.Name, auth_model.AccessTokenScopeWriteRepository)
+			pulls := make([]*issues_model.PullRequest, 3)
+			for i := range pulls {
+				mustGit(t, dir, "checkout", "-q", "-b", fmt.Sprintf("ro%d", i), "origin/main")
+				require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("ro%d.txt", i)), []byte("change"), 0o644))
+				mustGit(t, dir, "add", ".")
+				_, err := commit(t, dir, fmt.Sprintf("ro%d", i), fmt.Sprintf("feature %d", i))
+				require.NoError(t, err)
+				pr, err := doAPICreatePullRequest(apiCtx, "user2", repo.Name, "main", fmt.Sprintf("ro%d", i))(t)
+				require.NoError(t, err)
+				pulls[i] = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID})
+			}
+			require.Eventually(t, func() bool {
+				for _, pr := range pulls {
+					if unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID}).Status != issues_model.PullRequestStatusMergeable {
+						return false
+					}
+				}
+				return true
+			}, 30*time.Second, 50*time.Millisecond)
+			mustGit(t, dir, "checkout", "-q", "main")
+			mustGit(t, dir, "pull", "-q", "origin", "main")
+			// an auto merge, and a merge queue entry (which the queue drops once it runs: no rule asks for a queue)
+			require.NoError(t, pull_model.ScheduleAutoMerge(db.DefaultContext, user2, pulls[1].ID, repo_model.MergeStyleMerge, "auto merge", false, 0, 0, "", false))
+			require.NoError(t, pull_model.AddToMergeQueue(db.DefaultContext, &pull_model.MergeQueueEntry{
+				RepoID: repo.ID, BaseBranch: "main", PullID: pulls[2].ID, MergeStyle: repo_model.MergeStyleMerge,
+				HeadCommitID: pulls[2].HeadCommitID, EnqueuedByID: user2.ID,
+			}))
+
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiURL(repo, ""), &api.CreateRepoStorageMoveOption{TargetShare: "u-2", ReadOnly: true}).
+				AddTokenAuth(token), http.StatusAccepted)
+			var started api.RepoStorageMove
+			DecodeJSON(t, resp, &started)
+			assert.True(t, started.ReadOnly)
+
+			checked := false
+			defer stopAt(repomove.StepFetched, func(*repo_model.RepoMove) error {
+				if checked {
+					return nil
+				}
+				checked = true
+				// a push gets the message in git's output
+				_, err := gitIn(t, dir, "commit", "--allow-empty", "-m", "refused")
+				require.NoError(t, err)
+				out, err := gitIn(t, dir, "push", "origin", "HEAD:refs/heads/main")
+				require.Error(t, err)
+				assert.Contains(t, out, repo_model.ReadOnlyMoveMessage)
+				_, _, _, extra := private.ServWriteLock(t.Context(), repo.ID)
+				assert.Equal(t, http.StatusServiceUnavailable, extra.StatusCode)
+				assert.Equal(t, repo_model.ReadOnlyMoveMessage, extra.UserMsg)
+
+				// the API and the web answer 503, without waiting for a lock timeout
+				resp := MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/user2/%s/branches", repo.Name),
+					&api.CreateBranchRepoOption{BranchName: "refused", OldRefName: "main"}).AddTokenAuth(token), http.StatusServiceUnavailable)
+				assert.Equal(t, "60", resp.Header().Get("Retry-After"))
+				assert.Contains(t, resp.Body.String(), repo_model.ReadOnlyMoveMessage)
+				resp = session.MakeRequest(t, NewRequestWithValues(t, "POST", fmt.Sprintf("/user2/%s/_new/main/", repo.Name), map[string]string{
+					"tree_path": "new.txt", "content": "refused", "commit_choice": "direct", "commit_mail_id": "-1", "last_commit": tip(t, repo, "main"),
+				}), http.StatusServiceUnavailable)
+				assert.Contains(t, resp.Body.String(), repo_model.ReadOnlyMoveMessage)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/user2/%s/pulls/%d/merge", repo.Name, pulls[0].Index),
+					&forms.MergePullRequestForm{Do: string(repo_model.MergeStyleMerge)}).AddTokenAuth(token), http.StatusServiceUnavailable)
+
+				// the pages say why and hide what would be refused
+				htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name), http.StatusOK).Body)
+				htmlDoc.AssertElement(t, "#read-only-move-banner", true)
+				htmlDoc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/user2/%s/pulls/%d", repo.Name, pulls[0].Index)), http.StatusOK).Body)
+				htmlDoc.AssertElement(t, "#personal-repo-merge-locked", true)
+
+				// comments still work
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", fmt.Sprintf("/user2/%s/issues/%d/comments", repo.Name, pulls[0].Index),
+					map[string]string{"content": "still works"}), http.StatusOK)
+				unittest.AssertExistsAndLoadBean(t, &issues_model.Comment{IssueID: pulls[0].IssueID, Content: "still works"})
+
+				// the auto merge and the merge queue wait for the move
+				automerge.StartPRCheckAndAutoMerge(audit_model.WithSystem(db.DefaultContext, "test"), pulls[1])
+				_, err = mergequeue.TryProcess(db.DefaultContext, repo.ID, "main")
+				require.NoError(t, err)
+				for _, pr := range pulls {
+					assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID}).HasMerged)
+				}
+				unittest.AssertExistsAndLoadBean(t, &pull_model.AutoMerge{PullID: pulls[1].ID})
+				unittest.AssertExistsAndLoadBean(t, &pull_model.MergeQueueEntry{PullID: pulls[2].ID})
+				return nil
+			})()
+			require.NoError(t, repomove.Run(t.Context(), started.ID))
+			require.True(t, checked)
+			m := moveOf(started.ID)
+			assert.Equal(t, repo_model.RepoMoveDone, m.State)
+			assert.LessOrEqual(t, m.Rounds, 2, "nothing changes while it is copied")
+			repo = checkMoved(t, repo, "u-2")
+			_, err := gitIn(t, repo.RepoPath(), "rev-parse", "--verify", "refs/heads/refused")
+			require.Error(t, err, "the refused changes left nothing behind")
+			assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pulls[0].ID}).HasMerged)
+
+			// the move woke the auto merge and the merge queue
+			assert.True(t, unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pulls[1].ID}).HasMerged)
+			unittest.AssertNotExistsBean(t, &pull_model.AutoMerge{PullID: pulls[1].ID})
+			unittest.AssertNotExistsBean(t, &pull_model.MergeQueueEntry{PullID: pulls[2].ID})
+
+			// writable again, and the page says nothing more
+			mustGit(t, dir, "pull", "-q", "--no-rebase", "origin", "main")
+			_, err = commit(t, dir, "main", "after the move")
+			require.NoError(t, err)
+			htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/"+repo.Name), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, "#read-only-move-banner", false)
+			assert.Contains(t, repoOne(t, since, "repo.storage.move_started", repo).Data, `"read_only":true`)
+		})
+
+		// the writers that wait for a cutover rather than being refused leave a read-only repository alone too
+		t.Run("read only, other writers", func(t *testing.T) {
+			org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+			repo := newRepo(t, "move-ro-writers")
+			dir := clone(t, repo)
+
+			// a pull request from a fork, whose head is copied into the repository on every push to the fork
+			require.NoError(t, repo.LoadOwner(db.DefaultContext))
+			fork, err := repo_service.ForkRepositoryAndUpdates(db.DefaultContext, user2, org3, repo_service.ForkRepoOptions{BaseRepo: repo, Name: "move-ro-writers-fork"})
+			require.NoError(t, err)
+			forkURL := *u
+			forkURL.Path = "/org3/" + fork.Name + ".git"
+			forkURL.User = url.UserPassword("user2", token)
+			forkDir := t.TempDir()
+			mustGit(t, forkDir, "clone", forkURL.String(), ".")
+			_, err = commit(t, forkDir, "feature", "fork feature")
+			require.NoError(t, err)
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/user2/%s/pulls", repo.Name),
+				&api.CreatePullRequestOption{Head: "org3:feature", Base: "main", Title: "from the fork"}).AddTokenAuth(token), http.StatusCreated)
+			var apiPull api.PullRequest
+			DecodeJSON(t, resp, &apiPull)
+			pullRef := func() string {
+				return mustGit(t, repo.RepoPath(), "rev-parse", fmt.Sprintf("refs/pull/%d/head", apiPull.Index))
+			}
+
+			// a merge queue rule and a stale build branch, which the cleanup deletes
+			require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "main", RequireMergeQueue: true}, git_model.WhitelistOptions{}))
+			stale := "refs/heads/" + pull_model.MergeQueueBranchPrefix + "main/999999"
+			mustGit(t, repo.RepoPath(), "update-ref", stale, tip(t, repo, "main"))
+
+			// the pages offer the deletes before the move
+			mustGit(t, dir, "push", "-q", "origin", "HEAD:refs/heads/gone")
+			branches := fmt.Sprintf("/user2/%s/branches", repo.Name)
+			file := fmt.Sprintf("/user2/%s/src/branch/main/README.md", repo.Name)
+			htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", branches), http.StatusOK).Body)
+			htmlDoc.AssertElement(t, ".delete-branch-button", true)
+			htmlDoc.AssertElement(t, "#branch-delete-selected", true)
+			NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", file), http.StatusOK).Body).AssertElement(t, `a[href*="/_delete/"]`, true)
+
+			resp = MakeRequest(t, NewRequestWithJSON(t, "POST", apiURL(repo, ""), &api.CreateRepoStorageMoveOption{TargetShare: "u-2", ReadOnly: true}).
+				AddTokenAuth(token), http.StatusAccepted)
+			var started api.RepoStorageMove
+			DecodeJSON(t, resp, &started)
+			checked := false
+			var forkHead string
+			defer stopAt(repomove.StepFetched, func(*repo_model.RepoMove) error {
+				if checked {
+					return nil
+				}
+				checked = true
+				// a push to the fork doesn't reach the read-only repository
+				before := pullRef()
+				forkHead, err = commit(t, forkDir, "feature", "pushed during the move")
+				require.NoError(t, err)
+				require.Eventually(t, func() bool { return !pullTaskRunning() }, 30*time.Second, 50*time.Millisecond)
+				assert.Equal(t, before, pullRef())
+
+				// the stale build branch stays
+				require.NoError(t, mergequeue.DeleteStaleBranches(db.DefaultContext))
+				mustGit(t, repo.RepoPath(), "rev-parse", "--verify", stale)
+
+				// the pages hide the deletes, which would be refused
+				htmlDoc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", branches), http.StatusOK).Body)
+				htmlDoc.AssertElement(t, ".delete-branch-button", false)
+				htmlDoc.AssertElement(t, "#branch-delete-selected", false)
+				NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", file), http.StatusOK).Body).AssertElement(t, `a[href*="/_delete/"]`, false)
+				return nil
+			})()
+			require.NoError(t, repomove.Run(t.Context(), started.ID))
+			require.True(t, checked)
+			repo = checkMoved(t, repo, "u-2")
+
+			// once it has ended, the fork's head is copied and the cleanup runs
+			assert.Equal(t, forkHead, pullRef())
+			require.NoError(t, mergequeue.DeleteStaleBranches(db.DefaultContext))
+			_, err = gitIn(t, repo.RepoPath(), "rev-parse", "--verify", stale)
+			require.Error(t, err)
+		})
+
+		t.Run("read only, mirror sync", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.ImportLocalPaths, true)()
+			_, err := db.GetEngine(db.DefaultContext).ID(user2.ID).Cols("allow_import_local").Update(&user_model.User{AllowImportLocal: true})
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.GetEngine(db.DefaultContext).ID(user2.ID).Cols("allow_import_local").Update(&user_model.User{AllowImportLocal: false})
+				require.NoError(t, err)
+			}()
+			source := newRepo(t, "move-ro-mirror-source")
+			mirror, err := repo_service.CreateRepositoryDirectly(db.DefaultContext, user2, user2, repo_service.CreateRepoOptions{
+				Name: "move-ro-mirror", IsMirror: true, Status: repo_model.RepositoryBeingMigrated,
+			})
+			require.NoError(t, err)
+			mirror, err = repo_service.MigrateRepositoryGitData(db.DefaultContext, user2, mirror, migration.MigrateOptions{
+				RepoName: mirror.Name, Mirror: true, CloneAddr: source.RepoPath(),
+			}, nil)
+			require.NoError(t, err)
+			_, err = commit(t, clone(t, source), "main", "to sync")
+			require.NoError(t, err)
+			old := tip(t, mirror, "main")
+			_, err = db.GetEngine(db.DefaultContext).Where("repo_id = ?", mirror.ID).Cols("updated_unix").NoAutoTime().Update(&repo_model.Mirror{UpdatedUnix: 1})
+			require.NoError(t, err)
+
+			end := readOnlyMove(t, mirror)
+			assert.False(t, mirror_service.SyncPullMirror(db.DefaultContext, mirror.ID))
+			assert.Equal(t, old, tip(t, mirror, "main"), "a read-only mirror is not synced")
+			assert.Greater(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Mirror{RepoID: mirror.ID}).UpdatedUnix, timeutil.TimeStamp(1), "but touched, like an archived one")
+
+			end()
+			assert.True(t, mirror_service.SyncPullMirror(db.DefaultContext, mirror.ID))
+			assert.Equal(t, tip(t, source, "main"), tip(t, mirror, "main"))
 		})
 
 		t.Run("permissions", func(t *testing.T) {
