@@ -238,7 +238,13 @@ func TestRepoGroupTransfer(t *testing.T) {
 				assert.Equal(t, group.ID, entry.TargetID)
 				assert.Contains(t, entry.Data, `"after":{"owner_id":17,"owner_name":"org17"}`)
 			}
-			unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.repository.transferred", RepoID: repo.ID}, builder.Expr("id > ?", since))
+			for _, ownerID := range []int64{org3.ID, org17.ID} {
+				entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "org.project.transferred", OwnerID: ownerID}, builder.Expr("id > ?", since))
+				assert.Contains(t, entry.Data, `"teams_unlinked":1`)
+			}
+			repoEntry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.repository.transferred", RepoID: repo.ID}, builder.Expr("id > ?", since))
+			assert.Contains(t, repoEntry.Data, `"rules_teams_dropped":2`)
+			assert.Contains(t, repoEntry.Data, `"deploy_key_selections":`)
 			unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "credential.access_token.deleted", TargetID: token.ID}, builder.Expr("id > ?", since))
 		})
 
