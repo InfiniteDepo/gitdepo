@@ -19,9 +19,12 @@ import (
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/migrations"
 	"forgejo.org/services/migrations/allowlist"
 
@@ -434,6 +437,48 @@ func TestBitbucketImportDelta(t *testing.T) {
 			assert.Equal(t, rewritten, local("refs/heads/topic"))
 			assert.Equal(t, master, local("refs/tags/v1^{commit}"))
 			assert.Equal(t, branch2, local("refs/heads/branch2"))
+		})
+
+		t.Run("a placeholder is merged into the person's account", func(t *testing.T) {
+			// alice's placeholder, as --import-users creates it
+			placeholder := &user_model.User{Name: "bb-alice", Email: "bb-alice@example.com", ProhibitLogin: true}
+			require.NoError(t, user_model.AdminCreateUser(db.DefaultContext, placeholder, &user_model.CreateUserOverwriteOptions{IsActive: optional.Some(false)}))
+			require.NoError(t, db.Insert(db.DefaultContext, &user_model.BitbucketImportUser{Server: origin.Server, BitbucketID: 9, Slug: "alice", UserID: placeholder.ID}))
+			authored := func(uid int64) (issues, comments int64) {
+				issues, err := db.GetEngine(db.DefaultContext).Where("repo_id = ? AND poster_id = ?", svc.ID, uid).Count(new(issues_model.Issue))
+				require.NoError(t, err)
+				comments, err = db.GetEngine(db.DefaultContext).Table("comment").Join("INNER", "issue", "issue.id = comment.issue_id").
+					Where("issue.repo_id = ? AND comment.poster_id = ?", svc.ID, uid).Count()
+				require.NoError(t, err)
+				return issues, comments
+			}
+			pulls, comments := authored(user_model.GhostUserID)
+			require.Positive(t, pulls)
+			require.Positive(t, comments)
+
+			_, err := migrations.MergeBitbucketPlaceholder(db.DefaultContext, "user2", "user4")
+			require.ErrorIs(t, err, util.ErrInvalidArgument, "an ordinary user is no placeholder")
+			_, err = migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "bb-alice")
+			require.ErrorIs(t, err, util.ErrInvalidArgument, "never into itself or a disabled account")
+
+			since := auditSinceID(t)
+			counts, err := migrations.MergeBitbucketPlaceholder(db.DefaultContext, "bb-alice", "user4")
+			require.NoError(t, err)
+			gotPulls, gotComments := authored(4)
+			assert.EqualValues(t, 4, gotPulls, "every pull request alice opened")
+			assert.Equal(t, counts["issue"], gotPulls)
+			assert.Equal(t, counts["comment"], gotComments)
+			var left []*issues_model.Comment
+			require.NoError(t, db.GetEngine(db.DefaultContext).Table("comment").Join("INNER", "issue", "issue.id = comment.issue_id").
+				Where("issue.repo_id = ? AND comment.original_author_id = 9", svc.ID).Find(&left))
+			assert.Empty(t, left, "alice's comments and timeline entries are user4's now")
+			ghostPulls, _ := authored(user_model.GhostUserID)
+			assert.Zero(t, ghostPulls)
+			unittest.AssertExistsAndLoadBean(t, &user_model.BitbucketImportUser{BitbucketID: 9, UserID: 4}) // later imports map alice to user4
+			e := auditOne(t, since, "account.user.placeholder_merged")
+			assert.EqualValues(t, 4, e.TargetID)
+			assert.Contains(t, e.Data, "bb-alice")
+			assert.False(t, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: placeholder.ID}).IsActive, "the placeholder stays disabled")
 		})
 	})
 }

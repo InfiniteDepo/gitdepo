@@ -138,7 +138,7 @@ var Fields = map[string][]string{
 	"user": {
 		"name", "email", "is_admin", "is_restricted", "is_active", "prohibit_login", "visibility", "login_source",
 		"login_type", "must_change_password", "require_two_factor", "is_auditor", "allow_create_organization",
-		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id",
+		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id", "placeholder",
 		"allow_git_hook", "allow_import_local", "max_repo_creation", "personal_repo_size_limit", "category_id",
 	},
 	"instance":     {"version", "config_sha256"},

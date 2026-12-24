@@ -188,7 +188,7 @@ func TestBitbucketPeople(t *testing.T) {
 	status := func(item *BitbucketImportItem) string { return item.Status + " " + item.Reason }
 	for _, c := range [][2]string{
 		{"alice", "reused matched by email"},
-		{"bob", "planned created without a password: signs in through SSO or a password reset"},
+		{"bob", "planned " + bitbucketPlaceholderReason},
 		{"carol", "skipped bb_inactive"},
 		{"svc", "skipped unmapped: a service account"},
 		{"user5", "skipped name_taken"},
@@ -309,7 +309,8 @@ func TestBitbucketPeople(t *testing.T) {
 	assert.Empty(t, failed)
 	created := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: "bob"})
 	assert.False(t, created.IsPasswordSet(), "no password")
-	assert.True(t, created.IsActive)
+	assert.False(t, created.IsActive, "a disabled placeholder")
+	assert.True(t, created.ProhibitLogin)
 	assert.Equal(t, "bob@example.com", created.Email)
 	email := unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: created.ID})
 	assert.False(t, email.IsActivated, "Bitbucket's address is not verified")
@@ -355,7 +356,7 @@ func TestBitbucketPeople(t *testing.T) {
 	require.NoError(t, err)
 	item, err = p.account(bitbucketAccount{Name: "bob", Active: true})
 	require.NoError(t, err)
-	assert.Equal(t, "skipped email_not_activated", status(item))
+	assert.Equal(t, "skipped inactive", status(item), "a disabled placeholder is never matched by name")
 }
 
 func TestBitbucketPeopleWithoutAdmin(t *testing.T) {

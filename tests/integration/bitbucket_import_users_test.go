@@ -101,7 +101,7 @@ func TestBitbucketImportUsers(t *testing.T) {
 			item := findBitbucketItem(t, report, kind, bitbucket, "")
 			return item.Status + " " + item.Reason
 		}
-		created := "planned created without a password: signs in through SSO or a password reset"
+		created := "planned created as a disabled placeholder: activate it, or merge it into the person's account with admin bitbucket-merge-user"
 		t.Run("a dry run writes nothing", func(t *testing.T) {
 			dry := opts
 			dry.DryRun = true
@@ -132,6 +132,7 @@ func TestBitbucketImportUsers(t *testing.T) {
 				assert.Equal(t, migrations.BitbucketCreated, findBitbucketItem(t, report, "user", name, "").Status, name)
 				u := unittest.AssertExistsAndLoadBean(t, &user_model.User{LowerName: name})
 				assert.False(t, u.IsPasswordSet(), name)
+				assert.True(t, !u.IsActive && u.ProhibitLogin, "%s is a disabled placeholder", name)
 				assert.Equal(t, name+"@example.com", u.Email)
 				assert.False(t, unittest.AssertExistsAndLoadBean(t, &user_model.EmailAddress{UID: u.ID}).IsActivated, name)
 				unittest.AssertExistsAndLoadBean(t, &user_model.BitbucketImportUser{BitbucketID: int64(ids[name]), Slug: name, UserID: u.ID})

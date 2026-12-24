@@ -46,3 +46,20 @@ func BitbucketImport(ctx context.Context, params BitbucketImportParams) (string,
 	}
 	return report.Text, extra
 }
+
+// BitbucketMergeUserParams name a Bitbucket placeholder and the account it is merged into.
+type BitbucketMergeUserParams struct {
+	Placeholder string
+	Into        string
+}
+
+// BitbucketMergeUser asks the server to merge a Bitbucket placeholder into an account; it returns what changed.
+func BitbucketMergeUser(ctx context.Context, params BitbucketMergeUserParams) (string, ResponseExtra) {
+	req := newInternalRequest(ctx, "/api/internal/bitbucket_merge_user", "POST", params)
+	req.SetTimeout(3*time.Second, 0)
+	resp, extra := requestJSONResp(req, &ResponseText{})
+	if extra.HasError() {
+		return "", extra
+	}
+	return resp.Text, extra
+}

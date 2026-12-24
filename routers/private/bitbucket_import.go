@@ -5,6 +5,7 @@ package private
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -58,4 +59,30 @@ func BitbucketImport(ctx *app_context.PrivateContext) {
 		return
 	}
 	ctx.JSON(http.StatusOK, report)
+}
+
+// BitbucketMergeUser merges a Bitbucket placeholder into an account for `forgejo admin bitbucket-merge-user`.
+func BitbucketMergeUser(ctx *app_context.PrivateContext) {
+	var params private.BitbucketMergeUserParams
+	if err := json.NewDecoder(ctx.Req.Body).Decode(&params); err != nil {
+		ctx.JSON(http.StatusBadRequest, private.Response{UserMsg: "invalid request"})
+		return
+	}
+	counts, err := migrations.MergeBitbucketPlaceholder(ctx, params.Placeholder, params.Into)
+	if err != nil {
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, util.ErrPermissionDenied):
+			status = http.StatusForbidden
+		case errors.Is(err, util.ErrNotExist):
+			status = http.StatusNotFound
+		case errors.Is(err, util.ErrInvalidArgument):
+			status = http.StatusBadRequest
+		}
+		msg := util.StripControl(err.Error())
+		ctx.JSON(status, private.Response{Err: msg, UserMsg: msg})
+		return
+	}
+	ctx.PlainText(http.StatusOK, util.StripControl(fmt.Sprintf("Merged %s into %s: %d pull requests and issues, %d comments, %d reviews, %d reactions, %d releases",
+		params.Placeholder, params.Into, counts["issue"], counts["comment"], counts["review"], counts["reaction"], counts["release"])))
 }
