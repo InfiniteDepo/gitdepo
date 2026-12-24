@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"forgejo.org/models/db"
+	issues_model "forgejo.org/models/issues"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
@@ -24,7 +26,10 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+	pull_service "forgejo.org/services/pull"
 	repo_service "forgejo.org/services/repository"
+	shared_automerge "forgejo.org/services/shared/automerge"
+	shared_mergequeue "forgejo.org/services/shared/mergequeue"
 )
 
 // Steps a move reports to AfterStep.
@@ -105,6 +110,9 @@ func Run(ctx context.Context, id int64) error {
 			}
 		case repo_model.RepoMoveCutover:
 			err = cutover(ctx, m)
+			if err == nil {
+				wakeMerges(ctx, m) // after the cutover released the repository's locks
+			}
 			if errors.Is(err, errDrain) && tries < maxCutoverTries {
 				tries++
 				m.State = repo_model.RepoMoveCopying
@@ -218,6 +226,7 @@ func stop(ctx context.Context, m *repo_model.RepoMove, state, reason string) err
 	}
 	from := m.State
 	m.State, m.Error, m.Finished = state, reason, timeutil.TimeStampNow()
+	defer wakeMerges(ctx, m)
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		if err := repo_model.UpdateRepoMove(ctx, m, []string{from}, "error", "finished"); err != nil {
 			return err
@@ -475,6 +484,38 @@ func cutover(ctx context.Context, m *repo_model.RepoMove) error {
 	}
 	switched = true
 	return after(m, StepSwitched)
+}
+
+// wakeMerges looks again at the auto merges, merge queues and heads of pull requests from forks of the repository that
+// a read-only move m held back, once it ended. It must not run under the repository's locks: with immediate queues
+// the merges run right here.
+func wakeMerges(ctx context.Context, m *repo_model.RepoMove) {
+	if !m.ReadOnly {
+		return
+	}
+	// first the heads of pull requests from forks pushed meanwhile, so an auto merge never merges an old one
+	if err := pull_service.RefreshForkHeads(ctx, m.RepoID); err != nil {
+		log.Error("Repository move %d: heads of pull requests from forks: %v", m.ID, err)
+	}
+	ids, err := pull_model.FindAutoMergePullIDsByBaseRepoID(ctx, m.RepoID)
+	if err != nil {
+		log.Error("Repository move %d: auto merges: %v", m.ID, err)
+	}
+	for _, id := range ids {
+		pr, err := issues_model.GetPullRequestByID(ctx, id)
+		if err != nil {
+			log.Error("Repository move %d: pull request %d: %v", m.ID, id, err)
+			continue
+		}
+		shared_automerge.StartPRCheckAndAutoMerge(ctx, pr)
+	}
+	keys, err := pull_model.FindMergeQueueKeysOfRepo(ctx, m.RepoID)
+	if err != nil {
+		log.Error("Repository move %d: merge queues: %v", m.ID, err)
+	}
+	for _, k := range keys {
+		shared_mergequeue.Trigger(k.RepoID, k.BaseBranch)
+	}
 }
 
 // keptPath is where the old copy of a done move is kept: a by-id folder stays where it is (renames never move it), a

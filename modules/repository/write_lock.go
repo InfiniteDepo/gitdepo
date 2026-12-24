@@ -51,7 +51,8 @@ func WithWriteWait(ctx context.Context, repo *repo_model.Repository, f func(ctx 
 
 // LockWrite holds the repository's write lock shared until release is called: every change of git data takes it, so
 // it waits for a storage switch. A change that waits longer than [repository] STORAGE_MOVE_LOCK_TIMEOUT is refused
-// with repo_model.ErrSwitchingStorage. The work under the lock uses the returned context: a LockWrite of the same
+// with repo_model.ErrSwitchingStorage, and so is every change while a move made the repository read-only
+// (repo_model.IsReadOnlyForMove). The work under the lock uses the returned context: a LockWrite of the same
 // repository with it (a change that calls another one) holds nothing more and never waits. Once held, repo's storage
 // location is read again, so paths taken from repo afterwards are the current ones; a git repository opened before
 // must be opened again when repo.RepoPath() changed.
@@ -68,11 +69,25 @@ func LockWrite(ctx context.Context, repo *repo_model.Repository) (context.Contex
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return nil, nil, repo_model.ErrSwitchingStorage{RepoID: repo.ID}
 	}
-	return held, release, err
+	if err != nil {
+		return nil, nil, err
+	}
+	// read under the lock: a change that passes holds it, so the move's cutover waits for it
+	readOnly, err := repo_model.IsReadOnlyForMove(ctx, repo.ID)
+	if err != nil || readOnly {
+		release()
+		if err == nil {
+			err = repo_model.ErrSwitchingStorage{RepoID: repo.ID, ReadOnly: true}
+		}
+		return nil, nil, err
+	}
+	return held, release, nil
 }
 
 // LockWriteWait is LockWrite without the timeout, for background work that must not be dropped (auto merge, the
-// merge queue, mirror syncs): it waits until ctx is done.
+// merge queue, mirror syncs): it waits until ctx is done. It doesn't refuse a read-only move: the work finishes changes
+// accepted before it (the move's cutover copies them), and auto merge and the merge queue check
+// repo_model.IsReadOnlyForMove themselves and wait for the move to end.
 func LockWriteWait(ctx context.Context, repo *repo_model.Repository) (context.Context, func(), error) {
 	if ctx.Value(writeHeldKey(repo.ID)) != nil {
 		return ctx, func() {}, refreshLocation(ctx, repo)

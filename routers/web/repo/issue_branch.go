@@ -82,7 +82,7 @@ func prepareIssueBranches(ctx *context.Context, issue *issues_model.Issue) {
 	ctx.Data["IssueBranches"] = pulls
 	ctx.Data["IssueCanCompare"] = repo.AllowsPulls(ctx) && ctx.Repo.CanRead(unit.TypePullRequests)
 	ctx.Data["ShowIssueDevelopment"] = true
-	if !ctx.Repo.CanCreateBranch() || ctx.Repo.PersonalRepoLocked || repo.IsArchived || repo.IsMirror {
+	if !ctx.Repo.CanCreateBranch() || ctx.Repo.WritesLocked() || repo.IsArchived || repo.IsMirror {
 		return
 	}
 	if !PrepareBranchDialog(ctx, model) {

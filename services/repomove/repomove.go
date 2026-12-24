@@ -79,8 +79,9 @@ func (e ErrMoveRefused) Unwrap() error { return util.ErrInvalidArgument }
 
 // Start checks and stores a move of repo to targetShare (a by-id share: p-<project>, o-<org>-direct, u-<user>), records
 // it and queues it. doer must be an admin of repo (the caller checks) and may create repositories where the share
-// belongs; a nil doer is the command line, which may do anything.
-func Start(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, targetShare string) (*repo_model.RepoMove, error) {
+// belongs; a nil doer is the command line, which may do anything. With readOnly the repository refuses changes of its
+// git data until the move ends.
+func Start(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, targetShare string, readOnly bool) (*repo_model.RepoMove, error) {
 	if err := checkRepo(repo); err != nil {
 		return nil, err
 	}
@@ -94,7 +95,7 @@ func Start(ctx context.Context, doer *user_model.User, repo *repo_model.Reposito
 		return nil, err
 	}
 	m := &repo_model.RepoMove{
-		RepoID: repo.ID, DoerID: doerID(doer),
+		RepoID: repo.ID, DoerID: doerID(doer), ReadOnly: readOnly,
 		SourceShare: repo.StorageShare, SourceFolder: repo.StorageFolder,
 		TargetShare: targetShare, TargetFolder: strconv.FormatInt(repo.ID, 10) + ".git",
 	}
@@ -260,6 +261,9 @@ func record(ctx context.Context, action string, repo *repo_model.Repository, m *
 		data = map[string]any{}
 	}
 	data["move_id"], data["from_share"], data["to_share"] = m.ID, m.SourceShare, m.TargetShare
+	if m.ReadOnly {
+		data["read_only"] = true
+	}
 	if m.RollbackOf != 0 {
 		data["rollback_of"] = m.RollbackOf
 	}

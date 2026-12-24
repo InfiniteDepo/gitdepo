@@ -271,6 +271,9 @@ func RestoreBranchPost(ctx *context.Context) {
 	case restoreSwitchingStorage:
 		ctx.Flash.Error(ctx.Tr("repo.switching_storage"))
 		return
+	case restoreReadOnlyMove:
+		ctx.Flash.Error(ctx.Tr("repo.read_only_move"))
+		return
 	default:
 		ctx.Flash.Error(ctx.Tr("repo.branch.restore_failed", name))
 		return
@@ -285,6 +288,8 @@ const (
 	restoreTypeRequired  = "type_required" // the branching model requires a branch type the name lacks
 	// the repository is switching storage (repo_model.ErrSwitchingStorage)
 	restoreSwitchingStorage = "switching_storage"
+	// the repository is read-only during a move (repo_model.ErrSwitchingStorage.ReadOnly)
+	restoreReadOnlyMove = "read_only_move"
 )
 
 // restoreDeletedBranch pushes the deleted branch with that ID back, with the hooks of a push, and returns its name
@@ -310,7 +315,10 @@ func restoreDeletedBranch(ctx *context.Context, branchID int64, branchName strin
 
 	held, unlock, err := repo_module.LockWrite(ctx, ctx.Repo.Repository)
 	if err != nil {
-		if repo_model.IsErrSwitchingStorage(err) {
+		if refusal, ok := errors.AsType[repo_model.ErrSwitchingStorage](err); ok {
+			if refusal.ReadOnly {
+				return deletedBranch.Name, restoreReadOnlyMove
+			}
 			return deletedBranch.Name, restoreSwitchingStorage
 		}
 		log.Error("RestoreBranch: LockWrite: %v", err)

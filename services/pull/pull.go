@@ -4,6 +4,7 @@
 package pull
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -432,10 +433,17 @@ func TestPullRequest(ctx context.Context, doer *user_model.User, repoID, olderTh
 			CancelAutoMergeOnPush(ctx, pr, doer)
 		}
 		if pr.Flow == issues_model.PullRequestFlowGithub {
-			// waits for a storage switch of the base repository: the head must reach it
+			// waits for a storage switch of the base repository: the head must reach it. A read-only move of the base
+			// repository skips it; the move refreshes the head when it ends (RefreshForkHeads).
 			if err := repo_module.WithWriteWait(ctx, &repo_model.Repository{ID: pr.BaseRepoID}, func(ctx context.Context) error {
+				if readOnly, err := repo_model.IsReadOnlyForMove(ctx, pr.BaseRepoID); err != nil || readOnly {
+					return cmp.Or(err, errReadOnlyMove)
+				}
 				return PushToBaseRepo(ctx, pr)
-			}); err != nil {
+			}); errors.Is(err, errReadOnlyMove) {
+				log.Trace("PushToBaseRepo %-v: base repository is read-only for a move", pr)
+				continue
+			} else if err != nil {
 				log.Error("PushToBaseRepo: %v", err)
 				continue
 			}
@@ -841,6 +849,29 @@ func retargetBranchPulls(ctx context.Context, doer *user_model.User, repoID int6
 
 // ErrChildPullsNotRetargeted says that an open pull request based on the branch can't be moved to the new base (its
 // head is the same as the base), so the branch must stay.
+// errReadOnlyMove skips copying a fork's head into a base repository that is read-only for a storage move.
+var errReadOnlyMove = errors.New("read-only for a storage move")
+
+// RefreshForkHeads copies the heads of the open pull requests from other repositories into the repository again and
+// checks them, after a read-only storage move of it skipped the pushes to their head branches (see
+// AddTestPullRequestTask).
+func RefreshForkHeads(ctx context.Context, repoID int64) error {
+	prs, err := issues_model.GetUnmergedForkPullRequests(ctx, repoID)
+	if err != nil {
+		return err
+	}
+	for _, pr := range prs {
+		if err := repo_module.WithWriteWait(ctx, &repo_model.Repository{ID: repoID}, func(ctx context.Context) error {
+			return PushToBaseRepo(ctx, pr)
+		}); err != nil {
+			log.Error("PushToBaseRepo %-v: %v", pr, err)
+			continue
+		}
+		AddToTaskQueue(ctx, pr)
+	}
+	return nil
+}
+
 var ErrChildPullsNotRetargeted = errors.New("an open pull request based on the branch can't be retargeted")
 
 // CloseBranchPulls close all the pull requests who's head branch is the branch

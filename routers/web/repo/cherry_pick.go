@@ -134,7 +134,7 @@ func CherryPickPost(ctx *context.Context) {
 	opts.Content = sha
 	if _, err := files.CherryPick(ctx, ctx.Repo.Repository, ctx.Doer, form.Revert, opts); err != nil {
 		if repo_model.IsErrSwitchingStorage(err) {
-			ctx.SwitchingStorage()
+			ctx.SwitchingStorage(err)
 			return
 		}
 		if git_model.IsErrBranchAlreadyExists(err) {
@@ -175,7 +175,7 @@ func CherryPickPost(ctx *context.Context) {
 
 		if _, err := files.ApplyDiffPatch(ctx, ctx.Repo.Repository, ctx.Doer, opts); err != nil {
 			if repo_model.IsErrSwitchingStorage(err) {
-				ctx.SwitchingStorage()
+				ctx.SwitchingStorage(err)
 				return
 			}
 			if git_model.IsErrBranchAlreadyExists(err) {

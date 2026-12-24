@@ -362,7 +362,7 @@ func (ctx *APIContext) SetRequiredScopeCategories(requiredScopeCategories []auth
 // If status is 500, also it prints error to log.
 func (ctx *APIContext) Error(status int, title string, obj any) {
 	if err, ok := obj.(error); ok && repo_model.IsErrSwitchingStorage(err) {
-		ctx.SwitchingStorage()
+		ctx.SwitchingStorage(err)
 		return
 	}
 	var message string
@@ -386,12 +386,13 @@ func (ctx *APIContext) Error(status int, title string, obj any) {
 	})
 }
 
-// SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
-// Retry-After.
-func (ctx *APIContext) SwitchingStorage() {
-	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
+// SwitchingStorage answers a change of git data refused by err, a repo_model.ErrSwitchingStorage (it waited too long
+// for its repository's storage switch, or the repository is read-only during a move): 503 with Retry-After.
+func (ctx *APIContext) SwitchingStorage(err error) {
+	refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
 	ctx.JSON(http.StatusServiceUnavailable, api.APIError{
-		Message: repo_model.SwitchingStorageMessage,
+		Message: refusal.Error(),
 		URL:     setting.API.SwaggerURL,
 	})
 }
@@ -400,7 +401,7 @@ func (ctx *APIContext) SwitchingStorage() {
 // and the file and line of the caller.
 func (ctx *APIContext) InternalServerError(err error) {
 	if repo_model.IsErrSwitchingStorage(err) {
-		ctx.SwitchingStorage()
+		ctx.SwitchingStorage(err)
 		return
 	}
 	log.ErrorWithSkip(1, "InternalServerError: %v", err)

@@ -165,6 +165,16 @@ func GetUnmergedPullRequestsByBaseInfo(ctx context.Context, repoID int64, branch
 		Find(&prs)
 }
 
+// GetUnmergedForkPullRequests returns the open pull requests into the repository from other repositories.
+func GetUnmergedForkPullRequests(ctx context.Context, repoID int64) (PullRequestList, error) {
+	prs := make(PullRequestList, 0, 2)
+	return prs, db.GetEngine(ctx).
+		Join("INNER", "issue", "issue.id = pull_request.issue_id").
+		Where(builder.Eq{"pull_request.base_repo_id": repoID, "pull_request.flow": PullRequestFlowGithub, "pull_request.has_merged": false, "issue.is_closed": false}.
+			And(builder.Neq{"pull_request.head_repo_id": repoID})).
+		Find(&prs)
+}
+
 // GetUnmergedPullRequestsByHeadBranch returns the open pull requests into the repository whose head branch is branch.
 // A head branch of a fork or of an AGit pull request is no branch of the repository: the caller tells them apart.
 func GetUnmergedPullRequestsByHeadBranch(ctx context.Context, repoID int64, branch string) (PullRequestList, error) {

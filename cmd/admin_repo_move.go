@@ -26,9 +26,12 @@ func subcmdRepoMove() *cli.Command {
 			Usage:  "Start moving a repository to a share: p-<project ID>, o-<organization ID>-direct or u-<user ID>",
 			Before: noDanglingArgs,
 			Action: runRepoMove(func(ctx context.Context, c *cli.Command, repo *repo_model.Repository) (*repo_model.RepoMove, error) {
-				return repomove.Start(ctx, nil, repo, c.String("to"))
+				return repomove.Start(ctx, nil, repo, c.String("to"), c.Bool("read-only"))
 			}),
-			Flags: []cli.Flag{repoFlag, &cli.StringFlag{Name: "to", Usage: "The target share", Required: true}},
+			Flags: []cli.Flag{
+				repoFlag, &cli.StringFlag{Name: "to", Usage: "The target share", Required: true},
+				&cli.BoolFlag{Name: "read-only", Usage: "Refuse pushes, merges and other changes of git data until the move ends"},
+			},
 		}, {
 			Name:   "status",
 			Usage:  "Show the moves of a repository, newest first, or one of them",
@@ -108,6 +111,9 @@ func runRepoMoveStatus(ctx context.Context, c *cli.Command) error {
 
 func printRepoMove(w io.Writer, m *repo_model.RepoMove) error {
 	line := fmt.Sprintf("move %d: %s, %s -> %s, %d rounds", m.ID, m.State, m.SourceShare, m.TargetShare, m.Rounds)
+	if m.ReadOnly {
+		line += ", read-only"
+	}
 	if m.RollbackOf != 0 {
 		line += fmt.Sprintf(", rolls back move %d", m.RollbackOf)
 	}

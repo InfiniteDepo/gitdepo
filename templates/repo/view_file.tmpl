@@ -101,7 +101,7 @@
 					</a>
 				{{end}}
 				{{if .Repository.CanEnableEditor}}
-					{{if and .CanEditFile (not .PersonalRepoLocked)}}
+					{{if and .CanEditFile (not .RepoWritesLocked)}}
 						<a class="btn-octicon" href="{{.RepoLink}}/_edit/{{PathEscapeSegments .BranchName}}/{{PathEscapeSegments .TreePath}}" data-tooltip-content="{{.EditFileTooltip}}">
 							{{svg "octicon-pencil"}}
 						</a>
@@ -110,7 +110,7 @@
 							{{svg "octicon-pencil"}}
 						</span>
 					{{end}}
-					{{if .CanDeleteFile}}
+					{{if and .CanDeleteFile (not .RepoDeletesLocked)}}
 						<a class="btn-octicon btn-octicon-danger" href="{{.RepoLink}}/_delete/{{PathEscapeSegments .BranchName}}/{{PathEscapeSegments .TreePath}}" data-tooltip-content="{{.DeleteFileTooltip}}">
 							{{svg "octicon-trash"}}
 						</a>
