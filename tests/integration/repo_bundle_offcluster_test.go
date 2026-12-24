@@ -44,6 +44,10 @@ func mockOffCluster(t *testing.T) *storage.AzureBlobStorage {
 	t.Helper()
 	endpoint := os.Getenv("TEST_AZURITE_URL")
 	if endpoint == "" {
+		// CI starts Azurite for these tests (.github/ci/job.sh): there, a missing emulator is a failure, not a skip
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal("TEST_AZURITE_URL not set in CI")
+		}
 		t.Skip("TEST_AZURITE_URL not set")
 	}
 	off, err := storage.NewBackupsOffCluster(t.Context(), &setting.Storage{
