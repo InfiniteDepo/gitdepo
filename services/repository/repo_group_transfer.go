@@ -20,6 +20,7 @@ import (
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	access_model "forgejo.org/models/perm/access"
+	quota_model "forgejo.org/models/quota"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -36,7 +37,8 @@ import (
 const (
 	GroupConflictNameTaken    = "name_taken"    // the new organization holds the project's name (or a redirect, or a directory)
 	GroupConflictRepoBusy     = "repo_busy"     // a repository is being transferred, migrated or moved to other storage
-	GroupConflictApprovalRule = "approval_rule" // an approval rule of a project branch rule would be left without approvers
+	GroupConflictApprovalRule = "approval_rule" // an approval rule of a project or repository branch rule would be left without approvers
+	GroupConflictQuota        = "quota"         // the new organization is over its repository size quota
 )
 
 // ErrGroupTransferConflict refuses a project move that the preview lists conflicts for.
@@ -65,7 +67,8 @@ type GroupTransferPreview struct {
 	Repositories []string
 	// LinkedTeams are the old organization's teams linked to the project: the links are removed.
 	LinkedTeams []string
-	// Rules are the project branch rules whose allow-lists shrink.
+	// Rules are the branch rules of the project whose allow-lists shrink and the repositories' own branch and tag rules that
+	// lose teams of the old organization ("repository: rule", "repository: tags pattern").
 	Rules []GroupTransferRule
 	// RevokedTokens are the project's access tokens, revoked; DeletedRepoTokens the repositories' own tokens, deleted
 	// ("repository: token"), as in a transfer.
@@ -148,6 +151,13 @@ func planGroupTransfer(ctx context.Context, group *repo_model.RepoGroup, oldOrg,
 		p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictNameTaken, Name: group.Name})
 	}
 
+	// as for a transfer: the new organization must be within its quota for repositories
+	if ok, err := quota_model.EvaluateForUser(ctx, newOrg.ID, quota_model.LimitSubjectSizeReposAll); err != nil {
+		return nil, err
+	} else if !ok {
+		p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictQuota, Name: newOrg.Name})
+	}
+
 	if err := e.Where("owner_id = ? AND group_id = ?", oldOrg.ID, group.ID).OrderBy("lower_name").Find(&p.repos); err != nil {
 		return nil, err
 	}
@@ -165,6 +175,24 @@ func planGroupTransfer(ctx context.Context, group *repo_model.RepoGroup, oldOrg,
 		}
 		if busy {
 			p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictRepoBusy, Name: repo.FullName()})
+		}
+		// the repository's own rules lose the old organization's teams, as in a transfer
+		drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOrg.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, lost := range drop.LostApprovers {
+			p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictApprovalRule, Name: repo.FullName() + ": " + lost})
+		}
+		for _, r := range drop.Rules {
+			change := GroupTransferRule{RuleName: repo.FullName() + ": " + r.RuleName}
+			if r.Kind == "tag" {
+				change.RuleName = repo.FullName() + ": tags " + r.RuleName
+			}
+			if change.DroppedTeams, err = teamNames(ctx, r.DroppedTeams); err != nil {
+				return nil, err
+			}
+			p.Rules = append(p.Rules, change)
 		}
 		collaborators, err := repo_model.GetCollaborators(ctx, repo.ID, db.ListOptions{})
 		if err != nil {
@@ -338,18 +366,28 @@ func planGroupTransferRules(ctx context.Context, p *groupTransferPlan, oldOrg, n
 		if change.DroppedUsers, err = userNames(ctx, droppedUsers); err != nil {
 			return err
 		}
-		var teams []*organization.Team
-		if len(droppedTeams) > 0 {
-			if err := db.GetEngine(ctx).In("id", droppedTeams).OrderBy("lower_name").Find(&teams); err != nil {
-				return err
-			}
-		}
-		for _, t := range teams {
-			change.DroppedTeams = append(change.DroppedTeams, t.Name)
+		if change.DroppedTeams, err = teamNames(ctx, droppedTeams); err != nil {
+			return err
 		}
 		p.Rules = append(p.Rules, change)
 	}
 	return nil
+}
+
+// teamNames returns the names of the teams, sorted; a deleted team has none.
+func teamNames(ctx context.Context, ids []int64) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var teams []*organization.Team
+	if err := db.GetEngine(ctx).In("id", ids).OrderBy("lower_name").Find(&teams); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(teams))
+	for _, t := range teams {
+		names = append(names, t.Name)
+	}
+	return names, nil
 }
 
 // userNames returns the names of the users, token identities and ghosts included, sorted.
@@ -406,14 +444,33 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 	}
 
 	var plan *groupTransferPlan
-	oldDir, newDir := repo_model.GroupPath(oldOrg.Name, group.Name), repo_model.GroupPath(newOrg.Name, group.Name)
+	var oldDir, newDir string
 	movedDir := false
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		locked, err := repo_model.LockRepoGroup(ctx, oldOrg.ID, group.ID)
 		if err != nil {
 			return err
 		}
-		if plan, err = planGroupTransfer(ctx, locked, oldOrg, newOrg); err != nil {
+		// the names as they are now, not as loaded before the locks: a rename of either organization waits for this
+		// transaction (row lock), and the project's name comes from its locked row
+		if _, err := db.Exec(ctx, "UPDATE `user` SET lower_name = lower_name WHERE id IN (?, ?)", oldOrg.ID, newOrg.ID); err != nil {
+			return err
+		}
+		from, err := user_model.GetUserByID(ctx, oldOrg.ID)
+		if err != nil {
+			return err
+		}
+		to, err := user_model.GetUserByID(ctx, newOrg.ID)
+		if err != nil {
+			return err
+		}
+		for _, org := range []*user_model.User{from, to} {
+			if org.IsArchived {
+				return organization.ErrOrgArchived{Name: org.Name}
+			}
+		}
+		oldDir, newDir = repo_model.GroupPath(from.Name, locked.Name), repo_model.GroupPath(to.Name, locked.Name)
+		if plan, err = planGroupTransfer(ctx, locked, from, to); err != nil {
 			return err
 		}
 		if len(plan.Conflicts) > 0 {
@@ -429,7 +486,7 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 		if isExist, err := util.IsExist(oldDir); err != nil {
 			return err
 		} else if isExist {
-			if err := os.MkdirAll(user_model.UserPath(newOrg.Name), os.ModePerm); err != nil {
+			if err := os.MkdirAll(user_model.UserPath(plan.To.Name), os.ModePerm); err != nil {
 				return err
 			}
 			if err := util.Rename(oldDir, newDir); err != nil {
@@ -445,14 +502,14 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 		}
 		return err
 	}
-	group.OwnerID = newOrg.ID
+	group.OwnerID, group.Name, group.LowerName = plan.To.ID, plan.Group.Name, plan.Group.LowerName
 
+	oldPlace := path.Join(plan.From.Name, plan.Group.Name)
 	for _, repo := range plan.repos {
 		git.PurgePackCache(repo.ID) // its packs are keyed by the old directory
 		if repo.IsTrashed() {
 			continue
 		}
-		oldPlace := path.Join(oldOrg.Name, group.Name)
 		notify_service.TransferRepository(ctx, doer, repo, oldPlace)
 		// the old organization's branch rules stop applying: their protected files are stored per pull request
 		if err := pull_service.CheckPRsForRepo(ctx, repo.ID); err != nil {
@@ -571,11 +628,17 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 
 	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens))}
 	maps.Copy(counts, p.Moved)
-	return repo_model.RecordProject(ctx, "org.project.transferred", &repo_model.RepoGroup{ID: group.ID, OwnerID: oldOrg.ID, Name: group.Name}, map[string]any{
-		"before": map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name},
-		"after":  map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name},
-		"counts": counts,
-	})
+	// recorded in both organizations, so each one's audit log shows the project leaving or arriving
+	for _, ownerID := range []int64{oldOrg.ID, newOrg.ID} {
+		if err := repo_model.RecordProject(ctx, "org.project.transferred", &repo_model.RepoGroup{ID: group.ID, OwnerID: ownerID, Name: group.Name}, map[string]any{
+			"before": map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name},
+			"after":  map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name},
+			"counts": counts,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // IsErrGroupTransferConflict reports whether err is ErrGroupTransferConflict.

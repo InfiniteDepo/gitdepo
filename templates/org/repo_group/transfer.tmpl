@@ -17,6 +17,7 @@
 					<li>
 						{{if eq .Kind "name_taken"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.name_taken" .Name}}
 						{{else if eq .Kind "repo_busy"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.repo_busy" .Name}}
+						{{else if eq .Kind "quota"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.quota" .Name}}
 						{{else}}{{ctx.Locale.Tr "repo_group.transfer.conflict.approval_rule" .Name}}{{end}}
 					</li>
 					{{end}}

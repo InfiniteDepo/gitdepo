@@ -308,6 +308,17 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 	if err := actions_model.RefuseTwinsOnTransfer(ctx, repo.ID, newOwner.ID); err != nil {
 		return err
 	}
+	// the old owner's teams leave the repository's own branch and tag rules: they no longer push, merge or approve
+	drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOwner.ID)
+	if err != nil {
+		return err
+	}
+	if err := drop.Err(); err != nil {
+		return err
+	}
+	if counts["rules_teams_dropped"], err = drop.Apply(ctx); err != nil {
+		return err
+	}
 
 	// Remove redundant collaborators.
 	collaborators, err := repo_model.GetCollaborators(ctx, repo.ID, db.ListOptions{})
@@ -563,6 +574,11 @@ func StartRepositoryTransfer(ctx context.Context, doer, newOwner *user_model.Use
 	}
 	// refused already here, so no pending transfer waits that can't be accepted (accepting checks it again)
 	if err := actions_model.RefuseTwinsOnTransfer(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	}
+	if drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	} else if err := drop.Err(); err != nil {
 		return err
 	}
 

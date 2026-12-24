@@ -18,6 +18,7 @@ import (
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	quota_model "forgejo.org/models/quota"
 	repo_model "forgejo.org/models/repo"
@@ -1051,6 +1052,8 @@ func SettingsPost(ctx *context.Context) {
 				ctx.RenderWithErr(ctx.Tr("repo.settings.transfer_in_progress"), tplSettingsOptions, nil)
 			} else if errors.Is(err, actions_model.ErrEnvironmentTwin) {
 				ctx.RenderWithErr(ctx.Tr("actions.environments.error.transfer_twin"), tplSettingsOptions, nil)
+			} else if errors.Is(err, git_model.ErrApprovalRuleLosesApprovers) {
+				ctx.RenderWithErr(ctx.Tr("repo.settings.transfer_approval_rule"), tplSettingsOptions, nil)
 			} else if errors.Is(err, audit_model.ErrNotOwnAct) {
 				ctx.RenderWithErr(ctx.Tr("settings.credential_not_own_act"), tplSettingsOptions, nil)
 			} else {
