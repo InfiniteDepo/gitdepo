@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	"forgejo.org/services/codesearch"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
@@ -125,6 +126,8 @@ func TestCodeSearchTransferred(t *testing.T) {
 		t.Cleanup(func() {
 			_ = repo_service.DeleteRepository(db.DefaultContext, user2, moved, false)
 		})
+		codesearch.ReadableCache.Purge() // user5's set from before the transfer may be reused for its TTL
+		t.Cleanup(codesearch.ReadableCache.Purge)
 
 		assert.False(t, found("user2"), "out of reach")
 		assert.True(t, found("user5"))
