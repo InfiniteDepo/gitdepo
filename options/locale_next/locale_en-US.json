@@ -3189,6 +3189,18 @@
 		"other": "Merged %d of %d pull requests, then stopped at %s: %s"
 	},
 	"repo.pulls.stack.nothing_merged": "Nothing was merged: %s",
+	"repo.pulls.stack.restacked_stop": "it still carried the commits of the pull request merged before it, which conflict with the target branch now, so only its own commits were rebased onto the target branch (restacked). Its checks and reviews now apply to the new head: merge it again once they are done.",
+	"repo.pulls.stack.restack_conflict": "its own commits don't apply onto the new base: commit %s conflicts. Its branch was left as it was; resolve the conflict by hand.",
+	"repo.pulls.stack.restack_refused": "you may not rewrite its branch: it is in another repository, or its branch rules don't let you force-push to it.",
+	"repo.pulls.stack.restack_button": "Restack",
+	"repo.pulls.stack.restack_help": "Rebases only each pull request's own commits onto the current head of the one below it, from the bottom up to this one, and force-pushes its branch.",
+	"repo.pulls.stack.restacked": {
+		"one": "Restacked %s.",
+		"other": "Restacked %s."
+	},
+	"repo.pulls.stack.restack_nothing": "Nothing to restack: every pull request already has the commits of the one below it.",
+	"repo.pulls.stack.restack_stopped": "Restack stopped at %s: %s",
+	"repo.pulls.stack.restack_failed": "Nothing was restacked: %s",
 	"repo.pulls.stack.cant_merge": "%s can't be merged: %s",
 	"repo.pulls.stack.not_mergeable": "it is not in a mergeable state, for example because of merge conflicts.",
 	"repo.pulls.stack.disallowed": "the rules of the target branch refuse it: %s",
@@ -3643,7 +3655,7 @@
 	"repo.dependencies.error.other": "The scan could not finish. It is tried again after the next push.",
 	"repo.dependencies.rescan_failed": "The last scan failed. The list below is from the last scan that worked.",
 	"repo.dependencies.none": "No supported manifests on %s",
-	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, pom.xml, *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock and composer.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
+	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, uv.lock, pdm.lock, pom.xml, gradle.lockfile (also buildscript-gradle.lockfile), *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock and composer.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
 	"repo.dependencies.skipped": {
 		"one": "%d manifest was skipped",
 		"other": "%d manifests were skipped"
@@ -3693,7 +3705,6 @@
 		"one": "and %d more",
 		"other": "and %d more"
 	},
-	"repo.dependencies.unpinned_pypi": "uv.lock and pdm.lock are not read yet.",
 	"repo.dependencies.unpinned_hint": {
 		"one": "Only its direct dependencies are listed, with the version ranges it declares. Commit %s for exact versions and transitive packages.",
 		"other": "Only their direct dependencies are listed, with the version ranges they declare. Commit %s for exact versions and transitive packages."

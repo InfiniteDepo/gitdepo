@@ -50,20 +50,24 @@ func index(deps []Dependency) map[string]Dependency {
 
 func TestRealFixtures(t *testing.T) {
 	for rel, min := range map[string]int{
-		"gin/go.mod":                  10,
-		"nodegoat/package-lock.json":  50,
-		"defectdojo/requirements.txt": 50,
-		"defectdojo/yarn.lock":        20,
-		"mastodon/yarn.lock":          40,
-		"koel/yarn.lock":              40,
-		"hyper-app/pnpm-lock.yaml":    50,
-		"vite/pnpm-lock.yaml":         50,
-		"mastodon/Gemfile.lock":       150,
-		"koel/composer.lock":          30,
-		"poetry/poetry.lock":          30,
-		"ripgrep/Cargo.lock":          30,
-		"webgoat/pom.xml":             10,
-		"eshop/src/Web/Web.csproj":    10,
+		"gin/go.mod":                      10,
+		"nodegoat/package-lock.json":      50,
+		"defectdojo/requirements.txt":     50,
+		"defectdojo/yarn.lock":            20,
+		"mastodon/yarn.lock":              40,
+		"koel/yarn.lock":                  40,
+		"hyper-app/pnpm-lock.yaml":        50,
+		"vite/pnpm-lock.yaml":             50,
+		"mastodon/Gemfile.lock":           150,
+		"koel/composer.lock":              30,
+		"poetry/poetry.lock":              30,
+		"pydantic/uv.lock":                150,
+		"pdm/pdm.lock":                    90,
+		"solr/gradle.lockfile":            20,
+		"solr/solr/solrj/gradle.lockfile": 150,
+		"ripgrep/Cargo.lock":              30,
+		"webgoat/pom.xml":                 10,
+		"eshop/src/Web/Web.csproj":        10,
 	} {
 		deps := parseFixture(t, rel)
 		assert.GreaterOrEqual(t, len(deps), min, rel)
@@ -492,7 +496,7 @@ func TestHostile(t *testing.T) {
 	})
 	t.Run("broken input is a parse error, never a panic", func(t *testing.T) {
 		inputs := []string{"", "\x00\xff\xfe", "{", "[[[[", strings.Repeat(`{"a":`, 20000), strings.Repeat("x", 100000), "[[package]]\nname", "module", "\"@\":\n  version"}
-		for _, name := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "a.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "package.json", "composer.json", "Cargo.toml", "pyproject.toml", "Gemfile"} {
+		for _, name := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "a.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "package.json", "composer.json", "Cargo.toml", "pyproject.toml", "Gemfile", "uv.lock", "pdm.lock", "gradle.lockfile"} {
 			for _, in := range inputs {
 				_, _ = FormatFor(name).Parse(t.Context(), []byte(in), nil)
 			}
@@ -514,10 +518,10 @@ func TestHostile(t *testing.T) {
 }
 
 func TestFormatFor(t *testing.T) {
-	for _, n := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "x.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock"} {
+	for _, n := range []string{"go.mod", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "requirements.txt", "poetry.lock", "pom.xml", "x.csproj", "packages.lock.json", "Cargo.lock", "Gemfile.lock", "composer.lock", "uv.lock", "pdm.lock", "gradle.lockfile", "buildscript-gradle.lockfile"} {
 		assert.NotNil(t, FormatFor(n), n)
 	}
-	for _, n := range []string{"go.sum", "Go.mod", "requirements.md", "x.csproj.user", "gemfile", "uv.lock", ""} {
+	for _, n := range []string{"go.sum", "Go.mod", "requirements.md", "x.csproj.user", "gemfile", "UV.lock", "gradle.lockfile.bak", "settings-gradle.lockfile", ""} {
 		assert.Nil(t, FormatFor(n), n)
 	}
 }

@@ -395,3 +395,72 @@ func orgDeployKeyTrue() *bool {
 	b := true
 	return &b
 }
+
+// A repository in a project is named by its path in the organization ("project/repo"), in request bodies, in the
+// {project}/{repo} routes, in the list (full_name) and on the keys page; a root repository of the same leaf name
+// never stands in for it. #643
+func TestAPIOrgDeployKeyProjectRepo(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	ctx := t.Context()
+	const keysURL = "/api/v1/orgs/org3/keys"
+	owner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization)
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	group := createProjectForKeys(t, 3, "dkproj")
+	inProject, err := repo_service.CreateRepositoryDirectly(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "dkleaf", GroupID: group.ID})
+	require.NoError(t, err)
+	rootTwin := createOrgDeployKeyRepo(t, "dkleaf")
+	selection := func(t *testing.T, id int64) []int64 {
+		t.Helper()
+		ids, err := asymkey_model.GetOrgDeployKeyRepoIDs(ctx, []int64{id})
+		require.NoError(t, err)
+		return ids[id]
+	}
+
+	resp := MakeRequest(t, NewRequestWithJSON(t, "POST", keysURL, api.CreateOrgDeployKeyOption{
+		Title: "proj", Key: newOrgDeployKeyContent(t), Repositories: []string{"DKPROJ/dkleaf"},
+	}).AddTokenAuth(owner), http.StatusCreated)
+	var key api.OrgDeployKey
+	DecodeJSON(t, resp, &key)
+	keyURL := fmt.Sprintf("%s/%d", keysURL, key.ID)
+	assert.Equal(t, []int64{inProject.ID}, selection(t, key.ID))
+
+	var repos []*api.Repository
+	DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", keyURL+"/repos").AddTokenAuth(owner), http.StatusOK), &repos)
+	require.Len(t, repos, 1)
+	assert.Equal(t, "org3/dkproj/dkleaf", repos[0].FullName)
+
+	// the leaf alone is the root repository
+	MakeRequest(t, NewRequest(t, "PUT", keyURL+"/repos/dkleaf").AddTokenAuth(owner), http.StatusNoContent)
+	assert.ElementsMatch(t, []int64{inProject.ID, rootTwin.ID}, selection(t, key.ID))
+	MakeRequest(t, NewRequest(t, "DELETE", keyURL+"/repos/dkproj/dkleaf").AddTokenAuth(owner), http.StatusNoContent)
+	assert.Equal(t, []int64{rootTwin.ID}, selection(t, key.ID))
+	MakeRequest(t, NewRequest(t, "PUT", keyURL+"/repos/dkproj/dkleaf").AddTokenAuth(owner), http.StatusNoContent)
+	MakeRequest(t, NewRequest(t, "DELETE", keyURL+"/repos/dkleaf").AddTokenAuth(owner), http.StatusNoContent)
+	assert.Equal(t, []int64{inProject.ID}, selection(t, key.ID))
+
+	page := NewHTMLParser(t, loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/keys"), http.StatusOK).Body)
+	assert.Contains(t, page.Find(".flex-list").Text(), "dkproj/dkleaf")
+
+	// misses: a plain 404 on the routes, one plain 422 in bodies, and nothing changes
+	for _, path := range []string{"nope/dkleaf", "dkproj/nope", "dkproj/repo3", "nope"} {
+		MakeRequest(t, NewRequest(t, "PUT", keyURL+"/repos/"+path).AddTokenAuth(owner), http.StatusNotFound)
+		MakeRequest(t, NewRequest(t, "DELETE", keyURL+"/repos/"+path).AddTokenAuth(owner), http.StatusNotFound)
+	}
+	foreign := createProjectForKeys(t, 17, "dkforeign")
+	_, err = repo_service.CreateRepositoryDirectly(ctx, user2, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17}),
+		repo_service.CreateRepoOptions{Name: "dkleaf", GroupID: foreign.ID})
+	require.NoError(t, err)
+	MakeRequest(t, NewRequest(t, "PUT", keyURL+"/repos/dkforeign/dkleaf").AddTokenAuth(owner), http.StatusNotFound)
+	for _, names := range [][]string{{"dkproj/"}, {"/dkleaf"}, {"a/b/c"}, {"nope/dkleaf"}, {"dkproj/nope"}, {"dkforeign/dkleaf"}, {"org3/dkleaf"}} {
+		repos := names
+		resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", keyURL, api.EditOrgDeployKeyOption{Repositories: &repos}).AddTokenAuth(owner), http.StatusUnprocessableEntity)
+		assert.Contains(t, resp.Body.String(), "a repository is not found in the organization", names)
+		assert.NotContains(t, resp.Body.String(), names[0], names)
+		MakeRequest(t, NewRequestWithJSON(t, "POST", keysURL, api.CreateOrgDeployKeyOption{
+			Title: "miss", Key: newOrgDeployKeyContent(t), Repositories: names,
+		}).AddTokenAuth(owner), http.StatusUnprocessableEntity)
+	}
+	assert.Equal(t, []int64{inProject.ID}, selection(t, key.ID))
+	assert.Equal(t, 1, unittest.GetCount(t, &asymkey_model.OrgDeployKey{OrgID: 3}))
+}

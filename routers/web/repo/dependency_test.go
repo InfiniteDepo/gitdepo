@@ -33,5 +33,5 @@ func TestUnpinnedManifests(t *testing.T) {
 	assert.Equal(t, 2, groups[0].More)
 	assert.Empty(t, groups[1].Outside, "a Gemfile.lock covers only the Gemfile next to it")
 	assert.Equal(t, []string{"ruby/Gemfile"}, groups[1].Paths)
-	assert.True(t, groups[2].PyPI)
+	assert.Equal(t, []string{"py/pyproject.toml"}, groups[2].Paths)
 }
