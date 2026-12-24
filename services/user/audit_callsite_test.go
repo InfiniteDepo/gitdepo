@@ -61,7 +61,8 @@ var auditedWrites = map[string]string{
 	"models/asymkey.SetOrgDeployKeyRepos":          "records credential.org_deploy_key.updated",
 	"models/asymkey.RemoveOrgDeployKeyRepo":        "records credential.org_deploy_key.updated",
 	"services/repository.DeleteRepositoryDirectly": "records repo.repository.deleted with the counts (selection rows, runners, tokens, collaborators)",
-	"services/repository.transferOwnership":        "records repo.repository.transferred or repo.transfer.accepted with the counts",
+	"services/repository.moveRepoToOwner":          "its callers transferOwnership (repo.repository.transferred or repo.transfer.accepted) and moveGroupTransferRows (repo.repository.transferred) record the counts of transferCounts (deploy_key_selections, access_tokens, token_selections)",
+	"services/repository.moveGroupTransferRows":    "records org.project.transferred with the counts (teams_unlinked) and credential.access_token.deleted for each project token",
 
 	// OAuth2 apps and grants, authorized integrations, runners
 	"models/auth.deleteOAuth2Application":            "its caller DeleteOAuth2Application records credential.oauth2_app.deleted; Init removes builtin apps unrecorded",
