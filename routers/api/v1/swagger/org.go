@@ -135,6 +135,13 @@ type swaggerResponseProject struct {
 	Body api.Project `json:"body"`
 }
 
+// ProjectTransferPreview
+// swagger:response ProjectTransferPreview
+type swaggerResponseProjectTransferPreview struct {
+	// in:body
+	Body api.ProjectTransferPreview `json:"body"`
+}
+
 // ProjectList
 // swagger:response ProjectList
 type swaggerResponseProjectList struct {

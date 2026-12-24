@@ -241,6 +241,7 @@ var Actions = map[string]string{
 	"org.project.deleted":                  CategoryOrg,
 	"org.project.merged_branches_deleted":  CategoryOrg,
 	"org.project.renamed":                  CategoryOrg,
+	"org.project.transferred":              CategoryOrg,
 	"org.secret_alerts.exported":           CategoryOrg,
 	"repo.branch.deleted":                  CategoryRepo,
 	"repo.branch.restored":                 CategoryRepo,

@@ -31,7 +31,7 @@ An adopted repository (Site administration → Unadopted repositories) is always
 
 ## Renames and moves
 
-- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share).
+- **by-id:** renaming a repository, its owner (user or organization) or its project only changes the database; the data never moves. A transfer to another owner and a move into or out of a project keep the repository where it is too: its location stays recorded, so it keeps working from its old share. Moving them to the share of their new owner or project is a [move](#moving-a-repository-to-another-share). A project that moves to another organization keeps its `p-<project id>` share, so its repositories stay where they are.
 - **legacy:** as before, the directories follow the names: a rename or transfer moves them on disk, and the recorded folder is updated in the same change.
 
 ## Moving a repository to another share
