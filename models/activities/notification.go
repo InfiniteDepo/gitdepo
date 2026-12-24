@@ -6,6 +6,7 @@ package activities
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"forgejo.org/models/db"
@@ -45,6 +46,9 @@ const (
 	NotificationSourceCommit
 	// NotificationSourceRepository is a notification for a repository
 	NotificationSourceRepository
+	// NotificationSourceVulnerabilityAlert tells that a repository has new vulnerability alerts (one row per user and
+	// repository, made unread again by the next new alerts)
+	NotificationSourceVulnerabilityAlert
 )
 
 // Notification represents a notification
@@ -101,6 +105,56 @@ func CreateRepoTransferNotification(ctx context.Context, doer, newOwner *user_mo
 
 		return db.Insert(ctx, notify)
 	})
+}
+
+// NotifyVulnerabilityAlerts gives each user an unread notification that the repository has new vulnerability alerts:
+// their existing one of the repository moves to the top and a read one becomes unread (a pinned one stays pinned), or
+// one is created.
+func NotifyVulnerabilityAlerts(ctx context.Context, repoID int64, userIDs []int64) error {
+	if len(userIDs) == 0 {
+		return nil
+	}
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		e := db.GetEngine(ctx)
+		var existing []int64
+		if err := e.Table("notification").Cols("user_id").Where(builder.Eq{"repo_id": repoID, "source": NotificationSourceVulnerabilityAlert}).
+			In("user_id", userIDs).Find(&existing); err != nil {
+			return err
+		}
+		if len(existing) > 0 {
+			// every one moves to the top; only a read one becomes unread, a pinned one stays pinned
+			cond := builder.Eq{"repo_id": repoID, "source": NotificationSourceVulnerabilityAlert}
+			if _, err := e.Where(cond).In("user_id", existing).
+				Cols("updated_unix").Update(&Notification{UpdatedUnix: timeutil.TimeStampNow()}); err != nil {
+				return err
+			}
+			if _, err := e.Where(cond).And("status = ?", NotificationStatusRead).In("user_id", existing).
+				Cols("status").Update(&Notification{Status: NotificationStatusUnread}); err != nil {
+				return err
+			}
+		}
+		var fresh []*Notification
+		for _, id := range userIDs {
+			if !slices.Contains(existing, id) {
+				fresh = append(fresh, &Notification{UserID: id, RepoID: repoID, Status: NotificationStatusUnread, Source: NotificationSourceVulnerabilityAlert})
+			}
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		return db.Insert(ctx, fresh)
+	})
+}
+
+// SetVulnerabilityAlertsReadBy marks the user's vulnerability alert notification of the repository read.
+func SetVulnerabilityAlertsReadBy(ctx context.Context, userID, repoID int64) error {
+	_, err := db.GetEngine(ctx).Where(builder.Eq{
+		"user_id": userID,
+		"status":  NotificationStatusUnread,
+		"source":  NotificationSourceVulnerabilityAlert,
+		"repo_id": repoID,
+	}).Cols("status").Update(&Notification{Status: NotificationStatusRead})
+	return err
 }
 
 func createIssueNotification(ctx context.Context, userID int64, issue *issues_model.Issue, commentID int64) error {
@@ -235,6 +289,8 @@ func (n *Notification) HTMLURL(ctx context.Context) string {
 		return n.Issue.HTMLURL()
 	case NotificationSourceRepository:
 		return n.Repository.HTMLURL()
+	case NotificationSourceVulnerabilityAlert:
+		return n.Repository.HTMLURL() + "/security/alerts"
 	}
 	return ""
 }
@@ -249,6 +305,8 @@ func (n *Notification) Link(ctx context.Context) string {
 		return n.Issue.Link()
 	case NotificationSourceRepository:
 		return n.Repository.Link()
+	case NotificationSourceVulnerabilityAlert:
+		return n.Repository.Link() + "/security/alerts"
 	}
 	return ""
 }

@@ -43,7 +43,7 @@ func TestScanWithoutLockServiceIsRetried(t *testing.T) {
 	require.ErrorIs(t, err, globallocktest.ErrUnreachable)
 
 	var rematch bool
-	requeue, err := scan(t.Context(), repo.ID, &rematch)
+	requeue, err := scan(t.Context(), repo.ID, &rematch, new(bool))
 	require.ErrorIs(t, err, ErrScanLockUnavailable)
 	assert.False(t, requeue, "not queued again at once")
 	assert.Equal(t, []int64{repo.ID}, handler(repo.ID))

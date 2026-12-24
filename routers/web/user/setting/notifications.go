@@ -106,6 +106,8 @@ func Notifications(ctx *context.Context) {
 		}},
 		{ctx.Tr("settings.notifications.group.security"), []*notifyRow{
 			row(user_model.NotifyEventSecretAlert, ctx.Tr("settings.notifications.event.secret_alert")),
+			row(user_model.NotifyEventVulnerabilityAlert, ctx.Tr("settings.notifications.event.vulnerability_alert")),
+			row(user_model.NotifyEventVulnerabilityMaybe, ctx.Tr("settings.notifications.event.vulnerability_alert_maybe")),
 		}},
 		{ctx.Tr("settings.notifications.group.own"), []*notifyRow{
 			row(user_model.NotifyEventOwnActions, ctx.Tr("settings.notifications.event.own_actions")),

@@ -26,14 +26,14 @@ var presets = []string{
 
 // legacy copies the conditions the call sites had before ShouldEmail existed:
 // comment batch (mail_issue.go), mention batch, assigned/review request (notify.go) and Actions (mail_actions.go).
-// Credential expiry (mail_credential_expiry.go) and the secret digest (mail_secret_digest.go) are newer and go, like the
-// Actions mail, to everybody but disabled.
+// Credential expiry (mail_credential_expiry.go), the secret digest (mail_secret_digest.go) and the vulnerability alerts
+// (mail_vulnerability_alert.go) are newer and go, like the Actions mail, to everybody but disabled.
 func legacy(pref string, e user_model.NotifyEvent) bool {
 	switch e {
 	case user_model.NotifyEventMention:
 		return pref == "enabled" || pref == "andyourown" || pref == "onmention"
 	case user_model.NotifyEventIssueAssigned, user_model.NotifyEventReviewRequestedMe, user_model.NotifyEventActionsFailed,
-		user_model.NotifyEventCredentialExpiry, user_model.NotifyEventSecretAlert, user_model.NotifyEventDeployments:
+		user_model.NotifyEventCredentialExpiry, user_model.NotifyEventSecretAlert, user_model.NotifyEventVulnerabilityAlert, user_model.NotifyEventDeployments:
 		return pref != "disabled"
 	}
 	return pref == "enabled" || pref == "andyourown" // thread and release mails
@@ -49,7 +49,7 @@ func TestShouldEmailLegacy(t *testing.T) {
 	for _, p := range presets {
 		u := &user_model.User{ID: 1, EmailNotificationsPreference: p}
 		for _, e := range user_model.AllNotifyEvents {
-			if e == user_model.NotifyEventOwnActions {
+			if e == user_model.NotifyEventOwnActions || e == user_model.NotifyEventVulnerabilityMaybe { // not mail kinds
 				continue
 			}
 			assert.Equal(t, legacy(p, e), f.ShouldEmail(u, e), "%s %s", p, e)
@@ -94,7 +94,7 @@ func TestCustomNeverWidens(t *testing.T) {
 	custom := &user_model.User{ID: 1, EmailNotificationsPreference: "custom"}
 	most := &user_model.User{ID: 1, EmailNotificationsPreference: "andyourown"}
 	for _, e := range user_model.AllNotifyEvents {
-		if e != user_model.NotifyEventOwnActions {
+		if e != user_model.NotifyEventOwnActions && e != user_model.NotifyEventVulnerabilityMaybe { // not mail kinds
 			assert.False(t, f.ShouldEmail(custom, e) && !(&emailFilter{}).ShouldEmail(most, e), e)
 		}
 	}

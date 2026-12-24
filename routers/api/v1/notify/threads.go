@@ -45,14 +45,6 @@ func GetThread(ctx *context.APIContext) {
 	if n == nil {
 		return
 	}
-	if err := n.LoadAttributes(ctx); err != nil && !issues_model.IsErrCommentNotExist(err) {
-		ctx.InternalServerError(err)
-		return
-	}
-	if n.UnitHidden(ctx) {
-		ctx.NotFound()
-		return
-	}
 
 	ctx.JSON(http.StatusOK, convert.ToNotificationThread(ctx, n))
 }
@@ -128,6 +120,14 @@ func getThread(ctx *context.APIContext) *activities_model.Notification {
 		ctx.InternalServerError(err)
 		return nil
 	} else if !visible {
+		ctx.NotFound()
+		return nil
+	}
+	if err := n.LoadAttributes(ctx); err != nil && !issues_model.IsErrCommentNotExist(err) {
+		ctx.InternalServerError(err)
+		return nil
+	}
+	if n.UnitHidden(ctx) {
 		ctx.NotFound()
 		return nil
 	}
