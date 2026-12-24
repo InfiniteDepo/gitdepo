@@ -1,0 +1,264 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package gitpods keeps the project Git pods of an installation on Kubernetes (docs/git-pods.md): one instance, the
+// leader, makes a PVC, a Deployment of Git pods and a Service for each project share repositories are on, and removes
+// those of shares that no repository uses any more.
+package gitpods
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"time"
+
+	"forgejo.org/models/db"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/graceful"
+	"forgejo.org/modules/log"
+	"forgejo.org/modules/setting"
+
+	"xorm.io/builder"
+)
+
+const (
+	labelName      = "app.kubernetes.io/name"
+	labelInstance  = "app.kubernetes.io/instance"
+	labelManagedBy = "app.kubernetes.io/managed-by"
+	labelShare     = "gitdepo.io/share"
+	managedBy      = "gitdepo"
+	podName        = "gitdepo-git-pod"
+	leaderLock     = "git_pods_controller"
+)
+
+// leaderRetry is how often an instance that isn't the leader tries to become it.
+var leaderRetry = 5 * time.Second
+
+// Init starts the controller loop of this instance with [git_pods] ENABLED: it reconciles only while it is the leader.
+func Init(ctx context.Context) error {
+	if !setting.GitPods.Enabled {
+		return nil
+	}
+	c, err := newInClusterClient(gitpod.Namespace())
+	if err != nil {
+		return err
+	}
+	go Run(graceful.GetManager().ShutdownContext(), c)
+	return nil
+}
+
+// Run tries to become the leader (the global lock leaderLock) until ctx is done, and reconciles every
+// [git_pods] RECONCILE_INTERVAL while it is. The lock is released at shutdown, and lost when Redis can't renew it,
+// so another instance takes over within leaderRetry.
+func Run(ctx context.Context, c Client) {
+	for {
+		ok, held, release, err := globallock.TryLock(ctx, leaderLock)
+		if err != nil {
+			log.Error("Git pods: take the controller lock: %v", err)
+		} else if ok {
+			log.Info("Git pods: this instance is the controller")
+			lead(held, c)
+			release()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(leaderRetry):
+		}
+	}
+}
+
+func lead(ctx context.Context, c Client) {
+	t := time.NewTicker(setting.GitPods.ReconcileInterval)
+	defer t.Stop()
+	for {
+		if err := Reconcile(ctx, c); err != nil && ctx.Err() == nil {
+			log.Error("Git pods: reconcile: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// wantedShares returns the project shares that need Git pods: every share a repository is on (trashed repositories
+// too, they can come back) and the target of every running move, so its pods are ready at the switch. volumes adds
+// the shares that only keep old copies of moved repositories: their PVC stays until the copies are removed.
+func wantedShares(ctx context.Context) (pods, volumes []string, err error) {
+	project := builder.Like{"storage_share", "p-%"}
+	if err := db.GetEngine(ctx).Table("repository").Where(project).Distinct("storage_share").Find(&pods); err != nil {
+		return nil, nil, err
+	}
+	var moving, kept []string
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(builder.Like{"target_share", "p-%"})).
+		Distinct("target_share").Find(&moving); err != nil {
+		return nil, nil, err
+	}
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(builder.Like{"source_share", "p-%"})).
+		Distinct("source_share").Find(&kept); err != nil {
+		return nil, nil, err
+	}
+	pods = slices.Compact(slices.Sorted(slices.Values(append(pods, moving...))))
+	volumes = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(pods), kept...))))
+	return pods, volumes, nil
+}
+
+// Reconcile makes the objects in the namespace match the wanted shares: it applies the PVC, Deployment and Service
+// of each, then deletes the Deployments and Services of shares no longer wanted and the PVCs of shares that keep no
+// data any more. Nothing is deleted when the wanted shares can't be read.
+func Reconcile(ctx context.Context, c Client) error {
+	pods, volumes, err := wantedShares(ctx)
+	if err != nil {
+		return err
+	}
+	for _, share := range volumes {
+		if err := c.Apply(ctx, PVCs, share, pvc(share)); err != nil {
+			return err
+		}
+	}
+	for _, share := range pods {
+		if err := c.Apply(ctx, Deployments, gitpod.ServiceName(share), deployment(share)); err != nil {
+			return err
+		}
+		if err := c.Apply(ctx, Services, gitpod.ServiceName(share), service(share)); err != nil {
+			return err
+		}
+	}
+	podNames := make([]string, 0, len(pods))
+	for _, share := range pods {
+		podNames = append(podNames, gitpod.ServiceName(share))
+	}
+	// the pods before their volumes
+	for _, gc := range []struct {
+		kind Kind
+		keep []string
+	}{{Deployments, podNames}, {Services, podNames}, {PVCs, volumes}} {
+		kind, keep := gc.kind, gc.keep
+		names, err := c.List(ctx, kind, selector())
+		if err != nil {
+			return err
+		}
+		for _, name := range names {
+			if !slices.Contains(keep, name) {
+				log.Info("Git pods: delete %s %s", kind.Resource, name)
+				if err := c.Delete(ctx, kind, name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func selector() string {
+	return labelManagedBy + "=" + managedBy + "," + labelInstance + "=" + setting.GitPods.Instance + "," + labelName + "=" + podName
+}
+
+func labels(share string) map[string]any {
+	return map[string]any{labelName: podName, labelInstance: setting.GitPods.Instance, labelManagedBy: managedBy, labelShare: share}
+}
+
+func meta(name, share string) map[string]any {
+	return map[string]any{"name": name, "namespace": gitpod.Namespace(), "labels": labels(share)}
+}
+
+// pvc is the share's volume. It is named like the share, so a StorageClass can name its directory or file share
+// after ${pvc.metadata.name}: the same storage the main instances mount at STORAGE_SHARES_ROOT/<share>.
+func pvc(share string) Object {
+	return Object{
+		"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": meta(share, share),
+		"spec": map[string]any{
+			"accessModes":      []string{"ReadWriteMany"},
+			"storageClassName": setting.GitPods.StorageClass,
+			"resources":        map[string]any{"requests": map[string]any{"storage": setting.GitPods.StorageSize}},
+		},
+	}
+}
+
+func service(share string) Object {
+	sel := labels(share)
+	delete(sel, labelManagedBy)
+	return Object{
+		"apiVersion": "v1", "kind": "Service", "metadata": meta(gitpod.ServiceName(share), share),
+		"spec": map[string]any{
+			"type":     "ClusterIP",
+			"selector": sel,
+			"ports":    []any{map[string]any{"name": "git", "port": setting.GitPods.Port, "targetPort": "git"}},
+		},
+	}
+}
+
+func env(name, value string) map[string]any {
+	return map[string]any{"name": name, "value": value}
+}
+
+// deployment runs the share's Git pod: `gitdepo git-pod`, non-root and within the Restricted Pod Security Standard,
+// with the share at the path the main instances have it and every path the hooks need (the repository root, the
+// config file) on emptyDirs, so the config the image's entrypoint writes from the environment is where hooks look.
+func deployment(share string) Object {
+	podLabels := labels(share)
+	delete(podLabels, labelManagedBy)
+	port := strconv.Itoa(setting.GitPods.Port)
+	sharesRoot := setting.RepoSharesRoot()
+	return Object{
+		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(gitpod.ServiceName(share), share),
+		"spec": map[string]any{
+			"replicas": 1,
+			"selector": map[string]any{"matchLabels": podLabels},
+			// the volume is ReadWriteMany: the new pod is ready before the old one stops
+			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": 0, "maxSurge": 1}},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": podLabels},
+				"spec": map[string]any{
+					"automountServiceAccountToken":  false,
+					"enableServiceLinks":            false,
+					"terminationGracePeriodSeconds": 600, // a long clone finishes
+					"securityContext": map[string]any{
+						"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000,
+						"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+					},
+					"containers": []any{map[string]any{
+						"name":  "git",
+						"image": setting.GitPods.Image,
+						"args":  []string{"/usr/local/bin/gitea", "git-pod", "--share", share, "--listen", ":" + port},
+						"env": []any{
+							env("GITEA_APP_INI", setting.CustomConf),
+							env("GITEA__SECURITY__INSTALL_LOCK", "true"),
+							env("GITEA__SERVER__INTERNAL_LISTENER_PATH", "/run/forgejo/private/internal.sock"),
+							env("GITEA__REPOSITORY__ROOT", setting.RepoRootPath),
+							env("GITEA__REPOSITORY__STORAGE_SHARES_ROOT", sharesRoot),
+							env("GITEA__REPOSITORY__STORAGE_MOUNT_CHECK", setting.RepoStorage.MountCheck),
+							env("GITEA__GIT_PODS__MAIN_URL", setting.GitPods.MainURL),
+							map[string]any{"name": "GITEA__GIT_PODS__TOKEN_KEY", "valueFrom": map[string]any{
+								"secretKeyRef": map[string]any{"name": setting.GitPods.SecretName, "key": "TOKEN_KEY"},
+							}},
+						},
+						"ports":          []any{map[string]any{"name": "git", "containerPort": setting.GitPods.Port}},
+						"readinessProbe": map[string]any{"httpGet": map[string]any{"path": "/healthz", "port": "git"}, "periodSeconds": 5},
+						"livenessProbe":  map[string]any{"tcpSocket": map[string]any{"port": "git"}, "periodSeconds": 20, "failureThreshold": 6},
+						"securityContext": map[string]any{
+							"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true,
+							"capabilities": map[string]any{"drop": []string{"ALL"}},
+						},
+						"volumeMounts": []any{
+							map[string]any{"name": "data", "mountPath": "/var/lib/gitea"},
+							map[string]any{"name": "run", "mountPath": "/run/forgejo"},
+							map[string]any{"name": "tmp", "mountPath": "/tmp"},
+							map[string]any{"name": "share", "mountPath": filepath.Join(sharesRoot, share)},
+						},
+					}},
+					"volumes": []any{
+						map[string]any{"name": "data", "emptyDir": map[string]any{}},
+						map[string]any{"name": "run", "emptyDir": map[string]any{}},
+						map[string]any{"name": "tmp", "emptyDir": map[string]any{}},
+						map[string]any{"name": "share", "persistentVolumeClaim": map[string]any{"claimName": share}},
+					},
+				},
+			},
+		},
+	}
+}

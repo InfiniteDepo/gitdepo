@@ -36,10 +36,12 @@ refused() { # expected message, helm args...
 helm lint --strict "$chart" -f "$tests/values-base.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$chart/examples/values-aks.yaml"
+helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml"
 
 golden ha-off                               # one instance: unchanged by the HA values
 golden ha-shared -f "$tests/values-ha.yaml" # several instances, in-chart Redis, data on the shared volume
 golden aks -f "$chart/examples/values-aks.yaml"
+golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
@@ -49,6 +51,12 @@ refused "ha.enabled needs ha.redis.existingSecret or ha.redis.internal" "${ha[@]
 refused "ha.enabled needs persistence.accessModes [ReadWriteMany]" "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}'
 refused "ha.storage.type must be shared or azureblob" "${ha[@]}" --set ha.storage.type=local
 refused "ha.storage.azureBlob.endpoint is required" "${ha[@]}" --set ha.storage.type=azureblob
+
+pods=(-f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml")
+refused "gitPods.existingSecret (TOKEN_KEY) is required" "${pods[@]}" --set gitPods.existingSecret=
+refused "gitPods.storageClassName is required" "${pods[@]}" --set gitPods.storageClassName=
+refused "gitPods.storageClassName must start with gitdepo- (the release namespace)" "${pods[@]}" --set gitPods.storageClassName=azurefile-csi-nfs
+refused "gitPods.enabled needs persistence.accessModes [ReadWriteMany]" -f "$tests/values-git-pods.yaml"
 
 # an existing claim isn't checked for ReadWriteMany (its access modes aren't known here)
 render "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}' --set persistence.existingClaim=shared >/dev/null

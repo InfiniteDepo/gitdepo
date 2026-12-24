@@ -67,6 +67,23 @@ ha:
     # Secret with an Elasticsearch URL (key url) for the code indexer; empty leaves the code indexer off.
     elasticsearchSecret: ""
 
+# Project Git pods (docs/git-pods.md): git over HTTP of repositories in projects runs in one Deployment per project
+# share, which one instance (the leader) creates with a namespaced Role. Needs config.repository.STORAGE_LAYOUT: by-id.
+# Off by default; with it off nothing below is rendered.
+gitPods:
+  enabled: false
+  # Secret with TOKEN_KEY (openssl rand -hex 32): signs the tokens between the instances and the Git pods.
+  existingSecret: ""
+  # StorageClass of the project volumes, named <release namespace>-... (the admission policy allows no other). Each
+  # PVC is named after its share and must reach the directory the instances have at STORAGE_SHARES_ROOT/<share>; see
+  # examples/storage-git-pods-azurefile-nfs.yaml.
+  storageClassName: ""
+  storageSize: 100Gi
+  # An example ValidatingAdmissionPolicy limiting what the controller may create (cluster-scoped: installing it
+  # needs cluster-admin rights, so it is off unless asked for).
+  admissionPolicy:
+    enabled: false
+
 persistence:
   size: 20Gi
   storageClassName: ""

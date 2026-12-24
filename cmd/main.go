@@ -71,6 +71,7 @@ func innerNewMainApp(version, versionExtra string, subCmdsStandaloneArgs, subCmd
 		cmdHelp(), // the "help" sub-command was used to show the more information for "work path" and "custom config"
 		cmdWeb(),
 		cmdServ(),
+		cmdGitPod(),
 		hook.Command(),
 		cmdKeys(),
 		cmdDump(),

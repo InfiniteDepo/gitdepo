@@ -90,3 +90,25 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {name: GITEA__STORAGE__SHARED, value: "true"}
 {{- end }}
 {{- end -}}
+
+{{- define "gitdepo.validateGitPods" -}}
+{{- if .Values.gitPods.enabled }}
+{{- $_ := required "gitPods.existingSecret (TOKEN_KEY) is required with gitPods.enabled" .Values.gitPods.existingSecret }}
+{{- $_ := required "gitPods.storageClassName is required with gitPods.enabled" .Values.gitPods.storageClassName }}
+{{- if not (hasPrefix (printf "%s-" .Release.Namespace) .Values.gitPods.storageClassName) }}{{ fail (printf "gitPods.storageClassName must start with %s- (the release namespace)" .Release.Namespace) }}{{ end }}
+{{- if and (not .Values.ha.enabled) (not (has "ReadWriteMany" .Values.persistence.accessModes)) (not .Values.persistence.existingClaim) }}{{ fail "gitPods.enabled needs persistence.accessModes [ReadWriteMany]: the Git pods use the same storage" }}{{ end }}
+{{- end }}
+{{- end -}}
+
+{{/* Environment of an instance with project Git pods: the controller's settings and the token key. */}}
+{{- define "gitdepo.gitPodsEnv" -}}
+- {name: GITEA__GIT_PODS__ENABLED, value: "true"}
+- {name: GITEA__GIT_PODS__INSTANCE, value: {{ .Release.Name | quote }}}
+- {name: GITEA__GIT_PODS__IMAGE, value: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"}
+- {name: GITEA__GIT_PODS__STORAGE_CLASS, value: {{ .Values.gitPods.storageClassName | quote }}}
+- {name: GITEA__GIT_PODS__STORAGE_SIZE, value: {{ .Values.gitPods.storageSize | quote }}}
+- {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}
+- {name: GITEA__GIT_PODS__SECRET_NAME, value: {{ .Values.gitPods.existingSecret | quote }}}
+- name: GITEA__GIT_PODS__TOKEN_KEY
+  valueFrom: {secretKeyRef: {name: {{ .Values.gitPods.existingSecret }}, key: TOKEN_KEY}}
+{{- end -}}
