@@ -802,11 +802,11 @@ func TestScanFallbackManifests(t *testing.T) {
 		"ios/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved": `{"version":2,"pins":[` +
 			`{"identity":"swift-log","kind":"remoteSourceControl","location":"https://github.com/apple/swift-log.git","state":{"version":"1.4.2"}},` +
 			`{"identity":"x.y","kind":"registry","location":"","state":{"version":"1.0.0"}}]}`,
-		"ios/Podfile.lock": "PODS:\n  - Alamofire (5.8.0)\n\nDEPENDENCIES:\n  - Alamofire (~> 5.8)\n\nCOCOAPODS: 1.16.2\n",
-		"app/pubspec.lock": "packages:\n  http:\n    dependency: \"direct main\"\n    source: hosted\n    version: \"1.2.0\"\n",
-		"ex/mix.lock":      "%{\n  \"plug\": {:hex, :plug, \"1.20.6\", \"00\", [:mix], [], \"hexpm\", \"00\"},\n}\n",
-		"vendor/lib/package.json":            `{"dependencies":{"vendored":"1"}}`,
-		"node_modules/package-lock.json":     lockV3, // excluded: covers nothing
+		"ios/Podfile.lock":               "PODS:\n  - Alamofire (5.8.0)\n\nDEPENDENCIES:\n  - Alamofire (~> 5.8)\n\nCOCOAPODS: 1.16.2\n",
+		"app/pubspec.lock":               "packages:\n  http:\n    dependency: \"direct main\"\n    description:\n      url: \"https://pub.dev\"\n    source: hosted\n    version: \"1.2.0\"\n",
+		"ex/mix.lock":                    "%{\n  \"plug\": {:hex, :plug, \"1.20.6\", \"00\", [:mix], [], \"hexpm\", \"00\"},\n}\n",
+		"vendor/lib/package.json":        `{"dependencies":{"vendored":"1"}}`,
+		"node_modules/package-lock.json": lockV3, // excluded: covers nothing
 	}, nil)
 	require.NoError(t, Scan(t.Context(), repo.ID))
 	rows := rowsOf(t, repo.ID)

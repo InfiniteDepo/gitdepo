@@ -220,7 +220,7 @@ func TestHostileTinyEntriesPeakHeap(t *testing.T) {
 		{"cocoapods dependencies", "Podfile.lock", func() []byte { return fill("DEPENDENCIES:\n", "", big, line("  - %\n")) }},
 		{"cocoapods local pods", "Podfile.lock", func() []byte { return fill("EXTERNAL SOURCES:\n", "", big, line("  %:\n    :path: x\n")) }},
 		{"pub", "pubspec.lock", func() []byte {
-			return fill("packages:\n", "", big, line("  %:\n    dependency: transitive\n    source: hosted\n    version: \"1\"\n"))
+			return fill("packages:\n", "", big, line("  %:\n    dependency: transitive\n    description:\n      url: \"https://pub.dev\"\n    source: hosted\n    version: \"1\"\n"))
 		}},
 		{"pub sdk packages", "pubspec.lock", func() []byte {
 			return fill("packages:\n", "", big, line("  %:\n    dependency: transitive\n    description: flutter\n    source: sdk\n    version: \"0.0.0\"\n"))

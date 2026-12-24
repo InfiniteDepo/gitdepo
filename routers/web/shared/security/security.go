@@ -164,7 +164,11 @@ func validate(ctx *context.Context, kind string, f Form) (field, msg string) {
 // and is not charged.
 func Search(ctx *context.Context, scope dependency_service.SearchScope, kind, link string) bool {
 	f := readForm(ctx)
-	page := &Page{Kind: kind, Link: link, Form: f, Admin: scope.Org == nil, Ecosystems: dependency.Ecosystems, States: append(slices.Clone(vulnerability_model.States), "all"), Searched: f.searched(kind)}
+	ecosystems := dependency.Ecosystems
+	if kind == Vulnerabilities { // CocoaPods has no advisories
+		ecosystems = dependency.AdvisoryEcosystems
+	}
+	page := &Page{Kind: kind, Link: link, Form: f, Admin: scope.Org == nil, Ecosystems: ecosystems, States: append(slices.Clone(vulnerability_model.States), "all"), Searched: f.searched(kind)}
 	ctx.Data["Search"] = page
 	if scope.Org != nil {
 		groups, _, err := repo_model.FindVisibleRepoGroups(ctx, ctx.Doer, scope.Org.ID, "", db.ListOptions{ListAll: true})

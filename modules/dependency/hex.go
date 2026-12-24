@@ -17,13 +17,17 @@ var (
 	mixEntryRe = regexp.MustCompile(`^  "(` + mixAtom + `)": \{:(` + mixAtom + `), (.*)\},?$`)
 	// the rest of a hex entry: :package, "version", then (since mix 1.4) the checksum and more
 	mixHexRe = regexp.MustCompile(`^:(` + mixAtom + `), "([^"\\]+)"(?:, "[0-9a-f]+"(?:, .*)?)?$`)
+	// the repository of a hex entry, after its managers and dependencies (mix 1.6 and later; before, only hexpm)
+	mixRepoRe = regexp.MustCompile(`\], "([^"\\]+)"(?:, "[0-9a-f]+")?$`)
 	// a git entry: "url", "revision", options
 	mixGitRe = regexp.MustCompile(`^"[^"\\]+", "[0-9a-f]+", \[.*\]$`)
 )
 
 // parseMixLock reads a mix.lock: an Elixir map with one entry per line. A hex entry is a row named by its hex
 // package (`{:hex, :package, "1.2.3", ...}`, which may differ from the application name the map is keyed by), a git
-// entry a row named by its application, without a version (it is pinned to a revision). mix.lock doesn't say what
+// entry a row named by its application, without a version (it is pinned to a revision). Only packages of the public
+// repository (hexpm) have their public name: one of an organization (`hexpm:org`) or another repository is counted
+// as not read, so the page says the file was read in part. mix.lock doesn't say what
 // mix.exs asks for (that is code, not read), so no row is direct. Any other line, and an entry of another SCM,
 // refuse the file: what mix writes is a closed set of forms.
 func parseMixLock(s *sink, data []byte, _ Finder) error {
@@ -69,6 +73,10 @@ func parseMixLock(s *sink, data []byte, _ Finder) error {
 			h := mixHexRe.FindStringSubmatch(m[3])
 			if h == nil {
 				return parseErr("mix.lock: hex entry at line %d", sc.n)
+			}
+			if r := mixRepoRe.FindStringSubmatch(m[3]); r != nil && r[1] != "hexpm" {
+				s.info.Unread++
+				continue
 			}
 			d = Dependency{Name: h[1], Version: h[2]}
 		case "git":

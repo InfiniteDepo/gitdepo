@@ -31,7 +31,10 @@ func TestPackageResolved(t *testing.T) {
 	for loc, want := range map[string]string{
 		"https://github.com/Apple/swift-nio.git/": "github.com/Apple/swift-nio",
 		"git@github.com:apple/swift-nio.git":      "github.com/apple/swift-nio",
-		"ssh://git@GitHub.com:22/apple/swift-nio": "github.com:22/apple/swift-nio",
+		"ssh://git@GitHub.com:22/apple/swift-nio": "github.com/apple/swift-nio",
+		"https://github.com:443/apple/swift-nio":  "github.com/apple/swift-nio",
+		"ssh://git@example.com:2222/a/b":          "example.com:2222/a/b",
+		"https://example.com:22/a/b":              "example.com:22/a/b",
 		"http://example.com/a/b":                  "example.com/a/b",
 	} {
 		m := parseText(t, "Package.resolved", pin("remoteSourceControl", loc), nil)
@@ -118,6 +121,19 @@ sdks:
 		"a@1.0.0+2": {Ecosystem: Pub, Name: "a", Version: "1.0.0+2", Direct: true},
 		"b@0.1.0":   {Ecosystem: Pub, Name: "b", Version: "0.1.0"},
 	}, m)
+
+	// a hosted package of another repository may be another package of that name: it is not read
+	hosted := func(name, url string) string {
+		return "  " + name + ":\n    dependency: transitive\n    description:\n      name: " + name + "\n" + url + "    source: hosted\n    version: \"1.0.0\"\n"
+	}
+	res, err := FormatFor("pubspec.lock").ParseFull(t.Context(), []byte("packages:\n"+
+		hosted("a", "      url: \"https://pub.dartlang.org\"\n")+
+		hosted("b", "      url: \"https://pub.dev/\"\n")+
+		hosted("c", "      url: \"https://pub.example.com\"\n")+
+		hosted("d", "")), nil, DefaultMaxDependencies)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a@1.0.0", "b@1.0.0"}, keys(index(res.Deps)))
+	assert.Equal(t, 2, res.Info.Unread)
 }
 
 func TestMixLock(t *testing.T) {
@@ -134,6 +150,16 @@ func TestMixLock(t *testing.T) {
 	m = parseText(t, "mix.lock", "%{\n  \"my_app\": {:hex, :other_pkg, \"1.0.0\", \"ab\", [:mix], [], \"hexpm\", \"cd\"},\n  \"old\": {:hex, :old, \"0.1.0\"},\n}\n", nil)
 	assert.ElementsMatch(t, []string{"old@0.1.0", "other_pkg@1.0.0"}, keys(m), "a hex entry is named by its package")
 	assert.Empty(t, parseText(t, "mix.lock", "%{}\n", nil))
+
+	// a package of an organization or another repository is not the public package of that name
+	res, err := FormatFor("mix.lock").ParseFull(t.Context(), []byte("%{\n"+
+		"  \"a\": {:hex, :a, \"1.0.0\", \"ab\", [:mix], [{:b, \"~> 1\", [hex: :b, repo: \"hexpm\", optional: false]}], \"hexpm\", \"cd\"},\n"+
+		"  \"b\": {:hex, :b, \"1.0.0\", \"ab\", [:mix], [], \"hexpm:acme\", \"cd\"},\n"+
+		"  \"c\": {:hex, :c, \"1.0.0\", \"ab\", [:mix], [], \"mirror\"},\n"+
+		"  \"d\": {:hex, :d, \"1.0.0\", \"ab\", [:mix], []},\n}\n"), nil, DefaultMaxDependencies)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"a@1.0.0", "d@1.0.0"}, keys(index(res.Deps)))
+	assert.Equal(t, 2, res.Info.Unread)
 }
 
 func TestAppLockfilesFailClosed(t *testing.T) {
@@ -191,6 +217,9 @@ func TestAppLockfilesFailClosed(t *testing.T) {
 			"ends after a key":  "packages:\n  a:\n",
 			"merge key":         "packages:\n  a:\n    <<: *x\n",
 			"lone carriage ret": "packages:\r  a:\n",
+			"url twice":         "packages:\n  a:\n    description:\n      url: \"https://x\"\n      url: \"https://pub.dev\"\n",
+			"url as a map":      "packages:\n  a:\n    description:\n      url:\n        x: y\n",
+			"typed url":         "packages:\n  a:\n    description:\n      url: 1\n",
 		},
 		"mix.lock": {
 			"no map":            "\"a\": {:hex, :a, \"1\"}\n",

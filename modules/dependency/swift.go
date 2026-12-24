@@ -191,11 +191,15 @@ func readSwiftPin(j *jsonStream) (p swiftPin, err error) {
 // scpLike is git's `user@host:path` form of an SSH URL.
 var scpLike = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):([^/].*)$`)
 
+// swiftDefaultPorts are the schemes of a remote repository and their default ports.
+var swiftDefaultPorts = map[string]string{"https": "443", "http": "80", "ssh": "22", "git": "9418"}
+
 var swiftHost = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?$`)
 
 // swiftURLName turns the URL of a pin into the name OSV gives a SwiftURL package: the host (in lowercase) and the
 // path, without the scheme, the user, a trailing slash or ".git". ok is false for anything that isn't the URL of a
-// remote repository (a local path, a file: URL, a query or a fragment, an empty path).
+// remote repository (a local path, a file: URL, a query or a fragment, an empty path). A port is kept only when it
+// isn't the scheme's default.
 func swiftURLName(loc string) (string, bool) {
 	var host, p string
 	if m := scpLike.FindStringSubmatch(loc); m != nil {
@@ -205,12 +209,14 @@ func swiftURLName(loc string) (string, bool) {
 		if err != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
 			return "", false
 		}
-		switch u.Scheme {
-		case "https", "http", "ssh", "git":
-		default:
+		defaultPort, known := swiftDefaultPorts[u.Scheme]
+		if !known {
 			return "", false
 		}
 		host, p = u.Host, u.Path
+		if u.Port() == defaultPort { // github.com:443 is github.com
+			host = u.Hostname()
+		}
 	}
 	host = strings.ToLower(host)
 	p = strings.TrimSuffix(strings.TrimSuffix(strings.Trim(p, "/"), "/"), ".git")

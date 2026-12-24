@@ -3,6 +3,8 @@
 
 package dependency
 
+import "strings"
+
 func init() {
 	register(&Format{Ecosystem: Pub, match: func(b string) bool { return b == "pubspec.lock" }, parse: parsePubspecLock})
 }
@@ -10,8 +12,13 @@ func init() {
 // pubPackage is the package of pubspec.lock being read: its fields, and which of them were given.
 type pubPackage struct {
 	name, dependency, source, version string
+	url                               string // description.url: the repository a hosted package comes from
+	field                             string // the field the lines below belong to
 	given                             map[string]bool
 }
+
+// pubPublic are the URLs of the public repository, pub.dev (pub.dartlang.org before 2022).
+var pubPublic = map[string]bool{"https://pub.dev": true, "https://pub.dartlang.org": true}
 
 // emit writes the row of the package (if it is one) once all its fields were read.
 func (p *pubPackage) emit(s *sink) error {
@@ -24,7 +31,12 @@ func (p *pubPackage) emit(s *sink) error {
 		return parseErr("pubspec.lock: dependency kind")
 	}
 	switch p.source {
-	case "hosted", "git":
+	case "hosted":
+		if !pubPublic[strings.TrimSuffix(p.url, "/")] { // another repository: its names aren't pub.dev's
+			s.info.Unread++
+			return nil
+		}
+	case "git":
 	case "path", "sdk":
 		return nil
 	default:
@@ -37,7 +49,9 @@ func (p *pubPackage) emit(s *sink) error {
 // dependency kind, description, source and version, every line one of the anchored YAML forms of yamlgrammar.go.
 // Packages from pub.dev or another hosted repository and from git are rows; a package from a path is part of the
 // repository and one from the SDK (flutter, flutter_test) part of the toolchain, neither a dependency. The direct
-// packages are the ones pub marks `direct main`, `direct dev` or `direct overridden`. An unknown source or
+// packages are the ones pub marks `direct main`, `direct dev` or `direct overridden`. A hosted package of another
+// repository than pub.dev (a private one, or a mirror) is counted as not read, as its name may mean another package
+// there, so the page says the file was read in part. An unknown source or
 // dependency kind, a field given twice and a version YAML would not read as text refuse the file.
 func parsePubspecLock(s *sink, data []byte, _ Finder) error {
 	var cur *pubPackage // the package being read; written out when the next one (or another section) starts
@@ -105,6 +119,7 @@ func parsePubspecLock(s *sink, data []byte, _ Finder) error {
 				return parseErr("pubspec.lock: %s given twice", key)
 			}
 			cur.given[key] = true
+			cur.field = key
 			if opens || rawValue[0] == '[' || rawValue[0] == '{' {
 				if key != "description" {
 					return parseErr("pubspec.lock: %s", key)
@@ -122,6 +137,12 @@ func parsePubspecLock(s *sink, data []byte, _ Finder) error {
 			case "version":
 				cur.version = v
 			}
+		case indent == 6 && cur.field == "description" && key == "url":
+			if opens || cur.given["description.url"] || plainTyped(rawValue) {
+				return parseErr("pubspec.lock: description url")
+			}
+			cur.given["description.url"] = true
+			cur.url = unquoteYAML(rawValue)
 		}
 	}
 	if err := sc.Err(); err != nil {
