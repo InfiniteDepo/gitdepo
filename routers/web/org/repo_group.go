@@ -6,6 +6,7 @@ package org
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 
 	"forgejo.org/models/db"
@@ -33,6 +34,7 @@ const (
 	tplRepoGroupNew      base.TplName = "org/repo_group/new"
 	tplRepoGroupSettings base.TplName = "org/repo_group/settings"
 	tplRepoGroupHooks    base.TplName = "org/repo_group/hooks"
+	tplRepoGroupTransfer base.TplName = "org/repo_group/transfer"
 )
 
 // orgRepoSearchOptions are the options of the organization's repository lists, so a project's count is its list.
@@ -319,6 +321,86 @@ func RepoGroupDeletePost(ctx *context.Context) {
 	}
 	ctx.Flash.Success(ctx.Tr("repo_group.delete.success", group.Name))
 	ctx.Redirect(ctx.Org.OrgLink + "/groups")
+}
+
+// repoGroupTransferTarget returns the organization new_org names for a project move by a site admin; anyone else
+// gets a 404, and a name that isn't an organization a flash error on the settings page.
+func repoGroupTransferTarget(ctx *context.Context) *user_model.User {
+	group := ctx.Data["RepoGroup"].(*repo_model.RepoGroup)
+	if !ctx.Doer.IsAdmin {
+		ctx.NotFound("repoGroupTransferTarget", nil)
+		return nil
+	}
+	newOrg, err := user_model.GetUserByName(ctx, ctx.FormString("new_org"))
+	if user_model.IsErrUserNotExist(err) || err == nil && !newOrg.IsOrganization() {
+		ctx.Flash.Error(ctx.Tr("repo_group.transfer.not_org"))
+		ctx.Redirect(group.Link(ctx.Org.Organization.Name) + "/-/settings")
+		return nil
+	} else if err != nil {
+		ctx.ServerError("GetUserByName", err)
+		return nil
+	}
+	return newOrg
+}
+
+// repoGroupTransferError shows a refusal of a project move as a flash on the settings page.
+func repoGroupTransferError(ctx *context.Context, name string, err error) {
+	group := ctx.Data["RepoGroup"].(*repo_model.RepoGroup)
+	switch {
+	case errors.Is(err, util.ErrInvalidArgument):
+		ctx.Flash.Error(ctx.Tr("repo_group.transfer.refused"))
+	case org_model.IsErrOrgArchived(err):
+		ctx.Flash.Error(ctx.Tr("repo_group.transfer.archived"))
+	default:
+		ctx.ServerError(name, err)
+		return
+	}
+	ctx.Redirect(group.Link(ctx.Org.Organization.Name) + "/-/settings")
+}
+
+// RepoGroupTransfer shows what moving the project to the organization new_org would do, with the form that confirms
+// it (site admins only).
+func RepoGroupTransfer(ctx *context.Context) {
+	group := ctx.Data["RepoGroup"].(*repo_model.RepoGroup)
+	newOrg := repoGroupTransferTarget(ctx)
+	if newOrg == nil {
+		return
+	}
+	preview, err := repo_service.PreviewRepoGroupTransfer(ctx, ctx.Doer, group, newOrg)
+	if err != nil {
+		repoGroupTransferError(ctx, "PreviewRepoGroupTransfer", err)
+		return
+	}
+	ctx.Data["Title"] = ctx.Tr("repo_group.transfer")
+	ctx.Data["PageIsViewRepoGroups"] = true
+	ctx.Data["RepoGroupLink"] = group.Link(ctx.Org.Organization.Name)
+	ctx.Data["Preview"] = preview
+	ctx.HTML(http.StatusOK, tplRepoGroupTransfer)
+}
+
+// RepoGroupTransferPost moves the project to the organization new_org once its full name is confirmed.
+func RepoGroupTransferPost(ctx *context.Context) {
+	group := ctx.Data["RepoGroup"].(*repo_model.RepoGroup)
+	newOrg := repoGroupTransferTarget(ctx)
+	if newOrg == nil {
+		return
+	}
+	previewLink := group.Link(ctx.Org.Organization.Name) + "/-/settings/transfer?new_org=" + url.QueryEscape(newOrg.Name)
+	if ctx.FormString("confirm_name") != ctx.Org.Organization.Name+"/"+group.Name {
+		ctx.Flash.Error(ctx.Tr("repo_group.delete.confirm_mismatch"))
+		ctx.Redirect(previewLink)
+		return
+	}
+	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer, group, newOrg); repo_service.IsErrGroupTransferConflict(err) || errors.Is(err, repo_service.ErrRepoMoved) {
+		ctx.Flash.Error(ctx.Tr("repo_group.transfer.changed"))
+		ctx.Redirect(previewLink)
+		return
+	} else if err != nil {
+		repoGroupTransferError(ctx, "TransferRepoGroup", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("repo_group.transfer.success", newOrg.Name))
+	ctx.Redirect(group.Link(newOrg.Name))
 }
 
 // RepoGroupWebhooks lists the webhooks of a project, `/{org}/{project}/-/settings/hooks`.

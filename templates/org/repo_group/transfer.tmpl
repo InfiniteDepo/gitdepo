@@ -1,0 +1,89 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content organization settings repo-group">
+	{{template "org/header" .}}
+	<div class="ui container">
+		{{template "base/alert" .}}
+		<h2 class="tw-break-anywhere">
+			<a class="muted" href="{{.Org.HomeLink}}">{{.Org.Name}}</a> / <a class="muted" href="{{.RepoGroupLink}}">{{.RepoGroup.Name}}</a>
+		</h2>
+		{{with .Preview}}
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "repo_group.transfer.preview_title" .From.Name .To.Name}}</h4>
+		<div class="ui attached segment" id="project-transfer-preview">
+			{{if .Conflicts}}
+			<div class="ui error message" id="project-transfer-conflicts">
+				<p>{{ctx.Locale.Tr "repo_group.transfer.conflicts"}}</p>
+				<ul>
+					{{range .Conflicts}}
+					<li>
+						{{if eq .Kind "name_taken"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.name_taken" .Name}}
+						{{else if eq .Kind "repo_busy"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.repo_busy" .Name}}
+						{{else}}{{ctx.Locale.Tr "repo_group.transfer.conflict.approval_rule" .Name}}{{end}}
+					</li>
+					{{end}}
+				</ul>
+			</div>
+			{{end}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.repositories" (len .Repositories)}}</h5>
+			<ul>{{range .Repositories}}<li>{{.}}</li>{{end}}</ul>
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.moved"}}</h5>
+			<ul>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.branch_rules" (index .Moved "branch_rules")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.webhooks" (index .Moved "webhooks")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.secrets" (index .Moved "secrets")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.variables" (index .Moved "variables")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.deploy_keys" (index .Moved "deploy_keys")}}</li>
+			</ul>
+			{{if .LinkedTeams}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.linked_teams"}}</h5>
+			<ul>{{range .LinkedTeams}}<li>{{.}}</li>{{end}}</ul>
+			{{end}}
+			{{if .Rules}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.rules"}}</h5>
+			<ul id="project-transfer-rules">
+				{{range .Rules}}
+				<li><code>{{.RuleName}}</code>:
+					{{if .DroppedTeams}}{{ctx.Locale.Tr "repo_group.transfer.dropped_teams" (StringUtils.Join .DroppedTeams ", ")}}{{end}}
+					{{if .DroppedUsers}}{{ctx.Locale.Tr "repo_group.transfer.dropped_users" (StringUtils.Join .DroppedUsers ", ")}}{{end}}
+				</li>
+				{{end}}
+			</ul>
+			{{end}}
+			{{if .RevokedTokens}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.revoked_tokens"}}</h5>
+			<ul id="project-transfer-tokens">{{range .RevokedTokens}}<li>{{.}}</li>{{end}}</ul>
+			{{end}}
+			{{if .DeletedRepoTokens}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.deleted_repo_tokens"}}</h5>
+			<ul>{{range .DeletedRepoTokens}}<li>{{.}}</li>{{end}}</ul>
+			{{end}}
+			{{if .RemovedCollaborators}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.removed_collaborators"}}</h5>
+			<ul>{{range .RemovedCollaborators}}<li>{{.}}</li>{{end}}</ul>
+			{{end}}
+			<h5>{{ctx.Locale.Tr "repo_group.transfer.old_org" .From.Name}}</h5>
+			<ul>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.teams" (index .OldOrg "teams")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.branch_rules" (index .OldOrg "branch_rules")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.deploy_keys" (index .OldOrg "deploy_keys")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.environments" (index .OldOrg "environments")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.secrets" (index .OldOrg "secrets")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.variables" (index .OldOrg "variables")}}</li>
+				<li>{{ctx.Locale.Tr "repo_group.transfer.count.access_tokens" (index .OldOrg "access_tokens")}}</li>
+			</ul>
+		</div>
+		{{if not .Conflicts}}
+		<div class="ui attached error segment">
+			<form class="ui form ignore-dirty" action="{{$.RepoGroupLink}}/-/settings/transfer" method="post">
+				<input type="hidden" name="new_org" value="{{.To.Name}}">
+				<div class="required field">
+					<label for="confirm_name">{{ctx.Locale.Tr "repo_group.delete.confirm" (print .From.Name "/" .Group.Name)}}</label>
+					<input id="confirm_name" name="confirm_name" required autocomplete="off">
+				</div>
+				<button class="ui red button">{{ctx.Locale.Tr "repo_group.transfer.confirm" .To.Name}}</button>
+			</form>
+		</div>
+		{{end}}
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

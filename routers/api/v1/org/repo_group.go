@@ -8,8 +8,10 @@ import (
 	"net/http"
 
 	"forgejo.org/models/db"
+	"forgejo.org/models/organization"
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/optional"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -392,4 +394,123 @@ func DeleteProject(ctx *context.APIContext) {
 		return
 	}
 	ctx.Status(http.StatusNoContent)
+}
+
+// TransferProject moves a project with its repositories to another organization
+func TransferProject(ctx *context.APIContext) {
+	// swagger:operation POST /orgs/{org}/projects/{id}/transfer organization orgTransferProject
+	// ---
+	// summary: Move a project with its repositories to another organization (site admins only)
+	// description: With dry_run, lists what the move would do without moving anything. Otherwise confirm must be
+	//   true, and the answer lists what the move did. While the preview lists conflicts, nothing moves (409).
+	// consumes:
+	// - application/json
+	// produces:
+	// - application/json
+	// parameters:
+	// - name: org
+	//   in: path
+	//   description: name of the organization
+	//   type: string
+	//   required: true
+	// - name: id
+	//   in: path
+	//   description: id of the project
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: body
+	//   in: body
+	//   required: true
+	//   schema:
+	//     "$ref": "#/definitions/TransferProjectOption"
+	// responses:
+	//   "200":
+	//     "$ref": "#/responses/ProjectTransferPreview"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/ProjectTransferPreview"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+
+	if !ctx.Doer().IsAdmin {
+		ctx.Error(http.StatusForbidden, "", "only a site administrator may move a project to another organization")
+		return
+	}
+	group := ownedProject(ctx)
+	if group == nil {
+		return
+	}
+	form := web.GetForm(ctx).(*api.TransferProjectOption)
+	newOrg, err := user_model.GetUserByName(ctx, form.NewOrg)
+	if user_model.IsErrUserNotExist(err) || err == nil && !newOrg.IsOrganization() {
+		ctx.Error(http.StatusUnprocessableEntity, "", "new_org is not an organization")
+		return
+	} else if err != nil {
+		ctx.Error(http.StatusInternalServerError, "GetUserByName", err)
+		return
+	}
+	if !form.DryRun && !form.Confirm {
+		ctx.Error(http.StatusUnprocessableEntity, "", "confirm must be true to move the project")
+		return
+	}
+	preview, err := repo_service.PreviewRepoGroupTransfer(ctx, ctx.Doer(), group, newOrg)
+	if err != nil {
+		projectTransferError(ctx, err)
+		return
+	}
+	if len(preview.Conflicts) > 0 {
+		ctx.JSON(http.StatusConflict, toProjectTransferPreview(preview))
+		return
+	}
+	if form.DryRun {
+		ctx.JSON(http.StatusOK, toProjectTransferPreview(preview))
+		return
+	}
+	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer(), group, newOrg); repo_service.IsErrGroupTransferConflict(err) {
+		// something changed since the preview: list the conflicts as they are now
+		if preview, err = repo_service.PreviewRepoGroupTransfer(ctx, ctx.Doer(), group, newOrg); err != nil {
+			projectTransferError(ctx, err)
+			return
+		}
+		ctx.JSON(http.StatusConflict, toProjectTransferPreview(preview))
+		return
+	} else if err != nil {
+		projectTransferError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, toProjectTransferPreview(preview))
+}
+
+func projectTransferError(ctx *context.APIContext, err error) {
+	switch {
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden, "", err.Error())
+	case organization.IsErrOrgArchived(err):
+		ctx.Error(http.StatusUnprocessableEntity, "", "an archived organization's projects can't move")
+	case errors.Is(err, repo_service.ErrRepoMoved):
+		ctx.Error(http.StatusConflict, "", "a repository moved in or out of the project meanwhile, try again")
+	default:
+		projectWriteError(ctx, err)
+	}
+}
+
+func toProjectTransferPreview(p *repo_service.GroupTransferPreview) *api.ProjectTransferPreview {
+	out := &api.ProjectTransferPreview{
+		Project: convert.ToProject(p.Group, p.To.Name), From: p.From.Name, To: p.To.Name,
+		Repositories: p.Repositories, LinkedTeams: p.LinkedTeams, RevokedTokens: p.RevokedTokens,
+		DeletedRepoTokens: p.DeletedRepoTokens, RemovedCollaborators: p.RemovedCollaborators,
+		OldOrgCounts: p.OldOrg, MovedCounts: p.Moved,
+		BranchRules: []*api.ProjectTransferRule{}, Conflicts: []*api.ProjectTransferConflict{},
+	}
+	for _, r := range p.Rules {
+		out.BranchRules = append(out.BranchRules, &api.ProjectTransferRule{RuleName: r.RuleName, DroppedTeams: r.DroppedTeams, DroppedUsers: r.DroppedUsers})
+	}
+	for _, c := range p.Conflicts {
+		out.Conflicts = append(out.Conflicts, &api.ProjectTransferConflict{Kind: c.Kind, Name: c.Name})
+	}
+	return out
 }
