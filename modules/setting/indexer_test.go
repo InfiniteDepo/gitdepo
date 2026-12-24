@@ -145,3 +145,17 @@ func TestMaxIndexedBranchesPerRepoIsClamped(t *testing.T) {
 		assert.Equal(t, want, Indexer.MaxIndexedBranchesPerRepo, "value %q", value)
 	}
 }
+
+func TestRepoSearchPods(t *testing.T) {
+	cfg, err := NewConfigProviderFromData("[indexer]\nREPO_INDEXER_SEARCH_PODS = http://search-0.search:3000/, https://search-1.search , \n")
+	require.NoError(t, err)
+	loadIndexerFrom(cfg)
+	assert.Equal(t, []string{"http://search-0.search:3000", "https://search-1.search"}, Indexer.RepoSearchPods)
+	assert.False(t, Indexer.RepoSearchPod)
+
+	cfg, err = NewConfigProviderFromData("[indexer]\nREPO_INDEXER_SEARCH_POD = true\n")
+	require.NoError(t, err)
+	loadIndexerFrom(cfg)
+	assert.Empty(t, Indexer.RepoSearchPods)
+	assert.True(t, Indexer.RepoSearchPod)
+}

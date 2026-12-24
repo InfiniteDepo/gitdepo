@@ -29,6 +29,12 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- $_ := required "ha.storage.azureBlob.endpoint is required" .Values.ha.storage.azureBlob.endpoint }}
 {{- $_ := required "ha.storage.azureBlob.accountName is required" .Values.ha.storage.azureBlob.accountName }}
 {{- end }}
+{{- if .Values.ha.indexer.searchPods.enabled }}
+{{- if .Values.ha.indexer.elasticsearchSecret }}{{ fail "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be set" }}{{ end }}
+{{- if lt (int .Values.ha.indexer.searchPods.replicas) 1 }}{{ fail "ha.indexer.searchPods.replicas must be at least 1" }}{{ end }}
+{{- end }}
+{{- else if .Values.ha.indexer.searchPods.enabled }}
+{{- fail "ha.indexer.searchPods needs ha.enabled" }}
 {{- else if gt (int .Values.replicaCount) 1 }}
 {{- fail "replicaCount > 1 needs ha.enabled" }}
 {{- end }}
@@ -42,6 +48,62 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "gitdepo.redisSelector" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}-redis
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* Environment of an instance (dict: Values, Chart, Release and searchPod, true for a search pod). */}}
+{{- define "gitdepo.env" -}}
+- {name: GITEA__SERVER__ROOT_URL, value: {{ .Values.rootUrl | quote }}}
+{{- with .Values.sshDomain }}
+- {name: GITEA__SERVER__SSH_DOMAIN, value: {{ . | quote }}}
+{{- end }}
+- {name: GITEA__SERVER__SSH_PORT, value: {{ .Values.sshPort | quote }}}
+- {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+# the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+# mounted at /run/forgejo: let it create a folder of its own there
+- {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+- {name: GITEA__DATABASE__DB_TYPE, value: {{ .Values.database.type | quote }}}
+- {name: GITEA__DATABASE__HOST, value: {{ .Values.database.host | quote }}}
+- {name: GITEA__DATABASE__NAME, value: {{ .Values.database.name | quote }}}
+- {name: GITEA__DATABASE__USER, value: {{ .Values.database.user | quote }}}
+- {name: GITEA__DATABASE__SSL_MODE, value: {{ .Values.database.sslMode | quote }}}
+- name: GITEA__DATABASE__PASSWD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.database.existingSecret }}
+      key: {{ .Values.database.secretKey }}
+{{- if .Values.ha.enabled }}
+{{- include "gitdepo.haEnv" . | nindent 0 }}
+{{- end }}
+{{- range $section, $keys := .Values.config }}
+{{- range $key, $value := $keys }}
+- name: {{ printf "GITEA__%s__%s" ($section | upper | replace "." "_0X2E_") ($key | upper) }}
+  value: {{ $value | toString | quote }}
+{{- end }}
+{{- end }}
+{{- with .Values.extraEnv }}
+{{- toYaml . | nindent 0 }}
+{{- end }}
+{{- end -}}
+
+{{- define "gitdepo.searchName" -}}
+{{ include "gitdepo.fullname" . | trunc 56 | trimSuffix "-" }}-search
+{{- end -}}
+
+{{/* Not a superset of gitdepo.selector: the Service, PDB and anti-affinity of gitdepo must not select a search pod. */}}
+{{- define "gitdepo.searchSelector" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}-search
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* REPO_INDEXER_SEARCH_PODS: each search pod by its stable name, in ordinal order (a pod holds the repositories
+whose ID modulo the number of pods is its ordinal). */}}
+{{- define "gitdepo.searchPodURLs" -}}
+{{- $name := include "gitdepo.searchName" . -}}
+{{- $urls := list -}}
+{{- range $i := until (int .Values.ha.indexer.searchPods.replicas) -}}
+{{- $urls = append $urls (printf "http://%s-%d.%s.%s.svc:3000" $name $i $name $.Release.Namespace) -}}
+{{- end -}}
+{{- join "," $urls -}}
 {{- end -}}
 
 {{/* Environment of an instance of several: shared keys, Redis, storage and indexers. */}}
@@ -69,11 +131,22 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - {name: GITEA__SESSION__PROVIDER, value: redis}
 - {name: GITEA__SESSION__PROVIDER_CONFIG, value: "$(GITDEPO_REDIS_URL)/3"}
 - {name: GITEA__INDEXER__ISSUE_INDEXER_TYPE, value: db}
+{{- if .Values.ha.indexer.searchPods.enabled }}
+- {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "true"}
+- {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
+{{- if .searchPod }}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
+- {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
+{{- else }}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" . | quote }}}
+{{- end }}
+{{- else if .Values.ha.indexer.elasticsearchSecret }}
 {{- with .Values.ha.indexer.elasticsearchSecret }}
 - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "true"}
 - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: elasticsearch}
 - name: GITEA__INDEXER__REPO_INDEXER_CONN_STR
   valueFrom: {secretKeyRef: {name: {{ . }}, key: url}}
+{{- end }}
 {{- else }}
 - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "false"}
 {{- end }}

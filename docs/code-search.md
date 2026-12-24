@@ -64,3 +64,64 @@ The POST requests answer `202` with `{"queued": n}`; all of them answer `404` wh
 Every reindex and purge started by an administrator is in the audit log: `admin.code_search.reindexed` (target:
 the repository, or "all repositories") and `admin.code_search.orphans_purged` (with the number of repositories
 found). Both are recorded before anything is queued, and nothing is queued when the entry can't be written.
+
+## Search pods
+
+By default every instance keeps its own index (`REPO_INDEXER_PATH`), which is what a single binary or an install
+without Kubernetes should use. On a large installation the index can live on dedicated **search pods** instead:
+
+```ini
+; on every instance that serves users
+[indexer]
+REPO_INDEXER_ENABLED     = true
+REPO_INDEXER_TYPE        = zoekt
+REPO_INDEXER_SEARCH_PODS = http://search-0.search:3000,http://search-1.search:3000
+
+; on each search pod
+[indexer]
+REPO_INDEXER_ENABLED    = true
+REPO_INDEXER_TYPE       = zoekt
+REPO_INDEXER_SEARCH_POD = true
+REPO_INDEXER_PATH       = /var/lib/gitdepo-index/zoekt
+```
+
+A search pod is a gitdepo instance with the same database, `SECRET_KEY` and `[queue]` as the others; the Helm chart
+runs them as a StatefulSet with a volume each (`ha.indexer.searchPods`).
+
+- **Who holds what.** A repository is on the pod at position `ID % n` of `REPO_INDEXER_SEARCH_PODS`. The order of the
+  list matters, and so does its length: after adding or removing a pod, or replacing a pod's volume, run **Reindex
+  all repositories**.
+- **Indexing.** The instances run the `code_indexer` queue and hand each repository to its pod, which indexes it
+  and writes the index state (`repo_indexer_status`, `repo_indexer_branch`) in the database. A pod doesn't consume
+  the queue itself and doesn't populate an empty index on its own.
+- **Searching.** An instance decides which repositories the searcher may read, exactly as without pods, and sends
+  each pod only its own of them. A pod with none of them isn't asked (an empty list never means "every
+  repository"). The answers are merged: totals and language counts add up, results are ordered by score and then
+  paged. A pod that answers about a repository it wasn't asked about fails the search, and every result is checked
+  against the live permission again, so a repository the searcher can't read is never shown nor counted, whatever
+  the number of pods.
+- **Limits.** Each pod runs at most 2×CPU searches at once and answers busy past that; the instance then answers
+  busy too (web message, API 503). The regular-expression guards are checked on the instance, over the whole set.
+- **Requests** between instances and pods are signed with a key derived from `SECRET_KEY` and must be at most a
+  minute old. They use plain HTTP inside the cluster; restrict the pods' port to the instances (a NetworkPolicy)
+  where the network isn't trusted.
+- **Leftovers.** The hourly check lists the repositories of every pod; a pod that doesn't answer fails the check,
+  which runs again an hour later.
+
+### Sizing
+
+- **Disk:** the zoekt index takes about **3–3.5 times the source it holds** (the files of the indexed branches, not
+  the git history). Size each pod's volume for its share (`total / pods`) with room to grow.
+- **Rebuild:** a full rebuild of a large installation (20,000–60,000 repositories) takes an estimated **3–6 hours**,
+  spread over the pods. During **Reindex all repositories** each repository's results stay searchable until its own
+  turn, but a pod whose volume was replaced answers for none of its repositories until they are indexed again.
+- **Memory and CPU:** zoekt maps the shards into memory; give each pod memory for the hot part of its index and the
+  CPUs its searches need (2 searches per CPU at once).
+
+### Not done yet
+
+- A pod reads the repositories from the repository volume, which it mounts. Fetching through the instances'
+  internal API, so that indexing never wakes a scaled-to-zero project (#651), is still to do.
+- Two index sets (blue/green), so that a full rebuild doesn't take search down, are still to do: the index state in
+  the database is shared by all pods of one set.
+- A load test at the target size.

@@ -408,6 +408,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 			updatedUnix = timeutil.TimeStamp(t.Unix())
 		}
 		searchResults[i] = &internal.SearchResult{
+			Score:       hit.Score,
 			RepoID:      int64(hit.Fields["RepoID"].(float64)),
 			Branch:      hit.Fields["Branch"].(string),
 			StartIndex:  startIndex,
@@ -447,20 +448,21 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 	return total, searchResults, searchResultLanguages, nil
 }
 
-// IndexedRepoIDs lists the repositories the index holds documents of, from the terms of the RepoID field.
+// IndexedRepoIDs lists the repositories the index holds documents of: the terms of the RepoID field, each checked
+// with a count, since a segment's dictionary keeps the terms of its deleted documents until it is merged.
 func (b *Indexer) IndexedRepoIDs(_ context.Context) ([]int64, error) {
 	dict, err := b.inner.Indexer.FieldDict("RepoID")
 	if err != nil {
 		return nil, err
 	}
-	defer dict.Close()
-	var ids []int64
+	var terms []int64
 	for {
 		entry, err := dict.Next()
 		if err != nil {
+			dict.Close()
 			return nil, err
 		} else if entry == nil {
-			return ids, nil
+			break
 		}
 		// a numeric field is indexed at several precisions: shift 0 is the full value
 		term := numeric.PrefixCoded(entry.Term)
@@ -469,10 +471,26 @@ func (b *Indexer) IndexedRepoIDs(_ context.Context) ([]int64, error) {
 		}
 		v, err := term.Int64()
 		if err != nil {
+			dict.Close()
 			return nil, err
 		}
-		ids = append(ids, int64(numeric.Int64ToFloat64(v)))
+		terms = append(terms, int64(numeric.Int64ToFloat64(v)))
 	}
+	if err := dict.Close(); err != nil {
+		return nil, err
+	}
+	ids := make([]int64, 0, len(terms))
+	for _, id := range terms {
+		req := bleve.NewSearchRequestOptions(inner_bleve.NumericEqualityQuery(id, "RepoID"), 0, 0, false)
+		res, err := b.inner.Indexer.Search(req)
+		if err != nil {
+			return nil, err
+		}
+		if res.Total > 0 {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func (b *Indexer) Formatter() internal.ResultFormatter {

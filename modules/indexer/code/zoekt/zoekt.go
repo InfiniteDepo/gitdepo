@@ -567,6 +567,7 @@ func convertZoektResult(files []zoekt.FileMatch) []*internal.SearchResult {
 			Matches:     matches,
 			LineNumbers: lineNumbers,
 			LineOffsets: lineOffsets,
+			Score:       f.Score,
 		})
 	}
 

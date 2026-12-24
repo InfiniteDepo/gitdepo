@@ -36,10 +36,12 @@ refused() { # expected message, helm args...
 helm lint --strict "$chart" -f "$tests/values-base.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$chart/examples/values-aks.yaml"
+helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
 
 golden ha-off                               # one instance: unchanged by the HA values
 golden ha-shared -f "$tests/values-ha.yaml" # several instances, in-chart Redis, data on the shared volume
 golden aks -f "$chart/examples/values-aks.yaml"
+golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
@@ -48,6 +50,9 @@ refused "ha.existingSecret (SECRET_KEY, JWT_SECRET, LFS_JWT_SECRET) is required"
 refused "ha.enabled needs ha.redis.existingSecret or ha.redis.internal" "${ha[@]}" --set ha.redis.internal=false
 refused "ha.enabled needs persistence.accessModes [ReadWriteMany]" "${ha[@]}" --set 'persistence.accessModes={ReadWriteOnce}'
 refused "ha.storage.type must be shared or azureblob" "${ha[@]}" --set ha.storage.type=local
+refused "ha.indexer.searchPods needs ha.enabled" --set ha.indexer.searchPods.enabled=true
+refused "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be set" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.elasticsearchSecret=es
+refused "ha.indexer.searchPods.replicas must be at least 1" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.searchPods.replicas=0
 refused "ha.storage.azureBlob.endpoint is required" "${ha[@]}" --set ha.storage.type=azureblob
 
 # an existing claim isn't checked for ReadWriteMany (its access modes aren't known here)

@@ -271,7 +271,7 @@ func resetRepoIndexer(ctx context.Context, repo *repo_model.Repository) error {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return nil
 	}
-	if err := (*globalIndexer.Load()).Delete(ctx, repo.ID); err != nil {
+	if err := currentIndexer().Delete(ctx, repo.ID); err != nil {
 		return err
 	}
 	if err := repo_model.DeleteCodeIndexerRows(ctx, repo.ID); err != nil {
@@ -322,13 +322,20 @@ func Init() {
 	switch setting.Indexer.RepoType {
 	case "bleve", "elasticsearch", "zoekt":
 		handler := func(items ...*internal.IndexerData) (unhandled []*internal.IndexerData) {
-			indexer := *globalIndexer.Load()
+			indexer := currentIndexer()
+			pods, onPods := indexer.(*searchPods)
 			// make it a process to allow for cancellation (especially during integration tests where no global shutdown happens)
 			batchCtx, _, finished := process.GetManager().AddContext(ctx, "CodeIndexer batch")
 			defer finished()
 			for _, indexerData := range items {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
-				if err := index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex); err != nil {
+				var err error
+				if onPods {
+					err = pods.indexOnPod(batchCtx, indexerData.RepoID, indexerData.Reindex)
+				} else {
+					err = index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex)
+				}
+				if err != nil {
 					unhandled = append(unhandled, indexerData)
 					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
@@ -344,6 +351,15 @@ func Init() {
 		}
 	default:
 		log.Fatal("Unknown codes indexer type; %s", setting.Indexer.RepoType)
+	}
+
+	if len(setting.Indexer.RepoSearchPods) > 0 {
+		// the index is on the search pods (currentIndexer): this instance runs the queue and hands each item to its pod
+		log.Info("PID: %d Repository Indexer on %d search pods", os.Getpid(), len(setting.Indexer.RepoSearchPods))
+		go graceful.GetManager().RunWithCancel(indexerQueue)
+		waitChannel <- 0
+		close(waitChannel)
+		return
 	}
 
 	go func() {
@@ -417,10 +433,16 @@ func Init() {
 
 		globalIndexer.Store(&rIndexer)
 
-		// Start processing the queue
-		go graceful.GetManager().RunWithCancel(indexerQueue)
+		if setting.Indexer.RepoSearchPod {
+			// a search pod indexes only what the instances hand it, and isn't populated by itself: a new pod's
+			// repositories are indexed again by an administrator's "Reindex all repositories"
+			log.Info("PID: %d Repository Indexer serves as a search pod", os.Getpid())
+		} else {
+			// Start processing the queue
+			go graceful.GetManager().RunWithCancel(indexerQueue)
+		}
 
-		if !existed { // populate the index because it's created for the first time
+		if !existed && !setting.Indexer.RepoSearchPod { // populate the index because it's created for the first time
 			go graceful.GetManager().RunWithShutdownContext(populateRepoIndexer)
 		}
 		select {
@@ -556,7 +578,7 @@ func PurgeOrphans(ctx context.Context) (int, error) {
 // IndexLeftovers lists the repositories the index holds documents of and returns those that are gone or in the
 // trash; nil when the indexer can't list them.
 func IndexLeftovers(ctx context.Context) ([]int64, error) {
-	lister, ok := (*globalIndexer.Load()).(internal.RepoLister)
+	lister, ok := currentIndexer().(internal.RepoLister)
 	if !ok {
 		return nil, nil
 	}
@@ -577,7 +599,7 @@ func QueueLength() int {
 
 // IsAvailable checks if issue indexer is available
 func IsAvailable(ctx context.Context) bool {
-	return (*globalIndexer.Load()).Ping(ctx) == nil
+	return currentIndexer().Ping(ctx) == nil
 }
 
 // populateRepoIndexer populate the repo indexer with pre-existing data. This

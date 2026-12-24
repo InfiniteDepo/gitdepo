@@ -22,6 +22,7 @@ import (
 	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/highlight"
+	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/markup/external"
@@ -243,6 +244,11 @@ func NormalRoutes() *web.Route {
 	r.Mount("/rest", apiv1.BitbucketRoutes())
 
 	r.Post("/-/fetch-redirect", common.FetchRedirectDelegate)
+
+	if setting.Indexer.RepoIndexerEnabled && setting.Indexer.RepoSearchPod {
+		// requests of the instances that send code search here, signed (see docs/code-search.md)
+		r.Post("/api/code_search/{action}", code_indexer.ServePod)
+	}
 
 	if setting.Packages.Enabled {
 		// This implements package support for most package managers

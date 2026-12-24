@@ -49,6 +49,8 @@ var (
 const (
 	// Used to fingerprint secrets found by the secret scanner.
 	SecretScanning = "secret_scanning"
+	// Used to sign the requests between instances and code search pods.
+	CodeSearchPod = "code_search_pod"
 )
 
 var (

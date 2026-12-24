@@ -56,37 +56,7 @@ spec:
             capabilities:
               drop: [ALL]
           env:
-            - {name: GITEA__SERVER__ROOT_URL, value: {{ .Values.rootUrl | quote }}}
-            {{- with .Values.sshDomain }}
-            - {name: GITEA__SERVER__SSH_DOMAIN, value: {{ . | quote }}}
-            {{- end }}
-            - {name: GITEA__SERVER__SSH_PORT, value: {{ .Values.sshPort | quote }}}
-            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
-            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
-            # mounted at /run/forgejo: let it create a folder of its own there
-            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
-            - {name: GITEA__DATABASE__DB_TYPE, value: {{ .Values.database.type | quote }}}
-            - {name: GITEA__DATABASE__HOST, value: {{ .Values.database.host | quote }}}
-            - {name: GITEA__DATABASE__NAME, value: {{ .Values.database.name | quote }}}
-            - {name: GITEA__DATABASE__USER, value: {{ .Values.database.user | quote }}}
-            - {name: GITEA__DATABASE__SSL_MODE, value: {{ .Values.database.sslMode | quote }}}
-            - name: GITEA__DATABASE__PASSWD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.database.existingSecret }}
-                  key: {{ .Values.database.secretKey }}
-            {{- if .Values.ha.enabled }}
-            {{- include "gitdepo.haEnv" . | nindent 12 }}
-            {{- end }}
-            {{- range $section, $keys := .Values.config }}
-            {{- range $key, $value := $keys }}
-            - name: {{ printf "GITEA__%s__%s" ($section | upper | replace "." "_0X2E_") ($key | upper) }}
-              value: {{ $value | toString | quote }}
-            {{- end }}
-            {{- end }}
-            {{- with .Values.extraEnv }}
-            {{- toYaml . | nindent 12 }}
-            {{- end }}
+            {{- include "gitdepo.env" (dict "Values" .Values "Chart" .Chart "Release" .Release "searchPod" false) | nindent 12 }}
           {{- with .Values.extraEnvFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}

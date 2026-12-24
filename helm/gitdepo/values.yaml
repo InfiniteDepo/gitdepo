@@ -66,6 +66,16 @@ ha:
   indexer:
     # Secret with an Elasticsearch URL (key url) for the code indexer; empty leaves the code indexer off.
     elasticsearchSecret: ""
+    # Code search on search pods (zoekt, a StatefulSet with a volume of its own per pod; docs/code-search.md):
+    # the instances keep no index and send index jobs and searches to them. Not with elasticsearchSecret.
+    # Changing replicas moves repositories between pods: run "Reindex all repositories" afterwards.
+    searchPods:
+      enabled: false
+      replicas: 2
+      # per pod: the index takes about 3-3.5 times the source it holds (all repositories / replicas)
+      size: 50Gi
+      storageClassName: ""
+      resources: {}
 
 persistence:
   size: 20Gi

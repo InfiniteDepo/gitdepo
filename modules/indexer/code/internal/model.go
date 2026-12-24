@@ -58,6 +58,8 @@ type SearchResult struct {
 	Matches     []Match
 	LineNumbers []int
 	LineOffsets []int
+	// Score ranks the result among those of one search; the search pods' results are merged by it.
+	Score float64
 }
 
 // SearchResultLanguages result of top languages count in search results

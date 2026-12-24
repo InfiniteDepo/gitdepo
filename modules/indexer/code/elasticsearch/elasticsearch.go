@@ -355,7 +355,12 @@ func convertResult(searchResult *elastic.SearchResult, kw, hlField string, pageS
 
 		language := res["language"].(string)
 
+		var score float64
+		if hit.Score != nil {
+			score = *hit.Score
+		}
 		hits = append(hits, &internal.SearchResult{
+			Score:       score,
 			RepoID:      int64(res["repo_id"].(float64)),
 			Branch:      res["branch"].(string),
 			Filename:    res["filename"].(string),
