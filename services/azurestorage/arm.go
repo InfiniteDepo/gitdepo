@@ -358,15 +358,15 @@ func sameIPs(records []*armprivatedns.ARecord, ips []string) bool {
 const metaInstall = "gitdepoinstall"
 
 // ensureShare creates the NFS share in the account; one that this installation created already is a success.
-func (c *armClient) ensureShare(ctx context.Context, account, share string) error {
+func (c *armClient) ensureShare(ctx context.Context, account, share string) (quotaGiB int32, err error) {
 	resp, err := c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
 	if err == nil {
 		return c.checkShare(account, share, resp.FileShare)
 	}
 	if !isNotFound(err) {
-		return err
+		return 0, err
 	}
-	_, err = c.shares.Create(ctx, c.cfg.ResourceGroup, account, share, armstorage.FileShare{
+	created, err := c.shares.Create(ctx, c.cfg.ResourceGroup, account, share, armstorage.FileShare{
 		FileShareProperties: &armstorage.FileShareProperties{
 			EnabledProtocols: new(armstorage.EnabledProtocolsNFS),
 			RootSquash:       new(armstorage.RootSquashTypeNoRootSquash),
@@ -374,21 +374,32 @@ func (c *armClient) ensureShare(ctx context.Context, account, share string) erro
 			Metadata:         map[string]*string{metaInstall: new(c.cfg.InstallID)},
 		},
 	}, nil)
+	if err == nil {
+		return shareQuota(created.FileShare, c.cfg.ShareQuotaGiB), nil
+	}
 	if isConflict(err) { // ShareAlreadyExists: created meanwhile, by another instance or another installation
 		resp, err = c.shares.Get(ctx, c.cfg.ResourceGroup, account, share, nil)
 		if err == nil {
 			return c.checkShare(account, share, resp.FileShare)
 		}
 	}
-	return err
+	return 0, err
 }
 
-// checkShare refuses a share this installation didn't create.
-func (c *armClient) checkShare(account, share string, fs armstorage.FileShare) error {
-	if p := fs.FileShareProperties; p == nil || p.Metadata[metaInstall] == nil || *p.Metadata[metaInstall] != c.cfg.InstallID {
-		return permanent(fmt.Errorf("share %s exists in %s but was not created by this installation (metadata %s)", share, account, metaInstall))
+// shareQuota is the provisioned size of a share, def when Azure doesn't say.
+func shareQuota(fs armstorage.FileShare, def int32) int32 {
+	if p := fs.FileShareProperties; p != nil && p.ShareQuota != nil {
+		return *p.ShareQuota
 	}
-	return nil
+	return def
+}
+
+// checkShare refuses a share this installation didn't create, and returns its provisioned size.
+func (c *armClient) checkShare(account, share string, fs armstorage.FileShare) (int32, error) {
+	if p := fs.FileShareProperties; p == nil || p.Metadata[metaInstall] == nil || *p.Metadata[metaInstall] != c.cfg.InstallID {
+		return 0, permanent(fmt.Errorf("share %s exists in %s but was not created by this installation (metadata %s)", share, account, metaInstall))
+	}
+	return shareQuota(fs, c.cfg.ShareQuotaGiB), nil
 }
 
 // shareUsage returns the bytes the share holds, as Azure reports them.

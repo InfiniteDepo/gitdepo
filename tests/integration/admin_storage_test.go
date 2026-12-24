@@ -520,3 +520,54 @@ func TestAdminStorageAzureShares(t *testing.T) {
 	assert.Equal(t, "the <b>limit</b> is reached", failing[5], "the error is text")
 	assert.Equal(t, []string{"p-99", "gdtest3abcd", "Abandoned: its project or owner was deleted", "1", "", "gone"}, cells(2))
 }
+
+// Project shares no project has any more and no repository is on are listed as unused, with their provisioned size
+// and how long old copies are kept on them; gitdepo deletes none.
+func TestAdminStorageUnusedAzureShares(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
+	session := loginUser(t, "user1")
+	ctx := db.DefaultContext
+	moved := &repo_model.RepoGroup{OwnerID: 3, Name: "moved", LowerName: "moved"}
+	plain := &repo_model.RepoGroup{OwnerID: 3, Name: "plain", LowerName: "plain"}
+	used := &repo_model.RepoGroup{OwnerID: 3, Name: "used", LowerName: "used"}
+	require.NoError(t, db.Insert(ctx, moved, plain, used))
+	share := func(g *repo_model.RepoGroup) string { return "p-" + strconv.FormatInt(g.ID, 10) }
+	// moved went to org3 and back: its share is now p-<id>-o3
+	_, err := db.GetEngine(ctx).ID(moved.ID).Cols("share").Update(&repo_model.RepoGroup{Share: share(moved) + "-o3"})
+	require.NoError(t, err)
+	_, err = db.GetEngine(ctx).ID(1).Cols("storage_share").Update(&repo_model.Repository{StorageShare: share(used)})
+	require.NoError(t, err)
+	require.NoError(t, db.Insert(ctx,
+		&repo_model.AzureStorageShare{Share: share(moved), Account: "gdtest3abcd", Ready: true, QuotaGiB: 100},
+		&repo_model.AzureStorageShare{Share: share(moved) + "-o3", Account: "gdtest3abcd", Ready: true, QuotaGiB: 100},
+		&repo_model.AzureStorageShare{Share: share(plain), Account: "gdtest3abcd", Ready: true, QuotaGiB: 100}, // current, empty
+		&repo_model.AzureStorageShare{Share: share(used), Account: "gdtest3abcd", Ready: true, QuotaGiB: 100},  // holds a repository
+		&repo_model.AzureStorageShare{Share: "p-999999", Account: "gdtest3abcd", Ready: true, QuotaGiB: 512},   // project deleted
+		&repo_model.AzureStorageShare{Share: "o-3-direct", Account: "gdtest3abcd", Ready: true, QuotaGiB: 100},
+	))
+	require.NoError(t, db.Insert(ctx, &repo_model.RepoMove{
+		RepoID: 2, Active: -1, State: repo_model.RepoMoveDone, SourceShare: share(moved), TargetShare: share(moved) + "-o3",
+		RetainUntil: 1767225600,
+	}))
+
+	resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+	rows := NewHTMLParser(t, resp.Body).Find("table.unused-shares tbody tr")
+	var got [][]string
+	rows.Each(func(_ int, tr *goquery.Selection) {
+		var texts []string
+		tr.Find("td").Each(func(_ int, td *goquery.Selection) {
+			texts = append(texts, strings.Join(strings.Fields(td.Text()), " "))
+		})
+		got = append(got, texts)
+	})
+	require.Len(t, got, 2)
+	assert.Equal(t, []string{share(moved) + " Unused", "gdtest3abcd", "100 GiB"}, got[0][:3])
+	assert.NotEqual(t, "None: it can be deleted", got[0][3], "an old copy is kept until its retention ends")
+	assert.Equal(t, []string{"p-999999 Unused", "gdtest3abcd", "512 GiB", "None: it can be deleted"}, got[1])
+
+	// none with the local provider
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "local")()
+	resp = session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+	assert.Zero(t, NewHTMLParser(t, resp.Body).Find("table.unused-shares").Length())
+}

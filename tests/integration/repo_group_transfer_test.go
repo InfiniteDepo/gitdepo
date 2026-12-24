@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -551,6 +552,16 @@ func TestRepoGroupTransferKeepsShare(t *testing.T) {
 	repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "kept", GroupID: group.ID})
 	require.NoError(t, err)
 
+	// nor with Azure Files in pool-only mode: every share is in the pool whatever its organization
+	t.Run("Azure pool only", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
+		defer test.MockVariableValue(&setting.RepoStorage.Azure.AccountPerOrg, false)()
+		p, err := repo_service.PreviewRepoGroupTransfer(ctx, admin, group, org17)
+		require.NoError(t, err)
+		assert.Empty(t, p.NewShare)
+		assert.Empty(t, p.StorageMoves)
+	})
+
 	n, err := repo_service.TransferRepoGroup(ctx, admin, group, org17)
 	require.NoError(t, err)
 	assert.Zero(t, n)
@@ -695,4 +706,93 @@ func TestRepoGroupTransferWaitingMoves(t *testing.T) {
 		require.NoError(t, repomove.Run(t.Context(), m.ID))
 		cancelled(t, repos[0], "the repository left the project")
 	})
+}
+
+// notReadyProvider is the local provider with some shares still being prepared, as a new Azure account would be, and
+// some that can never be (broken).
+type notReadyProvider struct {
+	repostorage.Provider
+	notReady map[string]bool
+	broken   map[string]error
+}
+
+func (p notReadyProvider) CreateShare(ctx context.Context, share string) error {
+	if p.notReady[share] {
+		return repostorage.ErrShareNotReady{Share: share}
+	}
+	if err := p.broken[share]; err != nil {
+		return err
+	}
+	return p.Provider.CreateShare(ctx, share)
+}
+
+// A project's moves take a slot only once their target share is ready: while one project's new share is being
+// prepared, its moves wait and another project's moves get the slot. A move whose target can never be ready fails.
+func TestRepoGroupTransferShareNotReady(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+	defer test.MockVariableValue(&repostorage.ProjectShareFollowsOwner, func() bool { return true })()
+	defer test.MockVariableValue(&setting.RepoStorage.ProjectMoveConcurrency, 1)()
+	var enqueued []int64
+	defer test.MockVariableValue(&repomove.Enqueue, func(_ context.Context, id int64) error {
+		enqueued = append(enqueued, id)
+		return nil
+	})()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	moveOf := func(t *testing.T, repo *repo_model.Repository) *repo_model.RepoMove {
+		t.Helper()
+		m := new(repo_model.RepoMove)
+		has, err := db.GetEngine(ctx).Where("repo_id = ?", repo.ID).OrderBy("id DESC").Get(m)
+		require.NoError(t, err)
+		require.True(t, has)
+		return m
+	}
+	var repos []*repo_model.Repository
+	var shares []string
+	for _, name := range []string{"gone", "slow", "fast"} {
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-"+name, "")
+		require.NoError(t, err)
+		repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: name, GroupID: group.ID})
+		require.NoError(t, err)
+		_, err = repo_service.TransferRepoGroup(ctx, admin, group, org17)
+		require.NoError(t, err)
+		repos = append(repos, repo)
+		shares = append(shares, fmt.Sprintf("p-%d-o%d", group.ID, org17.ID))
+	}
+
+	gone, slow, fast := repos[0], repos[1], repos[2]
+	p := notReadyProvider{
+		Provider: repostorage.GetProvider(),
+		notReady: map[string]bool{shares[1]: true},
+		broken:   map[string]error{shares[0]: errors.New("its project or owner no longer exists")},
+	}
+	repostorage.RegisterProvider("test-not-ready", p)
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "test-not-ready")()
+
+	require.NoError(t, repomove.Dispatch(ctx))
+	failed := moveOf(t, gone)
+	assert.Equal(t, repo_model.RepoMoveFailed, failed.State, "its share can never be ready: it fails, as a copy would")
+	assert.Equal(t, "prepare the target: its project or owner no longer exists", failed.Error)
+	assert.NotZero(t, failed.Finished)
+	unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.storage.move_failed", RepoID: gone.ID})
+	busy, err := repo_model.HasActiveRepoMove(ctx, gone.ID)
+	require.NoError(t, err)
+	assert.False(t, busy, "the repository can be moved again")
+	assert.Equal(t, repo_model.RepoMoveWaiting, moveOf(t, slow).State, "its share isn't ready: it takes no slot")
+	assert.Equal(t, []int64{moveOf(t, fast).ID}, enqueued, "the other project's move gets the slot")
+	assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, fast).State)
+
+	// once the share is ready, the next pass starts it (here after the other move ended)
+	p.notReady[shares[1]] = false
+	m := moveOf(t, fast)
+	_, err = repomove.Cancel(ctx, fast, m.ID)
+	require.NoError(t, err)
+	require.NoError(t, repomove.Run(t.Context(), m.ID))
+	enqueued = nil
+	require.NoError(t, repomove.Dispatch(ctx))
+	assert.Equal(t, []int64{moveOf(t, slow).ID}, enqueued)
+	assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, slow).State)
 }

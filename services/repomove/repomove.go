@@ -86,14 +86,15 @@ func Resume(ctx context.Context) error {
 
 // Dispatch starts waiting moves (the ones a project's move to another organization queued) while fewer than
 // STORAGE_PROJECT_MOVE_CONCURRENCY of them run and, with STORAGE_PROJECT_MOVE_BANDWIDTH set, while they copied less
-// than an hour of it in the last hour. It runs after every move, at start and from the cron task; on one instance at a
-// time, so the slots hold across instances.
+// than an hour of it in the last hour, and only once their target share is ready (CreateShare). It runs after every
+// move, at start and from the cron task; on one instance at a time, so the slots hold across instances.
 func Dispatch(ctx context.Context) error {
 	ok, held, release, err := globallock.TryLock(ctx, "repo_move_dispatch")
 	if err != nil || !ok {
 		return err // busy: the instance holding it dispatches
 	}
 	defer release()
+	var notReady []string // the target shares not ready in this pass: their moves wait for the next one
 	for {
 		running, err := repo_model.CountRunningProjectMoves(held)
 		if err != nil || running >= int64(setting.RepoStorage.ProjectMoveConcurrency) {
@@ -105,9 +106,24 @@ func Dispatch(ctx context.Context) error {
 				return err
 			}
 		}
-		m, err := repo_model.NextWaitingRepoMove(held)
+		m, err := repo_model.NextWaitingRepoMove(held, notReady)
 		if err != nil || m == nil {
 			return err
+		}
+		// a move takes a slot only once its target share is there: an account being created (or held back by its
+		// limit) would hold the slot for minutes, for every project of the installation
+		if err := repostorage.GetProvider().CreateShare(held, m.TargetShare); repostorage.IsErrShareNotReady(err) {
+			notReady = append(notReady, m.TargetShare)
+			continue
+		} else if err != nil {
+			// it will never be ready (e.g. the destination organization was deleted): the move fails, as it did when
+			// the copy prepared its target
+			log.Error("Repository move %d: prepare the target: %v", m.ID, err)
+			if err := stop(held, m, repo_model.RepoMoveFailed, fmt.Sprintf("prepare the target: %v", err)); err != nil &&
+				!errors.Is(err, repo_model.ErrRepoMoveStateChanged) {
+				return err
+			}
+			continue
 		}
 		m.State = repo_model.RepoMoveQueued
 		if err := repo_model.UpdateRepoMove(held, m, []string{repo_model.RepoMoveWaiting}); err != nil {
