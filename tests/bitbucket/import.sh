@@ -117,13 +117,22 @@ expect '^rule +partial +PRJ/api HOTFIX -> hotfix/\*\* on imported/platform-team/
 # users are matched or created, the keys skipped, and the import goes on
 expect '^user +reused +alice -> alice: matched by email$'
 expect '^user +reused +bob -> bob: matched by email$'
-expect '^user +created +carol -> carol: created without a password'
-expect '^user +created +dave -> dave: created without a password'
+expect '^user +created +carol -> carol: created as a disabled placeholder: activate it, or merge it into the person'"'"'s account with admin bitbucket-merge-user$'
+expect '^user +created +dave -> dave: created as a disabled placeholder: activate it, or merge it into the person'"'"'s account with admin bitbucket-merge-user$'
 expect '^ssh_key +skipped +user SSH keys -> : the token has no admin rights in Bitbucket$'
 if grep -E '^ssh_key +(created|planned|reused|failed)' "$out/report.txt"; then
   echo "::error::user SSH keys were imported"
   failed=1
 fi
+# carol and dave are disabled placeholders: inactive, sign-in prohibited
+python3 -I - "$work/gitdepo.db" << 'EOF' || failed=1
+import sqlite3, sys
+rows = dict(sqlite3.connect(sys.argv[1]).execute(
+    "SELECT lower_name, is_active = 0 AND prohibit_login = 1 FROM `user` WHERE lower_name IN ('carol', 'dave')").fetchall())
+if rows != {"carol": 1, "dave": 1}:
+    print("::error::expected carol and dave as disabled placeholders:", rows)
+    sys.exit(1)
+EOF
 user_keys=$(python3 -I -c 'import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM public_key WHERE type = 1").fetchone()[0])' "$work/gitdepo.db")
 [ "$user_keys" = 0 ] || { echo "::error::expected no user SSH keys, found $user_keys"; failed=1; }
 expect '^access_token +skipped +PRJ token ci-token .*unmapped'
