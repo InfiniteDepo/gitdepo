@@ -74,12 +74,9 @@ func testSearchRepo(t *testing.T, indexer bool) {
 
 	testSearch(t, "/user2/repo1/search?q=Description&page=1", []string{"README.md"}, indexer)
 
-	req := NewRequest(t, "HEAD", "/user2/repo1/search/branch/"+repo.DefaultBranch)
-	if indexer {
-		MakeRequest(t, req, http.StatusNotFound)
-	} else {
-		MakeRequest(t, req, http.StatusOK)
-	}
+	// a search at a ref is exact (git grep), with or without the indexer
+	MakeRequest(t, NewRequest(t, "HEAD", "/user2/repo1/search/branch/"+repo.DefaultBranch), http.StatusOK)
+	testSearch(t, "/user2/repo1/search/branch/"+repo.DefaultBranch+"?q=Description&page=1", []string{"README.md"}, false)
 
 	defer test.MockVariableValue(&setting.Indexer.IncludePatterns, setting.IndexerGlobFromString("**.txt"))()
 	defer test.MockVariableValue(&setting.Indexer.ExcludePatterns, setting.IndexerGlobFromString("**/y/**"))()
@@ -139,8 +136,8 @@ func testSearch(t *testing.T, rawURL string, expected []string, indexer bool) {
 	doc := NewHTMLParser(t, resp.Body)
 	container := doc.Find(".repository").Find(".ui.container")
 
-	branchDropdown := container.Find(".js-branch-tag-selector")
-	assert.Equal(t, indexer, len(branchDropdown.Nodes) == 0)
+	// the ref selector is always there: choosing a ref searches it exactly
+	assert.NotEmpty(t, container.Find(".js-branch-tag-selector").Nodes)
 
 	dropdownOptions := container.
 		Find(".menu[data-test-tag=fuzzy-dropdown]").

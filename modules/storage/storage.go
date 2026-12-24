@@ -103,6 +103,9 @@ var (
 	// RepoArchives represents repository archives storage
 	RepoArchives ObjectStorage = UninitializedStorage
 
+	// Backups represents the storage of repository bundles (see services/repobundle)
+	Backups ObjectStorage = UninitializedStorage
+
 	// Packages represents packages storage
 	Packages ObjectStorage = UninitializedStorage
 
@@ -120,6 +123,7 @@ func Init() error {
 		initRepoAvatars,
 		initLFS,
 		initRepoArchives,
+		initBackups,
 		initPackages,
 		initActions,
 	} {
@@ -179,6 +183,16 @@ func initRepoAvatars() (err error) {
 func initRepoArchives() (err error) {
 	log.Info("Initialising Repository Archive storage with type: %s", setting.RepoArchive.Storage.Type)
 	RepoArchives, err = NewStorage(setting.RepoArchive.Storage.Type, setting.RepoArchive.Storage)
+	return err
+}
+
+func initBackups() (err error) {
+	if !setting.Backups.Enabled {
+		Backups = DiscardStorage("Backups aren't enabled")
+		return nil
+	}
+	log.Info("Initialising Backups storage with type: %s", setting.Backups.Storage.Type)
+	Backups, err = NewStorage(setting.Backups.Storage.Type, setting.Backups.Storage)
 	return err
 }
 
