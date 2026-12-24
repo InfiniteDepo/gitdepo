@@ -37,6 +37,9 @@ func useIndexer(t *testing.T, idx internal.Indexer) {
 }
 
 func search(opts *SearchOptions) error {
+	if opts.RepoIDs == nil {
+		opts.RepoIDs = []int64{1}
+	}
 	_, _, _, err := PerformSearch(context.Background(), opts)
 	return err
 }
@@ -108,7 +111,7 @@ func TestPerformSearchResultBranch(t *testing.T) {
 			{Filename: "b.go", Content: "x", Branch: "HEAD"},
 			{Filename: "c.go", Content: "x", Branch: "dev"},
 		}})
-		opts.Keyword, opts.Paginator = "x", page
+		opts.Keyword, opts.Paginator, opts.RepoIDs = "x", page, []int64{1}
 		_, res, _, err := PerformSearch(context.Background(), opts)
 		require.NoError(t, err)
 		branches := make([]string, 0, len(res))

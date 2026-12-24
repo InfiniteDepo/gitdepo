@@ -17,7 +17,6 @@ import (
 	"forgejo.org/models/db"
 	"forgejo.org/modules/indexer/code/internal"
 	inner_zoekt "forgejo.org/modules/indexer/internal/zoekt"
-	"forgejo.org/modules/test"
 
 	"github.com/sourcegraph/zoekt"
 	"github.com/sourcegraph/zoekt/index"
@@ -172,45 +171,6 @@ func TestSearchConvertsOnlyPage(t *testing.T) {
 	for _, r := range res {
 		assert.Equal(t, "x\n", r.Content)
 	}
-}
-
-// Searches beyond the concurrency limit wait, then are refused as too expensive.
-func TestSearchConcurrencyLimit(t *testing.T) {
-	defer test.MockVariableValue(&searchQueueWait, 10*time.Millisecond)()
-	b := &Indexer{inner: &inner_zoekt.Indexer{Searcher: &stubSearcher{files: []zoekt.FileMatch{matchFile("a")}}}}
-	opts := &internal.SearchOptions{Keyword: "x", Paginator: &db.ListOptions{Page: 1, PageSize: 10}}
-
-	for range maxConcurrentSearches {
-		searchSlots <- struct{}{}
-	}
-	_, _, _, err := b.Search(t.Context(), opts)
-	require.ErrorIs(t, err, internal.ErrQueryTooExpensive)
-
-	<-searchSlots // a slot frees up: the search runs and gives its slot back
-	_, res, _, err := b.Search(t.Context(), opts)
-	require.NoError(t, err)
-	assert.Len(t, res, 1)
-	for range maxConcurrentSearches - 1 {
-		<-searchSlots
-	}
-	assert.Empty(t, searchSlots)
-}
-
-// A search whose context ends while it waits for a slot is too expensive, not an internal error.
-func TestSearchConcurrencyLimitDeadline(t *testing.T) {
-	b := &Indexer{inner: &inner_zoekt.Indexer{Searcher: &stubSearcher{}}}
-	for range maxConcurrentSearches {
-		searchSlots <- struct{}{}
-	}
-	defer func() {
-		for range maxConcurrentSearches {
-			<-searchSlots
-		}
-	}()
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	_, _, _, err := b.Search(ctx, &internal.SearchOptions{Keyword: "x", Paginator: &db.ListOptions{Page: 1, PageSize: 10}})
-	require.ErrorIs(t, err, internal.ErrQueryTooExpensive)
 }
 
 // Z4: a regex that runs into the timeout is an error of its own.

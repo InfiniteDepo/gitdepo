@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -378,6 +379,25 @@ func extractAggs(searchResult *elastic.SearchResult) []*internal.SearchResultLan
 	return searchResultLanguages
 }
 
+// maxTermsCount is Elasticsearch's default index.max_terms_count: a terms query with more values is refused.
+const maxTermsCount = 65536
+
+// repoIDsQuery matches the documents of the repositories ids, in terms queries of at most maxTermsCount values.
+func repoIDsQuery(ids []int64) elastic.Query {
+	clauses := make([]elastic.Query, 0, (len(ids)+maxTermsCount-1)/maxTermsCount)
+	for chunk := range slices.Chunk(ids, maxTermsCount) {
+		values := make([]any, len(chunk))
+		for i, id := range chunk {
+			values[i] = id
+		}
+		clauses = append(clauses, elastic.NewTermsQuery("repo_id", values...))
+	}
+	if len(clauses) == 1 {
+		return clauses[0]
+	}
+	return elastic.NewBoolQuery().Should(clauses...).MinimumNumberShouldMatch(1)
+}
+
 // Search searches for codes and language stats by given conditions.
 func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int64, []*internal.SearchResult, []*internal.SearchResultLanguages, error) {
 	searchType := esMultiMatchTypePhrase
@@ -399,12 +419,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 	query := elastic.NewBoolQuery()
 	query = query.Must(kwQuery)
 	if len(opts.RepoIDs) > 0 {
-		repoStrs := make([]any, 0, len(opts.RepoIDs))
-		for _, repoID := range opts.RepoIDs {
-			repoStrs = append(repoStrs, repoID)
-		}
-		repoQuery := elastic.NewTermsQuery("repo_id", repoStrs...)
-		query = query.Must(repoQuery)
+		query = query.Must(repoIDsQuery(opts.RepoIDs))
 	}
 	switch {
 	case opts.AllBranches:
