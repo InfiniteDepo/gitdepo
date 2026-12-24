@@ -99,7 +99,7 @@ expect() {
 }
 expect '^repository +created +PRJ/api -> imported/platform-team/api'
 expect '^repository +created +OPS/deploy -> imported/operations/deploy'
-expect '^pull_request +partial +PRJ/api #1 .*1 task\(s\) imported as comments.*1 outdated inline comment\(s\)'
+expect '^pull_request +partial +PRJ/api #1 .*1 outdated inline comment\(s\), shown as outdated'
 # mapped onto the branch rules, merge styles and commit statuses, with what was left out in the reason
 expect '^default_reviewers +partial +PRJ/api default reviewers [0-9]+: from any branch to branch main: bob, carol, 1 approval\(s\) -> main .*: reviewers dropped: carol \(created by this run\)$'
 expect '^default_reviewers +partial +PRJ default reviewers [0-9]+: from any branch to pattern release/\*: alice, dave, 0 approval\(s\) -> \{release/\*,\*\*/release/\*\} .*: reviewers dropped: dave \(created by this run\)$'
@@ -147,6 +147,11 @@ outdated = db.execute(f"SELECT tree_path FROM comment WHERE type = 21 AND invali
 print("outdated code comments:", outdated)
 if outdated != [("old.txt",)]:
     errors.append("the outdated comment on old.txt")
+tasks = db.execute(f"""SELECT pull_task.content, pull_task.is_done, comment.content FROM pull_task
+                       JOIN comment ON comment.id = pull_task.comment_id WHERE pull_task.issue_id = ({pr})""").fetchall()
+print("tasks:", tasks)
+if tasks != [("Add tests before merging.", 0, "Add tests before merging.")]:
+    errors.append("the open task, made from its comment")
 if errors:
     print("::error::missing in the imported pull request: " + ", ".join(errors))
     sys.exit(1)

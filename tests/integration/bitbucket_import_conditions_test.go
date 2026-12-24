@@ -30,8 +30,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestBitbucketImportConditions imports a pull request with reviewers in every state, an outdated inline comment and a
-// task, and a repository with default reviewers, required builds, merge checks, merge strategies and build statuses:
+// TestBitbucketImportConditions imports a pull request with reviewers in every state, an outdated inline comment, an
+// open task and a resolved inline one, and a repository with default reviewers, required builds, merge checks, merge strategies and build statuses:
 // what gitdepo has an equivalent for becomes part of the branch rules, merge styles and commit statuses, the rest is
 // in the report, and nothing in it fails the repository. A second run reuses all of it.
 func TestBitbucketImportConditions(t *testing.T) {
@@ -51,7 +51,15 @@ func TestBitbucketImportConditions(t *testing.T) {
 			return map[string]any{"displayId": branch, "latestCommit": commit, "repository": map[string]any{"slug": "app", "project": map[string]string{"key": "REV"}}}
 		}
 		comment := func(id int, author map[string]any, text, severity string) map[string]any {
-			return map[string]any{"id": id, "text": text, "author": author, "severity": severity, "createdDate": 1700000100000, "updatedDate": 1700000100000}
+			c := map[string]any{"id": id, "text": text, "author": author, "severity": severity, "createdDate": 1700000100000, "updatedDate": 1700000100000}
+			if severity == "BLOCKER" {
+				c["state"] = "OPEN"
+			}
+			return c
+		}
+		resolved := func(c map[string]any) map[string]any {
+			c["state"] = "RESOLVED"
+			return c
 		}
 		anchor := func(line int, toHash string, orphaned bool) map[string]any {
 			return map[string]any{"path": "README.md", "line": line, "lineType": "ADDED", "fileType": "TO", "toHash": toHash, "diffType": "EFFECTIVE", "orphaned": orphaned}
@@ -89,7 +97,7 @@ func TestBitbucketImportConditions(t *testing.T) {
 				},
 				map[string]any{
 					"id": 103, "action": "COMMENTED", "commentAction": "ADDED", "createdDate": 1700000300000, "user": usr(9, "carol"),
-					"comment": comment(23, usr(9, "carol"), "Rename this.", "NORMAL"), "commentAnchor": anchor(2, head, false),
+					"comment": resolved(comment(23, usr(9, "carol"), "Rename this.", "BLOCKER")), "commentAnchor": anchor(2, head, false),
 				},
 				map[string]any{
 					"id": 102, "action": "COMMENTED", "commentAction": "ADDED", "createdDate": 1700000200000, "user": usr(8, "bob"),
@@ -256,7 +264,7 @@ func TestBitbucketImportConditions(t *testing.T) {
 
 		pr := findBitbucketItem(t, report, "pull_request", "REV/app #1", "")
 		assert.Equal(t, migrations.BitbucketPartial, pr.Status)
-		assert.Equal(t, "1 task(s) imported as comments, open or resolved state not kept; 1 outdated inline comment(s), shown as outdated", pr.Reason)
+		assert.Equal(t, "1 outdated inline comment(s), shown as outdated", pr.Reason, "tasks are imported as tasks")
 
 		issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{RepoID: repo.ID, Index: 1})
 		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{IssueID: issue.ID})
@@ -286,7 +294,17 @@ func TestBitbucketImportConditions(t *testing.T) {
 				assert.NotEmpty(t, c.Patch)
 			}
 		}
-		unittest.AssertExistsAndLoadBean(t, &issues_model.Comment{IssueID: issue.ID, Type: issues_model.CommentTypeComment, Content: "Add tests first."})
+		taskComment := unittest.AssertExistsAndLoadBean(t, &issues_model.Comment{IssueID: issue.ID, Type: issues_model.CommentTypeComment, Content: "Add tests first."})
+		inlineTask := unittest.AssertExistsAndLoadBean(t, &issues_model.Comment{IssueID: issue.ID, Type: issues_model.CommentTypeCode, Content: "Rename this."})
+		tasks, err := issues_model.FindPullTasks(ctx, issue.ID)
+		require.NoError(t, err)
+		require.Len(t, tasks, 2)
+		for _, task := range tasks {
+			assert.Equal(t, issue.PosterID, task.AssigneeID, "assigned to the author, as a task created from a comment")
+			assert.EqualValues(t, 1700000100, task.CreatedUnix)
+		}
+		assert.Equal(t, []any{taskComment.ID, "Add tests first.", false, taskComment.PosterID}, []any{tasks[0].CommentID, tasks[0].Content, tasks[0].IsDone, tasks[0].CreatorID})
+		assert.Equal(t, []any{inlineTask.ID, "Rename this.", true, inlineTask.PosterID}, []any{tasks[1].CommentID, tasks[1].Content, tasks[1].IsDone, tasks[1].CreatorID})
 
 		// a second run reuses all of it
 		report, err = migrations.ImportBitbucket(ctx, "user2", org.Name, migrations.BitbucketImportOptions{
@@ -304,6 +322,7 @@ func TestBitbucketImportConditions(t *testing.T) {
 				}
 			}
 		}
+		assert.Equal(t, 2, unittest.GetCount(t, &issues_model.PullTask{IssueID: issue.ID}), "no task is imported twice")
 
 		// merge styles changed in gitdepo stay
 		cfg.AllowRebase = true

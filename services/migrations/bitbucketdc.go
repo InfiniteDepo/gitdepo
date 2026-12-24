@@ -476,8 +476,8 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		}
 		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
 		result.Context = prCtx
-		if prCtx.tasks > 0 || prCtx.outdated > 0 {
-			notes = append(notes, bitbucketPRNote{Number: pr.ID, Tasks: prCtx.tasks, Outdated: prCtx.outdated})
+		if prCtx.outdated > 0 {
+			notes = append(notes, bitbucketPRNote{Number: pr.ID, Outdated: prCtx.outdated})
 		}
 
 		prs = append(prs, result)
@@ -503,7 +503,6 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 type bitbucketPRContext struct {
 	comments []*base.Comment
 	reviews  []*base.Review
-	tasks    int // tasks (blocker comments), imported as plain comments
 	outdated int // inline comments Bitbucket marks outdated (orphaned)
 }
 
@@ -559,7 +558,20 @@ type bitbucketComment struct {
 	CreatedDate int64              `json:"createdDate"`
 	UpdatedDate int64              `json:"updatedDate"`
 	Severity    string             `json:"severity"` // BLOCKER for a task
+	State       string             `json:"state"`    // a task's OPEN or RESOLVED
 	Comments    []bitbucketComment `json:"comments"`
+}
+
+// task returns the state of a comment that is a task, "" for any other comment.
+func (c bitbucketComment) task() string {
+	switch {
+	case c.Severity != "BLOCKER":
+		return ""
+	case c.State == "RESOLVED":
+		return base.TaskDone
+	default:
+		return base.TaskOpen
+	}
 }
 
 // addCommentThread flattens a comment and its replies into plain comments; replies carry
@@ -567,9 +579,6 @@ type bitbucketComment struct {
 func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, replyTo int64, seen map[int64]bool) {
 	if !seen[c.ID] {
 		seen[c.ID] = true
-		if c.Severity == "BLOCKER" {
-			p.tasks++
-		}
 		comment := &base.Comment{
 			IssueIndex:  prID,
 			Index:       c.ID,
@@ -579,6 +588,7 @@ func (p *bitbucketPRContext) addCommentThread(prID int64, c bitbucketComment, re
 			Created:     time.UnixMilli(c.CreatedDate),
 			Updated:     time.UnixMilli(c.UpdatedDate),
 			Content:     c.Text,
+			Task:        c.task(),
 		}
 		if replyTo != 0 {
 			comment.Meta = map[string]any{"ReplyTo": replyTo}
@@ -611,9 +621,6 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 	collect = func(cc bitbucketComment) {
 		if !seen[cc.ID] {
 			seen[cc.ID] = true
-			if cc.Severity == "BLOCKER" {
-				p.tasks++
-			}
 			review.Comments = append(review.Comments, &base.ReviewComment{
 				ID:              cc.ID,
 				Content:         cc.Text,
@@ -627,6 +634,7 @@ func (p *bitbucketPRContext) addInlineThread(prID int64, c bitbucketComment, tre
 				PosterName:      cc.Author.Name,
 				CreatedAt:       time.UnixMilli(cc.CreatedDate),
 				UpdatedAt:       time.UnixMilli(cc.UpdatedDate),
+				Task:            cc.task(),
 			})
 		}
 		for _, child := range cc.Comments {

@@ -578,7 +578,42 @@ func (g *GiteaLocalUploader) CreateComments(comments ...*base.Comment) error {
 	if err := issues_model.InsertIssueComments(g.ctx, cms); err != nil {
 		return err
 	}
+	var tasks []*issues_model.PullTask
+	for i, cm := range cms {
+		if task := pullTask(g.issues[comments[i].IssueIndex], cm, comments[i].Content, comments[i].Task); task != nil {
+			tasks = append(tasks, task)
+		}
+	}
+	if err := g.insertPullTasks(tasks); err != nil {
+		return err
+	}
 	return g.resolveReplyLinks(comments, cms)
+}
+
+// pullTask returns the task of a migrated comment that is one (state is base.TaskOpen or base.TaskDone) on a pull
+// request, nil for any other comment. Like a task created from a comment, it is assigned to the pull request's poster.
+func pullTask(issue *issues_model.Issue, cm *issues_model.Comment, content, state string) *issues_model.PullTask {
+	if state == "" || !issue.IsPull {
+		return nil
+	}
+	return &issues_model.PullTask{
+		IssueID:     issue.ID,
+		CommentID:   cm.ID,
+		Content:     util.TruncateRunes(content, 255),
+		CreatorID:   cm.PosterID,
+		AssigneeID:  issue.PosterID,
+		IsDone:      state == base.TaskDone,
+		CreatedUnix: cm.CreatedUnix,
+		UpdatedUnix: cm.UpdatedUnix,
+	}
+}
+
+func (g *GiteaLocalUploader) insertPullTasks(tasks []*issues_model.PullTask) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	_, err := db.GetEngine(g.ctx).NoAutoTime().Insert(tasks)
+	return err
 }
 
 // resolveReplyLinks prepends to each reply (Meta["ReplyTo"] = parent comment Index) the
@@ -955,6 +990,12 @@ func convertReviewState(state string) issues_model.ReviewType {
 // CreateReviews create pull request reviews of currently migrated issues
 func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 	cms := make([]*issues_model.Review, 0, len(reviews))
+	type reviewTask struct {
+		issue          *issues_model.Issue
+		comment        *issues_model.Comment
+		content, state string
+	}
+	var tasks []reviewTask
 	for _, review := range reviews {
 		var issue *issues_model.Issue
 		issue, ok := g.issues[review.IssueIndex]
@@ -1078,10 +1119,20 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 			}
 
 			cm.Comments = append(cm.Comments, &c)
+			if comment.Task != "" {
+				tasks = append(tasks, reviewTask{issue, &c, comment.Content, comment.Task})
+			}
 		}
 	}
 
-	return issues_model.InsertReviews(g.ctx, cms)
+	if err := issues_model.InsertReviews(g.ctx, cms); err != nil {
+		return err
+	}
+	pullTasks := make([]*issues_model.PullTask, 0, len(tasks))
+	for _, t := range tasks { // the comments have their IDs now
+		pullTasks = append(pullTasks, pullTask(t.issue, t.comment, t.content, t.state))
+	}
+	return g.insertPullTasks(pullTasks)
 }
 
 // Rollback when migrating failed, this will rollback all the changes.

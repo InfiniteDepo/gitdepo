@@ -25,7 +25,15 @@ type Comment struct {
 	Content     string
 	Reactions   []*Reaction
 	Meta        map[string]any `yaml:"meta,omitempty"` // see models/issues/comment.go for fields in Comment struct
+	// Task makes a comment of a pull request also a task: TaskOpen or TaskDone
+	Task string `yaml:"task,omitempty"`
 }
+
+// The states of a comment that is a task.
+const (
+	TaskOpen = "open"
+	TaskDone = "done"
+)
 
 // GetExternalName ExternalUserMigrated interface
 func (c *Comment) GetExternalName() string { return c.PosterName }

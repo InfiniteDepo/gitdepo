@@ -16,7 +16,6 @@ const BitbucketPartial = "partial"
 // bitbucketPRNote counts what a pull request carried that gitdepo imports only in part.
 type bitbucketPRNote struct {
 	Number   int64
-	Tasks    int // imported as comments: their open or resolved state is lost
 	Outdated int // inline comments imported as outdated
 }
 
@@ -46,16 +45,9 @@ func bitbucketNotesFrom(ctx context.Context) *bitbucketNotes {
 // addBitbucketPRNotes reports the pull requests of a migrated repository that were imported in part.
 func addBitbucketPRNotes(report *BitbucketImportReport, repo *BitbucketImportItem, notes *bitbucketNotes) {
 	for _, n := range notes.prs {
-		var parts []string
-		if n.Tasks > 0 {
-			parts = append(parts, fmt.Sprintf("%d task(s) imported as comments, open or resolved state not kept", n.Tasks))
-		}
-		if n.Outdated > 0 {
-			parts = append(parts, fmt.Sprintf("%d outdated inline comment(s), shown as outdated", n.Outdated))
-		}
 		report.Items = append(report.Items, &BitbucketImportItem{
 			Kind: "pull_request", Bitbucket: fmt.Sprintf("%s #%d", repo.Bitbucket, n.Number), Name: fmt.Sprintf("%s#%d", repo.Name, n.Number),
-			Status: BitbucketPartial, Reason: strings.Join(parts, "; "),
+			Status: BitbucketPartial, Reason: fmt.Sprintf("%d outdated inline comment(s), shown as outdated", n.Outdated),
 		})
 	}
 }
