@@ -2231,10 +2231,9 @@ func registerRoutes(m *web.Route) {
 		m.Get("/watchers", context.RepoRef(), repo.Watchers)
 		m.Group("/search", func() {
 			m.Get("", context.RepoRef(), repo.Search)
-			if !setting.Indexer.RepoIndexerEnabled {
-				m.Get("/branch/*", context.RepoRefByType(context.RepoRefBranch), repo.Search)
-				m.Get("/tag/*", context.RepoRefByType(context.RepoRefTag), repo.Search)
-			}
+			m.Get("/branch/*", context.RepoRefByType(context.RepoRefBranch), repo.Search)
+			m.Get("/tag/*", context.RepoRefByType(context.RepoRefTag), repo.Search)
+			m.Get("/commit/*", context.RepoRefByType(context.RepoRefCommit), repo.Search)
 		}, reqRepoCodeReader, common.RateLimitHeavy)
 	}, ignSignIn, context.RepoAssignment, context.UnitTypes())
 
