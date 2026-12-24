@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
@@ -47,6 +48,7 @@ type bitbucketDeltaPull struct {
 	Body      string
 	State     string
 	Head      string
+	Merge     string // the merge commit of a merged pull request
 	Updated   int64
 	Reviewers []map[string]any
 	Comments  []*bitbucketDeltaComment
@@ -98,6 +100,9 @@ func serveBitbucketDeltaPulls(m *bitbucketMock, srv *bitbucketDeltaServer, maste
 				}
 				if p.State != "OPEN" {
 					v["closedDate"] = p.Updated
+				}
+				if p.Merge != "" {
+					v["properties"] = map[string]any{"mergeCommit": map[string]any{"id": p.Merge}}
 				}
 				values = append(values, v)
 			}
@@ -362,6 +367,56 @@ func TestBitbucketImportDelta(t *testing.T) {
 			refs, err := exec.Command("git", "-C", svc.RepoPath(), "for-each-ref", "refs/bitbucket-delta/").Output()
 			require.NoError(t, err)
 			assert.Empty(t, strings.TrimSpace(string(refs)))
+		})
+
+		t.Run("branches and tags follow Bitbucket and nothing of gitdepo's is lost", func(t *testing.T) {
+			local := func(ref string) string {
+				out, err := exec.Command("git", "-C", svc.RepoPath(), "rev-parse", "--verify", "--quiet", ref).Output()
+				if err != nil {
+					return ""
+				}
+				return strings.TrimSpace(string(out))
+			}
+			// Bitbucket: #4 is merged into master with a merge commit; a release branch, a topic branch and a tag are new
+			merge := git("commit-tree", master+"^{tree}", "-p", master, "-p", branch2, "-m", "Merge pull request #4")
+			git("update-ref", "refs/heads/master", merge)
+			git("update-ref", "refs/heads/release", master)
+			git("update-ref", "refs/heads/topic", branch2)
+			git("tag", "v1", master)
+			git("update-server-info")
+			mu.Lock()
+			pulls[4].State, pulls[4].Merge, pulls[4].Updated = "MERGED", merge, 1700001100000
+			mu.Unlock()
+			got := run(t, 1700001160)
+			assert.Equal(t, migrations.BitbucketUpdated+": 1 branches updated, 2 new branches, 1 new tags", got["refs DLT/svc"])
+			assert.Equal(t, migrations.BitbucketUpdated+": 1 updated, 0 new", got["pull_requests DLT/svc"])
+			assert.Equal(t, merge, local("refs/heads/master"), "fast-forwarded")
+			assert.Equal(t, master, local("refs/heads/release"))
+			assert.Equal(t, master, local("refs/tags/v1^{commit}"))
+			_, pr4 := pull(4)
+			assert.True(t, pr4.HasMerged)
+			assert.Equal(t, merge, pr4.MergedCommitID)
+			assert.Equal(t, merge, local(pr4.MergedCommitID+"^{commit}"), "the merge commit is in gitdepo")
+			unittest.AssertExistsAndLoadBean(t, &git_model.Branch{RepoID: svc.ID, Name: "topic"})
+			unittest.AssertExistsAndLoadBean(t, &repo_model.Release{RepoID: svc.ID, TagName: "v1"})
+
+			// gitdepo protects release; Bitbucket rewrites release and topic, moves v1 and deletes branch2
+			require.NoError(t, db.Insert(db.DefaultContext, &git_model.ProtectedBranch{RepoID: svc.ID, RuleName: "release"}))
+			rewritten := git("commit-tree", master+"^{tree}", "-m", "Rewritten")
+			git("update-ref", "refs/heads/release", rewritten)
+			git("update-ref", "refs/heads/topic", rewritten)
+			git("tag", "-f", "v1", merge)
+			git("update-ref", "-d", "refs/heads/branch2")
+			git("update-server-info")
+			got = run(t, 1700001260)
+			assert.Equal(t, migrations.BitbucketUpdated+": 1 branches updated, 0 new branches, 0 new tags; rewritten in Bitbucket and followed: topic", got["refs DLT/svc"])
+			assert.Equal(t, migrations.BitbucketPartial+": the protected branch doesn't fast-forward to Bitbucket's tip: gitdepo's kept", got["branch DLT/svc release"])
+			assert.Equal(t, migrations.BitbucketPartial+": the tag points to another commit in Bitbucket: gitdepo's kept", got["tag DLT/svc v1"])
+			assert.Equal(t, migrations.BitbucketPartial+": deleted in Bitbucket: kept in gitdepo", got["branch DLT/svc branch2"])
+			assert.Equal(t, master, local("refs/heads/release"), "never moved backwards")
+			assert.Equal(t, rewritten, local("refs/heads/topic"))
+			assert.Equal(t, master, local("refs/tags/v1^{commit}"))
+			assert.Equal(t, branch2, local("refs/heads/branch2"))
 		})
 	})
 }

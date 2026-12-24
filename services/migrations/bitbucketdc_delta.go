@@ -23,7 +23,6 @@ import (
 	"forgejo.org/modules/log"
 	base "forgejo.org/modules/migration"
 	repo_module "forgejo.org/modules/repository"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -217,23 +216,13 @@ func addBitbucketDeltaReport(report *BitbucketImportReport, ritem *BitbucketImpo
 // fetchBitbucketPullHeads fetches the heads of the open pull requests (Bitbucket keeps refs/pull-requests/<n>/from
 // only for them) under bitbucketDeltaRef. Only the objects are new: no branch or tag of the repository changes.
 func fetchBitbucketPullHeads(ctx context.Context, repo *repo_model.Repository, cloneURL, token string) error {
-	header := ""
-	if token != "" {
-		header = "Bearer " + token
-	}
-	env, err := git.AuthorizationEnv(cloneURL, header)
+	cmd, env, err := bitbucketRemote(ctx, cloneURL, token)
 	if err != nil {
 		return err
 	}
-	cmd := git.NewCommand(ctx, "-c", "http.followRedirects=false")
-	if setting.Migrations.SkipTLSVerify {
-		cmd.AddArguments("-c", "http.sslVerify=false")
-	}
-	_, stderr, err := cmd.AddArguments("fetch", "--no-tags", "--quiet").
-		AddDashesAndList(cloneURL, "+"+git.PullRequestsPrefix+"*/from:"+bitbucketDeltaRef+"*").
-		RunStdString(&git.RunOpts{Dir: repo.RepoPath(), Env: env, Timeout: 30 * time.Minute})
-	if err != nil {
-		return fmt.Errorf("fetching the pull request heads: %w: %s", err, util.SanitizeCredentialURLs(stderr))
+	if _, err := runBitbucketRemote(repo, cmd.AddArguments("fetch", "--no-tags", "--quiet").
+		AddDashesAndList(cloneURL, "+"+git.PullRequestsPrefix+"*/from:"+bitbucketDeltaRef+"pulls/*"), env); err != nil {
+		return fmt.Errorf("fetching the pull request heads: %w", err)
 	}
 	return nil
 }
@@ -283,7 +272,7 @@ func (x *bitbucketDelta) create(pr *base.PullRequest) error {
 // setDeltaHead takes the head of an open pull request from the fetched heads: fetched after the list was read, it is
 // the newer one when the pull request moved meanwhile (the next run reads it again, by its updatedDate).
 func (x *bitbucketDelta) setDeltaHead(pr *base.PullRequest) error {
-	if fetched, err := gitRefCommit(x.ctx, x.repo, fmt.Sprintf("%s%d", bitbucketDeltaRef, pr.Number)); err == nil {
+	if fetched, err := gitRefCommit(x.ctx, x.repo, fmt.Sprintf("%spulls/%d", bitbucketDeltaRef, pr.Number)); err == nil {
 		pr.Head.SHA = fetched
 	}
 	return nil
