@@ -77,7 +77,6 @@
 				</ul>
 				<p>
 					{{if .Outside}}{{ctx.Locale.TrPluralString .Count "repo.dependencies.unpinned_outside_hint" .Locks}}{{else}}{{ctx.Locale.TrPluralString .Count "repo.dependencies.unpinned_hint" .Locks}}{{end}}
-					{{if .PyPI}}{{ctx.Locale.Tr "repo.dependencies.unpinned_pypi"}}{{end}}
 				</p>
 			</div>
 		{{end}}

@@ -145,7 +145,7 @@
 				{{if .BranchFilter.Deleted}}
 				{{if not .RepoWritesLocked}}<button class="ui small primary button tw-ml-auto" id="branch-restore-selected" form="restore-selected-form" disabled></button>{{end}}
 				{{else}}
-				<button type="button" class="ui small red button tw-ml-auto" id="branch-delete-selected" disabled></button>
+				{{if not .RepoDeletesLocked}}<button type="button" class="ui small red button tw-ml-auto" id="branch-delete-selected" disabled></button>{{end}}
 				{{end}}
 			</div>
 		</div>
@@ -280,7 +280,7 @@
 												{{svg "octicon-reply"}}
 											</span>
 										</button>
-									{{else if and (not .DBBranch.IsDeleted) .CanDelete}}
+									{{else if and (not .DBBranch.IsDeleted) .CanDelete (not $.RepoDeletesLocked)}}
 										<button class="btn interact-bg tw-p-2 delete-button delete-branch-button" data-url="{{$.Link}}/delete?name={{.DBBranch.Name}}&page={{$.Page.Paginater.Current}}" data-tooltip-content="{{ctx.Locale.Tr "repo.branch.delete" (.DBBranch.Name)}}" data-name="{{.DBBranch.Name}}" data-modal-id="delete-branch">
 											{{svg "octicon-trash"}}
 										</button>

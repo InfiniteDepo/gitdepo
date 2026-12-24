@@ -68,6 +68,7 @@ type stackView struct {
 
 	Parent        *stackRow   // the pull request this one is based on, nil if it is the bottom
 	Chain         []*stackRow // the pull requests merged by Merge stack, bottom first, this one last
+	CanRestack    bool        // the viewer may restack the chain and some pull request of it needs it
 	ChainLinks    template.HTML
 	CanMerge      bool          // the viewer may merge the stack
 	MergeQueue    bool          // the base requires the merge queue, so there is no Merge stack
@@ -188,6 +189,12 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 	view.Parent = rowsByIndex[stack.Entries[current].ParentIndex]
 	view.Chain = view.Rows[:current+1]
 	ctx.Data["Stack"] = view
+	if ctx.Doer != nil && !ctx.Repo.WritesLocked() && !ctx.Repo.Repository.IsArchived && len(view.Chain) <= pull_service.MaxMergeStackSize {
+		if view.CanRestack, err = canRestackChain(ctx, stack.Entries[:current+1]); err != nil {
+			ctx.ServerError("canRestackChain", err)
+			return
+		}
+	}
 	if view.Parent == nil {
 		return
 	}
@@ -267,6 +274,31 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 	}
 }
 
+// canRestackChain reports whether some pull request of chain needs a restack and the viewer may rewrite the head
+// branch of each one that does: the bottom one if it still carries commits of a merged former parent, the others if
+// their parent has commits they lack.
+func canRestackChain(ctx *context.Context, chain []*pull_service.StackEntry) (bool, error) {
+	needed := false
+	for i, e := range chain {
+		needs := i > 0 && e.PR.CommitsBehind > 0
+		if i == 0 {
+			head, err := pull_service.FormerParentHead(ctx, ctx.Repo.GitRepo, e.PR)
+			if err != nil {
+				return false, err
+			}
+			needs = head != ""
+		}
+		if !needs {
+			continue
+		}
+		if ok, err := pull_service.CanRestack(ctx, ctx.Doer, e.PR); err != nil || !ok {
+			return false, err
+		}
+		needed = true
+	}
+	return needed, nil
+}
+
 // maxStackChildren is the most pull requests the merge dialog lists by name.
 const maxStackChildren = 20
 
@@ -339,13 +371,25 @@ func lowerFirst(s string) string {
 // about the pull request that stopped the merge but about the stack as a whole.
 func stackCause(ctx *context.Context, issue *issues_model.Issue, stopped int64, merged int, cause error) (reason any, alone, ok bool) {
 	var disallowed models.ErrDisallowedToMerge
+	var restackConflict pull_service.ErrRestackConflict
 	switch {
+	case errors.Is(cause, pull_service.ErrStackRestacked):
+		return ctx.Tr("repo.pulls.stack.restacked_stop"), false, true
+	case errors.As(cause, &restackConflict):
+		return ctx.Tr("repo.pulls.stack.restack_conflict", restackConflict.CommitSHA), false, true
+	case errors.Is(cause, pull_service.ErrRestackRefused):
+		return ctx.Tr("repo.pulls.stack.restack_refused"), false, true
 	case errors.Is(cause, pull_service.ErrNotMergeableState):
 		return ctx.Tr("repo.pulls.stack.not_mergeable"), false, true
 	case errors.As(cause, &disallowed) && disallowed.Reason != "": // without a reason it is the viewer who may not merge
 		return ctx.Tr("repo.pulls.stack.disallowed", lowerFirst(disallowed.Reason)), false, true
 	case errors.Is(cause, pull_service.ErrIsChecking):
 		return ctx.Tr("repo.pulls.stack.checking"), false, true
+	case repo_model.IsErrSwitchingStorage(cause):
+		if refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](cause); refusal.ReadOnly {
+			return ctx.Tr("repo.read_only_move"), true, true
+		}
+		return ctx.Tr("repo.switching_storage"), true, true
 	}
 	if message, ok := mergeCheckMessage(ctx, issue, cause); ok {
 		return message, false, true
@@ -395,13 +439,7 @@ func MergeStack(ctx *context.Context) {
 	pr.Issue = issue
 	pr.Issue.Repo = ctx.Repo.Repository
 
-	heads := make([]pull_service.StackHead, len(form.Heads))
-	for i, h := range form.Heads {
-		index, sha, _ := strings.Cut(h, ":")
-		heads[i].Index, _ = strconv.ParseInt(index, 10, 64) // 0 never matches a pull request
-		heads[i].HeadCommitID = sha
-	}
-
+	heads := parseStackHeads(form.Heads)
 	merged, mergeErr := pull_service.MergeStack(ctx, ctx.Doer, &ctx.Repo.Permission, pr, repo_model.MergeStyle(form.Do), heads)
 
 	// If the HTTP request is cancelled by the user agent, don't stop work: the pull requests are merged.
@@ -529,4 +567,63 @@ func stackWhatNow(ctx *context.Context, top int64, base string, heads []pull_ser
 		parts = append(parts, ctx.Tr("repo.pulls.stack.fix_from", next, stackLink(ctx, top)))
 	}
 	return templates.HTMLFormat("%s %s %s", parts[0], parts[1], parts[2])
+}
+
+// parseStackHeads parses the "<index>:<head commit>" values of a stack form.
+func parseStackHeads(values []string) []pull_service.StackHead {
+	heads := make([]pull_service.StackHead, len(values))
+	for i, h := range values {
+		index, sha, _ := strings.Cut(h, ":")
+		heads[i].Index, _ = strconv.ParseInt(index, 10, 64) // 0 never matches a pull request
+		heads[i].HeadCommitID = sha
+	}
+	return heads
+}
+
+// RestackStack restacks the pull requests of the stack of a pull request, from the bottom up to it.
+func RestackStack(ctx *context.Context) {
+	form := web.GetForm(ctx).(*forms.RestackStackForm)
+	issue, ok := getPullInfo(ctx)
+	if !ok {
+		return
+	}
+	pr := issue.PullRequest
+	pr.Issue = issue
+	pr.Issue.Repo = ctx.Repo.Repository
+
+	restacked, err := pull_service.RestackStack(ctx, ctx.Doer, pr, parseStackHeads(form.Heads))
+	var done template.HTML
+	if len(restacked) > 0 {
+		done = ctx.Locale.TrPluralString(len(restacked), "repo.pulls.stack.restacked", stackLinks(ctx, restacked))
+	}
+	switch {
+	case err == nil && len(restacked) == 0:
+		ctx.Flash.Info(ctx.Tr("repo.pulls.stack.restack_nothing"))
+	case err == nil:
+		ctx.Flash.Success(done)
+	default:
+		var stopped pull_service.ErrStackMerge
+		cause := err
+		if errors.As(err, &stopped) {
+			cause = stopped.Err
+		}
+		reason, alone, ok := stackCause(ctx, issue, stopped.Index, len(restacked), cause)
+		if !ok {
+			if len(restacked) == 0 {
+				ctx.ServerError("RestackStack", err)
+				return
+			}
+			log.Error("RestackStack %-v: %v", pr, err)
+			reason = ctx.Tr("repo.pulls.stack.unexpected")
+		}
+		message := ctx.Tr("repo.pulls.stack.restack_failed", reason)
+		if !alone {
+			message = ctx.Tr("repo.pulls.stack.restack_stopped", stackLink(ctx, stopped.Index), reason)
+		}
+		if done != "" {
+			message = templates.HTMLFormat("%s<br> %s", done, message)
+		}
+		ctx.Flash.Error(message)
+	}
+	ctx.Redirect(issue.Link())
 }

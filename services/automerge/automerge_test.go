@@ -12,6 +12,7 @@ import (
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
 	pull_model "forgejo.org/models/pull"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -187,17 +188,28 @@ func TestTakeExpiredScheduledAutoMerges(t *testing.T) {
 	timeutil.MockSet(time.Unix(1771800000, 0))
 	now := timeutil.TimeStampNow()
 
-	for pullID, giveUp := range map[int64]timeutil.TimeStamp{1: 0, 2: now + 3600, 3: now - 60, 4: now} {
+	for pullID, giveUp := range map[int64]timeutil.TimeStamp{1: 0, 2: now + 3600, 3: now - 60, 4: now, 6: now - 60, 7: now - 60} {
 		require.NoError(t, db.Insert(t.Context(), &pull_model.AutoMerge{PullID: pullID, DoerID: 2, GiveUpAfterUnix: giveUp}))
 	}
-
-	expired, err := pull_model.TakeExpiredScheduledAutoMerges(t.Context(), now)
-	require.NoError(t, err)
-	pullIDs := make([]int64, 0, len(expired))
-	for _, am := range expired {
-		pullIDs = append(pullIDs, am.PullID)
+	// the base repository of pull 6 is read-only for a storage move, that of pull 7 is moving but writable
+	readOnly := &repo_model.RepoMove{RepoID: 3, Active: 3, State: repo_model.RepoMoveQueued, ReadOnly: true}
+	require.NoError(t, db.Insert(t.Context(), readOnly))
+	require.NoError(t, db.Insert(t.Context(), &repo_model.RepoMove{RepoID: 58, Active: 58, State: repo_model.RepoMoveQueued}))
+	taken := func() []int64 {
+		expired, err := pull_model.TakeExpiredScheduledAutoMerges(t.Context(), now)
+		require.NoError(t, err)
+		pullIDs := make([]int64, 0, len(expired))
+		for _, am := range expired {
+			pullIDs = append(pullIDs, am.PullID)
+		}
+		return pullIDs
 	}
-	assert.ElementsMatch(t, []int64{3, 4}, pullIDs)
+	assert.ElementsMatch(t, []int64{3, 4, 7}, taken())
+	unittest.AssertExistsIf(t, true, &pull_model.AutoMerge{PullID: 6})
+	// held until the move ends
+	_, err := db.GetEngine(t.Context()).ID(readOnly.ID).Cols("active").Update(&repo_model.RepoMove{Active: -readOnly.ID})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{6}, taken())
 
 	unittest.AssertExistsIf(t, true, &pull_model.AutoMerge{PullID: 1})
 	unittest.AssertExistsIf(t, true, &pull_model.AutoMerge{PullID: 2})
@@ -205,9 +217,7 @@ func TestTakeExpiredScheduledAutoMerges(t *testing.T) {
 	unittest.AssertExistsIf(t, false, &pull_model.AutoMerge{PullID: 4})
 
 	// already taken
-	expired, err = pull_model.TakeExpiredScheduledAutoMerges(t.Context(), now)
-	require.NoError(t, err)
-	assert.Empty(t, expired)
+	assert.Empty(t, taken())
 }
 
 func TestDeleteAutoMergeByID(t *testing.T) {

@@ -33,8 +33,9 @@ func init() {
 		match: func(b string) bool { return b == "composer.json" }, parse: parseComposerJSON,
 	})
 	register(&Format{
-		Ecosystem: PyPI, Small: true, Unpinned: true, Locks: []string{"poetry.lock"}, // uv.lock has no reader, so it covers nothing
-		match: func(b string) bool { return b == "pyproject.toml" }, parse: parsePyproject,
+		Ecosystem: PyPI, Small: true, Unpinned: true, Locks: []string{"poetry.lock", "uv.lock", "pdm.lock"}, cover: coverWorkspaces,
+		flatLocks: []string{"poetry.lock", "pdm.lock"},
+		match:     func(b string) bool { return b == "pyproject.toml" }, parse: parsePyproject,
 	})
 }
 
@@ -53,7 +54,7 @@ type coverRule int
 
 const (
 	coverNextTo     coverRule = iota // the manifest next to it
-	coverWorkspaces                  // npm: the projects it was resolved for (Info.Dirs, Info.Globs), in its directory or below
+	coverWorkspaces                  // npm, uv: the projects it was resolved for (Info.Dirs, Info.Globs), in its directory or below
 	coverMembers                     // Cargo: the manifest next to it, and below it the members it names (Info.Members)
 )
 
@@ -72,6 +73,10 @@ func (f *Format) Covered(p string, locks map[string]*Info, own *Info) bool {
 			info := locks[pathJoin(dir, l)]
 			switch {
 			case info == nil:
+			case slices.Contains(f.flatLocks, l):
+				if rel == "." {
+					return true
+				}
 			case f.cover == coverWorkspaces && (slices.Contains(info.Dirs, rel) || globsMatch(info.Globs, rel)):
 				return true
 			case f.cover != coverWorkspaces && rel == ".":
@@ -93,6 +98,9 @@ func (f *Format) Covered(p string, locks map[string]*Info, own *Info) bool {
 func (f *Format) LockAbove(p string, has func(path string) bool) string {
 	for dir := pathDir(p); ; dir = pathDir(dir) {
 		for _, l := range f.Locks {
+			if dir != pathDir(p) && slices.Contains(f.flatLocks, l) {
+				continue
+			}
 			if lp := pathJoin(dir, l); has(lp) {
 				return lp
 			}

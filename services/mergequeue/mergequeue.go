@@ -935,6 +935,13 @@ func deleteStaleBuildBranches(ctx context.Context, repo *repo_model.Repository, 
 		return
 	}
 	defer unlock()
+	// a read-only move keeps them: the next pass after it deletes them
+	if readOnly, err := repo_model.IsReadOnlyForMove(ctx, repo.ID); err != nil || readOnly {
+		if err != nil {
+			log.Error("IsReadOnlyForMove %-v: %v", repo, err)
+		}
+		return
+	}
 	prefix := git.BranchPrefix + pull_model.MergeQueueBranchPrefix + branch + "/"
 	stdout, _, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname)").AddDynamicArguments(prefix).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 	if err != nil {

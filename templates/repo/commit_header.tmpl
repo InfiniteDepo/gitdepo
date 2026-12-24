@@ -285,7 +285,7 @@
 		{{if and ($.Permission.CanWrite $.UnitTypeCode) (not $.Repository.IsArchived) (not .IsDeleted)}}
 			<div class="ui tw-flex tw-items-center">
 				{{if not $.RepoWritesLocked}}<button id="commit-notes-edit-button" class="ui tiny primary button tw-py-[6px] tw-px-[10px]">{{ctx.Locale.Tr "edit"}}</button>{{end}}
-				<button class="ui tiny button red show-modal tw-py-[6px] tw-px-[10px]" data-modal="#delete-note-modal">{{ctx.Locale.Tr "remove"}}</button>
+				{{if not $.RepoDeletesLocked}}<button class="ui tiny button red show-modal tw-py-[6px] tw-px-[10px]" data-modal="#delete-note-modal">{{ctx.Locale.Tr "remove"}}</button>{{end}}
 			</div>
 			<dialog class="modal" id="delete-note-modal">
 				<article>

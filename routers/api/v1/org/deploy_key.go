@@ -76,7 +76,8 @@ func getOrgDeployKey(ctx *context.APIContext) *asymkey_model.OrgDeployKey {
 // maxOrgDeployKeyRepos caps the repository names of one request.
 const maxOrgDeployKeyRepos = 1000
 
-// orgRepoIDs resolves repository names of the organization; a name outside it is refused.
+// orgRepoIDs resolves repository paths of the organization ("project/repo" or "repo", repo.OrgRepoByPath); a path
+// outside it, unknown or malformed is one plain 422.
 func orgRepoIDs(ctx *context.APIContext, names []string) ([]int64, bool) {
 	// names are case-insensitive: dedupe them as stored
 	lower := make([]string, 0, len(names))
@@ -90,12 +91,12 @@ func orgRepoIDs(ctx *context.APIContext, names []string) ([]int64, bool) {
 	}
 	ids := make([]int64, 0, len(names))
 	for _, name := range names {
-		r, err := repo_model.GetRepositoryByName(ctx, ctx.Org().Organization.ID, name)
+		r, err := repo.OrgRepoByPath(ctx, name)
 		if err != nil {
 			if repo_model.IsErrRepoNotExist(err) {
-				ctx.Error(http.StatusUnprocessableEntity, "", "repository not found in the organization: "+name)
+				ctx.Error(http.StatusUnprocessableEntity, "", "a repository is not found in the organization")
 			} else {
-				ctx.Error(http.StatusInternalServerError, "GetRepositoryByName", err)
+				ctx.Error(http.StatusInternalServerError, "OrgRepoByPath", err)
 			}
 			return nil, false
 		}
@@ -104,14 +105,18 @@ func orgRepoIDs(ctx *context.APIContext, names []string) ([]int64, bool) {
 	return ids, true
 }
 
-// orgRepo loads the repository {repo} of the organization.
+// orgRepo loads the repository [{project}/]{repo} of the organization.
 func orgRepo(ctx *context.APIContext) *repo_model.Repository {
-	r, err := repo_model.GetRepositoryByName(ctx, ctx.Org().Organization.ID, ctx.Params(":repo"))
+	path := ctx.Params(":repo")
+	if project := ctx.Params(":project"); project != "" {
+		path = project + "/" + path
+	}
+	r, err := repo.OrgRepoByPath(ctx, path)
 	if err != nil {
 		if repo_model.IsErrRepoNotExist(err) {
 			ctx.NotFound()
 		} else {
-			ctx.Error(http.StatusInternalServerError, "GetRepositoryByName", err)
+			ctx.Error(http.StatusInternalServerError, "OrgRepoByPath", err)
 		}
 		return nil
 	}
@@ -398,7 +403,8 @@ func ListDeployKeyRepos(ctx *context.APIContext) {
 	// swagger:operation GET /orgs/{org}/keys/{id}/repos organization orgListDeployKeyRepos
 	// ---
 	// summary: List the selected repositories of a deploy key of an organization
-	// description: A key that covers all repositories has no selected repositories.
+	// description: A key that covers all repositories has no selected repositories. A repository's full_name is its
+	//   owner/[project/]name path.
 	// produces:
 	// - application/json
 	// parameters:
@@ -474,7 +480,7 @@ func AddDeployKeyRepo(ctx *context.APIContext) {
 	//   required: true
 	// - name: repo
 	//   in: path
-	//   description: name of a repository of the organization
+	//   description: name of a root repository of the organization
 	//   type: string
 	//   required: true
 	// responses:
@@ -522,7 +528,7 @@ func RemoveDeployKeyRepo(ctx *context.APIContext) {
 	//   required: true
 	// - name: repo
 	//   in: path
-	//   description: name of a repository of the organization
+	//   description: name of a root repository of the organization
 	//   type: string
 	//   required: true
 	// responses:
@@ -548,4 +554,85 @@ func RemoveDeployKeyRepo(ctx *context.APIContext) {
 		return
 	}
 	ctx.Status(http.StatusNoContent)
+}
+
+// AddProjectDeployKeyRepo adds a repository in a project to the selection of a deploy key of an organization
+func AddProjectDeployKeyRepo(ctx *context.APIContext) {
+	// swagger:operation PUT /orgs/{org}/keys/{id}/repos/{project}/{repo} organization orgAddDeployKeyProjectRepo
+	// ---
+	// summary: Add a repository in a project to the selection of a deploy key of an organization
+	// parameters:
+	// - name: org
+	//   in: path
+	//   description: name of the organization
+	//   type: string
+	//   required: true
+	// - name: id
+	//   in: path
+	//   description: id of the key
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: project
+	//   in: path
+	//   description: name of the project
+	//   type: string
+	//   required: true
+	// - name: repo
+	//   in: path
+	//   description: name of the repository in the project
+	//   type: string
+	//   required: true
+	// responses:
+	//   "204":
+	//     "$ref": "#/responses/empty"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+
+	AddDeployKeyRepo(ctx)
+}
+
+// RemoveProjectDeployKeyRepo removes a repository in a project from the selection of a deploy key of an organization
+func RemoveProjectDeployKeyRepo(ctx *context.APIContext) {
+	// swagger:operation DELETE /orgs/{org}/keys/{id}/repos/{project}/{repo} organization orgRemoveDeployKeyProjectRepo
+	// ---
+	// summary: Remove a repository in a project from the selection of a deploy key of an organization
+	// description: The last selected repository can't be removed.
+	// parameters:
+	// - name: org
+	//   in: path
+	//   description: name of the organization
+	//   type: string
+	//   required: true
+	// - name: id
+	//   in: path
+	//   description: id of the key
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: project
+	//   in: path
+	//   description: name of the project
+	//   type: string
+	//   required: true
+	// - name: repo
+	//   in: path
+	//   description: name of the repository in the project
+	//   type: string
+	//   required: true
+	// responses:
+	//   "204":
+	//     "$ref": "#/responses/empty"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+
+	RemoveDeployKeyRepo(ctx)
 }

@@ -83,8 +83,11 @@ type Format struct {
 	Unpinned bool
 	Locks    []string
 	cover    coverRule
-	match    func(base string) bool
-	parse    func(s *sink, data []byte, find Finder) error
+	// flatLocks are the Locks that cover only the manifest next to them under a coverWorkspaces rule (poetry.lock
+	// and pdm.lock have no workspaces)
+	flatLocks []string
+	match     func(base string) bool
+	parse     func(s *sink, data []byte, find Finder) error
 }
 
 var formats []*Format

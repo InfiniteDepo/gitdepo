@@ -70,7 +70,7 @@
 							{{end}}
 						</div>
 						<div class="tw-flex tw-gap-2">
-							{{if .IsPullBranchDeletable}}
+							{{if and .IsPullBranchDeletable (not .RepoDeletesLocked)}}
 							<button class="delete-button ui button" data-url="{{.DeleteBranchLink}}" data-modal-id="delete-branch">{{ctx.Locale.Tr "repo.branch.delete_html"}}</button>
 							{{end}}
 							{{if and .CanRevertPull (not $.RepoWritesLocked)}}
@@ -95,7 +95,7 @@
 						</div>
 						{{if .DeleteBranchKeptNote}}<div class="merge-section-info" id="delete-branch-kept-note">{{.DeleteBranchKeptNote}}</div>{{end}}
 					</div>
-					{{if and .IsPullBranchDeletable (not .IsPullRequestBroken)}}
+					{{if and .IsPullBranchDeletable (not .IsPullRequestBroken) (not .RepoDeletesLocked)}}
 						<div>
 							<button class="delete-button ui button" data-url="{{.DeleteBranchLink}}" data-modal-id="delete-branch">{{ctx.Locale.Tr "repo.branch.delete_html"}}</button>
 						</div>

@@ -8,6 +8,7 @@ package mergeforward
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -58,6 +59,8 @@ var (
 
 	errConflict = errors.New("merge conflict")
 	errRefused  = errors.New("push refused")
+	// errReadOnlyMove stops a cascade while its repository is read-only for a storage move; it is retried later
+	errReadOnlyMove = errors.New("read-only for a storage move")
 
 	// BeforeStepPush, set by tests, runs right before a step pushes its merge commit into target
 	BeforeStepPush func(ctx context.Context, target string)
@@ -154,6 +157,10 @@ func Run(ctx context.Context, prID int64) (bool, error) {
 		return false, nil
 	}
 	err = runLocked(held, pr, repo, eff, targets)
+	if errors.Is(err, errReadOnlyMove) {
+		// the queue retries it while the repository is read-only for a storage move, and skips the steps done
+		return false, nil
+	}
 	if errors.Is(context.Cause(held), globallock.ErrLockLost) {
 		// another cascade may run now; the queue retries this one, which skips the steps done
 		log.Warn("merge forward of pull request %d: global lock lost, retried later", prID)
@@ -327,6 +334,9 @@ func (c *cascade) run(ctx context.Context, targets []string) error {
 	source := c.pr.BaseBranch
 	for _, target := range targets {
 		sha, sourceSHA, err := c.step(ctx, source, target)
+		if errors.Is(err, errReadOnlyMove) {
+			return err // retried once the move has ended, see Run
+		}
 		if err != nil {
 			reason := ReasonError
 			switch {
@@ -399,6 +409,10 @@ func (c *cascade) step(ctx context.Context, source, target string) (sha, sourceS
 		held, unlock, err := repo_module.LockWriteWait(ctx, c.repo)
 		if err != nil {
 			return "", sourceSHA, err
+		}
+		if readOnly, err := repo_model.IsReadOnlyForMove(held, c.repo.ID); err != nil || readOnly {
+			unlock()
+			return "", sourceSHA, cmp.Or(err, errReadOnlyMove)
 		}
 		err = git.Push(held, c.tmp, git.PushOptions{
 			Remote: c.repo.RepoPath(),

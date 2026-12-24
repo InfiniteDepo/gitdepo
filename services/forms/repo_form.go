@@ -577,6 +577,12 @@ type MergeStackForm struct {
 	DeleteBranchAfterMerge bool
 }
 
+// RestackStackForm is the form of the "Restack" action of the stack panel.
+type RestackStackForm struct {
+	// "<index>:<head commit>" of each pull request, from the bottom of the stack to the one restacked from, as the page showed them
+	Heads []string `form:"head"`
+}
+
 // SkipsMergeForward reports whether the merge is not to be merged forward.
 func (f *MergePullRequestForm) SkipsMergeForward() bool {
 	return f.SkipMergeForward || f.MergeForward != nil && !*f.MergeForward
