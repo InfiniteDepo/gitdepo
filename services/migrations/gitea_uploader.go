@@ -1014,6 +1014,10 @@ func (g *GiteaLocalUploader) CreateReviews(reviews ...*base.Review) error {
 			CreatedUnix: timeutil.TimeStamp(review.CreatedAt.Unix()),
 			UpdatedUnix: timeutil.TimeStamp(review.CreatedAt.Unix()),
 		}
+		// the commit reviewed, kept only if the clone has it (a force push can have removed it)
+		if git.ObjectFormatFromName(g.repo.ObjectFormatName).IsValid(review.CommitID) && g.gitRepo.IsCommitExist(review.CommitID) {
+			cm.CommitID = review.CommitID
+		}
 
 		if err := g.remapUser(review, &cm); err != nil {
 			return err

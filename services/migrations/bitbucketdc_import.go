@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,11 +37,13 @@ type BitbucketImportOptions struct {
 	SkipUnmapped  bool   // import the rest when a branch permission can't be mapped, instead of stopping
 	ArchiveSource bool   // archive (make read-only) every Bitbucket repository that was imported whole
 	ImportUsers   bool   // import users, user groups, their memberships and user SSH keys (Bitbucket admin API, site admin doer)
+	// RequestsPerSecond caps the REST requests of the run to Bitbucket; 0 is BitbucketDefaultRequestsPerSecond
+	RequestsPerSecond float64
 }
 
 // String never prints the token.
 func (o BitbucketImportOptions) String() string {
-	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s, archive source: %t, import users: %t}", o.Server, o.Projects, o.DryRun, o.KeyExpiry, o.ArchiveSource, o.ImportUsers)
+	return fmt.Sprintf("{server: %s, projects: %v, dry run: %t, key expiry: %s, archive source: %t, import users: %t, requests per second: %g}", o.Server, o.Projects, o.DryRun, o.KeyExpiry, o.ArchiveSource, o.ImportUsers, o.RequestsPerSecond)
 }
 
 // GoString never prints the token.
@@ -158,6 +161,12 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 		return nil, util.NewInvalidArgumentErrorf("--key-expiry: %v", err)
 	}
 
+	if opts.RequestsPerSecond < 0 || math.IsNaN(opts.RequestsPerSecond) || math.IsInf(opts.RequestsPerSecond, 0) {
+		return nil, util.NewInvalidArgumentErrorf("the requests per second must be a positive number")
+	} else if opts.RequestsPerSecond == 0 {
+		opts.RequestsPerSecond = BitbucketDefaultRequestsPerSecond
+	}
+
 	locked, held, release, err := globallock.TryLock(ctx, bitbucketImportKey(org.ID))
 	defer release()
 	if err != nil {
@@ -166,7 +175,7 @@ func ImportBitbucket(ctx context.Context, doerName, orgName string, opts Bitbuck
 	if !locked {
 		return nil, fmt.Errorf("%w: an import into %s is already running", util.ErrAlreadyExist, org.Name)
 	}
-	ctx = held
+	ctx = withBitbucketLimiter(held, opts.RequestsPerSecond)
 	log.Info("Bitbucket import into %s by %s: %s", org.Name, doer.Name, opts) // String leaves the token out
 
 	d := newBitbucketDataCenterDownloader(ctx, server, "", "", opts.Token)

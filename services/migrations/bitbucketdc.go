@@ -23,6 +23,8 @@ import (
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/migrations/allowlist"
+
+	"golang.org/x/time/rate"
 )
 
 var (
@@ -81,6 +83,7 @@ type BitbucketDataCenterDownloader struct {
 	project  string
 	repoSlug string
 	token    string
+	limiter  *rate.Limiter // of the run, shared by its downloaders; nil for none
 	// Bitbucket pages by offset: GetPullRequests is called with sequential pages and starts each one half the
 	// previous page (as served: the server may cap the limit) before its nextPageStart, so a pull request deleted in
 	// Bitbucket meanwhile doesn't shift one out of reach. prListed, the highest ID handed out, drops the pull
@@ -145,7 +148,31 @@ func newBitbucketDataCenterDownloader(ctx context.Context, baseURL *url.URL, pro
 		project:  project,
 		repoSlug: repoSlug,
 		token:    token,
+		limiter:  bitbucketLimiterFrom(ctx),
 	}
+}
+
+// BitbucketDefaultRequestsPerSecond is the request rate of an import when its options set none.
+var BitbucketDefaultRequestsPerSecond = 10.0
+
+type bitbucketLimiterKey struct{}
+
+// withBitbucketLimiter makes every downloader created with the context share one token bucket of requests per second.
+func withBitbucketLimiter(ctx context.Context, perSecond float64) context.Context {
+	return context.WithValue(ctx, bitbucketLimiterKey{}, rate.NewLimiter(rate.Limit(perSecond), 1))
+}
+
+func bitbucketLimiterFrom(ctx context.Context) *rate.Limiter {
+	l, _ := ctx.Value(bitbucketLimiterKey{}).(*rate.Limiter)
+	return l
+}
+
+// wait takes a token of the run's request rate; it returns early with the context's error.
+func (d *BitbucketDataCenterDownloader) wait() error {
+	if d.limiter == nil {
+		return nil
+	}
+	return d.limiter.Wait(d.ctx)
 }
 
 // SetContext set context
@@ -237,6 +264,9 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 
 	var resp *http.Response
 	for attempt := 0; ; attempt++ {
+		if err := d.wait(); err != nil { // a retry takes a token too
+			return err
+		}
 		req, err := http.NewRequestWithContext(d.ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return err
@@ -303,6 +333,9 @@ func bitbucketRetryWait(retryAfter string, attempt int) time.Duration {
 // importer makes in Bitbucket. On an answer other than success it returns the status and Bitbucket's message.
 func (d *BitbucketDataCenterDownloader) archiveRepository(key, slug string) (int, string, error) {
 	u := d.baseURL.JoinPath("rest", "api", "1.0", "projects", key, "repos", slug)
+	if err := d.wait(); err != nil {
+		return 0, "", err
+	}
 	req, err := http.NewRequestWithContext(d.ctx, http.MethodPut, u.String(), strings.NewReader(`{"archived":true}`))
 	if err != nil {
 		return 0, "", err
@@ -383,34 +416,37 @@ func (d *BitbucketDataCenterDownloader) GetRepoInfo() (*base.Repository, error) 
 	}, nil
 }
 
+// bitbucketPullRequest is a pull request as the REST API lists it.
+type bitbucketPullRequest struct {
+	ID          int64        `json:"id"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	State       string       `json:"state"` // OPEN, MERGED, DECLINED
+	Draft       bool         `json:"draft"`
+	Locked      bool         `json:"locked"`
+	CreatedDate int64        `json:"createdDate"`
+	UpdatedDate int64        `json:"updatedDate"`
+	ClosedDate  int64        `json:"closedDate"`
+	FromRef     bitbucketRef `json:"fromRef"`
+	ToRef       bitbucketRef `json:"toRef"`
+	Author      struct {
+		User bitbucketUser `json:"user"`
+	} `json:"author"`
+	Reviewers  []bitbucketReviewer `json:"reviewers"`
+	Properties struct {
+		MergeCommit struct {
+			ID string `json:"id"`
+		} `json:"mergeCommit"`
+	} `json:"properties"`
+}
+
 // GetPullRequests returns pull requests of the repository, all states included.
 // https://docs.atlassian.com/bitbucket-server/rest/latest/bitbucket-rest.html#idp304
 func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*base.PullRequest, bool, error) {
 	var resp struct {
-		IsLastPage    bool `json:"isLastPage"`
-		NextPageStart int  `json:"nextPageStart"`
-		Values        []struct {
-			ID          int64        `json:"id"`
-			Title       string       `json:"title"`
-			Description string       `json:"description"`
-			State       string       `json:"state"` // OPEN, MERGED, DECLINED
-			Draft       bool         `json:"draft"`
-			Locked      bool         `json:"locked"`
-			CreatedDate int64        `json:"createdDate"`
-			UpdatedDate int64        `json:"updatedDate"`
-			ClosedDate  int64        `json:"closedDate"`
-			FromRef     bitbucketRef `json:"fromRef"`
-			ToRef       bitbucketRef `json:"toRef"`
-			Author      struct {
-				User bitbucketUser `json:"user"`
-			} `json:"author"`
-			Reviewers  []bitbucketReviewer `json:"reviewers"`
-			Properties struct {
-				MergeCommit struct {
-					ID string `json:"id"`
-				} `json:"mergeCommit"`
-			} `json:"properties"`
-		} `json:"values"`
+		IsLastPage    bool                   `json:"isLastPage"`
+		NextPageStart int                    `json:"nextPageStart"`
+		Values        []bitbucketPullRequest `json:"values"`
 	}
 
 	start := 0
@@ -441,7 +477,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	if resume != nil {
 		seen = max(seen, resume.cursor.PullRequest) // imported, with its comments and reviews, by an earlier run
 	}
-	last := seen
+	last, updated := seen, int64(0)
 	var prev int64
 	for _, pr := range resp.Values {
 		if pr.ID <= prev {
@@ -451,72 +487,14 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 		if pr.ID <= seen {
 			continue
 		}
-		last = pr.ID
-		state := "open"
-		merged := pr.State == "MERGED"
-		var closed, mergedTime *time.Time
-		if pr.State != "OPEN" {
-			state = "closed"
-			// fall back to the last update.
-			closedAt := time.UnixMilli(pr.UpdatedDate)
-			if pr.ClosedDate > 0 {
-				closedAt = time.UnixMilli(pr.ClosedDate)
-			}
-			closed = &closedAt
-			if merged {
-				mergedTime = &closedAt
-			}
-		}
-
-		head := base.PullRequestBranch{
-			Ref:       pr.FromRef.DisplayID,
-			SHA:       pr.FromRef.LatestCommit,
-			RepoName:  pr.FromRef.Repository.Slug,
-			OwnerName: pr.FromRef.Repository.Project.Key,
-		}
-		// A fork pull request's head is not fetched from the fork: Bitbucket keeps it in the target repository as
-		// refs/pull-requests/<id>/from, which the mirror clone fetched, so the head commit is there even when the fork
-		// isn't imported, is gone or can't be read, and no branch of the fork is added to the repository.
-
-		result := &base.PullRequest{
-			Number:         pr.ID,
-			Title:          pr.Title,
-			Content:        pr.Description,
-			State:          state,
-			IsDraft:        pr.Draft,
-			IsLocked:       pr.Locked,
-			PosterID:       pr.Author.User.ID,
-			PosterName:     pr.Author.User.Name,
-			PosterEmail:    pr.Author.User.EmailAddress,
-			Created:        time.UnixMilli(pr.CreatedDate),
-			Updated:        time.UnixMilli(pr.UpdatedDate),
-			Closed:         closed,
-			Merged:         merged,
-			MergedTime:     mergedTime,
-			MergeCommitSHA: pr.Properties.MergeCommit.ID,
-			Head:           head,
-			Base: base.PullRequestBranch{
-				Ref:       pr.ToRef.DisplayID,
-				SHA:       pr.ToRef.LatestCommit,
-				RepoName:  pr.ToRef.Repository.Slug,
-				OwnerName: pr.ToRef.Repository.Project.Key,
-			},
-			ForeignIndex: pr.ID,
-		}
-
-		// SECURITY: Ensure that the PR is safe
-		_ = CheckAndEnsureSafePR(result, d.baseURL.String(), d)
-
-		prCtx, err := d.fetchPullRequestActivities(pr.ID)
+		last, updated = pr.ID, max(updated, pr.UpdatedDate)
+		result, err := d.convertPullRequest(pr)
 		if err != nil {
 			return nil, false, err
 		}
-		prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
-		result.Context = prCtx
-		if prCtx.outdated > 0 {
-			notes = append(notes, bitbucketPRNote{Number: pr.ID, Outdated: prCtx.outdated})
+		if outdated := result.Context.(*bitbucketPRContext).outdated; outdated > 0 {
+			notes = append(notes, bitbucketPRNote{Number: pr.ID, Outdated: outdated})
 		}
-
 		prs = append(prs, result)
 	}
 	// only after the whole page, so a retried page starts where it did and adds no note twice
@@ -525,6 +503,7 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	d.prListed = last
 	if resume != nil {
 		resume.last = last
+		resume.updated = max(resume.updated, updated)
 	}
 	if n := bitbucketNotesFrom(d.ctx); n != nil {
 		for _, note := range notes {
@@ -535,9 +514,77 @@ func (d *BitbucketDataCenterDownloader) GetPullRequests(page, perPage int) ([]*b
 	return prs, resp.IsLastPage, nil
 }
 
+// convertPullRequest returns the pull request with its comments and reviews, read from its activities, as context.
+func (d *BitbucketDataCenterDownloader) convertPullRequest(pr bitbucketPullRequest) (*base.PullRequest, error) {
+	state := "open"
+	merged := pr.State == "MERGED"
+	var closed, mergedTime *time.Time
+	if pr.State != "OPEN" {
+		state = "closed"
+		// fall back to the last update.
+		closedAt := time.UnixMilli(pr.UpdatedDate)
+		if pr.ClosedDate > 0 {
+			closedAt = time.UnixMilli(pr.ClosedDate)
+		}
+		closed = &closedAt
+		if merged {
+			mergedTime = &closedAt
+		}
+	}
+
+	head := base.PullRequestBranch{
+		Ref:       pr.FromRef.DisplayID,
+		SHA:       pr.FromRef.LatestCommit,
+		RepoName:  pr.FromRef.Repository.Slug,
+		OwnerName: pr.FromRef.Repository.Project.Key,
+	}
+	// A fork pull request's head is not fetched from the fork: Bitbucket keeps it in the target repository as
+	// refs/pull-requests/<id>/from, which the mirror clone fetched, so the head commit is there even when the fork
+	// isn't imported, is gone or can't be read, and no branch of the fork is added to the repository.
+
+	result := &base.PullRequest{
+		Number:         pr.ID,
+		Title:          pr.Title,
+		Content:        pr.Description,
+		State:          state,
+		IsDraft:        pr.Draft,
+		IsLocked:       pr.Locked,
+		PosterID:       pr.Author.User.ID,
+		PosterName:     pr.Author.User.Name,
+		PosterEmail:    pr.Author.User.EmailAddress,
+		Created:        time.UnixMilli(pr.CreatedDate),
+		Updated:        time.UnixMilli(pr.UpdatedDate),
+		Closed:         closed,
+		Merged:         merged,
+		MergedTime:     mergedTime,
+		MergeCommitSHA: pr.Properties.MergeCommit.ID,
+		Head:           head,
+		Base: base.PullRequestBranch{
+			Ref:       pr.ToRef.DisplayID,
+			SHA:       pr.ToRef.LatestCommit,
+			RepoName:  pr.ToRef.Repository.Slug,
+			OwnerName: pr.ToRef.Repository.Project.Key,
+		},
+		ForeignIndex: pr.ID,
+	}
+
+	// SECURITY: Ensure that the PR is safe
+	_ = CheckAndEnsureSafePR(result, d.baseURL.String(), d)
+
+	prCtx, err := d.fetchPullRequestActivities(pr.ID)
+	if err != nil {
+		return nil, err
+	}
+	prCtx.reconcileReviewers(pr.ID, pr.Reviewers, pr.State == "OPEN", time.UnixMilli(pr.UpdatedDate))
+	prCtx.pr = pr
+	result.Context = prCtx
+	return result, nil
+}
+
 // bitbucketPRContext carries the comments and reviews of a pull request, collected once
 // from its activity stream and served by GetComments/GetReviews.
 type bitbucketPRContext struct {
+	pr       bitbucketPullRequest // as listed
 	comments []*base.Comment
 	reviews  []*base.Review
 	outdated int // inline comments Bitbucket marks outdated (orphaned)
@@ -545,8 +592,9 @@ type bitbucketPRContext struct {
 
 // bitbucketReviewer is a reviewer of a pull request with their current status: APPROVED, NEEDS_WORK or UNAPPROVED.
 type bitbucketReviewer struct {
-	User   bitbucketUser `json:"user"`
-	Status string        `json:"status"`
+	User               bitbucketUser `json:"user"`
+	Status             string        `json:"status"`
+	LastReviewedCommit string        `json:"lastReviewedCommit"`
 }
 
 // reconcileReviewers makes the reviews match the reviewers' current status, which the activity stream doesn't
@@ -579,6 +627,13 @@ func (p *bitbucketPRContext) reconcileReviewers(prID int64, reviewers []bitbucke
 			p.reviews = append(p.reviews, &base.Review{
 				IssueIndex: prID, ReviewerID: r.User.ID, ReviewerName: r.User.Name, State: state, CreatedAt: updated,
 			})
+		}
+		// the latest approval or request for changes keeps the commit the reviewer last reviewed
+		for _, review := range slices.Backward(p.reviews) {
+			if isVerdict(review) {
+				review.CommitID = r.LastReviewedCommit
+				break
+			}
 		}
 		if state == "" && open {
 			p.reviews = append(p.reviews, &base.Review{

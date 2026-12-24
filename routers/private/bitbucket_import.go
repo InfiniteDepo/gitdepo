@@ -24,15 +24,16 @@ func BitbucketImport(ctx *app_context.PrivateContext) {
 		return
 	}
 	opts := migrations.BitbucketImportOptions{
-		Server:        params.Server,
-		Token:         params.Token,
-		Projects:      params.Projects,
-		DryRun:        params.DryRun,
-		PullRequests:  params.PullRequests,
-		KeyExpiry:     params.KeyExpiry,
-		SkipUnmapped:  params.SkipUnmapped,
-		ArchiveSource: params.ArchiveSource,
-		ImportUsers:   params.ImportUsers,
+		Server:            params.Server,
+		Token:             params.Token,
+		Projects:          params.Projects,
+		DryRun:            params.DryRun,
+		PullRequests:      params.PullRequests,
+		KeyExpiry:         params.KeyExpiry,
+		SkipUnmapped:      params.SkipUnmapped,
+		ArchiveSource:     params.ArchiveSource,
+		ImportUsers:       params.ImportUsers,
+		RequestsPerSecond: params.RequestsPerSecond,
 	}
 	token := params.Token
 	params.Token = ""
