@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 
 	"forgejo.org/models"
 	asymkey_model "forgejo.org/models/asymkey"
@@ -26,6 +27,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/util"
 	notify_service "forgejo.org/services/notify"
 	pull_service "forgejo.org/services/pull"
@@ -39,6 +41,7 @@ const (
 	GroupConflictRepoBusy     = "repo_busy"     // a repository is being transferred, migrated or moved to other storage
 	GroupConflictApprovalRule = "approval_rule" // an approval rule of a project or repository branch rule would be left without approvers
 	GroupConflictQuota        = "quota"         // the new organization is over its repository size quota
+	GroupConflictStorageTaken = "storage_taken" // a repository's folder on the project's new share exists (e.g. a kept old copy)
 )
 
 // ErrGroupTransferConflict refuses a project move that the preview lists conflicts for.
@@ -77,6 +80,11 @@ type GroupTransferPreview struct {
 	// RemovedCollaborators are collaborators who are members of the new organization ("repository: user"), as in a
 	// transfer.
 	RemovedCollaborators []string
+	// NewShare is the project's share in the new organization, "" when it keeps its share (the storage provider places
+	// shares independently of organizations). StorageMoves are the repositories whose git data is then copied there,
+	// in the background after the move, a few at a time (see repomove.Dispatch).
+	NewShare     string
+	StorageMoves []string
 	// OldOrg counts what the old organization defines for all its repositories, which stops applying to these.
 	OldOrg map[string]int64
 	// Moved counts what the project owns and takes along.
@@ -88,6 +96,7 @@ type GroupTransferPreview struct {
 type groupTransferPlan struct {
 	GroupTransferPreview
 	repos []*repo_model.Repository
+	moves []*repo_model.Repository            // the repositories in StorageMoves
 	rules []*git_model.ProtectedBranch        // project rules, lists already filtered
 	appr  map[int64][]*git_model.ApprovalRule // by rule ID, lists already filtered; only changed ones
 }
@@ -161,6 +170,9 @@ func planGroupTransfer(ctx context.Context, group *repo_model.RepoGroup, oldOrg,
 	if err := e.Where("owner_id = ? AND group_id = ?", oldOrg.ID, group.ID).OrderBy("lower_name").Find(&p.repos); err != nil {
 		return nil, err
 	}
+	if repostorage.ProjectShareFollowsOwner() {
+		p.NewShare = fmt.Sprintf("p-%d-o%d", group.ID, newOrg.ID)
+	}
 	repoIDs := make([]int64, 0, len(p.repos))
 	for _, repo := range p.repos {
 		repo.Owner = oldOrg
@@ -193,6 +205,17 @@ func planGroupTransfer(ctx context.Context, group *repo_model.RepoGroup, oldOrg,
 				return nil, err
 			}
 			p.Rules = append(p.Rules, change)
+		}
+		// a trashed repository can't be moved: its data stays where it is, still reachable through its location; a
+		// legacy one is under the repository root, which no provider places by organization
+		if p.NewShare != "" && !repo.IsTrashed() && !repo.IsLegacyStorage() && repo.StorageShare != p.NewShare {
+			p.moves = append(p.moves, repo)
+			p.StorageMoves = append(p.StorageMoves, repo.FullName())
+			if has, err := util.IsExist(storageMoveTarget(p.NewShare, repo).TargetPath()); err != nil {
+				return nil, err
+			} else if has {
+				p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictStorageTaken, Name: repo.FullName()})
+			}
 		}
 		collaborators, err := repo_model.GetCollaborators(ctx, repo.ID, db.ListOptions{})
 		if err != nil {
@@ -413,32 +436,33 @@ func userNames(ctx context.Context, ids []int64) ([]string, error) {
 // to the project are removed, the project's access tokens are revoked and the repositories' own tokens deleted; the
 // project's old path redirects to it. Everything in the database changes in one transaction, under the working locks
 // of the project and of every repository; a legacy-layout project directory is renamed inside it and back if it
-// fails. Nothing moves while the preview lists a conflict (ErrGroupTransferConflict).
-func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_model.RepoGroup, newOrg *user_model.User) error {
+// fails. Nothing moves while the preview lists a conflict (ErrGroupTransferConflict). It returns how many storage moves
+// it queued.
+func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_model.RepoGroup, newOrg *user_model.User) (int, error) {
 	// the new organization gets the project's settings and secrets: only a person's own act, as a transfer
 	if err := audit_model.CheckOwnAct(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	oldOrg, err := checkGroupTransfer(ctx, doer, group, newOrg)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	// the project's lock first, then its repositories' by ascending ID, the order of lockRepo
 	ctx, release, err := lockWorking(ctx, groupLockKey(group.ID))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer release()
 	var repoIDs []int64
 	if err := db.GetEngine(ctx).Table("repository").Where("owner_id = ? AND group_id = ?", oldOrg.ID, group.ID).
 		OrderBy("id").Cols("id").Find(&repoIDs); err != nil {
-		return err
+		return 0, err
 	}
 	for _, id := range repoIDs {
 		var release globallock.ReleaseFunc
 		if ctx, release, err = lockWorking(ctx, fmt.Sprint(id)); err != nil {
-			return err
+			return 0, err
 		}
 		defer release()
 	}
@@ -500,7 +524,7 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 		if movedDir {
 			moveDirsBack(newDir, oldDir)
 		}
-		return err
+		return 0, err
 	}
 	group.OwnerID, group.Name, group.LowerName = plan.To.ID, plan.Group.Name, plan.Group.LowerName
 
@@ -516,7 +540,16 @@ func TransferRepoGroup(ctx context.Context, doer *user_model.User, group *repo_m
 			log.Error("CheckPRsForRepo: %v", err)
 		}
 	}
-	return nil
+	return len(plan.moves), nil
+}
+
+// storageMoveTarget is the move of repo's git data to share, as the project's move queues it.
+func storageMoveTarget(share string, repo *repo_model.Repository) *repo_model.RepoMove {
+	return &repo_model.RepoMove{
+		RepoID: repo.ID, GroupID: repo.GroupID,
+		SourceShare: repo.StorageShare, SourceFolder: repo.StorageFolder,
+		TargetShare: share, TargetFolder: strconv.FormatInt(repo.ID, 10) + ".git",
+	}
 }
 
 func sortedIDs(repos []*repo_model.Repository) []int64 {
@@ -548,6 +581,13 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 	}
 	if _, err := db.Exec(ctx, "UPDATE `org_deploy_key` SET org_id = ? WHERE org_id = ? AND group_id = ?", newOrg.ID, oldOrg.ID, group.ID); err != nil {
 		return err
+	}
+	oldShare := group.StorageShare()
+	if p.NewShare != "" {
+		// new repositories of the project go to the new share at once; the existing ones follow by the moves below
+		if _, err := db.Exec(ctx, "UPDATE `repo_group` SET share = ? WHERE id = ?", p.NewShare, group.ID); err != nil {
+			return err
+		}
 	}
 	for _, rule := range p.rules {
 		rule.OrgID = newOrg.ID
@@ -626,14 +666,31 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 		}
 	}
 
-	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens))}
+	// the git data follows to the new share in the background: a move per repository, waiting for a slot
+	for _, repo := range p.moves {
+		m := storageMoveTarget(p.NewShare, repo)
+		m.DoerID = doer.ID
+		if err := repo_model.InsertRepoMove(ctx, m); err != nil {
+			return err
+		}
+		if err := repo_model.RecordRepo(ctx, "repo.storage.move_started", repo, map[string]any{
+			"move_id": m.ID, "from_share": m.SourceShare, "to_share": m.TargetShare,
+		}); err != nil {
+			return err
+		}
+	}
+
+	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens)), "storage_moves": int64(len(p.moves))}
 	maps.Copy(counts, p.Moved)
+	before := map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name}
+	after := map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name}
+	if p.NewShare != "" {
+		before["share"], after["share"] = oldShare, p.NewShare
+	}
 	// recorded in both organizations, so each one's audit log shows the project leaving or arriving
 	for _, ownerID := range []int64{oldOrg.ID, newOrg.ID} {
 		if err := repo_model.RecordProject(ctx, "org.project.transferred", &repo_model.RepoGroup{ID: group.ID, OwnerID: ownerID, Name: group.Name}, map[string]any{
-			"before": map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name},
-			"after":  map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name},
-			"counts": counts,
+			"before": before, "after": after, "counts": counts,
 		}); err != nil {
 			return err
 		}

@@ -43757,7 +43757,7 @@
       "type": "object",
       "properties": {
         "kind": {
-          "description": "name_taken, repo_busy, approval_rule or quota",
+          "description": "name_taken, repo_busy, approval_rule, quota or storage_taken",
           "type": "string",
           "x-go-name": "Kind"
         },
@@ -43816,6 +43816,11 @@
           },
           "x-go-name": "MovedCounts"
         },
+        "new_share": {
+          "description": "the project's storage share in the new organization; empty when it keeps its share",
+          "type": "string",
+          "x-go-name": "NewShare"
+        },
         "old_org_counts": {
           "description": "what the old organization defines for all its repositories, which stops applying to these",
           "type": "object",
@@ -43851,6 +43856,14 @@
             "type": "string"
           },
           "x-go-name": "RevokedTokens"
+        },
+        "storage_moves": {
+          "description": "repositories whose git data is copied to the new share after the move, a few at a time",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "StorageMoves"
         },
         "to": {
           "type": "string",
@@ -45332,6 +45345,12 @@
           "format": "int64",
           "x-go-name": "ID"
         },
+        "project_id": {
+          "description": "the project whose move to another organization queued this move (it waits for a slot first)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
         "read_only": {
           "description": "the repository refuses changes of its git data until the move ends",
           "type": "boolean",
@@ -45360,7 +45379,7 @@
           "x-go-name": "SourceShare"
         },
         "state": {
-          "description": "queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back",
+          "description": "waiting, queued, copying, cancelling, cutover (active); done, failed, cancelled, rolled_back",
           "type": "string",
           "x-go-name": "State"
         },

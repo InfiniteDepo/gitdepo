@@ -4,9 +4,12 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 
 	asymkey_model "forgejo.org/models/asymkey"
@@ -22,10 +25,13 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	webhook_model "forgejo.org/models/webhook"
+	"forgejo.org/modules/queue"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
@@ -113,7 +119,8 @@ func TestRepoGroupTransfer(t *testing.T) {
 			// the service refuses on its own too, also an owner of both organizations
 			_, err := repo_service.PreviewRepoGroupTransfer(ctx, user2, group, org17)
 			require.ErrorIs(t, err, util.ErrPermissionDenied)
-			require.ErrorIs(t, repo_service.TransferRepoGroup(ctx, user2, group, org17), util.ErrPermissionDenied)
+			_, err = repo_service.TransferRepoGroup(ctx, user2, group, org17)
+			require.ErrorIs(t, err, util.ErrPermissionDenied)
 			assert.Equal(t, org3.ID, reload().OwnerID)
 		})
 
@@ -315,7 +322,8 @@ func TestRepoGroupTransfer(t *testing.T) {
 			require.NoError(t, repo_service.RenameRepoGroup(ctx, org3, &fresh, "zz-renamed"))
 			require.Equal(t, "xfer-stale", stale.Name)
 
-			require.NoError(t, repo_service.TransferRepoGroup(ctx, admin, stale, org17))
+			_, err = repo_service.TransferRepoGroup(ctx, admin, stale, org17)
+			require.NoError(t, err)
 			assert.Equal(t, "zz-renamed", stale.Name)
 			lrepo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: lrepo.ID})
 			assert.Equal(t, "org17/zz-renamed/lr", lrepo.FullName())
@@ -331,12 +339,14 @@ func TestRepoGroupTransfer(t *testing.T) {
 			gone, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-gone", "")
 			require.NoError(t, err)
 			goneAPI := fmt.Sprintf("/api/v1/orgs/org3/projects/%d/transfer", gone.ID)
-			require.NoError(t, repo_service.TransferRepoGroup(ctx, admin, gone, org17))
+			_, err = repo_service.TransferRepoGroup(ctx, admin, gone, org17)
+			require.NoError(t, err)
 			MakeRequest(t, NewRequestWithJSON(t, "POST", goneAPI, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusNotFound)
 			// the service called with the old organization's object
 			stale := *gone
 			stale.OwnerID = org3.ID
-			require.ErrorIs(t, repo_service.TransferRepoGroup(ctx, admin, &stale, org17), repo_model.ErrRepoGroupNotExist)
+			_, err = repo_service.TransferRepoGroup(ctx, admin, &stale, org17)
+			require.ErrorIs(t, err, repo_model.ErrRepoGroupNotExist)
 		})
 	})
 }
@@ -387,4 +397,302 @@ func TestTransferDropsOldOrgTeams(t *testing.T) {
 	assert.Empty(t, storedApproval.TeamIDs)
 	assert.Equal(t, []int64{2}, storedApproval.UserIDs)
 	assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &git_model.ProtectedTag{ID: tag.ID}).AllowlistTeamIDs)
+}
+
+// Moving a project to another organization with a storage provider that places shares by organization: the project
+// gets a share of its own in the new organization, new repositories go there at once, and each existing repository
+// gets a waiting move that Dispatch starts two at a time and holds back over the bandwidth cap.
+func TestRepoGroupTransferShare(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+		defer test.MockVariableValue(&repostorage.ProjectShareFollowsOwner, func() bool { return true })()
+		var enqueued []int64
+		defer test.MockVariableValue(&repomove.Enqueue, func(_ context.Context, id int64) error {
+			enqueued = append(enqueued, id)
+			return nil
+		})()
+		defer test.MockVariableValue(&repomove.AfterStep, nil)()
+		// the old copies are kept read-only: none, so the cleanup removes them before the test's directories go
+		defer test.MockVariableValue(&setting.RepoStorage.MoveRetention, 0)()
+		t.Cleanup(func() { require.NoError(t, repomove.Cleanup(db.DefaultContext)) })
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-share", "")
+		require.NoError(t, err)
+		oldShare := fmt.Sprintf("p-%d", group.ID)
+		newShare := fmt.Sprintf("p-%d-o%d", group.ID, org17.ID)
+		var repos []*repo_model.Repository
+		for _, name := range []string{"one", "two", "three"} {
+			repo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+				Name: name, Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+			})
+			require.NoError(t, err)
+			require.Equal(t, oldShare, repo.StorageShare)
+			repos = append(repos, repo)
+		}
+
+		adminSession := loginUser(t, "user1")
+		adminToken := getTokenForLoggedInUser(t, adminSession, auth_model.AccessTokenScopeWriteOrganization)
+		apiPath := fmt.Sprintf("/api/v1/orgs/org3/projects/%d/transfer", group.ID)
+
+		t.Run("preview lists the data moves", func(t *testing.T) {
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", DryRun: true}).AddTokenAuth(adminToken), http.StatusOK)
+			p := &api.ProjectTransferPreview{}
+			DecodeJSON(t, resp, p)
+			assert.Equal(t, newShare, p.NewShare)
+			assert.Equal(t, []string{"org3/xfer-share/one", "org3/xfer-share/three", "org3/xfer-share/two"}, p.StorageMoves)
+
+			resp = adminSession.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/org/org3/groups/%d/settings/transfer?new_org=org17", group.ID)), http.StatusOK)
+			assert.Equal(t, 3, NewHTMLParser(t, resp.Body).Find("#project-transfer-storage li").Length())
+		})
+
+		t.Run("a folder on the new share is a conflict", func(t *testing.T) {
+			dir := filepath.Join(setting.RepoSharesRoot(), newShare, fmt.Sprintf("%d.git", repos[1].ID))
+			require.NoError(t, os.MkdirAll(dir, os.ModePerm))
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusConflict)
+			p := &api.ProjectTransferPreview{}
+			DecodeJSON(t, resp, p)
+			assert.Equal(t, []*api.ProjectTransferConflict{{Kind: repo_service.GroupConflictStorageTaken, Name: "org3/xfer-share/two"}}, p.Conflicts)
+			require.NoError(t, os.Remove(dir))
+		})
+
+		t.Run("move queues the data moves", func(t *testing.T) {
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiPath, &api.TransferProjectOption{NewOrg: "org17", Confirm: true}).AddTokenAuth(adminToken), http.StatusOK)
+			stored := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID})
+			assert.Equal(t, newShare, stored.Share)
+			assert.Equal(t, org17.ID, stored.OwnerID)
+
+			moves, err := repo_model.FindRecentRepoMoves(ctx, group.ID, 10)
+			require.NoError(t, err)
+			require.Len(t, moves, 3)
+			states := map[string]int{}
+			for _, m := range moves {
+				assert.Equal(t, oldShare, m.SourceShare)
+				assert.Equal(t, newShare, m.TargetShare)
+				states[m.State]++
+			}
+			// two at a time: the transfer handler dispatched them
+			assert.Equal(t, map[string]int{repo_model.RepoMoveQueued: 2, repo_model.RepoMoveWaiting: 1}, states)
+			assert.Len(t, enqueued, 2)
+			unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.storage.move_started", RepoID: repos[0].ID})
+			entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "org.project.transferred", TargetID: group.ID})
+			assert.Contains(t, entry.Data, `"share":"`+newShare+`"`)
+
+			// nothing else starts while two run
+			require.NoError(t, repomove.Dispatch(ctx))
+			assert.Len(t, enqueued, 2)
+
+			// a new repository of the project goes to the new share at once
+			repo, err := repo_service.CreateRepository(ctx, user2, org17, repo_service.CreateRepoOptions{
+				Name: "four", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, newShare, repo.StorageShare)
+		})
+
+		t.Run("progress on the moves list", func(t *testing.T) {
+			resp := adminSession.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/admin/storage/moves?project=%d", group.ID)), http.StatusOK)
+			doc := NewHTMLParser(t, resp.Body)
+			assert.Contains(t, doc.Find("#repo-moves-project").Text(), "org17/xfer-share")
+			assert.Equal(t, 3, doc.Find("#repo-moves tbody tr").Length())
+			adminSession.MakeRequest(t, NewRequest(t, "GET", "/admin/storage/moves?project=99999"), http.StatusNotFound)
+		})
+
+		t.Run("the moves run and the bandwidth cap holds back the next", func(t *testing.T) {
+			for _, id := range enqueued {
+				require.NoError(t, repomove.Run(t.Context(), id))
+			}
+			// the two copied more than an hour of 1 byte per second
+			_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET bytes_copied = 4000 WHERE group_id = ?", group.ID)
+			require.NoError(t, err)
+			defer test.MockVariableValue(&setting.RepoStorage.ProjectMoveBandwidth, 1)()
+			require.NoError(t, repomove.Dispatch(ctx))
+			assert.Len(t, enqueued, 2)
+
+			setting.RepoStorage.ProjectMoveBandwidth = 0
+			require.NoError(t, repomove.Dispatch(ctx))
+			require.Len(t, enqueued, 3)
+			require.NoError(t, repomove.Run(t.Context(), enqueued[2]))
+			for _, repo := range repos {
+				repo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+				assert.Equal(t, newShare, repo.StorageShare)
+				exists, err := util.IsDir(repo.RepoPath())
+				require.NoError(t, err)
+				assert.True(t, exists)
+			}
+			c := *u
+			c.Path = "/org17/xfer-share/one.git"
+			doGitClone(t.TempDir(), &c)(t)
+		})
+
+		t.Run("the old share is no target any more", func(t *testing.T) {
+			repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repos[0].ID})
+			_, err := repomove.Start(ctx, nil, repo, oldShare, false)
+			require.ErrorAs(t, err, &repomove.ErrMoveRefused{})
+			assert.Equal(t, "unknown share", err.Error())
+		})
+	})
+}
+
+// Without a provider that places shares by organization (the local one), a moved project keeps its share and no
+// data moves.
+func TestRepoGroupTransferKeepsShare(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	group, err := repo_model.CreateRepoGroup(ctx, org3, "keeps-share", "")
+	require.NoError(t, err)
+	repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "kept", GroupID: group.ID})
+	require.NoError(t, err)
+
+	n, err := repo_service.TransferRepoGroup(ctx, admin, group, org17)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID}).Share)
+	moves, err := repo_model.FindRecentRepoMoves(ctx, group.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, moves)
+	repo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+	assert.Equal(t, fmt.Sprintf("p-%d", group.ID), repo.StorageShare)
+	exists, err := util.IsDir(repo.RepoPath())
+	require.NoError(t, err)
+	assert.True(t, exists)
+}
+
+// Moves a project's move queued wait for a slot. One whose repository leaves the project (root move, transfer, trash)
+// is cancelled, a queued one whose repository left meanwhile is cancelled when it would start copying, a waiting one
+// can be cancelled by hand, the project can't move again while they wait, and Resume only queues the running ones.
+func TestRepoGroupTransferWaitingMoves(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+	defer test.MockVariableValue(&repostorage.ProjectShareFollowsOwner, func() bool { return true })()
+	defer test.MockVariableValue(&setting.RepoStorage.ProjectMoveConcurrency, 1)()
+	var enqueued []int64
+	defer test.MockVariableValue(&repomove.Enqueue, func(_ context.Context, id int64) error {
+		enqueued = append(enqueued, id)
+		return nil
+	})()
+	defer test.MockVariableValue(&repomove.AfterStep, nil)()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+
+	group, err := repo_model.CreateRepoGroup(ctx, org3, "xfer-wait", "")
+	require.NoError(t, err)
+	oldShare := fmt.Sprintf("p-%d", group.ID)
+	var repos []*repo_model.Repository
+	for _, name := range []string{"a-queued", "b-cancel", "c-root", "d-transfer", "e-trash"} {
+		repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "wait-" + name, GroupID: group.ID})
+		require.NoError(t, err)
+		repos = append(repos, repo)
+	}
+	n, err := repo_service.TransferRepoGroup(ctx, admin, group, org17)
+	require.NoError(t, err)
+	assert.Equal(t, 5, n)
+	require.NoError(t, repomove.Dispatch(ctx)) // the oldest move first: the moves are queued in name order
+
+	moveOf := func(t *testing.T, repo *repo_model.Repository) *repo_model.RepoMove {
+		t.Helper()
+		m := new(repo_model.RepoMove)
+		has, err := db.GetEngine(ctx).Where("repo_id = ?", repo.ID).OrderBy("id DESC").Get(m)
+		require.NoError(t, err)
+		require.True(t, has)
+		return m
+	}
+	// the move ended as cancelled with the reason, recorded, and the repository stays on its share
+	cancelled := func(t *testing.T, repo *repo_model.Repository, reason string) {
+		t.Helper()
+		m := moveOf(t, repo)
+		assert.Equal(t, repo_model.RepoMoveCancelled, m.State)
+		assert.Equal(t, reason, m.Error)
+		busy, err := repo_model.HasActiveRepoMove(ctx, repo.ID)
+		require.NoError(t, err)
+		assert.False(t, busy)
+		assert.Equal(t, oldShare, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID}).StorageShare)
+		if reason != "" {
+			entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "repo.storage.move_cancelled", RepoID: repo.ID})
+			assert.Contains(t, entry.Data, reason)
+		}
+		exists, err := util.IsExist(m.TargetPath())
+		require.NoError(t, err)
+		assert.False(t, exists)
+	}
+	reload := func(repo *repo_model.Repository) *repo_model.Repository {
+		return unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
+	}
+
+	t.Run("one copies, the others wait", func(t *testing.T) {
+		require.Equal(t, []int64{moveOf(t, repos[0]).ID}, enqueued)
+		assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, repos[0]).State)
+		for _, repo := range repos[1:] {
+			assert.Equal(t, repo_model.RepoMoveWaiting, moveOf(t, repo).State)
+		}
+		// a waiting move touches nothing yet: gc, fsck, pruning and pushes go on as usual
+		running, err := repo_model.HasRunningRepoMove(ctx, repos[1].ID)
+		require.NoError(t, err)
+		assert.False(t, running)
+		running, err = repo_model.HasRunningRepoMove(ctx, repos[0].ID)
+		require.NoError(t, err)
+		assert.True(t, running)
+	})
+
+	t.Run("the project can't move again while they wait", func(t *testing.T) {
+		moved := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID})
+		preview, err := repo_service.PreviewRepoGroupTransfer(ctx, admin, moved, org3)
+		require.NoError(t, err)
+		assert.Contains(t, preview.Conflicts, repo_service.GroupTransferConflict{Kind: repo_service.GroupConflictRepoBusy, Name: "org17/xfer-wait/wait-e-trash"})
+		_, err = repo_service.TransferRepoGroup(ctx, admin, moved, org3)
+		require.ErrorIs(t, err, repo_service.ErrGroupTransferConflict)
+	})
+
+	t.Run("Resume queues only the running moves", func(t *testing.T) {
+		enqueued = nil
+		defer test.MockVariableValue(&repomove.Enqueue, func(_ context.Context, id int64) error {
+			enqueued = append(enqueued, id)
+			return queue.ErrAlreadyInQueue
+		})()
+		require.NoError(t, repomove.Resume(ctx))
+		assert.Equal(t, []int64{moveOf(t, repos[0]).ID}, enqueued)
+		assert.Equal(t, repo_model.RepoMoveWaiting, moveOf(t, repos[1]).State)
+	})
+
+	t.Run("a waiting move can be cancelled", func(t *testing.T) {
+		m, err := repomove.Cancel(ctx, repos[1], moveOf(t, repos[1]).ID)
+		require.NoError(t, err)
+		require.NoError(t, repomove.Run(t.Context(), m.ID))
+		cancelled(t, repos[1], "")
+		// its slot is free: the repository can be moved again
+		_, err = repomove.Start(ctx, nil, reload(repos[1]), fmt.Sprintf("o-%d-direct", org17.ID), false)
+		require.NoError(t, err)
+	})
+
+	t.Run("a move to the root cancels it", func(t *testing.T) {
+		require.NoError(t, repo_service.MoveRepository(ctx, admin, reload(repos[2]), 0))
+		cancelled(t, repos[2], "the repository left the project")
+	})
+
+	t.Run("a transfer cancels it", func(t *testing.T) {
+		require.NoError(t, repo_service.TransferOwnership(ctx, admin, org3, reload(repos[3]), nil))
+		cancelled(t, repos[3], "the repository went to another owner")
+	})
+
+	t.Run("the trash cancels it", func(t *testing.T) {
+		require.NoError(t, repo_service.TrashRepository(ctx, admin, reload(repos[4])))
+		cancelled(t, repos[4], "the repository went to the trash")
+	})
+
+	t.Run("a queued move whose repository left is cancelled when it starts", func(t *testing.T) {
+		require.NoError(t, repo_service.MoveRepository(ctx, admin, reload(repos[0]), 0))
+		m := moveOf(t, repos[0])
+		require.Equal(t, repo_model.RepoMoveQueued, m.State)
+		require.NoError(t, repomove.Run(t.Context(), m.ID))
+		cancelled(t, repos[0], "the repository left the project")
+	})
 }

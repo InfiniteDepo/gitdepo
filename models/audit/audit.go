@@ -183,7 +183,7 @@ var Fields = map[string][]string{
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
 	"tag":                {"name", "commit"},
-	"project":            {"name", "counts", "owner_id", "owner_name"},
+	"project":            {"name", "counts", "owner_id", "owner_name", "share"},
 	"queue":              {"name"},
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},

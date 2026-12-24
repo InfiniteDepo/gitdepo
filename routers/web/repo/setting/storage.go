@@ -88,7 +88,7 @@ func storageShares(ctx *context.Context, repo *repo_model.Repository) ([]storage
 			return nil, err
 		}
 		for _, g := range groups {
-			shares = append(shares, storageShare{ID: fmt.Sprintf("p-%d", g.ID), Project: g.Name})
+			shares = append(shares, storageShare{ID: g.StorageShare(), Project: g.Name})
 		}
 	}
 	own := shares[:0]

@@ -25,12 +25,15 @@ import (
 // RepoGroup is a project: one level of grouping for the repositories of an organization, `org/group/repo`. The
 // organization stays the owner of its repositories (repository.owner_id); repository.group_id names the group.
 type RepoGroup struct { //revive:disable-line:exported
-	ID          int64              `xorm:"pk autoincr"`
-	OwnerID     int64              `xorm:"UNIQUE(s) INDEX NOT NULL"`
-	Name        string             `xorm:"NOT NULL"`
-	LowerName   string             `xorm:"UNIQUE(s) NOT NULL"`
-	Description string             `xorm:"TEXT"`
-	Avatar      string             `xorm:"VARCHAR(64)"`
+	ID          int64  `xorm:"pk autoincr"`
+	OwnerID     int64  `xorm:"UNIQUE(s) INDEX NOT NULL"`
+	Name        string `xorm:"NOT NULL"`
+	LowerName   string `xorm:"UNIQUE(s) NOT NULL"`
+	Description string `xorm:"TEXT"`
+	Avatar      string `xorm:"VARCHAR(64)"`
+	// Share is the storage share of the project's repositories in the by-id layout; "" is p-<ID>. It changes when the
+	// project moves to another organization and the storage provider keeps every organization's shares apart.
+	Share       string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
@@ -395,6 +398,14 @@ func IsNameTaken(ctx context.Context, ownerID, groupID int64, name string) (bool
 		return has, err
 	}
 	return db.GetEngine(ctx).Where("owner_id = ? AND group_id = ? AND lower_name = ?", ownerID, groupID, lower).Exist(new(Redirect))
+}
+
+// StorageShare returns the share the project's repositories go to in the by-id layout.
+func (group *RepoGroup) StorageShare() string {
+	if group.Share != "" {
+		return group.Share
+	}
+	return fmt.Sprintf("p-%d", group.ID)
 }
 
 // GetRepoGroupByIDAnyOwner returns the group with the given ID whatever its owner, for a redirect left behind by a
