@@ -454,6 +454,11 @@ func ActionTransfer(accept bool) func(ctx *context.Context) {
 			ctx.Redirect(ctx.Repo.RepoLink)
 			return
 		}
+		if errors.Is(err, git_model.ErrApprovalRuleLosesApprovers) {
+			ctx.Flash.Error(ctx.Tr("repo.settings.transfer_approval_rule"))
+			ctx.Redirect(ctx.Repo.RepoLink)
+			return
+		}
 		if errors.Is(err, audit_model.ErrNotOwnAct) {
 			ctx.Flash.Error(ctx.Tr("settings.credential_not_own_act"))
 			ctx.Redirect(ctx.Repo.RepoLink)

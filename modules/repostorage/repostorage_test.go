@@ -64,12 +64,12 @@ func TestLocalProvider(t *testing.T) {
 
 	require.NoError(t, p.CreateShare(t.Context(), "p-1"))
 	require.NoError(t, p.CreateShare(t.Context(), "p-1"), "creating it again")
-	assert.DirExists(t, p.SharePath("p-1"))
+	assert.DirExists(t, SharePath("p-1"))
 	require.Error(t, p.CreateShare(t.Context(), LegacyShare))
 	require.Error(t, p.CreateShare(t.Context(), "../p-1"))
 
-	require.NoError(t, os.MkdirAll(filepath.Join(p.SharePath("p-1"), "3.git"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(p.SharePath("p-1"), "3.git", "HEAD"), []byte("12345"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(SharePath("p-1"), "3.git"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(SharePath("p-1"), "3.git", "HEAD"), []byte("12345"), 0o644))
 	size, err = p.Usage(t.Context(), "p-1")
 	require.NoError(t, err)
 	assert.EqualValues(t, 5, size)

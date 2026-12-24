@@ -137,6 +137,7 @@ func InitWebInstalled(ctx context.Context) {
 
 	setting.LoadSettings()
 	setting.CheckSharedBackends()
+	setting.CheckRepoMounts()
 	mustInit(storage.Init)
 
 	mailer.NewContext(ctx)

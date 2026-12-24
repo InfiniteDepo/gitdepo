@@ -279,14 +279,29 @@ func (ctx *Context) redirectRepoGroupPath(owner *user_model.User, s []string) (b
 		} else if err != nil {
 			return false, err
 		}
-		group, err := repo_model.GetRepoGroupByID(ctx, owner.ID, groupID)
-		if err != nil {
+		// the project may have moved to another organization since, or be gone
+		group, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, groupID)
+		if err == repo_model.ErrRepoGroupNotExist {
+			return false, nil
+		} else if err != nil {
 			return false, err
 		}
-		if visible, err := ctx.CanSeeRepoGroup(owner, group); err != nil || !visible {
+		groupOwner := owner
+		if group.OwnerID != owner.ID {
+			if groupOwner, err = user_model.GetUserByID(ctx, group.OwnerID); user_model.IsErrUserNotExist(err) {
+				return false, nil
+			} else if err != nil {
+				return false, err
+			}
+			// as OrgAssignment would check for the new organization's own pages
+			if !organization.HasOrgOrUserVisible(ctx, groupOwner, ctx.Doer) {
+				return false, nil
+			}
+		}
+		if visible, err := ctx.CanSeeRepoGroup(groupOwner, group); err != nil || !visible {
 			return false, err
 		}
-		link, rest = group.Link(owner.Name), s[2:]
+		link, rest = group.Link(groupOwner.Name), s[2:]
 	} else {
 		if strings.HasSuffix(s[2], ".git") || len(s) > 3 && slices.Contains(gitSuffixes, s[3]) {
 			return false, nil
