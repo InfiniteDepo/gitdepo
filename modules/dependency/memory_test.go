@@ -46,6 +46,13 @@ func TestHostileLockfilesBoundMemory(t *testing.T) {
 		"uv.lock":         "[[package]]\nname = \"a\"\nversion = \"1\"\nsource = { registry = \"x\" }\nwheels = [" + strings.Repeat("0,", hostileSize/2) + "0]\n",
 		"pdm.lock":        "[[package]]\nname = \"a\"\nversion = \"1\"\nfiles = [" + strings.Repeat("0,", hostileSize/2) + "0]\n",
 		"gradle.lockfile": "a:b:1=c\n" + strings.Repeat("# "+strings.Repeat("a", 60)+"\n", hostileSize/62),
+		// the fields and sections that aren't read are skipped
+		"Package.resolved": `{"version":2,"pins":[{"identity":"a","kind":"remoteSourceControl","location":"https://h/a","state":{"version":"1","x":[` +
+			strings.Repeat("0,", hostileSize/2) + `0]}}]}`,
+		"Podfile.lock": "PODS:\n  - a (1)\nSPEC CHECKSUMS:\n" + strings.Repeat("  a: "+strings.Repeat("0", 60000)+"\n", hostileSize/60006),
+		"pubspec.lock": "packages:\n  a:\n    dependency: transitive\n    source: hosted\n    version: \"1\"\nsdks:\n" +
+			strings.Repeat("  dart: \""+strings.Repeat("0", 60000)+"\"\n", hostileSize/60010),
+		"mix.lock": "%{\n  \"a\": {:hex, :a, \"1\", \"00\", [:mix], [], \"hexpm\", \"00\"},\n}\n" + strings.Repeat("\n", hostileSize),
 	}
 	for name, content := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -206,6 +213,19 @@ func TestHostileTinyEntriesPeakHeap(t *testing.T) {
 		}},
 		{"pdm", "pdm.lock", func() []byte { return fill("", "", big, line("[[package]]\nname = \"%\"\nversion = \"1\"\n")) }},
 		{"gradle", "gradle.lockfile", func() []byte { return fill("", "", big, line("g:%:1=c\n")) }},
+		{"swift", "Package.resolved", func() []byte {
+			return fill(`{"version":2,"pins":[`, `{"location":"https://h/z","state":{}}]}`, big, line(`{"location":"https://h/%","state":{"version":"1"}},`))
+		}},
+		{"cocoapods", "Podfile.lock", func() []byte { return fill("PODS:\n", "", big, line("  - % (1)\n")) }},
+		{"cocoapods dependencies", "Podfile.lock", func() []byte { return fill("DEPENDENCIES:\n", "", big, line("  - %\n")) }},
+		{"cocoapods local pods", "Podfile.lock", func() []byte { return fill("EXTERNAL SOURCES:\n", "", big, line("  %:\n    :path: x\n")) }},
+		{"pub", "pubspec.lock", func() []byte {
+			return fill("packages:\n", "", big, line("  %:\n    dependency: transitive\n    description:\n      url: \"https://pub.dev\"\n    source: hosted\n    version: \"1\"\n"))
+		}},
+		{"pub sdk packages", "pubspec.lock", func() []byte {
+			return fill("packages:\n", "", big, line("  %:\n    dependency: transitive\n    description: flutter\n    source: sdk\n    version: \"0.0.0\"\n"))
+		}},
+		{"mix", "mix.lock", func() []byte { return fill("%{\n", "}\n", big, line("  \"%\": {:git, \"u\", \"0\", []},\n")) }},
 		{"cargo dependency lines", "Cargo.lock", func() []byte {
 			return fill("[[package]]\nname = \"a\"\ndependencies = [\n", "]\n", big, line(" \"% 1\",\n"))
 		}},

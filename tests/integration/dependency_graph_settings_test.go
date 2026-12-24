@@ -351,7 +351,7 @@ func TestDependencyGraphSettingsAdmin(t *testing.T) {
 			post(admin, page+"/update-advisories", nil, http.StatusSeeOther)
 			assert.Contains(t, bwFlash(admin), "The advisory update was started.")
 			require.Eventually(t, func() bool { return !vulnerability_service.Running() }, 30*time.Second, 50*time.Millisecond)
-			assert.EqualValues(t, len(dependency.Ecosystems), zipHits.Load())
+			assert.EqualValues(t, len(dependency.AdvisoryEcosystems), zipHits.Load())
 			doc := NewHTMLParser(t, admin.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK).Body)
 			assert.Contains(t, doc.Find("#advisory-mirror").Text(), zipSrv.URL+"/osv")
 			assert.Contains(t, doc.Find("#advisory-mirror").Text(), "12h", "the saved interval")

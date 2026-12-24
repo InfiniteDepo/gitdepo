@@ -3634,7 +3634,7 @@
 	"repo.dependencies.error.other": "The scan could not finish. It is tried again after the next push.",
 	"repo.dependencies.rescan_failed": "The last scan failed. The list below is from the last scan that worked.",
 	"repo.dependencies.none": "No supported manifests on %s",
-	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, uv.lock, pdm.lock, pom.xml, gradle.lockfile (also buildscript-gradle.lockfile), *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock and composer.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
+	"repo.dependencies.none_hint": "gitdepo reads go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, requirements.txt (also requirements-dev.txt and the files in a requirements directory), poetry.lock, uv.lock, pdm.lock, pom.xml, gradle.lockfile (also buildscript-gradle.lockfile), *.csproj, packages.lock.json, Cargo.lock, Gemfile.lock, composer.lock, Package.resolved, Podfile.lock, pubspec.lock and mix.lock, and without a lock file package.json, Cargo.toml, pyproject.toml, Gemfile and composer.json. Push one to the default branch and this page fills in.",
 	"repo.dependencies.skipped": {
 		"one": "%d manifest was skipped",
 		"other": "%d manifests were skipped"
