@@ -68,8 +68,13 @@ with each one's `number` and `head_sha` from the bottom up, as `GET …/pulls/{i
   head branch of the pull request is not rewritten; a conflict of its own commits takes it out of the queue
   (`conflict`). After a merge commit nothing needs restacking.
 - **Failures.** When an entry leaves the queue without merging, for any reason, the entries stacked on it leave too,
-  with the reason "the pull request below it in the stack left the merge queue" and a link to it. They keep their
-  targets, so the stack is as it was: fix the one that left and add the stack again from there.
+  with the reason "the pull request below it in the stack left the merge queue" and a link to it. A pull request below
+  that merged anywhere but into the base branch counts as leaving, so the ones above never reach the base branch
+  without it. They keep their targets, so the stack is as it was: fix the one that left and add the stack again from
+  there.
+- **Only through the queue.** A queued pull request can't be merged any other way (merge, merge when checks succeed,
+  a scheduled merge, marking it as merged manually), although the head branch below it that it targets has no queue
+  rule: remove it from the queue first.
 - **Permissions.** Adding needs what a merge of each pull request needs; each entry is checked again on every pass as
   its own, and runs as the user who added the stack.
 

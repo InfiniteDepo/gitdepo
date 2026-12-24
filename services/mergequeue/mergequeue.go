@@ -211,6 +211,9 @@ func Add(ctx context.Context, doer *user_model.User, perm *access_model.Permissi
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return err
 	}
+	if err := refuseQueued(ctx, pr); err != nil {
+		return err
+	}
 	rule, err := Rule(ctx, pr)
 	if err != nil {
 		return err
@@ -541,6 +544,11 @@ func (p *pass) checkEntries(entries []*pull_model.MergeQueueEntry) ([]*item, err
 		}
 		live = append(live, it)
 	}
+	return p.dropOrphans(live)
+}
+
+// dropOrphans removes the entries of live stacked on a pull request that left the queue, and returns the others
+func (p *pass) dropOrphans(live []*item) ([]*item, error) {
 	live, orphans := stackOrphans(live)
 	for _, it := range orphans {
 		if err := p.remove(it, ReasonStackParent, ""); err != nil {
@@ -703,7 +711,7 @@ func (p *pass) checkResults(live []*item) ([]*item, error) {
 		if err := pull_model.ResetMergeQueueBuilds(p.ctx, reset); err != nil {
 			return nil, err
 		}
-		return append(live[:i:i], behind...), nil
+		return p.dropOrphans(append(live[:i:i], behind...))
 	}
 	return live, nil
 }
@@ -891,9 +899,20 @@ func (p *pass) deleteHeadBranch(it *item) {
 // build builds the waiting entries within the build concurrency, each on top of the one ahead of it
 func (p *pass) build(live []*item, tip string) error {
 	prev := tip
+	removed := map[int64]bool{} // the pull requests this loop removed: the ones stacked on them leave too
+	remove := func(it *item, reason string) error {
+		removed[it.PullID] = true
+		return p.remove(it, reason, "")
+	}
 	for i, it := range live {
 		if i >= p.cfg.BuildConcurrency {
 			break
+		}
+		if removed[it.StackParentID] && !it.parentMerged {
+			if err := remove(it, ReasonStackParent); err != nil {
+				return err
+			}
+			continue
 		}
 		if it.Status == pull_model.MergeQueueBuilding {
 			prev = it.TempCommitID
@@ -914,17 +933,17 @@ func (p *pass) build(live []*item, tip string) error {
 		if err != nil {
 			switch {
 			case models.IsErrMergeConflicts(err), models.IsErrRebaseConflicts(err), models.IsErrMergeUnrelatedHistories(err):
-				if err := p.remove(it, ReasonConflict, ""); err != nil {
+				if err := remove(it, ReasonConflict); err != nil {
 					return err
 				}
 				continue
 			case models.IsErrSHADoesNotMatch(err):
-				if err := p.remove(it, ReasonHeadMoved, ""); err != nil {
+				if err := remove(it, ReasonHeadMoved); err != nil {
 					return err
 				}
 				continue
 			case errors.Is(err, pull_service.ErrMergeQueueEmptyBuild):
-				if err := p.remove(it, ReasonEmpty, ""); err != nil {
+				if err := remove(it, ReasonEmpty); err != nil {
 					return err
 				}
 				continue
@@ -934,7 +953,7 @@ func (p *pass) build(live []*item, tip string) error {
 					log.Error("AddMergeQueueBuildFailure[%d]: %v", it.ID, ferr)
 				} else if n >= maxBuildFailures {
 					log.Warn("Merge queue of %s in %-v: building %-v failed %d times: %v", p.branch, p.repo, it.pr, n, err)
-					if err := p.remove(it, ReasonBuildFailed, ""); err != nil {
+					if err := remove(it, ReasonBuildFailed); err != nil {
 						return err
 					}
 					continue

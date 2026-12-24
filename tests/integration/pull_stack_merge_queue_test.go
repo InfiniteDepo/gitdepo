@@ -4,12 +4,16 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -23,7 +27,11 @@ import (
 	"forgejo.org/modules/gitrepo"
 	repo_module "forgejo.org/modules/repository"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/timeutil"
+	"forgejo.org/services/automerge"
+	"forgejo.org/services/forms"
 	"forgejo.org/services/mergequeue"
+	notify_service "forgejo.org/services/notify"
 	"forgejo.org/tests/forgery"
 
 	"github.com/stretchr/testify/assert"
@@ -170,10 +178,14 @@ func TestPullStackMergeQueue(t *testing.T) {
 			eb := entry(t, prs[1])
 			require.NotNil(t, eb)
 
-			// b's checks fail: b leaves, and c, stacked on it, leaves with it
+			// b's checks fail: b leaves, and c, stacked on it, leaves with it, without being built again first
+			builds := &mergeGroupRecorder{}
+			notify_service.RegisterNotifier(builds)
+			defer notify_service.UnregisterNotifier(builds)
 			setStatus(t, statusCtx, eb.TempCommitID, api.CommitStatusFailure)
 			assert.Nil(t, entry(t, prs[1]))
 			assert.Nil(t, entry(t, prs[2]))
+			assert.NotContains(t, builds.get(), prs[2].ID)
 			assert.Equal(t, mergequeue.ReasonChecksFailed, removed(t, prs[1]).Reason)
 			info := removed(t, prs[2])
 			assert.Equal(t, mergequeue.ReasonStackParent, info.Reason)
@@ -203,6 +215,83 @@ func TestPullStackMergeQueue(t *testing.T) {
 			assert.NotNil(t, entry(t, prs2[0]))
 			assert.Nil(t, entry(t, prs2[2]))
 			assert.Equal(t, mergequeue.ReasonStackParent, removed(t, prs2[2]).Reason)
+		})
+
+		t.Run("Direct merges are refused while queued", func(t *testing.T) {
+			repo, statusCtx := newRepo(t)
+			prs := addPullStack(t, owner, repo)
+			passCI(t, statusCtx, repo, prs...)
+			now := time.Now()
+			defer timeutil.MockUnset()
+			timeutil.MockSet(now)
+			mergeURL := fmt.Sprintf("/api/v1/repos/%s/pulls/%d/merge", repo.FullName(), prs[2].Index)
+			// a timed merge of c, scheduled before the stack joined the queue
+			MakeRequest(t, NewRequestWithJSON(t, "POST", mergeURL, &forms.MergePullRequestForm{
+				Do: "merge", MergeWhenChecksSucceed: true, ScheduledAfter: now.Add(time.Hour).Format(time.RFC3339),
+			}).AddTokenAuth(ownerToken), http.StatusCreated)
+			addStack(t, ownerToken, repo, "merge", http.StatusCreated, prs...)
+			heads := stackHeads(t, repo, prs...)
+
+			// c targets b, which has no queue rule: every merge of it outside the queue is refused all the same
+			for _, form := range []*forms.MergePullRequestForm{
+				{Do: "merge"},
+				{Do: "merge", MergeWhenChecksSucceed: true},
+				{Do: "manually-merged", MergeCommitID: heads[2].HeadCommitID},
+			} {
+				resp := MakeRequest(t, NewRequestWithJSON(t, "POST", mergeURL, form).AddTokenAuth(ownerToken), http.StatusMethodNotAllowed)
+				assert.Contains(t, resp.Body.String(), "The pull request is in the merge queue of main; remove it first", form.Do)
+			}
+			resp := ownerSession.MakeRequest(t, NewRequestWithValues(t, "POST", fmt.Sprintf("%s/pulls/%d/merge", repo.Link(), prs[2].Index), map[string]string{
+				"do":             "merge",
+				"head_commit_id": heads[2].HeadCommitID,
+			}), http.StatusBadRequest)
+			assert.Contains(t, resp.Body.String(), "The pull request is in the merge queue: it merges only through the queue. Remove it from the queue first.")
+			// adding it again is still the conflict it was
+			addStack(t, ownerToken, repo, "merge", http.StatusConflict, prs...)
+
+			// the timed merge comes due and is refused too
+			timeutil.MockSet(now.Add(2 * time.Hour))
+			require.NoError(t, automerge.StartDueScheduledAutoMerges(t.Context()))
+			timeutil.MockSet(now)
+			assertMerged(t, false, prs...)
+			assert.Equal(t, "b", base(prs[2]))
+			assert.NotNil(t, entry(t, prs[2]))
+			assert.Equal(t, heads, stackHeads(t, repo, prs...))
+		})
+
+		t.Run("Parent merged outside the queue", func(t *testing.T) {
+			for _, tc := range []struct {
+				name, base string // where b is marked merged; its commit is never on main
+			}{
+				{"into the branch below it", "a"},
+				{"into main without its commits", "main"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					repo, statusCtx := newRepo(t)
+					prs := addPullStack(t, owner, repo)
+					passCI(t, statusCtx, repo, prs...)
+					addStack(t, ownerToken, repo, "merge", http.StatusCreated, prs...)
+					eb := entry(t, prs[1])
+					require.NotNil(t, eb)
+					bHead := stackHeads(t, repo, prs[1])[0].HeadCommitID
+
+					// b leaves the queue merged somewhere its commits don't reach main: c must not merge alone
+					_, err := pull_model.DeleteMergeQueueEntry(db.DefaultContext, eb.ID)
+					require.NoError(t, err)
+					_, err = db.GetEngine(db.DefaultContext).Exec("UPDATE pull_request SET has_merged = ?, status = ?, merged_commit_id = ?, base_branch = ? WHERE id = ?",
+						true, issues_model.PullRequestStatusManuallyMerged, bHead, tc.base, prs[1].ID)
+					require.NoError(t, err)
+					settleMergeQueues(t)
+
+					assert.Nil(t, entry(t, prs[2]))
+					info := removed(t, prs[2])
+					assert.Equal(t, mergequeue.ReasonStackParent, info.Reason)
+					assert.Equal(t, prs[1].Index, info.Parent)
+					assert.Equal(t, "b", base(prs[2]))
+					assertMerged(t, false, prs[2])
+					assert.NotNil(t, entry(t, prs[0]))
+				})
+			}
 		})
 
 		t.Run("Squash merge of the base with a restack", func(t *testing.T) {
@@ -293,4 +382,23 @@ func TestPullStackMergeQueue(t *testing.T) {
 			}
 		})
 	})
+}
+
+// mergeGroupRecorder records the pull requests the merge queue built
+type mergeGroupRecorder struct {
+	notify_service.NullNotifier
+	mu    sync.Mutex
+	pulls []int64
+}
+
+func (n *mergeGroupRecorder) MergeGroupChecksRequested(_ context.Context, _ *user_model.User, _ *repo_model.Repository, e *pull_model.MergeQueueEntry) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.pulls = append(n.pulls, e.PullID)
+}
+
+func (n *mergeGroupRecorder) get() []int64 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.pulls)
 }

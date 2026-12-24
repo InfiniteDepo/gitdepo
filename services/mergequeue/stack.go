@@ -59,6 +59,11 @@ func AddStack(ctx context.Context, doer *user_model.User, perm *access_model.Per
 	} else if l.Reached() {
 		return quota_model.ErrPersonalRepoLimit{PersonalRepoLimit: l, OwnerID: bottom.BaseRepo.OwnerID}
 	}
+	for _, p := range chain {
+		if err := refuseQueued(ctx, p); err != nil {
+			return pull_service.ErrStackMerge{Index: p.Index, Err: err}
+		}
+	}
 	if err := pull_service.CheckStackPulls(ctx, doer, perm, chain, expected, style); err != nil {
 		return err
 	}
@@ -107,6 +112,16 @@ func (p *pass) stackTarget(it *item) (string, error) {
 	}
 	it.parent = parent
 	if parent.HasMerged {
+		// only a merge into the branch of the queue brings its commits there; merged anywhere else, it left the stack
+		if parent.BaseRepoID != p.repo.ID || parent.BaseBranch != p.branch || parent.MergedCommitID == "" {
+			return ReasonStackParent, nil
+		}
+		if in, err := p.gitRepo.IsCommitInBranch(parent.MergedCommitID, p.branch); err != nil || !in {
+			if err != nil {
+				log.Warn("Merge queue of %s in %-v: is %s of %-v in it: %v", p.branch, p.repo, parent.MergedCommitID, parent, err)
+			}
+			return ReasonStackParent, nil
+		}
 		it.parentMerged = true
 		if it.pr.BaseBranch == p.branch {
 			return "", nil
@@ -172,4 +187,14 @@ func (p *pass) retarget(it *item, parent *issues_model.PullRequest) bool {
 	pr.BaseRepo = p.repo
 	it.pr, it.target = pr, pr
 	return true
+}
+
+// refuseQueued refuses to add pr to a queue again (CheckPullMergeable would refuse it as a merge outside the queue)
+func refuseQueued(ctx context.Context, pr *issues_model.PullRequest) error {
+	if e, err := pull_model.GetMergeQueueEntryByPullID(ctx, pr.ID); err != nil {
+		return err
+	} else if e != nil {
+		return pull_model.ErrAlreadyInMergeQueue{PullID: pr.ID}
+	}
+	return nil
 }

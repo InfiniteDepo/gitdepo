@@ -3439,6 +3439,7 @@
 	"repo.pulls.merge_queue.added": "The pull request was added to the merge queue.",
 	"repo.pulls.merge_queue.removed": "The pull request was removed from the merge queue.",
 	"repo.pulls.merge_queue.already_queued": "The pull request is already in the merge queue.",
+	"repo.pulls.merge_queue.merge_refused": "The pull request is in the merge queue: it merges only through the queue. Remove it from the queue first.",
 	"repo.pulls.merge_queue.not_queued": "The pull request is not in the merge queue.",
 	"repo.pulls.merge_queue.no_permission": "You may not remove this pull request from the merge queue.",
 	"repo.settings.merge_queue.invalid.merge_style": "Merge queue: choose merge, rebase, rebase-merge or squash as the merge method, or the one chosen when adding.",
@@ -4939,5 +4940,6 @@
 	"repo.pulls.veto.dependencies": "An open dependency blocks the pull request.",
 	"repo.pulls.veto.rules_file": "The rules file of the target branch is invalid.",
 	"repo.pulls.veto.rules_file_change": "This pull request changes the rules file to an invalid one.",
+	"repo.pulls.veto.merge_queue": "This pull request is in the merge queue: it merges only through the queue.",
 	"repo.pulls.veto.other": "Another check blocks the merge."
 }
