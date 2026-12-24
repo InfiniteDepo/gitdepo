@@ -85,7 +85,7 @@ At start, each instance reads `/proc/self/mountinfo` and checks the mount of the
 STORAGE_MOUNT_CHECK = refuse
 ```
 
-Mount options apply when a volume is mounted: after changing a StorageClass or PersistentVolume, restart the pods. Other systems than Linux have no mountinfo and aren't checked. `contrib/ha/kind-smoke.sh` with `NFS=1` runs the multi-instance smoke test on a real NFSv4.1 mount (nfs-ganesha and csi-driver-nfs in kind) with these options.
+Mount options apply when a volume is mounted: after changing a StorageClass or PersistentVolume, restart the pods. Other systems than Linux have no mountinfo and aren't checked. `contrib/ha/kind-smoke.sh` with `NFS=1` runs the multi-instance smoke test on a real NFSv4.1 mount (the kernel NFS server and csi-driver-nfs in kind) with these options.
 
 ## Backups
 

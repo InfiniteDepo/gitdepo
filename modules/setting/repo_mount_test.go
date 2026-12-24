@@ -20,7 +20,7 @@ func TestRepoMountProblems(t *testing.T) {
 		want    []string
 	}{
 		{"aks-azurefiles-ok", nil},
-		{"kind-ganesha-ok", nil},
+		{"kind-nfsd-ok", nil},
 		{"local", nil},
 		{"aks-azurefiles-defaults", []string{
 			"/var/lib/gitea/git/repositories is on NFS (gitdepoexample.file.core.windows.net:/gitdepoexample/pvc-6a1f at /var/lib/gitea) without the options git needs: lookupcache=positive",

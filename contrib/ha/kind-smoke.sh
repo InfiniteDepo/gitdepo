@@ -17,10 +17,11 @@
 #   CLUSTER=name     kind cluster name (default gitdepo-ha)
 #   STORAGE_LAYOUT=by-id  store new repositories by ID in shares on the shared volume ([repository] STORAGE_LAYOUT,
 #                    default legacy) and check that the pushed repository is there
-#   NFS=1            put the shared volume on NFSv4.1: an nfs-ganesha server on the control plane, csi-driver-nfs
+#   NFS=1            put the shared volume on NFSv4.1: a kernel NFS server on the control plane, csi-driver-nfs
 #                    (chart and images pinned by digest) and a StorageClass with the mount options git needs
-#                    (docs/storage-layout.md, "Git on NFS"), and check the instances' mount. Kernel NFS mounts need
-#                    a rootful Docker: the nodes of a rootless Docker can't mount NFS.
+#                    (docs/storage-layout.md, "Git on NFS"), and check the instances' mount. Needs a rootful Docker
+#                    (the nodes of a rootless Docker can't mount NFS) and the nfsd, nfs and nfsv4 kernel modules
+#                    loaded on the host (sudo modprobe -a nfsd nfs nfsv4).
 set -euo pipefail
 
 CLUSTER=${CLUSTER:-gitdepo-ha}
@@ -116,30 +117,12 @@ EOF
 kind load docker-image "$IMAGE" --name "$CLUSTER"
 
 if [ "$NFS" = 1 ]; then
-	log "NFSv4.1: nfs-ganesha on the control plane, csi-driver-nfs and its StorageClass"
-	# nfs-ganesha from the sig-storage NFS provisioner image, run as a plain server (NFS 4.1 and 4.2, no rpcbind).
-	# The export is a memory emptyDir: a tmpfs, the only mount of its device in the pod (overlayfs has no file handles
-	# to export, and a directory of the node's /var shares its device with /etc/hosts and the configMap, which the
-	# VFS backend can take for another file system). Filesystem_Id gives every file and directory of the export one
-	# fsid: the client takes a directory whose fsid differs from its parent's for a mount point to cross. The
-	# sig-storage provisioner sets it too.
-	# Owners are numeric: git refuses a repository that the instances' uid 1000 doesn't own, and an NFSv4 id
-	# mapping without a shared domain would show them as nobody.
+	log "NFSv4.1: a kernel NFS server on the control plane, csi-driver-nfs and its StorageClass"
+	# The kernel's nfsd (the host's: load nfsd, nfs and nfsv4 there first) in a privileged pod, as in csi-driver-nfs's
+	# own kind tests (deploy/example/nfs-provisioner): NFSv4 only, the emptyDir exported as the NFSv4 root (fsid=0),
+	# sync, no_root_squash.
 	kubectl create namespace nfs
 	kubectl -n nfs apply -f - <<'NFS'
-apiVersion: v1
-kind: ConfigMap
-metadata: {name: ganesha}
-data:
-  ganesha.conf: |
-    NFS_Core_Param { Protocols = 4; NFS_Port = 2049; Enable_NLM = false; Enable_RQUOTA = false; }
-    NFSv4 { Minor_Versions = 1, 2; Graceless = true; RecoveryBackend = fs; Only_Numeric_Owners = true; }
-    EXPORT {
-      Export_Id = 1; Path = /export; Pseudo = /; Filesystem_Id = 1.1; Access_Type = RW; Squash = No_Root_Squash;
-      SecType = sys; Protocols = 4; Transports = TCP; FSAL { Name = VFS; }
-    }
-    LOG { Default_Log_Level = EVENT; }
----
 apiVersion: v1
 kind: Pod
 metadata: {name: nfs-server, labels: {app: nfs-server}}
@@ -147,22 +130,16 @@ spec:
   nodeSelector: {node-role.kubernetes.io/control-plane: ""}
   tolerations: [{key: node-role.kubernetes.io/control-plane, effect: NoSchedule}]
   containers:
-    - name: ganesha
-      image: registry.k8s.io/sig-storage/nfs-provisioner:v4.0.8@sha256:c825f3d5e28bde099bd7a3daace28772d412c9157ad47fa752a9ad0baafc118d
-      command:
-        - sh
-        - -c
-        - mkdir -p /var/lib/nfs/ganesha /usr/local/var/run/ganesha &&
-          exec ganesha.nfsd -F -L /dev/stdout -p /usr/local/var/run/ganesha/ganesha.pid -f /etc/ganesha/ganesha.conf
+    - name: nfsd
+      image: itsthenetwork/nfs-server-alpine:12@sha256:7fa99ae65c23c5af87dd4300e543a86b119ed15ba61422444207efc7abd0ba20
+      env:
+        - {name: SHARED_DIRECTORY, value: /exports}
+        - {name: SYNC, value: "true"}
       securityContext: {privileged: true}
       ports: [{containerPort: 2049}]
       readinessProbe: {tcpSocket: {port: 2049}, periodSeconds: 2}
-      volumeMounts:
-        - {name: export, mountPath: /export}
-        - {name: config, mountPath: /etc/ganesha}
-  volumes:
-    - {name: export, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
-    - {name: config, configMap: {name: ganesha}}
+      volumeMounts: [{name: export, mountPath: /exports}]
+  volumes: [{name: export, emptyDir: {}}]
 ---
 apiVersion: v1
 kind: Service
@@ -172,6 +149,9 @@ spec:
   ports: [{port: 2049}]
 NFS
 	kubectl -n nfs wait --for=condition=Ready pod/nfs-server --timeout=180s
+	versions=$(kubectl -n nfs exec nfs-server -- cat /proc/fs/nfsd/versions)
+	echo "nfsd versions: $versions"
+	grep -q '+4\.1' <<<"$versions" || fail "the kernel NFS server doesn't serve NFS 4.1"
 	# the nodes mount from their own network namespace: give the class the Service IP, not its DNS name
 	nfs_ip=$(kubectl -n nfs get svc nfs-server -o jsonpath='{.spec.clusterIP}')
 
