@@ -45,6 +45,9 @@ func (v18zzzwBitbucketImported) TableName() string {
 }
 
 func addBitbucketDeltaImport(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true}, new(v18zzzwBitbucketImportCursor), new(v18zzzwBitbucketOrigin), new(v18zzzwBitbucketImported))
-	return err
+	// the partial structs name no index: keep the tables' UNIQUE(s) keys
+	if _, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzwBitbucketImportCursor), new(v18zzzwBitbucketOrigin)); err != nil {
+		return err
+	}
+	return x.Sync(new(v18zzzwBitbucketImported))
 }

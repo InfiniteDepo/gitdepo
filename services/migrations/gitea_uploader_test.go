@@ -1177,30 +1177,40 @@ func TestGiteaUploadDroppedInlineTasks(t *testing.T) {
 	require.NoError(t, uploader.CreateReviews(&base.Review{IssueIndex: issue.Index, ReviewerName: "alice", Comments: []*base.ReviewComment{comment(5, base.TaskOpen)}}))
 }
 
-// TestGiteaUploadReviewCommit: a review keeps the commit it was made on when the clone has it, and drops one it
-// doesn't have or that isn't a commit ID.
+// TestGiteaUploadReviewCommit: a review of a Bitbucket import keeps the commit it was made on when the clone has it,
+// and drops one it doesn't have, an object that isn't a commit and text that isn't an ID; other sources keep none.
 func TestGiteaUploadReviewCommit(t *testing.T) {
 	unittest.PrepareTestEnv(t)
 	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
 	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: repo.OwnerID})
 	pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: 1})
 	issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: pr.IssueID})
-	uploader := NewGiteaLocalUploader(t.Context(), user, user.Name, repo.Name)
-	require.NoError(t, uploader.openRepo(repo))
-	defer uploader.Close()
-	uploader.issues[issue.Index] = issue
-	uploader.prCache[issue.ID] = &issues_model.PullRequest{ID: pr.ID, Index: issue.Index, IssueID: issue.ID}
-	sha, _, err := git.NewCommand(t.Context(), "rev-parse", "refs/heads/master").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
-	require.NoError(t, err)
-	sha = strings.TrimSpace(sha)
-
-	for commit, want := range map[string]string{sha: sha, strings.Repeat("1", len(sha)): "", "not a commit": "", "": ""} {
-		review := &base.Review{IssueIndex: issue.Index, ReviewerName: "alice", State: base.ReviewStateApproved, CommitID: commit, CreatedAt: time.Unix(1700000000, 0)}
-		require.NoError(t, uploader.CreateReviews(review))
-		var got issues_model.Review
-		has, err := db.GetEngine(t.Context()).Where("issue_id = ?", issue.ID).Desc("id").Get(&got)
+	rev := func(ref string) string {
+		out, _, err := git.NewCommand(t.Context(), "rev-parse").AddDynamicArguments(ref).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 		require.NoError(t, err)
-		require.True(t, has)
-		assert.Equal(t, want, got.CommitID, commit)
+		return strings.TrimSpace(out)
+	}
+	sha, tree := rev("refs/heads/master"), rev("refs/heads/master^{tree}")
+
+	for _, service := range []structs.GitServiceType{structs.BitbucketDataCenterService, structs.GithubService} {
+		uploader := NewGiteaLocalUploader(t.Context(), user, user.Name, repo.Name)
+		uploader.gitServiceType = service
+		require.NoError(t, uploader.openRepo(repo))
+		defer uploader.Close()
+		uploader.issues[issue.Index] = issue
+		uploader.prCache[issue.ID] = &issues_model.PullRequest{ID: pr.ID, Index: issue.Index, IssueID: issue.ID}
+		kept := ""
+		if service == structs.BitbucketDataCenterService {
+			kept = sha
+		}
+		for commit, want := range map[string]string{sha: kept, tree: "", strings.Repeat("1", len(sha)): "", "not a commit": "", "": ""} {
+			review := &base.Review{IssueIndex: issue.Index, ReviewerName: "alice", State: base.ReviewStateApproved, CommitID: commit, CreatedAt: time.Unix(1700000000, 0)}
+			require.NoError(t, uploader.CreateReviews(review))
+			var got issues_model.Review
+			has, err := db.GetEngine(t.Context()).Where("issue_id = ?", issue.ID).Desc("id").Get(&got)
+			require.NoError(t, err)
+			require.True(t, has)
+			assert.Equal(t, want, got.CommitID, "%s %s", service.Name(), commit)
+		}
 	}
 }

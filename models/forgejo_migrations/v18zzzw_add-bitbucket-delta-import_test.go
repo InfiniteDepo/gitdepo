@@ -39,6 +39,12 @@ func Test_addBitbucketDeltaImport(t *testing.T) {
 	count, err := x.Table("bitbucket_origin").Where("repo_id = 7 AND pull_updated = 0").Count()
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, count)
+	for _, table := range []string{"bitbucket_origin", "bitbucket_import_cursor"} {
+		_, err = x.Exec("INSERT INTO " + table + " (project_key, slug, server) VALUES ('DUP', 'svc', 'https://bb')")
+		require.NoError(t, err)
+		_, err = x.Exec("INSERT INTO " + table + " (project_key, slug, server) VALUES ('DUP', 'svc', 'https://bb')")
+		require.Error(t, err, "%s keeps its unique key", table)
+	}
 	_, err = x.Exec("INSERT INTO bitbucket_imported (repo_id, issue_id, kind, bitbucket_id) VALUES (7, 1, 1, 5)")
 	require.NoError(t, err)
 	_, err = x.Exec("INSERT INTO bitbucket_imported (repo_id, issue_id, kind, bitbucket_id) VALUES (7, 1, 1, 5)")
