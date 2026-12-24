@@ -81,7 +81,7 @@ helm install gitdepo ./helm/gitdepo -n gitdepo -f my-values.yaml \
 
 `ha.redis.internal: true` adds a single Redis without a password or persistence to the release instead, for tests only. The chart refuses to render with fewer than 2 replicas, without the Secrets or Redis, with a `ReadWriteOnce` volume, or with `replicaCount` above 1 and `ha.enabled` off.
 
-[`examples/values-aks.yaml`](examples/values-aks.yaml) is an HA example with Azure Blob Storage (workload identity) and Azure Cache for Redis. Its repositories volume is an Azure Files NFS share; create the class once:
+[`examples/values-aks.yaml`](examples/values-aks.yaml) is an HA example with Azure Blob Storage (workload identity) and Azure Cache for Redis. Its repositories volume is an Azure Files NFS share; create the class once from [`examples/storage-azurefile-nfs.yaml`](examples/storage-azurefile-nfs.yaml) (it also has a PersistentVolume for an existing share):
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -94,10 +94,12 @@ parameters:
   skuName: Premium_LRS
 reclaimPolicy: Retain
 allowVolumeExpansion: true
-mountOptions: [nconnect=4]
+mountOptions: [nfsvers=4.1, hard, lookupcache=positive, nconnect=4, noresvport]
 ```
 
-`contrib/ha/kind-smoke.sh` installs the chart with two replicas on a local [kind](https://kind.sigs.k8s.io/) cluster and checks clones and API calls while a pod is deleted and a node drained, and that scheduled tasks run once across the instances. It needs docker, kind, kubectl, helm, jq and openssl; `IMAGE=<tag>` uses an image you built instead of building one, `KEEP=1` keeps the cluster.
+gitdepo checks the mount at start and refuses to run on NFS without `hard`, `lookupcache=positive` and NFS 4.1 or later (`config.repository.STORAGE_MOUNT_CHECK: warn` only logs it); see [Git on NFS](../../docs/storage-layout.md#git-on-nfs).
+
+`contrib/ha/kind-smoke.sh` installs the chart with two replicas on a local [kind](https://kind.sigs.k8s.io/) cluster and checks clones and API calls while a pod is deleted and a node drained, and that scheduled tasks run once across the instances. It needs docker, kind, kubectl, helm, jq and openssl; `IMAGE=<tag>` uses an image you built instead of building one, `KEEP=1` keeps the cluster. `NFS=1` puts the volume on a real NFSv4.1 mount instead of a host directory: the kernel NFS server in a pod and csi-driver-nfs with a StorageClass that has the mount options above. It needs a rootful Docker (kind nodes of rootless Docker or Podman can't mount NFS) and the `nfsd`, `nfs` and `nfsv4` kernel modules loaded on the host.
 
 ## Tests
 
