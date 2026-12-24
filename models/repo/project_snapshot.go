@@ -179,12 +179,6 @@ func FindProjectSnapshots(ctx context.Context, groupID int64) ([]*ProjectSnapsho
 	return out, db.GetEngine(ctx).Where("group_id = ?", groupID).Desc("created_unix", "id").Find(&out)
 }
 
-// FindProjectSnapshotsOfShare returns the snapshots taken of a share, oldest first.
-func FindProjectSnapshotsOfShare(ctx context.Context, share string) ([]*ProjectSnapshot, error) {
-	var out []*ProjectSnapshot
-	return out, db.GetEngine(ctx).Where("share = ?", share).Asc("created_unix", "id").Find(&out)
-}
-
 // FindProjectSnapshotsBefore returns the snapshots taken before t, oldest first.
 func FindProjectSnapshotsBefore(ctx context.Context, t timeutil.TimeStamp) ([]*ProjectSnapshot, error) {
 	var out []*ProjectSnapshot
