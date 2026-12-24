@@ -20,7 +20,7 @@ import (
 // read it; anyone else gets repo_model.MoveFailedMessage.
 func toRepoStorageMove(doer *user_model.User, m *repo_model.RepoMove) *api.RepoStorageMove {
 	r := &api.RepoStorageMove{
-		ID: m.ID, State: m.State, SourceShare: m.SourceShare, TargetShare: m.TargetShare, RollbackOf: m.RollbackOf, ReadOnly: m.ReadOnly,
+		ID: m.ID, State: m.State, SourceShare: m.SourceShare, TargetShare: m.TargetShare, RollbackOf: m.RollbackOf, ReadOnly: m.ReadOnly, ProjectID: m.GroupID,
 		Rounds: m.Rounds, BytesCopied: m.BytesCopied, Error: m.Error, Created: m.Created.AsTime(), Updated: m.Updated.AsTime(),
 	}
 	if r.Error != "" && !doer.IsAdmin {

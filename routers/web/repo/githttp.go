@@ -346,7 +346,7 @@ func httpBase(ctx *context.Context) *serviceHandler {
 				}
 			}
 			if mayCreate {
-				if err := repostorage.GetProvider().CreateShare(ctx, repo_model.ByIDShare(owner, 0)); repostorage.IsErrShareNotReady(err) {
+				if err := repostorage.GetProvider().CreateShare(ctx, repo_model.ByIDShare(owner, nil)); repostorage.IsErrShareNotReady(err) {
 					refuseGitPush(ctx, err.Error())
 					return nil
 				}

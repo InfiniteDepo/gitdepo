@@ -5,6 +5,7 @@ package org
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	user_model "forgejo.org/models/user"
 	webhook_model "forgejo.org/models/webhook"
 	"forgejo.org/modules/base"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
@@ -24,6 +26,7 @@ import (
 	shared_user "forgejo.org/routers/web/shared/user"
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
+	"forgejo.org/services/repomove"
 	repo_service "forgejo.org/services/repository"
 	webhook_service "forgejo.org/services/webhook"
 )
@@ -394,7 +397,8 @@ func RepoGroupTransferPost(ctx *context.Context) {
 		ctx.Redirect(previewLink)
 		return
 	}
-	if err := repo_service.TransferRepoGroup(ctx, ctx.Doer, group, newOrg); repo_service.IsErrGroupTransferConflict(err) || errors.Is(err, repo_service.ErrRepoMoved) {
+	moves, err := repo_service.TransferRepoGroup(ctx, ctx.Doer, group, newOrg)
+	if repo_service.IsErrGroupTransferConflict(err) || errors.Is(err, repo_service.ErrRepoMoved) {
 		ctx.Flash.Error(ctx.Tr("repo_group.transfer.changed"))
 		ctx.Redirect(previewLink)
 		return
@@ -402,7 +406,14 @@ func RepoGroupTransferPost(ctx *context.Context) {
 		repoGroupTransferError(ctx, "TransferRepoGroup", err)
 		return
 	}
-	ctx.Flash.Success(ctx.Tr("repo_group.transfer.success", newOrg.Name))
+	if err := repomove.Dispatch(ctx); err != nil { // the cron task starts them otherwise
+		log.Error("Starting the storage moves of project %d: %v", group.ID, err)
+	}
+	if moves > 0 && ctx.Doer.IsAdmin { // the moves page is for site admins
+		ctx.Flash.Success(ctx.Tr("repo_group.transfer.success_storage", newOrg.Name, fmt.Sprintf("%s/admin/storage/moves?project=%d", setting.AppSubURL, group.ID)))
+	} else {
+		ctx.Flash.Success(ctx.Tr("repo_group.transfer.success", newOrg.Name))
+	}
 	ctx.Redirect(group.Link(newOrg.Name))
 }
 
