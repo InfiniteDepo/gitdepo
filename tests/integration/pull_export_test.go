@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -20,6 +21,8 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
+	"forgejo.org/modules/queue"
+	api "forgejo.org/modules/structs"
 	"forgejo.org/services/pullexport"
 	repo_service "forgejo.org/services/repository"
 
@@ -210,5 +213,74 @@ func TestPullExportRoundTrip(t *testing.T) {
 		// only site administrators
 		userToken := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteAdmin, auth_model.AccessTokenScopeWriteRepository)
 		MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/admin/repos/%d/pulls/export", src.ID)).AddTokenAuth(userToken), http.StatusForbidden)
+	})
+}
+
+func TestPullImportHeadsAndAuthors(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
+		ctx := t.Context()
+		token := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeReadIssue)
+		src := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+		owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		text, extra := private.PullExport(ctx, src.FullName())
+		require.NoError(t, extra.Error)
+		doc := new(pullexport.Document)
+		require.NoError(t, json.Unmarshal([]byte(text), doc))
+		pulls := map[int64]*pullexport.PullRequest{}
+		for _, p := range doc.PullRequests {
+			pulls[p.Number] = p
+		}
+		require.Contains(t, pulls, int64(2))
+		require.Contains(t, pulls, int64(3))
+
+		// open pull requests from forks: one that exists here, one that doesn't; their head branch is named like a
+		// branch the base repository gets later
+		require.False(t, pulls[2].IsClosed)
+		pulls[2].HeadRepository, pulls[2].HeadBranch, pulls[2].Title = "user13/repo11", "main", "zebracorn from a fork"
+		require.False(t, pulls[3].IsClosed)
+		pulls[3].HeadRepository, pulls[3].HeadBranch = "gone/fork", "main"
+		// a user known here by name only, and a poster with an original author: both the ghost user
+		pulls[2].PosterID = 99998
+		doc.Users = append(doc.Users, &pullexport.User{ID: 99998, Name: "user4"})
+		pulls[3].PosterID, pulls[3].OriginalAuthor, pulls[3].OriginalAuthorID = 2, "someone-elsewhere", 0
+
+		dst, err := repo_service.CreateRepositoryDirectly(ctx, owner, owner, repo_service.CreateRepoOptions{Name: "restored-forks"})
+		require.NoError(t, err)
+		gitInput(t, dst.RepoPath(), "", "fetch", "--quiet", src.RepoPath(), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
+		_, err = db.GetEngine(ctx).Exec("UPDATE repository SET is_empty = ?, default_branch = ? WHERE id = ?", false, "master", dst.ID)
+		require.NoError(t, err)
+		body, err := json.Marshal(doc)
+		require.NoError(t, err)
+		report := new(pullexport.Report)
+		DecodeJSON(t, MakeRequest(t, NewRequestWithBody(t, "POST", fmt.Sprintf("/api/v1/admin/repos/%d/pulls/import", dst.ID), strings.NewReader(string(body))).
+			SetHeader("Content-Type", "application/json").AddTokenAuth(token), http.StatusOK), report)
+		assert.Contains(t, report.GhostUsers, "user4")
+		assert.Eventually(t, func() bool { return !pullTaskRunning() }, 10*time.Second, 50*time.Millisecond)
+
+		fork := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 11})
+		pr2 := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: dst.ID, Index: 2})
+		assert.Equal(t, fork.ID, pr2.HeadRepoID)
+		pr3 := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: dst.ID, Index: 3})
+		assert.Zero(t, pr3.HeadRepoID)
+		issue2 := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: pr2.IssueID})
+		assert.EqualValues(t, user_model.GhostUserID, issue2.PosterID)
+		assert.Equal(t, "user4", issue2.OriginalAuthor)
+		issue3 := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: pr3.IssueID})
+		assert.EqualValues(t, user_model.GhostUserID, issue3.PosterID)
+		assert.Equal(t, "someone-elsewhere", issue3.OriginalAuthor)
+
+		// a new branch of the base repository named like the fork's head branch leaves the pull refs alone
+		heads := gitInput(t, dst.RepoPath(), "", "for-each-ref", "--format=%(refname) %(objectname)", "refs/pull/")
+		MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/user2/restored-forks/branches",
+			api.CreateBranchRepoOption{BranchName: "main", OldRefName: "master"}).AddTokenAuth(token), http.StatusCreated)
+		assert.Eventually(t, func() bool { return !pullTaskRunning() }, 10*time.Second, 50*time.Millisecond)
+		assert.Equal(t, heads, gitInput(t, dst.RepoPath(), "", "for-each-ref", "--format=%(refname) %(objectname)", "refs/pull/"))
+
+		// the restored pull requests can be searched
+		require.NoError(t, queue.GetManager().FlushAll(ctx, 10*time.Second))
+		var found []*api.Issue
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/user2/restored-forks/issues?state=all&type=pulls&q=zebracorn").AddTokenAuth(token), http.StatusOK), &found)
+		require.Len(t, found, 1)
+		assert.EqualValues(t, 2, found[0].Index)
 	})
 }

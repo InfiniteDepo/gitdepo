@@ -19,6 +19,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
+	issue_indexer "forgejo.org/modules/indexer/issues"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/timeutil"
@@ -31,7 +32,7 @@ type Report struct {
 	Imported []int64 `json:"imported"`
 	// Skipped are the numbers the repository already uses: those pull requests are left as they are.
 	Skipped []int64 `json:"skipped"`
-	// GhostUsers are the users of the document this instance doesn't have (by ID and name, or by name): their
+	// GhostUsers are the users of the document this instance doesn't have with the same ID and name: their
 	// content is kept under the ghost user, with their name as the original author.
 	GhostUsers []string `json:"ghost_users"`
 	// MissingHeads are pull requests whose head commit is neither in the repository nor in the document's bundle.
@@ -162,6 +163,7 @@ func Import(ctx context.Context, repo *repo_model.Repository, doc *Document) (*R
 			pull_service.AddToTaskQueue(ctx, pr)
 		}
 	}
+	issue_indexer.UpdateRepoIndexer(ctx, repo.ID)
 	slices.Sort(im.report.GhostUsers)
 	return im.report, nil
 }
@@ -169,16 +171,11 @@ func Import(ctx context.Context, repo *repo_model.Repository, doc *Document) (*R
 func (im *importer) mapUsers(users []*User) error {
 	for _, u := range users {
 		im.names[u.ID] = u.Name
+		// only the same account: ID and name must both match, a name alone may be someone else here
 		if found, err := user_model.GetUserByID(im.ctx, u.ID); err == nil && strings.EqualFold(found.Name, u.Name) {
 			im.users[u.ID] = found.ID
 			continue
 		} else if err != nil && !user_model.IsErrUserNotExist(err) {
-			return err
-		}
-		if found, err := user_model.GetUserByName(im.ctx, u.Name); err == nil {
-			im.users[u.ID] = found.ID
-			continue
-		} else if !user_model.IsErrUserNotExist(err) {
 			return err
 		}
 		im.report.GhostUsers = append(im.report.GhostUsers, u.Name)
@@ -209,14 +206,30 @@ func (im *importer) optionalUser(id int64) int64 {
 // author maps a poster: an unknown user becomes the ghost user with their name as the original author, which the
 // timeline shows.
 func (im *importer) author(a Author) (int64, string, int64) {
-	if a.OriginalAuthor != "" || a.PosterID <= 0 {
-		return a.PosterID, a.OriginalAuthor, a.OriginalAuthorID
+	if a.OriginalAuthor != "" {
+		// a migrated post: its poster is the ghost user, whatever ID the document holds
+		return user_model.GhostUserID, a.OriginalAuthor, a.OriginalAuthorID
+	}
+	if a.PosterID <= 0 {
+		return a.PosterID, "", 0
 	}
 	if mapped, ok := im.users[a.PosterID]; ok {
 		return mapped, "", 0
 	}
 	// a user the exporting instance had deleted already is the ghost user there too
 	return user_model.GhostUserID, im.names[a.PosterID], 0
+}
+
+// headRepoID is the repository the head branch of p is in: the fork if it exists here, else none, never the base
+// repository, whose branch of that name is another one.
+func (im *importer) headRepoID(p *PullRequest) int64 {
+	if p.HeadRepository == "" {
+		return im.repo.ID
+	}
+	if fork, err := repo_model.GetRepositoryByFullName(im.ctx, p.HeadRepository); err == nil {
+		return fork.ID
+	}
+	return 0
 }
 
 func (im *importer) sha(s string) string {
@@ -345,7 +358,7 @@ func (im *importer) insertPull(p *PullRequest) (*issues_model.PullRequest, error
 		}
 	}
 	pr := &issues_model.PullRequest{
-		Issue: issue, Index: p.Number, HeadRepoID: im.repo.ID, BaseRepoID: im.repo.ID, HeadBranch: p.HeadBranch,
+		Issue: issue, Index: p.Number, HeadRepoID: im.headRepoID(p), BaseRepoID: im.repo.ID, HeadBranch: p.HeadBranch,
 		BaseBranch: p.BaseBranch, MergeBase: im.sha(p.MergeBase), Flow: issues_model.PullRequestFlow(p.Flow),
 		HasMerged: p.HasMerged, Status: issues_model.PullRequestStatusChecking,
 	}

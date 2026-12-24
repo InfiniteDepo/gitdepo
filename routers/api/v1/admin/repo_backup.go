@@ -35,7 +35,7 @@ func backupError(ctx *context.APIContext, name string, err error) {
 	switch {
 	case errors.Is(err, util.ErrInvalidArgument):
 		ctx.Error(http.StatusUnprocessableEntity, name, err)
-	case errors.Is(err, secretpurge.ErrBusy), errors.As(err, new(repo_model.ErrSwitchingStorage)):
+	case errors.Is(err, secretpurge.ErrBusy), errors.Is(err, secretpurge.ErrMoving), errors.As(err, new(repo_model.ErrSwitchingStorage)):
 		ctx.Error(http.StatusConflict, name, err)
 	default:
 		ctx.Error(http.StatusInternalServerError, name, err)

@@ -76,6 +76,7 @@ var Actions = map[string]string{
 	"repo.branch_protection.updated":           CategoryRepo,
 	"repo.git_hook.updated":                    CategoryRepo,
 	"repo.objects.purged":                      CategoryRepo,
+	"repo.objects.purge_finished":              CategoryRepo,
 	"repo.pulls.exported":                      CategoryRepo,
 	"repo.pulls.imported":                      CategoryRepo,
 	"repo.push_mirror.created":                 CategoryRepo,

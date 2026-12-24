@@ -108,7 +108,8 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*Document, error)
 			p.Merged = optTime(pr.MergedUnix)
 			users[pr.MergerID] = true
 		}
-		if pr.HeadRepoID != repo.ID && pr.HeadRepoID != 0 {
+		if pr.HeadRepoID != repo.ID {
+			p.HeadRepository = DeletedFork
 			if head, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, pr.HeadRepoID); err == nil {
 				p.HeadRepository = head.FullName()
 			}

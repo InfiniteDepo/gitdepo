@@ -66,6 +66,9 @@ type Author struct {
 	OriginalAuthorID int64  `json:"original_author_id,omitempty"`
 }
 
+// DeletedFork is the HeadRepository of a pull request whose fork no longer exists.
+const DeletedFork = "(deleted)"
+
 // PullRequest is a pull request with its timeline.
 type PullRequest struct {
 	Number int64 `json:"number"`
@@ -79,8 +82,9 @@ type PullRequest struct {
 	Closed      *time.Time `json:"closed,omitempty"`
 	MilestoneID int64      `json:"milestone_id,omitempty"`
 	LabelIDs    []int64    `json:"label_ids,omitempty"`
-	// HeadRepository is the full name of a fork the pull request came from; the restored pull request's head is
-	// kept as refs/pull/<n>/head only.
+	// HeadRepository is the full name of a fork the pull request came from, DeletedFork for a fork that no longer
+	// exists. The restored pull request's head is kept as refs/pull/<n>/head; its head branch is the fork's when the
+	// fork exists on the importing instance, never a branch of the base repository.
 	HeadRepository string     `json:"head_repository,omitempty"`
 	HeadBranch     string     `json:"head_branch"`
 	HeadCommit     string     `json:"head_commit,omitempty"`

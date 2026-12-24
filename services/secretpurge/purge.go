@@ -15,16 +15,22 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
+	"forgejo.org/models/db"
 	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/git/packcache"
 	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/storage"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/repomove"
 )
 
 // MaxObjects is the most objects one purge takes.
@@ -32,6 +38,10 @@ const MaxObjects = 1000
 
 // ErrBusy is returned when a push or another change of the repository's git data didn't end in time for a purge.
 var ErrBusy = errors.New("the repository is being changed: try again later")
+
+// ErrMoving is returned for a purge of a repository whose storage move runs: the move copies objects to its target
+// without the write lock, so a purge would miss that copy.
+var ErrMoving = errors.New("the repository is being moved to other storage: purge once the move ended")
 
 // Copy is a stored copy of a repository's data, taken before the purge, that may still hold the objects.
 type Copy struct {
@@ -118,6 +128,8 @@ type purge struct {
 	dir    string
 	opts   Options
 	report *Report
+	// keptLeft is set when an old copy of a storage move couldn't be removed
+	keptLeft bool
 }
 
 func (p *purge) exec(cmd *git.Command) (string, error) {
@@ -138,10 +150,11 @@ func lines(s string) []string {
 	return out
 }
 
-// Purge runs the ordered removal on repo: reflog expiry, trial-merge refs, retired packs, then reports snapshots and
-// export chains (dropping these with DropExportChains), and checks that every object is gone. A dry run changes
-// nothing. A real run holds the repository's write lock exclusively, so no push runs during `git gc --prune=now`.
-// Every run is recorded in the audit log.
+// Purge runs the ordered removal on repo: reflog expiry, trial-merge refs, retired packs, the old copies of storage
+// moves, the pack cache and stored archives, then reports snapshots and export chains (dropping these with
+// DropExportChains), and checks that every object is gone. A dry run changes nothing. A real run holds the
+// repository's write lock exclusively, so no push runs during `git gc --prune=now`, and is refused while a storage
+// move runs. Every run is recorded in the audit log before anything is removed.
 func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Report, error) {
 	objects, err := ParseObjects(repo, opts.Objects)
 	if err != nil {
@@ -160,14 +173,35 @@ func Purge(ctx context.Context, repo *repo_model.Repository, opts Options) (*Rep
 			return nil, err
 		}
 	}
+	moving, err := repo_model.HasActiveRepoMove(ctx, repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if moving && !opts.DryRun {
+		return nil, ErrMoving
+	}
+	// recorded before anything is removed: a purge that can't be recorded doesn't run
+	if err := repo_model.RecordRepo(ctx, "repo.objects.purged", repo, map[string]any{"objects": objects, "dry_run": opts.DryRun}); err != nil {
+		return nil, err
+	}
 	p := &purge{ctx: ctx, repo: repo, dir: repo.RepoPath(), opts: opts, report: &Report{DryRun: opts.DryRun}}
+	move := &Step{Name: "storage_move", Items: []string{}}
+	if moving {
+		move.Note = "the repository is being moved to other storage: a real purge waits until the move ended"
+	}
+	p.report.Steps = append(p.report.Steps, move)
 	if err := p.run(); err != nil {
 		return nil, err
 	}
-	err = repo_model.RecordRepo(ctx, "repo.objects.purged", repo, map[string]any{
-		"objects": objects, "dry_run": opts.DryRun, "complete": p.report.Complete,
-	})
-	return p.report, err
+	if !opts.DryRun {
+		// the objects are gone already: a failure to record the outcome is only logged
+		if err := repo_model.RecordRepo(ctx, "repo.objects.purge_finished", repo, map[string]any{
+			"objects": objects, "complete": p.report.Complete,
+		}); err != nil {
+			log.Error("Recording the purge of repository %d: %v", repo.ID, err)
+		}
+	}
+	return p.report, nil
 }
 
 func (p *purge) run() error {
@@ -186,6 +220,9 @@ func (p *purge) run() error {
 		p.expireReflogs,
 		func() (*Step, error) { return p.deleteTrialRefs(trialRefs) },
 		p.prunePacks,
+		p.keptMoveCopies,
+		p.packCache,
+		p.archives,
 		p.snapshots,
 		p.exportChains,
 	} {
@@ -195,7 +232,7 @@ func (p *purge) run() error {
 		}
 		p.report.Steps = append(p.report.Steps, s)
 	}
-	p.report.Complete = !p.opts.DryRun
+	p.report.Complete = !p.opts.DryRun && !p.keptLeft
 	for _, obj := range p.report.Objects {
 		_, err := p.exec(git.NewCommand(p.ctx, "cat-file", "-e").AddDynamicArguments(obj.ID))
 		obj.Gone = err != nil
@@ -364,6 +401,76 @@ func (p *purge) prunePacks() (*Step, error) {
 	_, err = p.exec(git.NewCommand(p.ctx, "gc", "--prune=now", "--quiet"))
 	s.Done = err == nil
 	return s, err
+}
+
+// keptMoveCopies removes the old copies that finished storage moves keep for a rollback: they hold the objects too.
+func (p *purge) keptMoveCopies() (*Step, error) {
+	s := &Step{Name: "kept_move_copies", Items: []string{}}
+	moves, err := repo_model.FindRepoMoves(p.ctx, p.repo.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range moves {
+		if m.State != repo_model.RepoMoveDone || m.RetainUntil == 0 {
+			continue
+		}
+		s.Items = append(s.Items, strconv.FormatInt(m.ID, 10))
+		if p.opts.DryRun {
+			continue
+		}
+		removed, err := repomove.RemoveKeptCopy(p.ctx, m)
+		if err != nil {
+			return s, err
+		}
+		if !removed {
+			// a rollback fills it now: the purge is not complete
+			s.Note = "a rollback of a move fills its old copy: purge again once it ended"
+			p.keptLeft = true
+			continue
+		}
+		s.Done = true
+	}
+	return s, nil
+}
+
+// packCache removes the repository's cached packs (git.cache) on this instance: they may hold the objects.
+func (p *purge) packCache() (*Step, error) {
+	s := &Step{Name: "pack_cache", Items: []string{}}
+	if !setting.GitCache.Enabled {
+		return s, nil
+	}
+	s.Note = "only the cache of this instance: run the purge on every instance with its own cache"
+	if p.opts.DryRun {
+		return s, nil
+	}
+	if err := packcache.PurgeRepo(git.PackCacheOptions(), p.repo.ID); err != nil {
+		return s, err
+	}
+	s.Done = true
+	return s, nil
+}
+
+// archives deletes the repository's stored archives; they are built again when asked for.
+func (p *purge) archives() (*Step, error) {
+	s := &Step{Name: "archives", Items: []string{}}
+	var archives []*repo_model.RepoArchiver
+	if err := db.GetEngine(p.ctx).Where("repo_id = ?", p.repo.ID).Find(&archives); err != nil {
+		return nil, err
+	}
+	for _, a := range archives {
+		s.Items = append(s.Items, a.RelativePath())
+		if p.opts.DryRun {
+			continue
+		}
+		if _, err := db.DeleteByID[repo_model.RepoArchiver](p.ctx, a.ID); err != nil {
+			return s, err
+		}
+		if err := storage.RepoArchives.Delete(a.RelativePath()); err != nil {
+			return s, err
+		}
+		s.Done = true
+	}
+	return s, nil
 }
 
 func (p *purge) listCopies(name string, store CopyStore) (*Step, []Copy, error) {

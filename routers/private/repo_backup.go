@@ -24,7 +24,7 @@ func repoBackupError(ctx *app_context.PrivateContext, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, util.ErrInvalidArgument):
 		status = http.StatusBadRequest
-	case errors.Is(err, secretpurge.ErrBusy), errors.As(err, new(repo_model.ErrSwitchingStorage)):
+	case errors.Is(err, secretpurge.ErrBusy), errors.Is(err, secretpurge.ErrMoving), errors.As(err, new(repo_model.ErrSwitchingStorage)):
 		status = http.StatusConflict
 	}
 	msg := util.StripControl(err.Error())
