@@ -77,6 +77,9 @@ type swaggerParameterBodies struct {
 	EditProjectOption api.EditProjectOption
 
 	// in:body
+	TransferProjectOption api.TransferProjectOption
+
+	// in:body
 	RenameUserOption api.RenameUserOption
 
 	// in:body

@@ -27,6 +27,7 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/web"
@@ -361,8 +362,8 @@ func (ctx *APIContext) SetRequiredScopeCategories(requiredScopeCategories []auth
 // Error responds with an error message to client with given obj as the message.
 // If status is 500, also it prints error to log.
 func (ctx *APIContext) Error(status int, title string, obj any) {
-	if err, ok := obj.(error); ok && repo_model.IsErrSwitchingStorage(err) {
-		ctx.SwitchingStorage(err)
+	if err, ok := obj.(error); ok && (repo_model.IsErrSwitchingStorage(err) || repostorage.IsErrShareNotReady(err)) {
+		ctx.storageUnavailable(err)
 		return
 	}
 	var message string
@@ -389,6 +390,17 @@ func (ctx *APIContext) Error(status int, title string, obj any) {
 // SwitchingStorage answers a change of git data refused by err, a repo_model.ErrSwitchingStorage (it waited too long
 // for its repository's storage switch, or the repository is read-only during a move): 503 with Retry-After.
 func (ctx *APIContext) SwitchingStorage(err error) {
+	ctx.storageUnavailable(err)
+}
+
+// storageUnavailable answers a change refused for its storage (a switch or read-only move, or a share being
+// prepared): 503 with Retry-After.
+func (ctx *APIContext) storageUnavailable(err error) {
+	if repostorage.IsErrShareNotReady(err) {
+		ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repostorage.ShareNotReadyRetryAfter))
+		ctx.JSON(http.StatusServiceUnavailable, api.APIError{Message: repostorage.ShareNotReadyMessage, URL: setting.API.SwaggerURL})
+		return
+	}
 	refusal, _ := errors.AsType[repo_model.ErrSwitchingStorage](err)
 	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(refusal.RetryAfter()))
 	ctx.JSON(http.StatusServiceUnavailable, api.APIError{
@@ -400,8 +412,8 @@ func (ctx *APIContext) SwitchingStorage(err error) {
 // InternalServerError responds with an error message to the client with the error as a message
 // and the file and line of the caller.
 func (ctx *APIContext) InternalServerError(err error) {
-	if repo_model.IsErrSwitchingStorage(err) {
-		ctx.SwitchingStorage(err)
+	if repo_model.IsErrSwitchingStorage(err) || repostorage.IsErrShareNotReady(err) {
+		ctx.storageUnavailable(err)
 		return
 	}
 	log.ErrorWithSkip(1, "InternalServerError: %v", err)

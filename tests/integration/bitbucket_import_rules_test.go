@@ -33,7 +33,7 @@ func TestBitbucketImportRules(t *testing.T) {
 		defer test.MockVariableValueWithReset(&setting.Migrations.AllowLocalNetworks, true, func() { require.NoError(t, allowlist.Init()) })()
 		defer test.MockVariableValueWithReset(&setting.Migrations.AllowUnencrypted, true, func() { require.NoError(t, allowlist.Init()) })()
 		ctx := t.Context()
-		server := newBitbucketMock(t, nil, map[string][]string{"RUL": {"api", "lib", "ov2", "ov3", "ovl", "svc"}, "UNM": {"u"}, "DBP": {"app", "tool"}})
+		server := newBitbucketMock(t, nil, map[string][]string{"RUL": {"api", "lib", "mdl", "ov2", "ov3", "ovl", "svc"}, "UNM": {"u"}, "DBP": {"app", "tool"}})
 		defer server.Close()
 
 		page := func(values ...any) map[string]any { return map[string]any{"isLastPage": true, "values": values} }
@@ -129,6 +129,15 @@ func TestBitbucketImportRules(t *testing.T) {
 				"development": map[string]any{"displayId": "develop", "isDefault": false},
 				"production":  map[string]any{"displayId": "master", "isDefault": true},
 				"types":       []map[string]string{{"id": "RELEASE", "prefix": "release/"}, {"id": "HOTFIX", "prefix": "hotfix/"}},
+			},
+			// restrictions on the branching model's branches and branch types are rules on what they are now
+			"branch-permissions/2.0/projects/RUL/repos/mdl/restrictions": page(
+				restriction("read-only", "MODEL_BRANCH", "development", []map[string]any{usr("user4")}, nil),
+				restriction("no-deletes", "MODEL_CATEGORY", "HOTFIX", nil, nil),
+			),
+			"branch-utils/1.0/projects/RUL/repos/mdl/branchmodel": map[string]any{
+				"development": map[string]any{"displayId": "develop", "isDefault": false},
+				"types":       []map[string]string{{"id": "HOTFIX", "prefix": "hotfix/"}},
 			},
 			"branch-utils/1.0/projects/RUL/repos/lib/branchmodel": map[string]any{
 				"development": map[string]any{"displayId": "master", "isDefault": true},
@@ -327,6 +336,31 @@ func TestBitbucketImportRules(t *testing.T) {
 			for _, u := range []*user_model.User{user4, user5} {
 				assert.True(t, refused(t, "ov2", "release/1", func(r *git_model.ProtectedBranch) bool { return r.CanUserForcePush(ctx, u) }), "user %d may not force-push", u.ID)
 			}
+		})
+
+		t.Run("branching model matchers", func(t *testing.T) {
+			mdl, err := repo_model.GetRepositoryByPath(ctx, org.ID, group.Name, "mdl")
+			require.NoError(t, err)
+			develop, err := git_model.GetProtectedBranchRuleByName(ctx, mdl.ID, "develop")
+			require.NoError(t, err)
+			require.NotNil(t, develop, "the development branch")
+			assert.True(t, develop.EnableWhitelist)
+			assert.Equal(t, []int64{4}, develop.WhitelistUserIDs)
+			hotfix, err := git_model.GetProtectedBranchRuleByName(ctx, mdl.ID, "hotfix/**")
+			require.NoError(t, err)
+			require.NotNil(t, hotfix, "the hotfix branch type")
+			rules, err := git_model.GetMatchedProtectedBranchRules(ctx, mdl.ID, "hotfix/a/b")
+			require.NoError(t, err)
+			require.Len(t, rules, 1)
+			assert.Equal(t, hotfix.ID, rules[0].ID, "a branch type covers every branch with its prefix")
+
+			it := item(t, report, "rule", "RUL/mdl development")
+			assert.Equal(t, migrations.BitbucketPartial, it.Status)
+			assert.Equal(t, "develop", it.Name)
+			assert.Contains(t, it.Reason, "the development branch of the branching model as it is now")
+			it = item(t, report, "rule", "RUL/mdl HOTFIX")
+			assert.Equal(t, migrations.BitbucketPartial, it.Status)
+			assert.Contains(t, it.Reason, "the branch type HOTFIX (hotfix/) of the branching model as it is now")
 		})
 
 		t.Run("hooks", func(t *testing.T) {

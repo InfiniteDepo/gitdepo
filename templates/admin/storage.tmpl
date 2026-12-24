@@ -44,6 +44,37 @@
 			</p>
 		</div>
 
+		{{if .AzureShares}}
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.azure_shares"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.storage.azure_shares.help"}}</p>
+			<table class="ui very basic table azure-shares">
+				<thead>
+					<tr>
+						<th>{{ctx.Locale.Tr "admin.storage.share"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.azure_shares.account"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.azure_shares.state"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.azure_shares.attempts"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.azure_shares.next_attempt"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.azure_shares.last_error"}}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{range .AzureShares}}
+						<tr>
+							<td>{{.Share}}</td>
+							<td>{{.Account}}</td>
+							<td>{{if .Abandoned}}{{ctx.Locale.Tr "admin.storage.azure_shares.abandoned"}}{{else if .Attempts}}{{ctx.Locale.Tr "admin.storage.azure_shares.failing"}}{{else}}{{ctx.Locale.Tr "admin.storage.azure_shares.preparing"}}{{end}}</td>
+							<td>{{.Attempts}}</td>
+							<td>{{if and (not .Abandoned) .NextAttempt}}{{DateUtils.FullTime .NextAttempt}}{{end}}</td>
+							<td class="tw-break-anywhere">{{.LastError}}</td>
+						</tr>
+					{{end}}
+				</tbody>
+			</table>
+		</div>
+		{{end}}
+
 		<h4 class="ui top attached header">
 			{{ctx.Locale.Tr "admin.storage.manage_panel"}} ({{ctx.Locale.Tr "admin.total" .Total}})
 			<div class="ui right">

@@ -76,7 +76,8 @@ func TestBitbucketImportCursor(t *testing.T) {
 	}
 }
 
-// bitbucketPRServer serves the pull requests with the given IDs, in that order, two per page, each with a task.
+// bitbucketPRServer serves the pull requests with the given IDs, in that order, two per page, each with an outdated
+// inline comment, which adds a note.
 func bitbucketPRServer(t *testing.T, ids []int64, activities *atomic.Int32) *httptest.Server {
 	return bitbucketPRServerFunc(t, func(int) []int64 { return ids }, activities)
 }
@@ -106,7 +107,8 @@ func bitbucketPRServerFunc(t *testing.T, listIDs func(start int) []int64, activi
 	mux.HandleFunc("/rest/api/1.0/projects/PROJ/repos/myrepo/pull-requests/", func(w http.ResponseWriter, r *http.Request) {
 		activities.Add(1)
 		_, _ = io.WriteString(w, `{"isLastPage": true, "values": [{"id": 1, "action": "COMMENTED", "commentAction": "ADDED",
-			"comment": {"id": 1, "text": "a task", "severity": "BLOCKER", "author": {"id": 9, "name": "alice"}}}]}`)
+			"comment": {"id": 1, "text": "gone", "author": {"id": 9, "name": "alice"}},
+			"commentAnchor": {"path": "a", "line": 1, "orphaned": true}}]}`)
 	})
 	return httptest.NewServer(mux)
 }

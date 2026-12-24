@@ -486,3 +486,37 @@ func TestAdminStorageTypes(t *testing.T) {
 		})
 	})
 }
+
+// TestAdminStorageAzureShares lists the Azure shares that are not ready, with their state, on the storage page.
+func TestAdminStorageAzureShares(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	session := loginUser(t, "user1")
+
+	// none with the local provider, nor without such shares
+	resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+	assert.Zero(t, NewHTMLParser(t, resp.Body).Find("table.azure-shares").Length())
+	defer test.MockVariableValue(&setting.RepoStorage.Provider, "azure")()
+	require.NoError(t, db.Insert(db.DefaultContext, &repo_model.AzureStorageShare{Share: "o-3-direct", Account: "gdtest3abcd", Ready: true}))
+	resp = session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+	assert.Zero(t, NewHTMLParser(t, resp.Body).Find("table.azure-shares").Length())
+
+	require.NoError(t, db.Insert(db.DefaultContext,
+		&repo_model.AzureStorageShare{Share: "u-2", Account: "gdtestusersabcd"},
+		&repo_model.AzureStorageShare{Share: "o-17-direct", Attempts: 3, LastError: "the <b>limit</b> is reached", NextAttempt: 1767225600},
+		&repo_model.AzureStorageShare{Share: "p-99", Account: "gdtest3abcd", Attempts: 1, LastError: "gone", Abandoned: true},
+	))
+	resp = session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+	rows := NewHTMLParser(t, resp.Body).Find("table.azure-shares tbody tr")
+	require.Equal(t, 3, rows.Length())
+	cells := func(i int) []string {
+		var texts []string
+		rows.Eq(i).Find("td").Each(func(_ int, td *goquery.Selection) { texts = append(texts, strings.TrimSpace(td.Text())) })
+		return texts
+	}
+	assert.Equal(t, []string{"u-2", "gdtestusersabcd", "Being prepared", "0", "", ""}, cells(0))
+	failing := cells(1)
+	assert.Equal(t, []string{"o-17-direct", "", "Failing", "3"}, failing[:4])
+	assert.NotEmpty(t, failing[4])
+	assert.Equal(t, "the <b>limit</b> is reached", failing[5], "the error is text")
+	assert.Equal(t, []string{"p-99", "gdtest3abcd", "Abandoned: its project or owner was deleted", "1", "", "gone"}, cells(2))
+}

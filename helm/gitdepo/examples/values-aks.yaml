@@ -51,3 +51,27 @@ serviceAccount:
     azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
 podLabels:
   azure.workload.identity/use: "true"
+# Per-project storage with Azure Files (docs/storage-layout.md, "Azure Files"): gitdepo creates a storage account per
+# organization, its private endpoint and DNS record, and an NFS share per project, with the workload identity above
+# (give it the custom role from the docs; no delete rights). Mounting the shares at STORAGE_SHARES_ROOT/<share> is not
+# in the chart yet, so leave this out until it is.
+# config:
+#   repository:
+#     STORAGE_LAYOUT: by-id
+#     STORAGE_PROVIDER: azure
+#     STORAGE_SHARES_ROOT: /mnt/shares
+#   repository.azure:
+#     SUBSCRIPTION_ID: 00000000-0000-0000-0000-000000000000
+#     RESOURCE_GROUP: gitdepo-prod
+#     LOCATION: eastus2
+#     INSTALL_ID: prod
+#     # "false" puts every share in the operator's POOL_ACCOUNTS (keep the endpoint subnet and DNS zone below when
+#     # switching: accounts already started are finished with them); with "true" they take new owners' shares once
+#     # ACCOUNT_LIMIT is reached
+#     ACCOUNT_PER_ORG: "true"
+#     POOL_ACCOUNTS: ""
+#     ACCOUNT_LIMIT: "250"
+#     SKU: Premium_ZRS
+#     SHARE_QUOTA_GIB: "100"
+#     PRIVATE_ENDPOINT_SUBNET_ID: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network/providers/Microsoft.Network/virtualNetworks/aks/subnets/storage-endpoints
+#     PRIVATE_DNS_ZONE_ID: /subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/network/providers/Microsoft.Network/privateDnsZones/privatelink.file.core.windows.net

@@ -19,11 +19,14 @@ import (
 	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
 	"forgejo.org/models/perm"
+	repo_model "forgejo.org/models/repo"
 	unit_model "forgejo.org/models/unit"
+	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/services/forms"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
 
@@ -37,13 +40,24 @@ type rfEnv struct {
 	owner  APITestContext
 	writer map[string]APITestContext
 	repo   *api.Repository
+	base   string // the repository's API path
 }
 
 func newRFEnv(t *testing.T, name string) *rfEnv {
+	return newRFOrgEnv(t, "", name)
+}
+
+// newRFOrgEnv is newRFEnv with the repository in org (owned by user2), or user2's own when org is empty.
+func newRFOrgEnv(t *testing.T, org, name string) *rfEnv {
 	e := &rfEnv{t: t, writer: map[string]APITestContext{}}
-	e.owner = NewAPITestContext(t, "user2", name, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser)
-	req := NewRequestWithJSON(t, "POST", "/api/v1/user/repos", &api.CreateRepoOption{Name: name, AutoInit: true, Readme: "Default"}).AddTokenAuth(e.owner.Token)
+	e.owner = NewAPITestContext(t, "user2", name, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser, auth_model.AccessTokenScopeWriteOrganization)
+	link := "/api/v1/user/repos"
+	if org != "" {
+		link = "/api/v1/orgs/" + org + "/repos"
+	}
+	req := NewRequestWithJSON(t, "POST", link, &api.CreateRepoOption{Name: name, AutoInit: true, Readme: "Default"}).AddTokenAuth(e.owner.Token)
 	DecodeJSON(t, e.owner.Session.MakeRequest(t, req, http.StatusCreated), &e.repo)
+	e.base = fmt.Sprintf("/api/v1/repositories/%d", e.repo.ID) // also after a move into a project
 	for _, user := range []string{"user4", "user5"} {
 		e.do("PUT", "/collaborators/"+user, &api.AddCollaboratorOption{Permission: new("write")}, http.StatusNoContent)
 		e.writer[user] = NewAPITestContext(t, user, name, auth_model.AccessTokenScopeWriteRepository)
@@ -53,8 +67,14 @@ func newRFEnv(t *testing.T, name string) *rfEnv {
 
 func (e *rfEnv) do(method, path string, body any, expected int) []byte {
 	e.t.Helper()
-	req := NewRequestWithJSON(e.t, method, "/api/v1/repos/user2/"+e.repo.Name+path, body).AddTokenAuth(e.owner.Token)
-	return e.owner.Session.MakeRequest(e.t, req, expected).Body.Bytes()
+	return e.api(e.owner, method, path, body, expected)
+}
+
+// api sends a request to the repository's API path as ctx.
+func (e *rfEnv) api(ctx APITestContext, method, path string, body any, expected int) []byte {
+	e.t.Helper()
+	req := NewRequestWithJSON(e.t, method, e.base+path, body).AddTokenAuth(ctx.Token)
+	return ctx.Session.MakeRequest(e.t, req, expected).Body.Bytes()
 }
 
 func (e *rfEnv) branch(name string) {
@@ -66,7 +86,7 @@ func (e *rfEnv) branch(name string) {
 func (e *rfEnv) setFile(branch, newBranch, path, content string) {
 	e.t.Helper()
 	op := &api.ChangeFileOperation{Operation: "create", Path: path, ContentBase64: base64.StdEncoding.EncodeToString([]byte(content))}
-	req := NewRequestf(e.t, "GET", "/api/v1/repos/user2/%s/contents/%s?ref=%s", e.repo.Name, path, url.QueryEscape(branch)).AddTokenAuth(e.owner.Token)
+	req := NewRequestf(e.t, "GET", "%s/contents/%s?ref=%s", e.base, path, url.QueryEscape(branch)).AddTokenAuth(e.owner.Token)
 	if resp := e.owner.Session.MakeRequest(e.t, req, NoExpectedStatus); resp.Code == http.StatusOK {
 		var existing api.ContentsResponse
 		DecodeJSON(e.t, resp, &existing)
@@ -81,17 +101,21 @@ func (e *rfEnv) setFile(branch, newBranch, path, content string) {
 // pr opens a pull request into base from a new head branch that sets path to content.
 func (e *rfEnv) pr(base, head, path, content string) int64 {
 	e.t.Helper()
+	return e.prWithBody(base, head, path, content, "")
+}
+
+// prWithBody is pr with a description.
+func (e *rfEnv) prWithBody(base, head, path, content, body string) int64 {
+	e.t.Helper()
 	e.setFile(base, head, path, content)
-	pr, err := doAPICreatePullRequest(e.owner, "user2", e.repo.Name, base, head)(e.t)
-	require.NoError(e.t, err)
+	var pr api.PullRequest
+	require.NoError(e.t, json.Unmarshal(e.do("POST", "/pulls", &api.CreatePullRequestOption{Head: head, Base: base, Title: "change " + path, Body: body}, http.StatusCreated), &pr))
 	return pr.Index
 }
 
 func (e *rfEnv) approve(user string, index int64) {
 	e.t.Helper()
-	ctx := e.writer[user]
-	req := NewRequestWithJSON(e.t, "POST", fmt.Sprintf("/api/v1/repos/user2/%s/pulls/%d/reviews", e.repo.Name, index), &api.CreatePullReviewOptions{Event: api.ReviewStateApproved}).AddTokenAuth(ctx.Token)
-	ctx.Session.MakeRequest(e.t, req, http.StatusOK)
+	e.api(e.writer[user], "POST", fmt.Sprintf("/pulls/%d/reviews", index), &api.CreatePullReviewOptions{Event: api.ReviewStateApproved}, http.StatusOK)
 }
 
 func (e *rfEnv) settle(index int64) {
@@ -161,6 +185,69 @@ func TestRulesFile(t *testing.T) {
 			assert.Contains(t, vetoes, "approvals")
 			assert.Contains(t, vetoes, "status_checks")
 			e.merge(index, false, http.StatusMethodNotAllowed)
+		})
+
+		// organization and project rules are a floor too: a file that asks for nothing leaves them as they are
+		t.Run("CannotWeakenOrgAndProjectRules", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+			org := forgery.CreateOrganisation(t, user2)
+			weak := rulesYAML("minApprovals: 0, buildsGreen: false, resetApprovals: codeOwners")
+			rule := api.CreateBranchProtectionOption{
+				RuleName: "target", ApplyToAdmins: true, RequiredApprovals: 1, EnableStatusCheck: true, StatusCheckContexts: []string{"ci"},
+			}
+			check := func(e *rfEnv) {
+				t.Helper()
+				index := e.pr("target", "feature", "a.txt", "a")
+				vetoes := e.vetoes(index)
+				assert.Contains(t, vetoes, "approvals")
+				assert.Contains(t, vetoes, "status_checks")
+				e.merge(index, false, http.StatusMethodNotAllowed)
+				e.merge(index, true, http.StatusMethodNotAllowed)
+			}
+
+			e := newRFOrgEnv(t, org.Name, "rf-org-weaken")
+			e.branch("target")
+			e.setFile("target", "", ".gitdepo/rules.yaml", weak)
+			req := NewRequestWithJSON(t, "POST", "/api/v1/orgs/"+org.Name+"/branch_protections", &api.CreateOrgBranchProtectionOption{
+				CreateBranchProtectionOption: rule, ApplyToSelectedRepos: true, Repos: []string{e.repo.Name},
+			}).AddTokenAuth(e.owner.Token)
+			e.owner.Session.MakeRequest(t, req, http.StatusCreated)
+			check(e)
+
+			var project api.Project
+			req = NewRequestWithJSON(t, "POST", "/api/v1/orgs/"+org.Name+"/projects", &api.CreateProjectOption{Name: "proj"}).AddTokenAuth(e.owner.Token)
+			DecodeJSON(t, e.owner.Session.MakeRequest(t, req, http.StatusCreated), &project)
+			p := newRFOrgEnv(t, org.Name, "rf-project-weaken")
+			repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: p.repo.ID})
+			require.NoError(t, repo_service.MoveRepository(db.DefaultContext, user2, repo, project.ID))
+			p.branch("target")
+			p.setFile("target", "", ".gitdepo/rules.yaml", weak)
+			req = NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/orgs/%s/projects/%d/branch_protections", org.Name, project.ID), &api.CreateOrgBranchProtectionOption{
+				CreateBranchProtectionOption: rule,
+			}).AddTokenAuth(p.owner.Token)
+			p.owner.Session.MakeRequest(t, req, http.StatusCreated)
+			check(p)
+		})
+
+		// a weaker approval reset in the file leaves the branch rule's reset as it is
+		t.Run("CannotWeakenReset", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			e := newRFEnv(t, "rf-reset-floor")
+			e.branch("target")
+			e.setFile("target", "", ".gitdepo/rules.yaml", rulesYAML("minApprovals: 1, resetApprovals: codeOwners"))
+			e.do("POST", "/branch_protections", &api.CreateBranchProtectionOption{
+				RuleName: "target", ApplyToAdmins: true, DismissStaleApprovals: true, DismissStaleApprovalsMode: "always",
+			}, http.StatusCreated)
+			index := e.pr("target", "feature", "a.txt", "a")
+			e.approve("user4", index)
+			assert.Empty(t, e.vetoes(index))
+
+			e.setFile("feature", "", "b.txt", "b")
+			assert.Eventually(t, func() bool {
+				return countDismissed(e.repo.ID, index) > 0
+			}, 10*time.Second, 100*time.Millisecond)
+			assert.Contains(t, e.vetoes(index), "approvals")
 		})
 
 		// the target branch's file decides, not the one the pull request brings
@@ -334,6 +421,62 @@ func TestRulesFile(t *testing.T) {
 			vetoes := e.vetoes(index)
 			assert.Contains(t, vetoes, "requested_changes")
 			assert.NotContains(t, vetoes, "approvals")
+		})
+
+		t.Run("TasksAndConversations", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			e := newRFEnv(t, "rf-tasks")
+			e.branch("target")
+			e.setFile("target", "", ".gitdepo/rules.yaml", rulesYAML("tasksResolved: true, conversationsResolved: true"))
+			index := e.pr("target", "feature", "a.txt", "a")
+			assert.Empty(t, e.vetoes(index))
+
+			var task api.PullTask
+			require.NoError(t, json.Unmarshal(e.do("POST", fmt.Sprintf("/pulls/%d/tasks", index), &api.CreatePullTaskOption{Content: "add a test"}, http.StatusCreated), &task))
+			e.api(e.writer["user4"], "POST", fmt.Sprintf("/pulls/%d/reviews", index), &api.CreatePullReviewOptions{
+				Event:    api.ReviewStateComment,
+				Comments: []api.CreatePullReviewComment{{Path: "a.txt", Body: "why?", NewLineNum: 1}},
+			}, http.StatusOK)
+			vetoes := e.vetoes(index)
+			assert.Contains(t, vetoes, "incomplete_tasks")
+			assert.Contains(t, vetoes, "unresolved_conversations")
+			e.merge(index, true, http.StatusMethodNotAllowed)
+
+			e.do("PATCH", fmt.Sprintf("/pulls/%d/tasks/%d", index, task.ID), &api.EditPullTaskOption{Status: "done"}, http.StatusOK)
+			vetoes = e.vetoes(index)
+			assert.NotContains(t, vetoes, "incomplete_tasks")
+			assert.Contains(t, vetoes, "unresolved_conversations")
+		})
+
+		t.Run("UpToDate", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			e := newRFEnv(t, "rf-uptodate")
+			e.branch("target")
+			e.setFile("target", "", ".gitdepo/rules.yaml", rulesYAML("upToDate: true"))
+			index := e.pr("target", "feature", "a.txt", "a")
+			assert.Empty(t, e.vetoes(index))
+
+			e.setFile("target", "", "b.txt", "b")
+			assert.Contains(t, e.vetoes(index), "outdated_branch")
+			e.merge(index, true, http.StatusMethodNotAllowed)
+		})
+
+		// codeOwnerApprovals: the count, and an approval of a code owner from the target branch's CODEOWNERS
+		t.Run("CodeOwnerApprovals", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)()
+			e := newRFEnv(t, "rf-codeowners")
+			e.branch("target")
+			e.setFile("target", "", "CODEOWNERS", "docs/.* @user5\n")
+			e.setFile("target", "", ".gitdepo/rules.yaml", rulesYAML("codeOwnerApprovals: 1"))
+			index := e.pr("target", "feature", "docs/a.md", "a")
+			vetoes := e.vetoes(index)
+			require.NotEmpty(t, vetoes)
+			assert.NotContains(t, vetoes, "rules_file")
+
+			e.approve("user4", index)
+			assert.NotEmpty(t, e.vetoes(index), "user4 owns no changed file")
+			e.approve("user5", index)
+			assert.Empty(t, e.vetoes(index))
 		})
 
 		// resetApprovals: always dismisses approvals on any push to the pull request

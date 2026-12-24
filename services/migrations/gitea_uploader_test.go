@@ -1139,3 +1139,40 @@ func TestGiteaUploadKeepLocalPullHead(t *testing.T) {
 	assert.Equal(t, []bool{true}, filtered)
 	assert.Empty(t, head(1003))
 }
+
+// TestGiteaUploadDroppedInlineTasks: an inline comment the uploader can't anchor (here: the pull request has no merge
+// base) is dropped with its task, and an open one is noted, so a Bitbucket import reports the pull request.
+func TestGiteaUploadDroppedInlineTasks(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: 1})
+	issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: pr.IssueID})
+	notes := &bitbucketNotes{}
+	uploader := NewGiteaLocalUploader(withBitbucketNotes(t.Context(), notes), user, user.Name, "repo1")
+	uploader.issues[issue.Index] = issue
+	uploader.prCache[issue.ID] = &issues_model.PullRequest{ID: pr.ID, Index: issue.Index, IssueID: issue.ID}
+
+	comment := func(id int64, task string) *base.ReviewComment {
+		return &base.ReviewComment{ID: id, Content: "c", TreePath: "README.md", Line: 1, DiffHunk: "@@ -1 +1 @@", Task: task, PosterName: "alice", CreatedAt: time.Unix(1700000000, 0)}
+	}
+	require.NoError(t, uploader.CreateReviews(&base.Review{
+		IssueIndex: issue.Index, ReviewerName: "alice", State: base.ReviewStateCommented, CreatedAt: time.Unix(1700000000, 0),
+		Comments: []*base.ReviewComment{comment(1, base.TaskOpen), comment(2, base.TaskDone), comment(3, ""), comment(4, base.TaskOpen)},
+	}))
+	assert.Equal(t, []bitbucketPRNote{{Number: issue.Index, DroppedTasks: 2}}, notes.prs, "the open tasks only")
+	assert.Zero(t, unittest.GetCount(t, &issues_model.PullTask{IssueID: issue.ID}))
+
+	// the downloader's note on the same pull request is joined with it
+	notes.add(bitbucketPRNote{Number: issue.Index, Outdated: 1})
+	report := &BitbucketImportReport{}
+	addBitbucketPRNotes(report, &BitbucketImportItem{Bitbucket: "P/r", Name: "o/r"}, notes)
+	require.Len(t, report.Items, 1)
+	assert.Equal(t, BitbucketPartial, report.Items[0].Status)
+	assert.Equal(t, "1 outdated inline comment(s), shown as outdated; 2 open task(s) on inline comments dropped (no merge base or head commit to anchor them to)", report.Items[0].Reason)
+
+	// outside a Bitbucket import nothing is noted
+	uploader = NewGiteaLocalUploader(t.Context(), user, user.Name, "repo1")
+	uploader.issues[issue.Index] = issue
+	uploader.prCache[issue.ID] = &issues_model.PullRequest{ID: pr.ID, Index: issue.Index, IssueID: issue.ID}
+	require.NoError(t, uploader.CreateReviews(&base.Review{IssueIndex: issue.Index, ReviewerName: "alice", Comments: []*base.ReviewComment{comment(5, base.TaskOpen)}}))
+}
