@@ -12,7 +12,9 @@ agents can read and change code and pull requests with the permissions of the us
   `application/json`. Protocol versions are negotiated by the official Go SDK (`github.com/modelcontextprotocol/go-sdk`),
   from `2026-07-28` down to the older ones. Request bodies are capped at 16 MiB (a commit of 10 MiB sent as base64 fits).
 - **Authentication:** a bearer token in the `Authorization` header (`Bearer <token>` or `token <token>`):
-  - a personal, organization, project or repository access token;
+  - a personal, organization, project or repository access token (the usual choice for bots): it follows the
+    token rules of the API, so an expired or revoked token gets `401`, and so does one that breaks the access token
+    scope policy once `ACCESS_TOKEN_SCOPE_POLICY_ENFORCE_AFTER` has passed;
   - an OAuth2 access token issued for the MCP endpoint (see [OAuth](#oauth) below);
   - an authorized integration's token or an Actions job token (`GITEA_TOKEN`).
 
