@@ -55,8 +55,8 @@ func TestCodeSearchPermissions(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
 	defer test.MockVariableValue(&testWebRoutes, routers.NormalRoutes())()
-	codesearch.ResetReadableCache()
-	t.Cleanup(codesearch.ResetReadableCache)
+	codesearch.ReadableCache.Purge()
+	t.Cleanup(codesearch.ReadableCache.Purge)
 
 	repo := func(id int64) *repo_model.Repository {
 		return unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: id})
@@ -172,7 +172,7 @@ func TestCodeSearchPermissions(t *testing.T) {
 		member := user(15)
 		ctx := audit_model.WithSystem(db.DefaultContext, "test")
 		require.NoError(t, repo_module.AddCollaborator(ctx, repo(2), member, perm.AccessModeRead))
-		codesearch.ResetReadableCache()
+		codesearch.ReadableCache.Purge()
 		assert.Equal(t, []int64{1, 2, 4, 5}, search(t, member, 0, code_indexer.SearchModeExact, leakMarker))
 
 		require.NoError(t, repo_module.DeleteCollaboration(ctx, repo(2), member.ID))

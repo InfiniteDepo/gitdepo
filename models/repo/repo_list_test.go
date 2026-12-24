@@ -439,7 +439,7 @@ func TestSearchRepositoryIDsByCondition(t *testing.T) {
 	}
 
 	for _, testCase := range testCases {
-		repoIDs, err := repo_model.FindUserCodeAccessibleRepoIDs(db.DefaultContext, testCase.user)
+		repoIDs, err := repo_model.SearchRepositoryIDsByCondition(db.DefaultContext, repo_model.AccessibleRepositoryCondition(testCase.user, unit.TypeCode))
 		require.NoError(t, err)
 
 		slices.Sort(repoIDs)

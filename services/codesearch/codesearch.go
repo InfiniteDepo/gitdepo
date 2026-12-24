@@ -33,7 +33,8 @@ type readableKey struct {
 // cache holds at most 128 × maxCachedIDs IDs.
 const maxCachedIDs = 10000
 
-var readableCache = expirable.NewLRU[readableKey, []int64](128, nil, readableTTL)
+// ReadableCache holds the readable sets; tests purge it.
+var ReadableCache = expirable.NewLRU[readableKey, []int64](128, nil, readableTTL)
 
 // ReadableRepoIDs returns the repositories (of ownerID, every owner if 0) whose code doer (nil: anonymous) may read:
 // not trashed, with a Code unit the site and the organization allow, readable as GetUserRepoPermission decides.
@@ -42,7 +43,7 @@ func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) 
 	if doer != nil {
 		key.doerID, key.admin, key.restricted = doer.ID, doer.IsAdmin, doer.IsRestricted
 	}
-	if ids, ok := readableCache.Get(key); ok {
+	if ids, ok := ReadableCache.Get(key); ok {
 		return ids, nil
 	}
 	var cond builder.Cond
@@ -60,7 +61,7 @@ func ReadableRepoIDs(ctx context.Context, doer *user_model.User, ownerID int64) 
 		return nil, err
 	}
 	if len(ids) <= maxCachedIDs {
-		readableCache.Add(key, ids)
+		ReadableCache.Add(key, ids)
 	}
 	return ids, nil
 }
@@ -70,7 +71,7 @@ func forgetReadable(doer *user_model.User, ownerID int64) {
 	if doer != nil {
 		key.doerID, key.admin, key.restricted = doer.ID, doer.IsAdmin, doer.IsRestricted
 	}
-	readableCache.Remove(key)
+	ReadableCache.Remove(key)
 }
 
 // Search searches the code of the repositories of ownerID (every owner if 0) that doer may read; opts.RepoIDs is
@@ -123,9 +124,4 @@ func liveReadable(ctx context.Context, doer *user_model.User, ids []int64) (map[
 		}
 	}
 	return repos, dropped, nil
-}
-
-// ResetReadableCache forgets every cached readable set (tests).
-func ResetReadableCache() {
-	readableCache.Purge()
 }
