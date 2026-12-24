@@ -6975,7 +6975,7 @@
     },
     "/orgs/{org}/keys/{id}/repos": {
       "get": {
-        "description": "A key that covers all repositories has no selected repositories.",
+        "description": "A key that covers all repositories has no selected repositories. A repository's full_name is its owner/[project/]name path.",
         "produces": [
           "application/json"
         ],
@@ -7026,6 +7026,113 @@
         }
       }
     },
+    "/orgs/{org}/keys/{id}/repos/{project}/{repo}": {
+      "put": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Add a repository in a project to the selection of a deploy key of an organization",
+        "operationId": "orgAddDeployKeyProjectRepo",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the key",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the project",
+            "name": "project",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository in the project",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "description": "The last selected repository can't be removed.",
+        "tags": [
+          "organization"
+        ],
+        "summary": "Remove a repository in a project from the selection of a deploy key of an organization",
+        "operationId": "orgRemoveDeployKeyProjectRepo",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the key",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the project",
+            "name": "project",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository in the project",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/orgs/{org}/keys/{id}/repos/{repo}": {
       "put": {
         "tags": [
@@ -7051,7 +7158,7 @@
           },
           {
             "type": "string",
-            "description": "name of a repository of the organization",
+            "description": "name of a root repository of the organization",
             "name": "repo",
             "in": "path",
             "required": true
@@ -7097,7 +7204,7 @@
           },
           {
             "type": "string",
-            "description": "name of a repository of the organization",
+            "description": "name of a root repository of the organization",
             "name": "repo",
             "in": "path",
             "required": true
@@ -36987,7 +37094,7 @@
           "x-go-name": "ReadOnly"
         },
         "repositories": {
-          "description": "Names of the repositories of the organization to cover, at least one unless all_repositories is set; at\nmost 1000",
+          "description": "Paths of the repositories of the organization to cover, \"repo\" or \"project/repo\", at least one unless\nall_repositories is set; at most 1000",
           "type": "array",
           "items": {
             "type": "string"
@@ -39208,7 +39315,7 @@
           "x-go-name": "AllRepositories"
         },
         "repositories": {
-          "description": "Names of the repositories of the organization to cover, at most 1000; replaces the selection",
+          "description": "Paths of the repositories of the organization to cover, \"repo\" or \"project/repo\", at most 1000; replaces the\nselection",
           "type": "array",
           "items": {
             "type": "string"

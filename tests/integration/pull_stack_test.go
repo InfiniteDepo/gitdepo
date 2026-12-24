@@ -529,15 +529,19 @@ func TestPullStack(t *testing.T) {
 			stackCommit(t, user2, repo, "a", "b", "update", "f.txt", "one\nTWO\nthree\n")
 			b := stackPull(t, user2, repo, "a", "b")
 
-			// the squashed commit of a is no ancestor of b: b conflicts with main after the retarget
+			// the squashed commit of a is no ancestor of b: b conflicts with main after the retarget, so its own commit
+			// is restacked onto main and the merge stops there (see TestPullRestack)
 			merged, err := mergeStack(t, user2, repo, b, repo_model.MergeStyleSquash, stackHeads(t, repo, a, b))
 			assert.Equal(t, indexes(a), merged)
-			require.ErrorIs(t, requireStackMergeError(t, err, b.Index), pull_service.ErrNotMergeableState)
+			require.ErrorIs(t, requireStackMergeError(t, err, b.Index), pull_service.ErrStackRestacked)
 			assertMerged(t, true, a)
 			assertMerged(t, false, b)
 			b = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: b.ID})
 			assert.Equal(t, "main", b.BaseBranch)
-			assert.Equal(t, issues_model.PullRequestStatusConflict, b.Status)
+			waitPullSynced(t, repo, b)
+			waitChecked(t, b)
+			b = unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: b.ID})
+			assert.Equal(t, issues_model.PullRequestStatusMergeable, b.Status)
 		})
 	})
 }

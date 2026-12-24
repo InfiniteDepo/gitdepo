@@ -764,33 +764,42 @@ func TestScanFallbackManifests(t *testing.T) {
 	repo := enable(t)
 	rootLock := `{"lockfileVersion":3,"packages":{"":{"dependencies":{"left-pad":"^1.3.0"}},"packages/a":{"name":"a"},` +
 		`"node_modules/left-pad":{"version":"1.3.0"},"node_modules/express":{"version":"4.18.0"}}}`
+	uvLock := "version = 1\n\n[manifest]\nmembers = [\"app\", \"core\"]\n\n[[package]]\nname = \"app\"\nsource = { virtual = \".\" }\ndependencies = [{ name = \"httpx\" }]\n\n" +
+		"[[package]]\nname = \"core\"\nversion = \"0.1.0\"\nsource = { editable = \"packages/core\" }\ndependencies = [{ name = \"idna\" }]\n\n" +
+		"[[package]]\nname = \"httpx\"\nversion = \"0.27.0\"\nsource = { registry = \"https://pypi.org/simple\" }\n\n" +
+		"[[package]]\nname = \"idna\"\nversion = \"3.7\"\nsource = { registry = \"https://pypi.org/simple\" }\n"
 	cargoLock := "version = 3\n\n[[package]]\nname = \"member\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"rand\"\nversion = \"0.8.5\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
 	commitFiles(t, repo, map[string]string{
 		// a monorepo: the root lock covers the root and its workspace member, not another project below it
-		"package-lock.json":              rootLock,
-		"package.json":                   `{"dependencies":{"left-pad":"^1.3.0"}}`,
-		"packages/a/package.json":        `{"dependencies":{"express":"^4.18.0"}}`,
-		"docs/package.json":              `{"devDependencies":{"lodash":"~4.17.20"}}`,
-		"crates/x/Cargo.toml":            "[dependencies]\nserde = \"1\"\n",
-		"rust/Cargo.lock":                cargoLock,
-		"rust/Cargo.toml":                "[workspace]\nmembers = [\"member\", \"tools/*\"]\nexclude = [\"tools/app\"]\n",
-		"rust/tools/app/Cargo.toml":      "[package]\nname = \"member\"\n[dependencies]\nevil = \"1\"\n",
-		"rust/member/Cargo.toml":         "[package]\nname = \"member\"\n[dependencies]\nrand = \"0.8\"\n",
-		"rust/fuzz/Cargo.toml":           "[package]\nname = \"member\"\n[workspace]\n[dependencies]\nlibfuzzer-sys = \"0.4\"\n",
-		"bad/Cargo.lock":                 "not a lock file", // no rows
-		"bad/Cargo.toml":                 "[dependencies]\nanyhow = \"1\"\n",
-		"bad/package-lock.json":          "{",
-		"bad/package.json":               `{"dependencies":{"chalk":"^5"}}`,
-		"ruby/Gemfile":                   "gem \"rails\", \"~> 7.1\"\ngem(\"odd\")\n",
-		"ruby/sub/Gemfile.lock":          "GEM\n  specs:\n",
-		"empty/Gemfile":                  "gem \"rack\"\n",
-		"empty/Gemfile.lock":             "",
-		"py/pyproject.toml":              "[project]\ndependencies = [\"requests>=2\"]\n",
-		"py-uv/pyproject.toml":           "[project]\ndependencies = [\"httpx\"]\n",
-		"py-uv/uv.lock":                  "version = 1\n",
-		"php/composer.json":              `{"require":{"monolog/monolog":"^3"}}`,
-		"vendor/lib/package.json":        `{"dependencies":{"vendored":"1"}}`,
-		"node_modules/package-lock.json": lockV3, // excluded: covers nothing
+		"package-lock.json":                  rootLock,
+		"package.json":                       `{"dependencies":{"left-pad":"^1.3.0"}}`,
+		"packages/a/package.json":            `{"dependencies":{"express":"^4.18.0"}}`,
+		"docs/package.json":                  `{"devDependencies":{"lodash":"~4.17.20"}}`,
+		"crates/x/Cargo.toml":                "[dependencies]\nserde = \"1\"\n",
+		"rust/Cargo.lock":                    cargoLock,
+		"rust/Cargo.toml":                    "[workspace]\nmembers = [\"member\", \"tools/*\"]\nexclude = [\"tools/app\"]\n",
+		"rust/tools/app/Cargo.toml":          "[package]\nname = \"member\"\n[dependencies]\nevil = \"1\"\n",
+		"rust/member/Cargo.toml":             "[package]\nname = \"member\"\n[dependencies]\nrand = \"0.8\"\n",
+		"rust/fuzz/Cargo.toml":               "[package]\nname = \"member\"\n[workspace]\n[dependencies]\nlibfuzzer-sys = \"0.4\"\n",
+		"bad/Cargo.lock":                     "not a lock file", // no rows
+		"bad/Cargo.toml":                     "[dependencies]\nanyhow = \"1\"\n",
+		"bad/package-lock.json":              "{",
+		"bad/package.json":                   `{"dependencies":{"chalk":"^5"}}`,
+		"ruby/Gemfile":                       "gem \"rails\", \"~> 7.1\"\ngem(\"odd\")\n",
+		"ruby/sub/Gemfile.lock":              "GEM\n  specs:\n",
+		"empty/Gemfile":                      "gem \"rack\"\n",
+		"empty/Gemfile.lock":                 "",
+		"py/pyproject.toml":                  "[project]\ndependencies = [\"requests>=2\"]\n",
+		"py-uv/pyproject.toml":               "[project]\ndependencies = [\"httpx\"]\n",
+		"py-uv/uv.lock":                      uvLock,
+		"py-uv/packages/core/pyproject.toml": "[project]\nname = \"core\"\ndependencies = [\"idna\"]\n",
+		"py-uv/tools/pyproject.toml":         "[project]\ndependencies = [\"rich\"]\n",
+		"py-pdm/pdm.lock":                    "[[package]]\nname = \"attrs\"\nversion = \"23.2.0\"\n",
+		"py-pdm/pyproject.toml":              "[project]\ndependencies = [\"attrs\"]\n",
+		"py-pdm/sub/pyproject.toml":          "[project]\ndependencies = [\"click\"]\n",
+		"php/composer.json":                  `{"require":{"monolog/monolog":"^3"}}`,
+		"vendor/lib/package.json":            `{"dependencies":{"vendored":"1"}}`,
+		"node_modules/package-lock.json":     lockV3, // excluded: covers nothing
 	}, nil)
 	require.NoError(t, Scan(t.Context(), repo.ID))
 	rows := rowsOf(t, repo.ID)
@@ -807,7 +816,11 @@ func TestScanFallbackManifests(t *testing.T) {
 		"RubyGems|rails@|ruby/Gemfile",
 		"RubyGems|rack@|empty/Gemfile", // an empty lock covers nothing
 		"PyPI|requests@|py/pyproject.toml",
-		"PyPI|httpx@|py-uv/pyproject.toml", // uv.lock has no reader
+		"PyPI|httpx@0.27.0|py-uv/uv.lock",
+		"PyPI|idna@3.7|py-uv/uv.lock",           // the workspace member is covered
+		"PyPI|rich@|py-uv/tools/pyproject.toml", // not a member
+		"PyPI|attrs@23.2.0|py-pdm/pdm.lock",
+		"PyPI|click@|py-pdm/sub/pyproject.toml", // pdm.lock covers only the pyproject.toml next to it
 		"Packagist|monolog/monolog@|php/composer.json",
 	}, keys(rows))
 	assert.Equal(t, "1", rows["crates.io|serde@|crates/x/Cargo.toml"].Requirement)
