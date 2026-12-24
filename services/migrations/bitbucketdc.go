@@ -235,18 +235,30 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 		u.RawQuery = query.Encode()
 	}
 
-	req, err := http.NewRequestWithContext(d.ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return err
-	}
-	if d.token != "" {
-		req.Header.Set("Authorization", "Bearer "+d.token)
-	}
-	req.Header.Set("Accept", "application/json")
+	var resp *http.Response
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(d.ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return err
+		}
+		if d.token != "" {
+			req.Header.Set("Authorization", "Bearer "+d.token)
+		}
+		req.Header.Set("Accept", "application/json")
 
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return err
+		if resp, err = d.client.Do(req); err != nil {
+			return err
+		}
+		if (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) || attempt == bitbucketMaxRetries {
+			break
+		}
+		// Bitbucket's rate limit, or a server that is starting or busy: wait as it asks
+		resp.Body.Close()
+		select {
+		case <-d.ctx.Done():
+			return d.ctx.Err()
+		case <-time.After(bitbucketRetryWait(resp.Header.Get("Retry-After"), attempt)):
+		}
 	}
 	defer resp.Body.Close()
 
@@ -260,6 +272,26 @@ func (d *BitbucketDataCenterDownloader) callAPI(endpoint string, query url.Value
 		return fmt.Errorf("GET %s: unexpected status %d", endpoint, resp.StatusCode)
 	}
 	return json.NewDecoder(resp.Body).Decode(result)
+}
+
+const (
+	bitbucketMaxRetries   = 8               // a request answered 429 or 503 is sent again at most this often
+	bitbucketMaxRetryWait = 5 * time.Minute // the longest wait between two tries
+)
+
+// bitbucketRetryBase is the first wait of the exponential backoff when an answer has no usable Retry-After.
+var bitbucketRetryBase = time.Second
+
+// bitbucketRetryWait returns how long to wait before trying a request again: its Retry-After (seconds or a date),
+// else a backoff doubling from bitbucketRetryBase, never more than bitbucketMaxRetryWait.
+func bitbucketRetryWait(retryAfter string, attempt int) time.Duration {
+	wait := bitbucketRetryBase << min(attempt, 20)
+	if secs, err := strconv.ParseInt(strings.TrimSpace(retryAfter), 10, 64); err == nil && secs >= 0 {
+		wait = time.Duration(min(secs, int64(bitbucketMaxRetryWait/time.Second))) * time.Second
+	} else if at, err := http.ParseTime(retryAfter); err == nil {
+		wait = max(time.Until(at), 0)
+	}
+	return min(wait, bitbucketMaxRetryWait)
 }
 
 // archiveRepository archives a repository of the server (read-only, Bitbucket 8.0 and later): the only write the
