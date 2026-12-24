@@ -6,6 +6,7 @@ package integration
 import (
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -147,8 +148,15 @@ func TestBitbucketImportDelta(t *testing.T) {
 		ctx := t.Context()
 		server := newBitbucketMock(t, map[string]string{"DLT": "Delta"}, map[string][]string{"DLT": {"svc"}})
 		defer server.Close()
+		// the test's own commits name their author: CI's git has no identity of its own
+		identity := append(os.Environ(), "GIT_AUTHOR_NAME=Bitbucket", "GIT_AUTHOR_EMAIL=bb@example.com", "GIT_COMMITTER_NAME=Bitbucket", "GIT_COMMITTER_EMAIL=bb@example.com")
+		gitIn := func(dir string, args ...string) ([]byte, error) {
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = identity
+			return cmd.CombinedOutput()
+		}
 		git := func(args ...string) string {
-			out, err := exec.Command("git", append([]string{"-C", server.bare}, args...)...).CombinedOutput()
+			out, err := gitIn(server.bare, args...)
 			require.NoError(t, err, string(out))
 			return strings.TrimSpace(string(out))
 		}
@@ -448,7 +456,7 @@ func TestBitbucketImportDelta(t *testing.T) {
 
 			// nothing new: what is kept was reported once, and a branch created in gitdepo is no Bitbucket branch
 			svcGit := func(args ...string) string {
-				out, err := exec.Command("git", append([]string{"-C", svc.RepoPath()}, args...)...).CombinedOutput()
+				out, err := gitIn(svc.RepoPath(), args...)
 				require.NoError(t, err, string(out))
 				return strings.TrimSpace(string(out))
 			}
