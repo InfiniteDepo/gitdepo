@@ -1718,6 +1718,11 @@ func Routes() *web.Route {
 				m.Post("/{task}", admin.PostCronTask)
 			})
 			m.Get("/orgs", admin.GetAllOrgs)
+			m.Group("/repos/{id}", func() {
+				m.Get("/pulls/export", admin.ExportPulls)
+				m.Post("/pulls/import", admin.ImportPulls)
+				m.Post("/secret-purge", bind(api.SecretPurgeOption{}), admin.PurgeObjects)
+			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository))
 			m.Group("/trash", func() {
 				m.Get("", admin.ListTrash)
 				m.Post("/{type}/{id}/restore", admin.RestoreTrash)

@@ -59,6 +59,9 @@ func Routes() *web.Route {
 	r.Post("/mail/send", SendEmail)
 	r.Post("/restore_repo", RestoreRepo)
 	r.Post("/bitbucket_import", BitbucketImport)
+	r.Post("/pulls/export", PullExport)
+	r.Post("/pulls/import", PullImport)
+	r.Post("/secret_purge", SecretPurge)
 	r.Post("/actions/generate_actions_runner_token", GenerateActionsRunnerToken)
 	r.Post("/actions/rotate_id_token_key", RotateActionsIDTokenKey)
 

@@ -178,6 +178,7 @@ var Fields = map[string][]string{
 		"dependency_graph", "secret_scanning", "refused",
 		"cleanup_days", "cleanup_inherit",
 		"move_id", "from_share", "to_share", "rollback_of", "rounds", "read_only",
+		"objects", "dry_run", "complete",
 	},
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},

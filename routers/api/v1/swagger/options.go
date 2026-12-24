@@ -301,6 +301,9 @@ type swaggerParameterBodies struct {
 	CreateQuotaGroupOptions api.CreateQuotaGroupOptions
 
 	// in:body
+	SecretPurgeOption api.SecretPurgeOption
+
+	// in:body
 	CreateUserGroupOption api.CreateUserGroupOption
 
 	// in:body
