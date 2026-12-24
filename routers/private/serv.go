@@ -29,6 +29,7 @@ import (
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/ratelimit"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 	"forgejo.org/routers/common"
@@ -616,6 +617,10 @@ func ServCommand(ctx *context.PrivateContext) {
 		repo, err = repo_service.PushCreateRepo(ctx, user, owner, results.RepoName)
 		if errors.As(err, &repo_module.ErrPersonalRepoPolicy{}) || errors.As(err, &quota_model.ErrPersonalRepoLimit{}) {
 			ctx.JSON(http.StatusForbidden, private.Response{UserMsg: err.Error()})
+			return
+		}
+		if repostorage.IsErrShareNotReady(err) {
+			ctx.JSON(http.StatusServiceUnavailable, private.Response{UserMsg: repostorage.ShareNotReadyMessage})
 			return
 		}
 		if err != nil {

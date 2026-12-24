@@ -23,6 +23,7 @@ import (
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/httplib"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/templates"
 	"forgejo.org/modules/web/middleware"
@@ -188,6 +189,10 @@ func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
 		ctx.SwitchingStorage()
 		return
 	}
+	if repostorage.IsErrShareNotReady(logErr) {
+		ctx.storageUnavailable(repostorage.ShareNotReadyRetryAfter, ctx.Locale.TrString("repo.storage_preparing"))
+		return
+	}
 	if logErr != nil {
 		log.ErrorWithSkip(2, "%s: %v", logMsg, logErr)
 		if _, ok := errors.AsType[*net.OpError](logErr); ok {
@@ -209,8 +214,12 @@ func (ctx *Context) serverErrorInternal(logMsg string, logErr error) {
 // SwitchingStorage answers a change of git data that waited too long for its repository's storage switch: 503 with
 // Retry-After, as JSON to a request that asks for it.
 func (ctx *Context) SwitchingStorage() {
-	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repo_model.SwitchingStorageRetryAfter))
-	msg := ctx.Locale.TrString("repo.switching_storage")
+	ctx.storageUnavailable(repo_model.SwitchingStorageRetryAfter, ctx.Locale.TrString("repo.switching_storage"))
+}
+
+// storageUnavailable answers 503 with Retry-After and a message.
+func (ctx *Context) storageUnavailable(retryAfter int, msg string) {
+	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	if strings.Contains(ctx.Req.Header.Get("Accept"), "application/json") {
 		ctx.JSON(http.StatusServiceUnavailable, map[string]any{"errorMessage": msg, "renderFormat": "text"})
 		return

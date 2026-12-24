@@ -33,6 +33,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -332,6 +333,14 @@ func httpBase(ctx *context.Context) *serviceHandler {
 				refuseGitPush(ctx, err.Error())
 				return nil
 			}
+			// a share still being prepared (a new Azure storage account) is refused in the advertisement too, where git
+			// shows why; the upload is refused with 503 by the creation
+			if ctx.Req.Method == http.MethodGet && setting.RepoStorage.Layout == setting.RepoStorageByID {
+				if err := repostorage.GetProvider().CreateShare(ctx, repo_model.ByIDShare(owner, 0)); repostorage.IsErrShareNotReady(err) {
+					refuseGitPush(ctx, err.Error())
+					return nil
+				}
+			}
 		}
 
 		// Return dummy payload if GET receive-pack
@@ -343,6 +352,11 @@ func httpBase(ctx *context.Context) *serviceHandler {
 		repo, err = repo_service.PushCreateRepo(ctx, ctx.Doer, owner, reponame)
 		if errors.As(err, &repo_module.ErrPersonalRepoPolicy{}) || errors.As(err, &quota_model.ErrPersonalRepoLimit{}) {
 			refuseGitPush(ctx, err.Error())
+			return nil
+		}
+		if repostorage.IsErrShareNotReady(err) {
+			ctx.Resp.Header().Set("Retry-After", strconv.Itoa(repostorage.ShareNotReadyRetryAfter))
+			ctx.PlainText(http.StatusServiceUnavailable, repostorage.ShareNotReadyMessage)
 			return nil
 		}
 		if err != nil {
