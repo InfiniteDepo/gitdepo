@@ -50,6 +50,12 @@ dump() {
 		printf -- '--- %s\n' "$pod" >&2
 		kubectl -n "$NS" logs "$pod" --tail=40 >&2 || true
 	done
+	if [ "$NFS" = 1 ]; then
+		printf '\n--- NFS server\n' >&2
+		kubectl -n nfs logs nfs-server --tail=60 >&2 || true
+		kubectl -n "$NS" get pvc,pv -o wide >&2 || true
+		kubectl -n kube-system logs -l app=csi-nfs-node -c nfs --tail=20 >&2 || true
+	fi
 }
 cleanup() {
 	status=$?
@@ -112,7 +118,11 @@ kind load docker-image "$IMAGE" --name "$CLUSTER"
 if [ "$NFS" = 1 ]; then
 	log "NFSv4.1: nfs-ganesha on the control plane, csi-driver-nfs and its StorageClass"
 	# nfs-ganesha from the sig-storage NFS provisioner image, run as a plain server (NFS 4.1 and 4.2, no rpcbind).
-	# The export is an emptyDir, a directory of the node's /var volume: overlayfs has no file handles to export.
+	# The export is a memory emptyDir: a tmpfs, the only mount of its device in the pod (overlayfs has no file handles
+	# to export, and a directory of the node's /var shares its device with /etc/hosts and the configMap, which the
+	# VFS backend can take for another file system). Filesystem_Id gives every file and directory of the export one
+	# fsid: the client takes a directory whose fsid differs from its parent's for a mount point to cross. The
+	# sig-storage provisioner sets it too.
 	# Owners are numeric: git refuses a repository that the instances' uid 1000 doesn't own, and an NFSv4 id
 	# mapping without a shared domain would show them as nobody.
 	kubectl create namespace nfs
@@ -125,7 +135,7 @@ data:
     NFS_Core_Param { Protocols = 4; NFS_Port = 2049; Enable_NLM = false; Enable_RQUOTA = false; }
     NFSv4 { Minor_Versions = 1, 2; Graceless = true; RecoveryBackend = fs; Only_Numeric_Owners = true; }
     EXPORT {
-      Export_Id = 1; Path = /export; Pseudo = /; Access_Type = RW; Squash = No_Root_Squash;
+      Export_Id = 1; Path = /export; Pseudo = /; Filesystem_Id = 1.1; Access_Type = RW; Squash = No_Root_Squash;
       SecType = sys; Protocols = 4; Transports = TCP; FSAL { Name = VFS; }
     }
     LOG { Default_Log_Level = EVENT; }
@@ -151,7 +161,7 @@ spec:
         - {name: export, mountPath: /export}
         - {name: config, mountPath: /etc/ganesha}
   volumes:
-    - {name: export, emptyDir: {}}
+    - {name: export, emptyDir: {medium: Memory, sizeLimit: 1Gi}}
     - {name: config, configMap: {name: ganesha}}
 ---
 apiVersion: v1
