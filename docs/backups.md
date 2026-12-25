@@ -94,3 +94,36 @@ A repository that a [secret purge](backup-pull-requests-and-purge.md#removing-re
 - **Reading a snapshot:** the restore reads it on the share's NFS mount, in `[repository.azure] SNAPSHOT_DIR` (default `.snapshot`), in a directory named `@GMT-YYYY.MM.DD-HH.MM.SS` after the snapshot's time. Check on your share that its snapshots appear there before you rely on a restore (`ls <mount>/.snapshot`), and set `SNAPSHOT_DIR` to where they appear.
 - **Role:** taking a snapshot is a write on the share (`Microsoft.Storage/storageAccounts/fileServices/shares/write`, already in the provisioner role) and listing one a read. Deleting snapshots (retention, `project-snapshot delete`) needs `Microsoft.Storage/storageAccounts/fileServices/shares/delete`, which Azure can't limit to snapshots: it also allows deleting shares. gitdepo's client sends a `DELETE` only to a share, with exactly one `x-ms-snapshot` header holding a snapshot time and no query parameter but `api-version`, and refuses every other one before it leaves the process. Without the action, retention fails visibly (logged, the cron task reports the error) and snapshots pile up to the limit. A `CanNotDelete` lock on the resource group may also refuse snapshot deletes: check it with one manual `delete`.
 - **Cost:** a share snapshot is billed for the data that changed in the share since the snapshot was taken (the first one costs almost nothing, each later one what changed in between), at the share's storage price; for premium provisioned shares the snapshots' used capacity is billed on top of the provisioned size. A busy project with 14 daily snapshots keeps up to about two weeks of churn: estimate it from the share's daily change before turning the snapshots on.
+
+## Backup policies
+
+A backup policy writes the [bundles](#what-is-written) of some repositories, and of every repository of some organizations (also ones created later), to a storage of its own on a schedule, in the storage tier you choose (#26). It needs `[backups] ENABLED`. Storage targets are profiles in `app.ini`:
+
+```ini
+[backup.profile.offsite]
+STORAGE_TYPE = azureblob
+AZURE_BLOB_ENDPOINT = https://<account>.blob.core.windows.net/
+AZURE_BLOB_CONTAINER = gitdepo-backups
+
+[backup.profile.s3]
+STORAGE_TYPE = minio
+MINIO_ENDPOINT = s3.eu-central-1.amazonaws.com
+MINIO_BUCKET = gitdepo-backups
+MINIO_USE_SSL = true
+```
+
+A profile is read like every other storage: its own keys, or a `[storage.azureblob]` / `[storage.minio]` section, with the same sign-in (an account key or the default Azure credential such as workload identity; S3 access keys or IAM). `STORAGE_TYPE` must be in the profile's own section. gitdepo refuses to start with keys in a `[backup]` or `[backup.profile]` section, because every profile would inherit them.
+
+Create a policy with `gitdepo admin backup create --name nightly --org platform --repo payments/ledger --schedule "0 2 * * *" --profile offsite --prefix nightly --tier Archive --keep-runs 30` or `POST /api/v1/admin/backup/policies` (site admins; `PATCH` and `DELETE /api/v1/admin/backup/policies/{name}` change and delete one). The schedule is a cron expression in the server's time zone (or `CRON_TZ=…`) or a descriptor such as `@daily`. The tier is `Hot`, `Cool`, `Cold` or `Archive` on Azure Blob, `STANDARD`, `STANDARD_IA`, `GLACIER` or `DEEP_ARCHIVE` on S3, or empty for the storage's default. Two policies on one profile must use prefixes that don't contain each other, and a policy's profile and prefix can't change. Policy changes are recorded in the audit log (`admin.backup_policy.created`, `updated`, `deleted`).
+
+**Runs.** The cron task `backup_policies` (every minute) queues the policies that are due; each run holds the global lock `backup_policy_<id>`, so a policy runs on one instance at a time, and a run that finds it running is skipped. `gitdepo admin backup run --policy nightly` runs one in the server and waits for it; `POST /api/v1/admin/backup/policies/{name}/runs` queues one. A run, for every repository in scope that isn't empty and is ready:
+
+1. writes the repository's bundle when one is due (`[backups] INCREMENTAL_INTERVAL` / `FULL_INTERVAL`, the same bundles the backups storage keeps); a repository being moved keeps its last bundle;
+2. uploads the bundles of the current chain that the target doesn't have yet, to `<prefix>/repos/<repo id>/chain-<full bundle id>/full-<id>.bundle` or `inc-<id>.bundle`, in the policy's tier, checked against the bundle's SHA-256 while it is sent;
+3. writes the catalog `<prefix>/catalog/runs/<run id>.json`, always in an online tier (`Hot`, `STANDARD`): for each repository the bundles to apply in order (key, SHA-256, size, tier) and the branch and tag tips of that point. A repository the run couldn't back up is listed with its reason and the point of the last run that had one.
+
+An unchanged repository uploads nothing: only its catalog entry is written. A run is `succeeded`, `partial` (some repositories failed) or `failed`; its row keeps the counts, the bytes uploaded and reason codes (`bundle`, `no_bundle`, `source`, `upload`, `checksum` per repository, `profile`, `catalog`, `disabled`, `interrupted`, `internal` for the run; the details are in the server log). `gitdepo admin backup list`, `gitdepo admin backup runs --policy nightly` and `GET /api/v1/admin/backup/policies/{name}/runs` show them, and each run is recorded as `admin.backup_policy.run_finished`.
+
+**Retention.** After a completed run, the runs past the policy's retention lose their catalog and rows: a policy keeps its newest `keep_runs` runs and the runs of its last `keep_days` days, and always its newest completed run. A chain is deleted from the target only when no kept run needs it. Deleting a policy keeps everything in its target. Archive tiers bill an early deletion (Azure Archive before 180 days, Cold before 90): keep runs at least that long there.
+
+Not yet in policies: restoring from a policy's target and rehydrating archived objects, notifications, the wiki, LFS objects, issues and other metadata, client-side encryption, immutability (object lock) and the admin UI. Until then, restore with `gitdepo admin repo-bundle restore` from the backups storage, or download the bundles a catalog names and apply them with `git fetch` in order.

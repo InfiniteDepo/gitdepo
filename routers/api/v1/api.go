@@ -1739,6 +1739,11 @@ func Routes() *web.Route {
 				m.Get("", admin.ListRepoBundles)
 				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
 			})
+			m.Group("/backup/policies", func() {
+				m.Combo("").Get(admin.ListBackupPolicies).Post(bind(api.CreateBackupPolicyOption{}), admin.CreateBackupPolicy)
+				m.Combo("/{name}").Patch(bind(api.EditBackupPolicyOption{}), admin.EditBackupPolicy).Delete(admin.DeleteBackupPolicy)
+				m.Combo("/{name}/runs").Get(admin.ListBackupRuns).Post(admin.StartBackupRun)
+			})
 			m.Group("/users", func() {
 				m.Get("", admin.SearchUsers)
 				m.Post("", bind(api.CreateUserOption{}), admin.CreateUser)

@@ -70,7 +70,10 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 	if Backups.Storage, err = getStorage(rootCfg, "backups", "", sec); err != nil {
 		return err
 	}
-	return loadOffClusterBackupsFrom(rootCfg)
+	if err := loadOffClusterBackupsFrom(rootCfg); err != nil {
+		return err
+	}
+	return loadBackupProfilesFrom(rootCfg)
 }
 
 // OffClusterBackups is the opt-in copy of every bundle to a separate Azure Blob storage account

@@ -177,6 +177,7 @@ Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same
 | scheduled tasks | `services/cron` | global locks `cron_tick_`, `cron_` (#693) |
 | repository bundles and restore from them | `services/repobundle` | bundles are written by the cron task `repo_bundles` (its `cron_` locks); a restore fills the target under its write lock `repo_write_` and creates a missing target like any new repository (unique name) |
 | off-cluster copies of repository bundles | `services/repobundle` | `TryLock` on `repo_bundle_offcluster_<bundle id>`; a busy copy goes back to the queue, and the row is written only after the copy (a repeated copy is a new blob version) |
+| backup policy runs | `services/backup/run.go` | `TryLock` on `backup_policy_<policy id>` for the whole run (a run that finds it held is skipped, `ErrRunning`); the scheduled tick is claimed with `UPDATE backup_policy … WHERE next_run_unix = <read>`, so one instance queues it |
 | runner task fetch | `routers/api/actions/runner` | global lock `runner_fetch_` (#693) |
 | Maven and Arch package writes | `services/packages` | global locks (#693) |
 | webhook delivery | `models/webhook/hooktask.go:189` | database: `UPDATE … WHERE is_delivered = false`, only one instance delivers |
