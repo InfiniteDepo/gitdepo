@@ -7,8 +7,10 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/perm"
 	quota_model "forgejo.org/models/quota"
@@ -51,7 +53,14 @@ func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
 			ctx.PlainText(http.StatusServiceUnavailable, s.Refusal())
 			return
 		}
-		if hasScope, scope := ctx.Authentication.Scope().Get(); hasScope {
+		hasScope, scope := ctx.Authentication.Scope().Get()
+		if !hasScope && slices.Contains([]string{audit_model.CredentialAccessToken, audit_model.CredentialOAuth2Grant, audit_model.CredentialAuthorizedIntegration}, ctx.Authentication.Credential().Type) {
+			// a token always has a scope; a method that doesn't report it fails closed
+			ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
+			ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
+			return
+		}
+		if hasScope {
 			scopeMatched := false
 			var err error
 			switch accessMode {

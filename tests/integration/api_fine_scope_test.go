@@ -4,18 +4,28 @@
 package integration
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
 	apiv1_permissions "forgejo.org/routers/api/v1/permissions"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
 	"github.com/go-chi/chi/v5"
@@ -261,4 +271,95 @@ func TestPackageFineScopes(t *testing.T) {
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(write), http.StatusForbidden)
 	MakeRequest(t, NewRequest(t, "GET", apiPkg).AddTokenAuth(read), http.StatusOK)
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(manage), http.StatusNoContent)
+
+	// the NuGet API key header is an access token like any other: its scope applies in every registry
+	t.Run("NuGet API key", func(t *testing.T) {
+		nugetRequest := func(method, path, token string, body []byte, status int) {
+			t.Helper()
+			req := NewRequestWithBody(t, method, path, bytes.NewReader(body))
+			req.SetHeader("X-NuGet-ApiKey", token)
+			MakeRequest(t, req, status)
+		}
+		var nupkg bytes.Buffer
+		archive := zip.NewWriter(&nupkg)
+		w, err := archive.Create("package.nuspec")
+		require.NoError(t, err)
+		_, err = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd"><metadata>
+<id>fine.package</id><version>1.0.0</version><authors>fine</authors><description>fine</description>
+</metadata></package>`))
+		require.NoError(t, err)
+		require.NoError(t, archive.Close())
+
+		for _, token := range []string{code, read, getUserToken(t, "user2", "read:issue"), getUserToken(t, "user2", "public-only", "write:repository")} {
+			nugetRequest("PUT", file, token, []byte("fine"), http.StatusUnauthorized)
+			nugetRequest("PUT", "/api/packages/user2/nuget/", token, nupkg.Bytes(), http.StatusUnauthorized)
+		}
+		nugetRequest("PUT", file, write, []byte("fine"), http.StatusCreated)
+		nugetRequest("DELETE", pkg, code, nil, http.StatusUnauthorized)
+		nugetRequest("DELETE", pkg, write, nil, http.StatusUnauthorized)
+		nugetRequest("DELETE", pkg, manage, nil, http.StatusNoContent)
+		nugetRequest("PUT", "/api/packages/user2/nuget/", write, nupkg.Bytes(), http.StatusCreated)
+	})
+}
+
+// a token pushes with its scope: code:write pushes code, settings push options need write:repository, an AGit pull
+// request pull_request:write, and creating a repository by a push write:repository
+func TestGitPushFineScopes(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.Repository.EnablePushCreateUser, true)()
+		user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		repo, err := repo_service.CreateRepository(db.DefaultContext, user, user, repo_service.CreateRepoOptions{Name: "fine-push", DefaultBranch: "master"})
+		require.NoError(t, err)
+
+		code := getUserToken(t, user.Name, "code:write")
+		codePR := getUserToken(t, user.Name, "code:write", "pull_request:write")
+		write := getUserToken(t, user.Name, "write:repository")
+
+		gitPath := t.TempDir()
+		doGitInitTestRepository(gitPath, git.Sha1ObjectFormat)(t)
+		for name, token := range map[string]string{"code": code, "codepr": codePR, "write": write} {
+			u.Path = repo.FullName() + ".git"
+			u.User = url.UserPassword(user.Name, token)
+			doGitAddRemote(gitPath, name, u)(t)
+		}
+		doGitPushTestRepository(gitPath, "code", "master")(t)
+
+		isPrivate := func() bool {
+			r, err := repo_model.GetRepositoryByID(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			return r.IsPrivate
+		}
+
+		t.Run("settings push options", func(t *testing.T) {
+			doGitCreateBranch(gitPath, "fine-options")(t)
+			stderr := doGitPushTestRepositoryFail(t, gitPath, "code", "fine-options", "-o", "repo.private=true")
+			assert.Contains(t, stderr, "permission denied for changing repo settings")
+			assert.False(t, isPrivate())
+
+			doGitPushTestRepository(gitPath, "write", "fine-options", "-o", "repo.private=true")(t)
+			assert.True(t, isPrivate())
+		})
+
+		t.Run("AGit pull request", func(t *testing.T) {
+			doGitCreateBranch(gitPath, "fine-agit")(t)
+			doGitAddSomeCommits(gitPath, "fine-agit")(t)
+			stderr := doGitPushTestRepositoryFail(t, gitPath, "code", "HEAD:refs/for/master/fine-code")
+			assert.Contains(t, stderr, "User permission denied for creating pull-request.")
+			doGitPushTestRepository(gitPath, "codepr", "HEAD:refs/for/master/fine-codepr")(t)
+			doGitPushTestRepository(gitPath, "write", "HEAD:refs/for/master/fine-write")(t)
+		})
+
+		t.Run("push to create", func(t *testing.T) {
+			for name, token := range map[string]string{"create-code": code, "create-write": write} {
+				u.Path = user.Name + "/fine-" + name + ".git"
+				u.User = url.UserPassword(user.Name, token)
+				doGitAddRemote(gitPath, name, u)(t)
+			}
+			doGitPushTestRepositoryFail(t, gitPath, "create-code", "master")
+			unittest.AssertNotExistsBean(t, &repo_model.Repository{OwnerID: user.ID, LowerName: "fine-create-code"})
+			doGitPushTestRepository(gitPath, "create-write", "master")(t)
+			unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: user.ID, LowerName: "fine-create-write"})
+		})
+	})
 }
