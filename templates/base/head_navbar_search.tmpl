@@ -1,0 +1,27 @@
+{{/* Global search of the top bar. Enter searches repositories; the list offers the other
+existing search pages with the same query (web_src/js/features/app-shell.js). */}}
+<form id="navbar-search" class="item navbar-search" action="{{AppSubUrl}}/explore/repos" method="get" role="search">
+	<label class="tw-sr-only" for="navbar-search-input">{{ctx.Locale.Tr "shell.search.label"}}</label>
+	<input id="navbar-search-input" type="search" name="q" autocomplete="off" placeholder="{{ctx.Locale.Tr "shell.search.placeholder"}}" aria-keyshortcuts="/" aria-controls="navbar-search-scopes">
+	<kbd class="navbar-search-key" aria-hidden="true">/</kbd>
+	<ul id="navbar-search-scopes" class="navbar-search-scopes" aria-label="{{ctx.Locale.Tr "shell.search.scopes"}}" hidden>
+		<li><a href="{{AppSubUrl}}/explore/repos">{{svg "octicon-repo"}} {{ctx.Locale.Tr "explore.repos"}}</a></li>
+		{{if .NavbarSearchCode}}
+			<li><a href="{{AppSubUrl}}/explore/code">{{svg "octicon-code"}} {{ctx.Locale.Tr "explore.code"}}</a></li>
+		{{end}}
+		{{if .IsSigned}}
+			{{if not .UnitIssuesGlobalDisabled}}
+				<li><a href="{{AppSubUrl}}/issues">{{svg "octicon-issue-opened"}} {{ctx.Locale.Tr "issues"}}</a></li>
+			{{end}}
+			{{if not .UnitPullsGlobalDisabled}}
+				<li><a href="{{AppSubUrl}}/pulls">{{svg "octicon-git-pull-request"}} {{ctx.Locale.Tr "pull_requests"}}</a></li>
+			{{end}}
+		{{end}}
+		{{if .NavbarSearchUsers}}
+			<li><a href="{{AppSubUrl}}/explore/users">{{svg "octicon-person"}} {{ctx.Locale.Tr "explore.users"}}</a></li>
+		{{end}}
+		{{if .NavbarSearchOrgs}}
+			<li><a href="{{AppSubUrl}}/explore/organizations">{{svg "octicon-organization"}} {{ctx.Locale.Tr "explore.organizations"}}</a></li>
+		{{end}}
+	</ul>
+</form>

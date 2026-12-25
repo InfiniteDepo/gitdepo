@@ -1,0 +1,52 @@
+{{/* Breadcrumbs of the app shell: Owner / [Project /] [Repository /] [Section].
+Arguments: "ctxData" (the page data), "Owner" (user or organization), and optionally
+"Repository" (a repository page) or "Group" (a project page of "Owner").
+The section is "Section"/"SectionLink" if given, else the active tab of the repository or
+organization header. Nothing is shown when the trail would only repeat the owner. */}}
+{{$d := .ctxData}}
+{{$section := .Section}}
+{{$sectionLink := .SectionLink}}
+{{if $section}}
+{{else if .Repository}}
+	{{$base := .Repository.Link}}
+	{{if $d.PageIsRepoSettings}}{{$section = ctx.Locale.Tr "repo.settings"}}{{$sectionLink = print $base "/settings"}}
+	{{else if $d.PageIsIssueList}}{{$section = ctx.Locale.Tr "repo.issues"}}{{$sectionLink = print $base "/issues"}}
+	{{else if $d.PageIsPullList}}{{$section = ctx.Locale.Tr "repo.pulls"}}{{$sectionLink = print $base "/pulls"}}
+	{{else if $d.IsProjectsPage}}{{$section = ctx.Locale.Tr "repo.project"}}{{$sectionLink = print $base "/projects"}}
+	{{else if or $d.PageIsReleaseList $d.PageIsTagList}}{{$section = ctx.Locale.Tr "repo.releases"}}{{$sectionLink = print $base "/releases"}}
+	{{else if $d.IsPackagesPage}}{{$section = ctx.Locale.Tr "packages.title"}}{{$sectionLink = print $base "/packages"}}
+	{{else if $d.PageIsWiki}}{{$section = ctx.Locale.Tr "repo.wiki"}}{{$sectionLink = print $base "/wiki"}}
+	{{else if $d.PageIsActivity}}{{$section = ctx.Locale.Tr "repo.activity"}}{{$sectionLink = print $base "/activity"}}
+	{{else if $d.PageIsActions}}{{$section = ctx.Locale.Tr "actions.actions"}}{{$sectionLink = print $base "/actions"}}
+	{{else if $d.PageIsSecurity}}{{$section = ctx.Locale.Tr "repo.security"}}{{$sectionLink = print $base "/security"}}
+	{{end}}
+{{else if .Group}}
+	{{if $d.PageIsRepoGroupSettings}}{{$section = ctx.Locale.Tr "repo.settings"}}{{end}}
+{{else if .Owner}}
+	{{$base := .Owner.HomeLink}}
+	{{if $d.PageIsOrgSettings}}{{$section = ctx.Locale.Tr "repo.settings"}}{{$sectionLink = print $d.OrgLink "/settings"}}
+	{{else if $d.PageIsViewRepoGroups}}{{$section = ctx.Locale.Tr "repo_group.projects"}}{{$sectionLink = print $d.OrgLink "/groups"}}
+	{{else if $d.PageIsViewProjects}}{{$section = ctx.Locale.Tr "user.projects"}}{{$sectionLink = print $base "/-/projects"}}
+	{{else if $d.IsPackagesPage}}{{$section = ctx.Locale.Tr "packages.title"}}{{$sectionLink = print $base "/-/packages"}}
+	{{else if $d.IsCodePage}}{{$section = ctx.Locale.Tr "org.code"}}{{$sectionLink = print $base "/-/code"}}
+	{{else if $d.PageIsOrgActions}}{{$section = ctx.Locale.Tr "actions.actions"}}{{$sectionLink = print $d.OrgLink "/actions"}}
+	{{else if $d.PageIsOrgMetrics}}{{$section = ctx.Locale.Tr "metrics.title"}}{{$sectionLink = print $d.OrgLink "/metrics"}}
+	{{else if $d.PageIsOrgSecurity}}{{$section = ctx.Locale.Tr "security_search.title"}}{{$sectionLink = print $d.OrgLink "/security"}}
+	{{else if $d.PageIsOrgMembers}}{{$section = ctx.Locale.Tr "org.members"}}{{$sectionLink = print $d.OrgLink "/members"}}
+	{{else if $d.PageIsOrgTeams}}{{$section = ctx.Locale.Tr "org.teams"}}{{$sectionLink = print $d.OrgLink "/teams"}}
+	{{end}}
+{{end}}
+{{if or .Repository .Group $section}}
+{{- $sep := HTMLFormat `<span class="shell-breadcrumbs-sep" aria-hidden="true">/</span>`}}
+<nav class="shell-breadcrumbs" aria-label="{{ctx.Locale.Tr "shell.breadcrumbs"}}"><ol>
+	{{- if .Owner}}<li><a class="muted" href="{{.Owner.HomeLink}}">{{.Owner.Name}}</a></li>{{end}}
+	{{- with .Repository}}
+		{{- if .GroupID}}<li>{{$sep}}<a class="muted" href="{{.GroupLink}}">{{.GroupName}}</a></li>{{end}}
+	{{- end}}
+	{{- with .Repository}}<li>{{$sep}}<a class="muted tw-font-semibold" href="{{.Link}}"{{if not $section}} aria-current="page"{{end}}>{{.Name}}</a></li>{{end}}
+	{{- with .Group}}<li>{{$sep}}<a class="muted tw-font-semibold" href="{{.Link $.Owner.Name}}"{{if not $section}} aria-current="page"{{end}}>{{.Name}}</a></li>{{end}}
+	{{- if $section}}<li>{{if or $.Owner $.Repository $.Group}}{{$sep}}{{end}}
+		{{- if $sectionLink}}<a class="muted" href="{{$sectionLink}}" aria-current="page">{{$section}}</a>{{else}}<span aria-current="page">{{$section}}</span>{{end}}</li>
+	{{- end -}}
+</ol></nav>
+{{end}}

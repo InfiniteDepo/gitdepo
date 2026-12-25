@@ -8,6 +8,7 @@
 	<div class="ui warning message org-archived-banner">{{svg "octicon-archive"}} {{ctx.Locale.Tr "org.archived.banner"}}</div>
 </div>
 {{end}}
+<div class="ui container">{{template "shared/breadcrumbs" dict "ctxData" . "Owner" .Org "Group" .RepoGroup}}</div>
 <div class="ui container tw-flex tw-gap-x-4">
 	{{ctx.AvatarUtils.Avatar .Org 100 "org-avatar"}}
 	<div id="org-info" class="tw-flex tw-flex-col">

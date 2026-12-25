@@ -1289,7 +1289,9 @@ func registerRoutes(m *web.Route) {
 					Post(web.Bind(forms.ProtectBranchForm{}), org_setting.SettingsProtectedBranchPost)
 				m.Post("/{rule}/delete", org_setting.DeleteProtectedBranchRulePost)
 			})
-		}, context.RepoGroupAssignment)
+		}, context.RepoGroupAssignment, func(ctx *context.Context) {
+			ctx.Data["PageIsRepoGroupSettings"] = true // also read by the breadcrumbs
+		})
 	}, reqSignIn, context.OrgAssignment(true, true))
 
 	m.Group("/org", func() {

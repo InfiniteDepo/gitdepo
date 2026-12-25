@@ -27,21 +27,13 @@
 		{{if and .IsSigned .HideNavbarLinks}}
 			{{/* No links */}}
 		{{else if .IsSigned}}
-			{{if not .UnitIssuesGlobalDisabled}}
-				<a class="item{{if .PageIsIssues}} active{{end}}" {{if .PageIsIssues}}aria-current="page" {{end}}href="{{AppSubUrl}}/issues">{{ctx.Locale.Tr "issues"}}</a>
-			{{end}}
-			{{if not .UnitPullsGlobalDisabled}}
-				<a class="item{{if .PageIsPulls}} active{{end}}" {{if .PageIsPulls}}aria-current="page" {{end}}href="{{AppSubUrl}}/pulls">{{ctx.Locale.Tr "pull_requests"}}</a>
-			{{end}}
-			{{if not (and .UnitIssuesGlobalDisabled .UnitPullsGlobalDisabled)}}
-				{{if .ShowMilestonesDashboardPage}}
-					<a class="item{{if .PageIsMilestonesDashboard}} active{{end}}" {{if .PageIsMilestonesDashboard}}aria-current="page" {{end}}href="{{AppSubUrl}}/milestones">{{ctx.Locale.Tr "milestones"}}</a>
-				{{end}}
-			{{end}}
+			{{template "base/head_navbar_search" .}}
 			<a class="item{{if .PageIsExplore}} active{{end}}" {{if .PageIsExplore}}aria-current="page" {{end}}href="{{AppSubUrl}}/explore/repos">{{ctx.Locale.Tr "explore"}}</a>
 		{{else if .IsLandingPageOrganizations}}
+			{{template "base/head_navbar_search" .}}
 			<a class="item{{if .PageIsExplore}} active{{end}}" {{if .PageIsExplore}}aria-current="page" {{end}}href="{{AppSubUrl}}/explore/organizations">{{ctx.Locale.Tr "explore"}}</a>
 		{{else}}
+			{{template "base/head_navbar_search" .}}
 			<a class="item{{if .PageIsExplore}} active{{end}}" {{if .PageIsExplore}}aria-current="page" {{end}}href="{{AppSubUrl}}/explore/repos">{{ctx.Locale.Tr "explore"}}</a>
 		{{end}}
 
@@ -166,6 +158,34 @@
 					</span>
 					<hr>
 					<ul>
+						{{if not (and .UnitIssuesGlobalDisabled .UnitPullsGlobalDisabled)}}
+							<li class="header">{{ctx.Locale.Tr "shell.your_work"}}</li>
+							{{if not .UnitIssuesGlobalDisabled}}
+								<li>
+									<a {{if .PageIsIssues}}class="active" aria-current="page" {{end}}href="{{AppSubUrl}}/issues">
+										{{svg "octicon-issue-opened"}}
+										{{ctx.Locale.Tr "issues"}}
+									</a>
+								</li>
+							{{end}}
+							{{if not .UnitPullsGlobalDisabled}}
+								<li>
+									<a {{if .PageIsPulls}}class="active" aria-current="page" {{end}}href="{{AppSubUrl}}/pulls">
+										{{svg "octicon-git-pull-request"}}
+										{{ctx.Locale.Tr "pull_requests"}}
+									</a>
+								</li>
+							{{end}}
+							{{if .ShowMilestonesDashboardPage}}
+								<li>
+									<a {{if .PageIsMilestonesDashboard}}class="active" aria-current="page" {{end}}href="{{AppSubUrl}}/milestones">
+										{{svg "octicon-milestone"}}
+										{{ctx.Locale.Tr "milestones"}}
+									</a>
+								</li>
+							{{end}}
+							<hr>
+						{{end}}
 						<li>
 							<a href="{{.SignedUser.HomeLink}}">
 								{{svg "octicon-person"}}
@@ -197,6 +217,12 @@
 								{{svg "octicon-question"}}
 								{{ctx.Locale.Tr "help"}}
 							</a>
+						</li>
+						<li>
+							<button type="button" command="show-modal" commandfor="shortcuts-dialog" aria-keyshortcuts="?">
+								{{svg "octicon-command-palette"}}
+								{{ctx.Locale.Tr "shell.shortcuts.title"}}
+							</button>
 						</li>
 						{{$showDemo := not .RunModeIsProd}}
 						{{if or .IsAdmin .SignedUser.IsAuditor $showDemo}}
@@ -249,3 +275,4 @@
 		{{end}}
 	</div><!-- end full right menu -->
 </nav>
+{{template "base/shortcuts_dialog" .}}

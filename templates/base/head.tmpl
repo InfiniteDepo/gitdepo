@@ -41,10 +41,12 @@
 
 		{{template "custom/body_inner_pre" .}}
 
+		<a class="skip-link" href="#main-content">{{ctx.Locale.Tr "shell.skip_to_content"}}</a>
 		{{if not .PageIsInstall}}
 			{{template "base/head_navbar" .}}
 			{{template "base/announcements" .}}
 		{{end}}
+		<span id="main-content" tabindex="-1"></span>
 
 {{if false}}
 	{{/* to make html structure "likely" complete to prevent IDE warnings */}}

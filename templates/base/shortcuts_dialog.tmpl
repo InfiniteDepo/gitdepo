@@ -1,0 +1,16 @@
+{{/* Keyboard shortcuts help, opened with "?" (web_src/js/features/app-shell.js) or from the user menu. */}}
+<dialog class="modal" id="shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+	<article>
+		<header id="shortcuts-dialog-title">{{ctx.Locale.Tr "shell.shortcuts.title"}}</header>
+		<div class="content">
+			<dl class="shortcuts-list">
+				<div><dt><kbd>/</kbd></dt><dd>{{ctx.Locale.Tr "shell.shortcuts.search"}}</dd></div>
+				<div><dt><kbd>?</kbd></dt><dd>{{ctx.Locale.Tr "shell.shortcuts.help"}}</dd></div>
+				<div><dt><kbd>Esc</kbd></dt><dd>{{ctx.Locale.Tr "shell.shortcuts.escape"}}</dd></div>
+			</dl>
+		</div>
+		<footer class="actions">
+			<button type="button" class="secondary button" command="close" commandfor="shortcuts-dialog">{{ctx.Locale.Tr "modal.close"}}</button>
+		</footer>
+	</article>
+</dialog>

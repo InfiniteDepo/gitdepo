@@ -1,6 +1,7 @@
 // bootstrap module must be the first one to be imported, it handles webpack lazy-loading and global errors
 import './bootstrap.js';
 
+import {initAppShellSearch, initAppShellShortcuts} from './features/app-shell.js';
 import {initRepoActivityTopAuthorsChart} from './features/repo-activity-top-authors.ts';
 import {initDashboardRepoList} from './features/dashboard-repo-list.ts';
 
@@ -126,6 +127,8 @@ onDomReady(() => {
   initInstall();
 
   initHeadNavbarContentToggle();
+  initAppShellSearch();
+  initAppShellShortcuts();
   initFootLanguageMenu();
 
   initCommentContent();

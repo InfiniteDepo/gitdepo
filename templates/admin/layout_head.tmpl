@@ -1,5 +1,6 @@
 {{template "base/head" .ctxData}}
 <div role="main" aria-label="{{.ctxData.Title}}" class="page-content {{.pageClass}}">
+	<div class="ui container">{{template "shared/breadcrumbs" dict "ctxData" .ctxData "Section" (ctx.Locale.Tr "admin_panel") "SectionLink" (and .ctxData.IsAdmin (print AppSubUrl "/admin"))}}</div>
 	<div class="ui container flex-container">
 		{{template "admin/navbar" .ctxData}}
 		<div class="flex-container-main">

@@ -197,6 +197,10 @@ func Contexter() func(next http.Handler) http.Handler {
 			ctx.Data["UnitPullsGlobalDisabled"] = unit.TypePullRequests.UnitGlobalDisabled()
 			ctx.Data["UnitProjectsGlobalDisabled"] = unit.TypeProjects.UnitGlobalDisabled()
 			ctx.Data["UnitActionsGlobalDisabled"] = unit.TypeActions.UnitGlobalDisabled()
+			// search pages offered by the top bar search
+			ctx.Data["NavbarSearchCode"] = setting.Indexer.RepoIndexerEnabled && !setting.Service.Explore.DisableCodePage && !unit.TypeCode.UnitGlobalDisabled()
+			ctx.Data["NavbarSearchUsers"] = !setting.Service.Explore.DisableUsersPage
+			ctx.Data["NavbarSearchOrgs"] = !setting.Service.Explore.DisableOrganizationsPage
 
 			ctx.Data["AllLangs"] = translation.AllLangs()
 

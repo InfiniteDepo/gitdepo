@@ -95,6 +95,7 @@
 @import "./actions.css";
 @import "./migrate.css";
 @import "./issues.css";
+@import "./shell.css";
 
 @import "./helpers.css";
 @tailwind utilities;
