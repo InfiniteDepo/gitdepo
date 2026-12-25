@@ -6,6 +6,7 @@ package admin
 import (
 	stdCtx "context"
 	"encoding/csv"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -138,13 +139,30 @@ func Storage(ctx *context.Context) {
 			Share, PV string
 			Since     timeutil.TimeStamp
 		}
+		type gitPod struct {
+			*repo_model.GitPodShare
+			Project *repo_model.RepoGroup
+		}
+		ids := make([]int64, 0, len(rows))
+		for _, r := range rows {
+			ids = append(ids, repo_model.ShareProjectID(r.Share))
+		}
+		projects := map[int64]*repo_model.RepoGroup{}
+		if err := db.GetEngine(ctx).In("id", ids).Find(&projects); err != nil {
+			ctx.ServerError("Find projects", err)
+			return
+		}
 		var shares []noVolume
+		pods := make([]gitPod, 0, len(rows))
 		for _, r := range rows {
 			if r.State == repo_model.GitPodNoVolume {
 				shares = append(shares, noVolume{r.Share, gitpods.PVName(r.Share), r.Since})
 			}
+			pods = append(pods, gitPod{r, projects[repo_model.ShareProjectID(r.Share)]})
 		}
 		ctx.Data["GitPodsNoVolume"] = shares
+		ctx.Data["GitPods"] = pods
+		ctx.Data["GitPodsIdleTimeout"] = setting.GitPods.IdleTimeout
 	}
 	ctx.Data["Total"] = count
 	ctx.Data["Owners"] = owners
@@ -305,5 +323,29 @@ func StorageRecalculate(ctx *context.Context) {
 	}
 	flashCronStart(ctx, task.StartWithUser(audit_model.WithActor(stdCtx.Background(), audit_model.ActorFromContext(ctx)), ctx.Doer, config),
 		ctx.Tr("admin.storage.recalculate.started"), ctx.Tr("admin.dashboard.recalculate_repo_sizes"))
+	ctx.Redirect(setting.AppSubURL + "/admin/storage")
+}
+
+// GitPodPin keeps the Git pods of the project in "project" running when idle ("warm" true) or lets them scale to
+// zero again.
+func GitPodPin(ctx *context.Context) {
+	group, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, ctx.FormInt64("project"))
+	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
+		ctx.NotFound("GetRepoGroupByIDAnyOwner", err)
+		return
+	} else if err != nil {
+		ctx.ServerError("GetRepoGroupByIDAnyOwner", err)
+		return
+	}
+	warm := ctx.FormBool("warm")
+	if err := repo_model.SetRepoGroupGitPodWarm(ctx, group, warm); err != nil {
+		ctx.ServerError("SetRepoGroupGitPodWarm", err)
+		return
+	}
+	if warm {
+		ctx.Flash.Success(ctx.Tr("admin.storage.git_pods.pinned"))
+	} else {
+		ctx.Flash.Success(ctx.Tr("admin.storage.git_pods.unpinned"))
+	}
 	ctx.Redirect(setting.AppSubURL + "/admin/storage")
 }

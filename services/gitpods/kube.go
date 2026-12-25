@@ -34,6 +34,8 @@ var (
 	Services    = Kind{"api/v1", "services"}
 	Deployments = Kind{"apis/apps/v1", "deployments"}
 	Secrets     = Kind{"api/v1", "secrets"}
+	HPAs        = Kind{"apis/autoscaling/v2", "horizontalpodautoscalers"}
+	PDBs        = Kind{"apis/policy/v1", "poddisruptionbudgets"}
 )
 
 // Client is what the controller does in its namespace. Server-side apply makes Apply both a create and an update.
@@ -44,6 +46,9 @@ type Client interface {
 	List(ctx context.Context, kind Kind, selector string) ([]string, error)
 	// Delete deletes an object; one that doesn't exist is no error.
 	Delete(ctx context.Context, kind Kind, name string) error
+	// Scale sets the replicas of a Deployment through its scale subresource, as its own field manager, so applying
+	// the Deployment (which leaves replicas out) never changes them.
+	Scale(ctx context.Context, name string, replicas int) error
 }
 
 const serviceAccountDir = "/var/run/secrets/kubernetes.io/serviceaccount"
@@ -81,9 +86,17 @@ func newInClusterClient(namespace string) (Client, error) {
 }
 
 func (c *restClient) url(kind Kind, name string, q url.Values) string {
+	return c.subURL(kind, name, "", q)
+}
+
+// subURL is the URL of an object's subresource ("": the object).
+func (c *restClient) subURL(kind Kind, name, subresource string, q url.Values) string {
 	u := fmt.Sprintf("%s/%s/namespaces/%s/%s", c.base, kind.API, url.PathEscape(c.namespace), kind.Resource)
 	if name != "" {
 		u += "/" + url.PathEscape(name)
+	}
+	if subresource != "" {
+		u += "/" + subresource
 	}
 	if len(q) > 0 {
 		u += "?" + q.Encode()
@@ -165,5 +178,18 @@ func (c *restClient) List(ctx context.Context, kind Kind, selector string) ([]st
 
 func (c *restClient) Delete(ctx context.Context, kind Kind, name string) error {
 	_, _, err := c.do(ctx, http.MethodDelete, c.url(kind, name, url.Values{"propagationPolicy": {"Background"}}), "", nil)
+	return err
+}
+
+func (c *restClient) Scale(ctx context.Context, name string, replicas int) error {
+	body, err := json.Marshal(map[string]any{"spec": map[string]any{"replicas": replicas}})
+	if err != nil {
+		return err
+	}
+	_, status, err := c.do(ctx, http.MethodPatch, c.subURL(Deployments, name, "scale", url.Values{"fieldManager": {"gitdepo-scale"}}),
+		"application/merge-patch+json", body)
+	if err == nil && status == http.StatusNotFound {
+		err = fmt.Errorf("scale deployment %s: not found", name)
+	}
 	return err
 }

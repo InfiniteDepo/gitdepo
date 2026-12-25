@@ -193,6 +193,10 @@ whose ID modulo the number of pods is its ordinal). */}}
 {{- end }}
 - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: {{ .Values.gitPods.storageSize | quote }}}
 - {name: GITEA__GIT_PODS__RESOURCES, value: {{ .Values.gitPods.resources | toJson | quote }}}
+- {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: {{ .Values.gitPods.idleTimeout | quote }}}
+- {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: {{ .Values.gitPods.wakeTimeout | quote }}}
+- {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: {{ .Values.gitPods.autoscale.maxReplicas | quote }}}
+- {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: {{ .Values.gitPods.autoscale.cpuPercent | quote }}}
 - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}
 - name: GITEA__GIT_PODS__TOKEN_KEY
   valueFrom: {secretKeyRef: {name: {{ .Values.gitPods.existingSecret }}, key: TOKEN_KEY}}

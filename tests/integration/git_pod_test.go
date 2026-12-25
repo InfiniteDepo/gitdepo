@@ -4,13 +4,16 @@
 package integration
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/services/gitpods"
 	repo_service "forgejo.org/services/repository"
 
 	"github.com/stretchr/testify/assert"
@@ -74,7 +78,8 @@ func TestGitPodRouting(t *testing.T) {
 		// until the controller made the pod (or while its volume is missing), git runs on the main instance's mount
 		t.Run("no Git pod yet", func(t *testing.T) {
 			defer test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })()
-			for _, state := range map[string]string{"none": "", "no volume": repo_model.GitPodNoVolume} {
+			// in this order: the admin page below needs the share without volume
+			for _, state := range []string{"", repo_model.GitPodNoVolume} {
 				states := map[string]string{}
 				if state != "" {
 					states[share] = state
@@ -173,6 +178,194 @@ func TestGitPodRouting(t *testing.T) {
 
 			defer test.MockVariableValue(&setting.GitPods.Enabled, false)()
 			assert.Equal(t, http.StatusNotFound, relay(token, hook))
+		})
+	})
+}
+
+// scaleKube is the API server of TestGitPodWake: scaling the share's Deployment up starts its in-process pod after a
+// moment, like a pod that has to start.
+type scaleKube struct {
+	mu     sync.Mutex
+	scales []string
+	start  func()
+}
+
+func (k *scaleKube) Apply(context.Context, gitpods.Kind, string, gitpods.Object) (gitpods.Object, error) {
+	return gitpods.Object{}, nil
+}
+
+func (k *scaleKube) List(context.Context, gitpods.Kind, string) ([]string, error) { return nil, nil }
+func (k *scaleKube) Delete(context.Context, gitpods.Kind, string) error           { return nil }
+func (k *scaleKube) Scale(_ context.Context, name string, replicas int) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.scales = append(k.scales, name+"="+strconv.Itoa(replicas))
+	if replicas > 0 && k.start != nil {
+		go func() { time.Sleep(300 * time.Millisecond); k.start() }()
+	}
+	return nil
+}
+
+func (k *scaleKube) scaled() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.scales)
+}
+
+// A push to a project share whose Git pods were scaled to zero wakes them: the main instance scales the Deployment
+// up, waits for the pod to be ready and only then sends git to it. A pod that doesn't start in time is a 503 with
+// Retry-After. A site admin pins a project warm on the storage page.
+func TestGitPodWake(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "sleepy", "")
+		require.NoError(t, err)
+		repo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+			Name: "api", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+		})
+		require.NoError(t, err)
+		share := repo.StorageShare
+
+		defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
+		defer test.MockVariableValue(&setting.GitPods.WakeTimeout, 20*time.Second)()
+		var started atomic.Bool
+		var mu sync.Mutex
+		var served []string
+		handler := gitpod.Handler(share)
+		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !started.Load() {
+				http.Error(w, "no endpoints", http.StatusServiceUnavailable) // the Service has no ready pod
+				return
+			}
+			mu.Lock()
+			served = append(served, r.URL.Path+" "+r.URL.Query().Get("service"))
+			mu.Unlock()
+			handler.ServeHTTP(w, r)
+		}))
+		defer pod.Close()
+		defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
+		kube := &scaleKube{start: func() { started.Store(true) }}
+		defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+
+		_, err = repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+		require.NoError(t, err)
+		_, err = repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+		require.NoError(t, err)
+
+		repoURL := *u
+		repoURL.Path = "/" + org3.Name + "/sleepy/api.git"
+		repoURL.User = url.UserPassword(user2.Name, userPassword)
+		dst := t.TempDir()
+		doGitClone(dst, &repoURL)(t)
+		assert.Equal(t, []string{gitpod.ServiceName(share) + "=1"}, kube.scaled(), "woken once")
+		row, err := repo_model.GetGitPodShare(ctx, share)
+		require.NoError(t, err)
+		assert.Equal(t, repo_model.GitPodReady, row.State)
+
+		t.Run("push to a share scaled to zero", func(t *testing.T) {
+			started.Store(false)
+			_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+			require.NoError(t, err)
+			mu.Lock()
+			served = nil
+			mu.Unlock()
+			doGitCreateBranch(dst, "after-wake")(t)
+			doGitAddSomeCommits(dst, "after-wake")(t)
+			doGitPushTestRepository(dst, "origin", "after-wake")(t)
+			_, err = git_model.GetBranch(ctx, repo.ID, "after-wake")
+			require.NoError(t, err, "the push ran in the woken pod with its hooks")
+			assert.Len(t, kube.scaled(), 2)
+			mu.Lock()
+			assert.Contains(t, served, "/git receive-pack", "git went to the pod, only once it was ready")
+			mu.Unlock()
+			row, err := repo_model.GetGitPodShare(ctx, share)
+			require.NoError(t, err)
+			assert.Equal(t, repo_model.GitPodReady, row.State)
+			assert.Less(t, time.Since(row.LastActivity.AsTime()), time.Minute, "the push is activity")
+		})
+
+		t.Run("pod that doesn't start", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.GitPods.WakeTimeout, time.Second)()
+			started.Store(false)
+			kube.mu.Lock()
+			kube.start = nil
+			kube.mu.Unlock()
+			_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+			require.NoError(t, err)
+			for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
+				req := NewRequest(t, "GET", "/"+org3.Name+"/sleepy/api.git/info/refs?service="+service).AddBasicAuth(user2.Name)
+				resp := MakeRequest(t, req, NoExpectedStatus)
+				assert.Equal(t, strconv.Itoa(gitpod.UnavailableRetryAfter), resp.Header().Get("Retry-After"), service)
+				assert.Contains(t, resp.Body.String(), gitpod.UnavailableMessage, service)
+			}
+		})
+
+		t.Run("a push that times out at the request", func(t *testing.T) {
+			// the ref advertisement found the pod; the pod was scaled down before the POST: a 503, not a refusal
+			defer test.MockVariableValue(&setting.GitPods.WakeTimeout, time.Second)()
+			_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ?, since = ? WHERE share = ?", repo_model.GitPodScaledToZero, 1, share)
+			require.NoError(t, err)
+			req := NewRequestWithBody(t, "POST", "/"+org3.Name+"/sleepy/api.git/git-receive-pack", strings.NewReader("0000")).AddBasicAuth(user2.Name)
+			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			resp := MakeRequest(t, req, http.StatusServiceUnavailable)
+			assert.Equal(t, strconv.Itoa(gitpod.UnavailableRetryAfter), resp.Header().Get("Retry-After"))
+		})
+
+		t.Run("anonymous request to a private repository wakes nothing", func(t *testing.T) {
+			_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = ?", true, repo.ID)
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = ?", false, repo.ID)
+				require.NoError(t, err)
+			}()
+			_, err = db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ?, since = ? WHERE share = ?", repo_model.GitPodScaledToZero, 1, share)
+			require.NoError(t, err)
+			scales := len(kube.scaled())
+			for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
+				MakeRequest(t, NewRequest(t, "GET", "/"+org3.Name+"/sleepy/api.git/info/refs?service="+service), http.StatusUnauthorized)
+			}
+			assert.Len(t, kube.scaled(), scales)
+			row, err := repo_model.GetGitPodShare(ctx, share)
+			require.NoError(t, err)
+			assert.Equal(t, repo_model.GitPodScaledToZero, row.State)
+		})
+
+		t.Run("admin", func(t *testing.T) {
+			since := auditSinceID(t)
+			session := loginUser(t, "user1")
+			resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+			row := NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"]`)
+			assert.Contains(t, row.Text(), "sleepy")
+			assert.Contains(t, row.Find(".git-pod-state").Text(), "Scaled to zero")
+			_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ? WHERE share = ?", repo_model.GitPodWaking, share)
+			require.NoError(t, err)
+			resp = session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+			row = NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"]`)
+			assert.Contains(t, row.Find(".git-pod-state").Text(), "Waking")
+
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
+				"project": strconv.FormatInt(group.ID, 10), "warm": "true",
+			}), http.StatusSeeOther)
+			pinned := unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID})
+			assert.True(t, pinned.GitPodWarm)
+			e := adminOne(t, since, "admin.git_pod.pinned")
+			assert.Equal(t, group.ID, e.TargetID)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
+				"project": strconv.FormatInt(group.ID, 10), "warm": "false",
+			}), http.StatusSeeOther)
+			adminOne(t, since, "admin.git_pod.unpinned")
+			assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID}).GitPodWarm)
+
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
+				"project": "999999", "warm": "true",
+			}), http.StatusNotFound)
+			loginUser(t, "user2").MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
+				"project": strconv.FormatInt(group.ID, 10), "warm": "true",
+			}), http.StatusForbidden)
 		})
 	})
 }

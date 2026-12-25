@@ -288,3 +288,21 @@ func Run(ctx context.Context, share, folder, service string, advertise bool, env
 	}
 	return nil
 }
+
+// Healthy reports whether a ready Git pod of share answers: the Service sends a request only to ready pods, so this
+// is false while the share is scaled to zero or its pods start.
+func Healthy(ctx context.Context, share string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, Address(share)+"/healthz", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
