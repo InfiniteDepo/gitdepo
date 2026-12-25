@@ -75,6 +75,49 @@
 		</div>
 		{{end}}
 
+		{{if .GitPods}}
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.git_pods"}}</h4>
+		<div class="ui attached segment">
+			<p>{{if .GitPodsIdleTimeout}}{{ctx.Locale.Tr "admin.storage.git_pods.help" .GitPodsIdleTimeout}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.help_no_idle"}}{{end}}</p>
+			<table class="ui very basic table git-pods">
+				<thead>
+					<tr>
+						<th>{{ctx.Locale.Tr "admin.storage.share"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods.project"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods.state"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods.last_activity"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods.warm"}}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{{range .GitPods}}
+						<tr data-share="{{.Share}}">
+							<td>{{.Share}}</td>
+							<td>{{if .Project}}{{.Project.Name}}{{end}}</td>
+							<td class="git-pod-state">
+								{{if eq .State "ready"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.ready"}}
+								{{else if eq .State "scaled_to_zero"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.scaled_to_zero"}}
+								{{else if eq .State "waking"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.waking"}}
+								{{else if eq .State "no_volume"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.no_volume"}}
+								{{else}}{{.State}}{{end}}
+							</td>
+							<td>{{if .LastActivity}}{{DateUtils.TimeSince .LastActivity}}{{else}}-{{end}}</td>
+							<td>
+								{{if .Project}}
+								<form method="post" action="{{AppSubUrl}}/admin/storage/git-pods/pin">
+									<input type="hidden" name="project" value="{{.Project.ID}}">
+									<input type="hidden" name="warm" value="{{not .Project.GitPodWarm}}">
+									<button class="ui tiny button">{{if .Project.GitPodWarm}}{{ctx.Locale.Tr "admin.storage.git_pods.unpin"}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.pin"}}{{end}}</button>
+								</form>
+								{{end}}
+							</td>
+						</tr>
+					{{end}}
+				</tbody>
+			</table>
+		</div>
+		{{end}}
+
 		{{if .GitPodsNoVolume}}
 		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.git_pods_no_volume"}}</h4>
 		<div class="ui attached segment">

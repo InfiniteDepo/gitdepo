@@ -72,6 +72,9 @@ ha:
     searchPods:
       enabled: false
       replicas: 2
+      # 2: two index sets (blue/green) of `replicas` pods each, so a full rebuild goes into the set that isn't
+      # searched (Site administration, Code search)
+      sets: 1
       # per pod: the index takes about 3-3.5 times the source it holds (all repositories / replicas)
       size: 50Gi
       storageClassName: ""
@@ -100,6 +103,15 @@ gitPods:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 2Gi}
+  # A share's Git pods scale to zero after this long without git traffic ("0": never, else at least 10m), and the next
+  # git request waits up to wakeTimeout for them to start again.
+  idleTimeout: 2h
+  wakeTimeout: 60s
+  # maxReplicas >= 2 adds a HorizontalPodAutoscaler per share (1 to maxReplicas pods at cpuPercent of the CPU
+  # request) and, while it runs more than one pod, a PodDisruptionBudget (maxUnavailable 1). Needs the metrics API.
+  autoscale:
+    maxReplicas: 0
+    cpuPercent: 80
   # An example ValidatingAdmissionPolicy limiting what the controller may create (cluster-scoped: installing it
   # needs cluster-admin rights, so it is off unless asked for).
   admissionPolicy:

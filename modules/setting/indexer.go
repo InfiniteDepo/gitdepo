@@ -35,8 +35,17 @@ var Indexer = struct {
 	// RepoSearchPods are the base URLs of the search pods that hold the code index; set, this instance keeps no
 	// index of its own and sends index jobs and searches to them (see docs/code-search.md).
 	RepoSearchPods []string
+	// RepoSearchPodsGreen are the pods of a second index set (blue/green): a full rebuild goes into the set that
+	// isn't searched, and search switches to it once it is complete.
+	RepoSearchPodsGreen []string
 	// RepoSearchPod makes this instance a search pod: it serves /api/code_search to the instances that list it.
-	RepoSearchPod      bool
+	RepoSearchPod bool
+	// RepoContentURL is the base URL of the instances a search pod reads the repositories through
+	// (/api/code_search/content), never from the repository volume.
+	RepoContentURL string
+	// RepoContentPort is the port the instances that list search pods serve the content API on, beside the web
+	// port and on its address: keep it out of the public ingress (docs/code-search.md).
+	RepoContentPort    string
 	MaxIndexerFileSize int64
 	// MaxIndexedBranchesPerRepo caps the branches code search indexes per repo, the default branch included
 	MaxIndexedBranchesPerRepo int
@@ -167,20 +176,24 @@ func loadIndexerFrom(rootCfg ConfigProvider) {
 	Indexer.RepoConnStr = sec.Key("REPO_INDEXER_CONN_STR").MustString("")
 	Indexer.RepoIndexerName = sec.Key("REPO_INDEXER_NAME").MustString("gitea_codes")
 
-	Indexer.RepoSearchPods = nil
-	for pod := range strings.SplitSeq(sec.Key("REPO_INDEXER_SEARCH_PODS").String(), ",") {
-		if pod = strings.TrimSpace(pod); pod == "" {
-			continue
-		}
-		if u, err := url.Parse(pod); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" {
-			log.Fatal("[indexer] REPO_INDEXER_SEARCH_PODS: %q is not an http(s) URL", pod)
-		}
-		Indexer.RepoSearchPods = append(Indexer.RepoSearchPods, strings.TrimSuffix(pod, "/"))
+	Indexer.RepoSearchPods = searchPodURLs(sec, "REPO_INDEXER_SEARCH_PODS")
+	Indexer.RepoSearchPodsGreen = searchPodURLs(sec, "REPO_INDEXER_SEARCH_PODS_GREEN")
+	if len(Indexer.RepoSearchPodsGreen) > 0 && len(Indexer.RepoSearchPods) == 0 {
+		log.Fatal("[indexer] REPO_INDEXER_SEARCH_PODS_GREEN needs REPO_INDEXER_SEARCH_PODS")
 	}
 	Indexer.RepoSearchPod = sec.Key("REPO_INDEXER_SEARCH_POD").MustBool(false)
 	if Indexer.RepoSearchPod && len(Indexer.RepoSearchPods) > 0 {
 		log.Fatal("[indexer] REPO_INDEXER_SEARCH_POD and REPO_INDEXER_SEARCH_PODS can't both be set")
 	}
+	Indexer.RepoContentURL = ""
+	if Indexer.RepoSearchPod && Indexer.RepoIndexerEnabled {
+		urls := searchPodURLs(sec, "REPO_INDEXER_CONTENT_URL")
+		if len(urls) != 1 {
+			log.Fatal("[indexer] REPO_INDEXER_SEARCH_POD needs REPO_INDEXER_CONTENT_URL, the URL of the instances it reads the repositories through")
+		}
+		Indexer.RepoContentURL = urls[0]
+	}
+	Indexer.RepoContentPort = sec.Key("REPO_INDEXER_CONTENT_PORT").MustString("3001")
 	if err := searchPodsSecretError(); err != nil {
 		log.Fatal("%v", err)
 	}
@@ -211,6 +224,21 @@ func IndexerGlobFromString(globstr string) []Glob {
 		}
 	}
 	return extarr
+}
+
+// searchPodURLs reads a comma-separated list of http(s) base URLs.
+func searchPodURLs(sec ConfigSection, key string) []string {
+	var urls []string
+	for pod := range strings.SplitSeq(sec.Key(key).String(), ",") {
+		if pod = strings.TrimSpace(pod); pod == "" {
+			continue
+		}
+		if u, err := url.Parse(pod); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || strings.Trim(u.Path, "/") != "" {
+			log.Fatal("[indexer] %s: %q is not an http(s) URL without a path", key, pod)
+		}
+		urls = append(urls, strings.TrimSuffix(pod, "/"))
+	}
+	return urls
 }
 
 // searchPodsSecretError refuses search pods without a SECRET_KEY of the installation's own: the requests between

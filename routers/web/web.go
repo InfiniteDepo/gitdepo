@@ -1034,6 +1034,7 @@ func registerRoutes(m *web.Route) {
 				m.Get("", admin.CodeSearch)
 				m.Post("/reindex", admin.CodeSearchReindex)
 				m.Post("/purge", admin.CodeSearchPurge)
+				m.Post("/sets/{set}/{action}", admin.CodeSearchSet)
 			})
 		})
 
@@ -1121,6 +1122,7 @@ func registerRoutes(m *web.Route) {
 			m.Post("/{project}/restore", admin.RestoreProjectSnapshot)
 		})
 		m.Post("/storage/recalculate", admin.StorageRecalculate)
+		m.Post("/storage/git-pods/pin", admin.GitPodPin)
 		m.Get("/access-reports", admin.AccessReports)
 
 		m.Group("/packages", func() {
