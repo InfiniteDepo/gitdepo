@@ -24,6 +24,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
@@ -425,6 +426,25 @@ func runServ(ctx context.Context, c *cli.Command) error {
 		}
 	}
 
+	if results.GitPod {
+		// git runs in the Git pod of the repository's project share (docs/git-pods.md), through the server
+		ran, exit, extra := private.ServGitPod(ctx, results.RepoID, results.IsWiki, verb,
+			gitpod.EncodeEnv(servGitEnv(results, sshClientIP(os.Getenv("SSH_CONNECTION")))), os.Stdin, os.Stdout, os.Stderr)
+		if extra.HasError() {
+			if extra.StatusCode == http.StatusServiceUnavailable {
+				return fail(ctx, extra.UserMsg, "")
+			}
+			return fail(ctx, extra.UserMsg, "ServGitPod: %v", extra.Error)
+		}
+		if ran && exit != 0 {
+			return fail(ctx, "Failed to execute git command", "Failed to execute git command in the Git pod: exit status %d", exit)
+		}
+		if ran {
+			return updateKeyActivity(ctx, results)
+		}
+		// no Git pod now: git runs here
+	}
+
 	var gitcmd *exec.Cmd
 	gitBinPath := filepath.Dir(git.GitExecutable) // e.g. /usr/bin
 	gitBinVerb := filepath.Join(gitBinPath, verb) // e.g. /usr/bin/git-upload-pack
@@ -459,12 +479,15 @@ func runServ(ctx context.Context, c *cli.Command) error {
 		return fail(ctx, "Failed to execute git command", "Failed to execute git command: %v", err)
 	}
 
-	// Update user key activity.
+	return updateKeyActivity(ctx, results)
+}
+
+// updateKeyActivity records that the user key was used on the repository.
+func updateKeyActivity(ctx context.Context, results *private.ServCommandResults) error {
 	if results.KeyID > 0 {
-		if err = private.UpdatePublicKeyInRepo(ctx, results.KeyID, results.RepoID); err != nil {
+		if err := private.UpdatePublicKeyInRepo(ctx, results.KeyID, results.RepoID); err != nil {
 			return fail(ctx, "Failed to update public key", "UpdatePublicKeyInRepo: %v", err)
 		}
 	}
-
 	return nil
 }
