@@ -35,10 +35,11 @@ type RunCanceler interface {
 // * HTTP redirection fallback
 // * Builtin SSH listener
 // * Builtin SSH listener on Bitbucket's port
+// * Code search content listener (REPO_INDEXER_CONTENT_PORT)
 //
 // If you add a new place you must increment this number
 // and add a function to call manager.InformCleanup if it's not going to be used
-const numberOfServersToCreate = 5
+const numberOfServersToCreate = 6
 
 var (
 	manager  *Manager

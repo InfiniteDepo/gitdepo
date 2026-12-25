@@ -32,6 +32,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.ha.indexer.searchPods.enabled }}
 {{- if .Values.ha.indexer.elasticsearchSecret }}{{ fail "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be set" }}{{ end }}
 {{- if lt (int .Values.ha.indexer.searchPods.replicas) 1 }}{{ fail "ha.indexer.searchPods.replicas must be at least 1" }}{{ end }}
+{{- if not (has (int .Values.ha.indexer.searchPods.sets) (list 1 2)) }}{{ fail "ha.indexer.searchPods.sets must be 1 or 2" }}{{ end }}
 {{- end }}
 {{- else if .Values.ha.indexer.searchPods.enabled }}
 {{- fail "ha.indexer.searchPods needs ha.enabled" }}
@@ -98,13 +99,28 @@ app.kubernetes.io/name: {{ .Chart.Name }}-search
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* REPO_INDEXER_SEARCH_PODS: each search pod by its stable name, in ordinal order (a pod holds the repositories
-whose ID modulo the number of pods is its ordinal). */}}
+{{/* The index sets: blue, and green with ha.indexer.searchPods.sets: 2 (docs/code-search.md). */}}
+{{- define "gitdepo.searchSets" -}}
+{{- if eq (int .Values.ha.indexer.searchPods.sets) 2 }}blue green{{ else }}blue{{ end -}}
+{{- end -}}
+
+{{/* A set's StatefulSet and Service (dict: root, set): blue keeps the name of a single set. */}}
+{{- define "gitdepo.searchSetName" -}}
+{{- include "gitdepo.searchName" .root }}{{ if ne .set "blue" }}-{{ .set }}{{ end -}}
+{{- end -}}
+
+{{- define "gitdepo.searchSetSelector" -}}
+{{ include "gitdepo.searchSelector" .root }}
+gitdepo.io/index-set: {{ .set }}
+{{- end -}}
+
+{{/* REPO_INDEXER_SEARCH_PODS(_GREEN) (dict: root, set): each search pod of a set by its stable name, in ordinal
+order (a pod holds the repositories whose ID modulo the number of pods is its ordinal). */}}
 {{- define "gitdepo.searchPodURLs" -}}
-{{- $name := include "gitdepo.searchName" . -}}
+{{- $name := include "gitdepo.searchSetName" . -}}
 {{- $urls := list -}}
-{{- range $i := until (int .Values.ha.indexer.searchPods.replicas) -}}
-{{- $urls = append $urls (printf "http://%s-%d.%s.%s.svc:3000" $name $i $name $.Release.Namespace) -}}
+{{- range $i := until (int .root.Values.ha.indexer.searchPods.replicas) -}}
+{{- $urls = append $urls (printf "http://%s-%d.%s.%s.svc:3000" $name $i $name $.root.Release.Namespace) -}}
 {{- end -}}
 {{- join "," $urls -}}
 {{- end -}}
@@ -140,8 +156,13 @@ whose ID modulo the number of pods is its ordinal). */}}
 {{- if .searchPod }}
 - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
 - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
+# the repositories are read through the instances' content port, from their volume
+- {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://{{ include "gitdepo.fullname" . }}-content.{{ .Release.Namespace }}.svc:3001"}
 {{- else }}
-- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" . | quote }}}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" (dict "root" . "set" "blue") | quote }}}
+{{- if eq (int .Values.ha.indexer.searchPods.sets) 2 }}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS_GREEN, value: {{ include "gitdepo.searchPodURLs" (dict "root" . "set" "green") | quote }}}
+{{- end }}
 {{- end }}
 {{- else if .Values.ha.indexer.elasticsearchSecret }}
 {{- with .Values.ha.indexer.elasticsearchSecret }}
