@@ -35,6 +35,7 @@
 		<h4 class="ui top attached header">{{ctx.Locale.Tr "org.settings.issue_fields"}}</h4>
 		<div class="ui attached segment">
 			<p>{{ctx.Locale.Tr "org.settings.issue_fields_desc"}}</p>
+			<p>{{ctx.Locale.Tr "org.settings.issue_fields_visibility"}}</p>
 			{{range .IssueFields}}
 				<div class="flex-item issue-field-item">
 					<form class="ui form tw-flex tw-flex-wrap tw-gap-2 tw-items-end" method="post" action="{{$.OrgLink}}/settings/issue_types/field">
@@ -42,8 +43,10 @@
 						<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_name"}}<input name="name" value="{{.Name}}" maxlength="50" required></label></div>
 						<span class="tw-self-center">{{template "org/settings/issue_field_type" .Type}}</span>
 						{{if eq .Type "single_select"}}
-							<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_field_options"}}<textarea name="options" rows="3">{{range .Options}}{{.Name}}
-{{end}}</textarea></label></div>
+							<div class="field issue-field-options"><label>{{ctx.Locale.Tr "org.settings.issue_field_options_edit"}}</label>
+								{{range .Options}}<input type="hidden" name="option_id" value="{{.ID}}"><input name="option_name" value="{{.Name}}" maxlength="50" aria-label="{{ctx.Locale.Tr "org.settings.issue_field_options_edit"}}">{{end}}
+								<input type="hidden" name="option_id" value="0"><input name="option_name" maxlength="50" placeholder="{{ctx.Locale.Tr "org.settings.issue_field_option_new"}}" aria-label="{{ctx.Locale.Tr "org.settings.issue_field_option_new"}}">
+							</div>
 						{{end}}
 						<button class="ui small primary button">{{ctx.Locale.Tr "save"}}</button>
 					</form>

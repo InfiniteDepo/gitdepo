@@ -312,17 +312,18 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			SortType:          sortType,
 		}
 		var ids []int64
-		if issueTypeID != 0 {
-			// filtered by type in the database, among the issues the keyword found
+		if issueTypeID != 0 && keyword == "" {
+			// the type is a database filter, not one of the indexer
 			listOpts.TypeID = issueTypeID
-			listOpts.IssueIDs = statsOpts.IssueIDs
-			if keyword == "" || len(listOpts.IssueIDs) > 0 {
-				if ids, _, err = issues_model.IssueIDs(ctx, listOpts); err != nil {
-					ctx.ServerError("IssueIDs", err)
-					return
-				}
+			if ids, _, err = issues_model.IssueIDs(ctx, listOpts); err != nil {
+				ctx.ServerError("IssueIDs", err)
+				return
 			}
 		} else {
+			paginator := listOpts.Paginator
+			if issueTypeID != 0 {
+				listOpts.Paginator = nil // every match, filtered by type and paged below
+			}
 			var opts *issue_indexer.SearchOptions
 			ids, opts, err = issueIDsFromSearch(ctx, keyword, listOpts)
 			if err != nil {
@@ -340,6 +341,15 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			sortType = opts.SortBy.ToIssueSort()
 			posterID = opts.PosterID.ValueOrZeroValue()
 			assigneeID = opts.AssigneeID.ValueOrZeroValue()
+
+			if issueTypeID != 0 {
+				if ids, err = issues_model.FilterIssueIDsByType(ctx, ids, issueTypeID); err != nil {
+					ctx.ServerError("FilterIssueIDsByType", err)
+					return
+				}
+				start := min((paginator.Page-1)*paginator.PageSize, len(ids))
+				ids = ids[start:min(start+paginator.PageSize, len(ids))]
+			}
 		}
 		issues, err = issues_model.GetIssuesByIDs(ctx, ids, true)
 		if err != nil {
@@ -488,16 +498,16 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 	ctx.Data["OpenCount"] = issueStats.OpenCount
 	ctx.Data["ClosedCount"] = issueStats.ClosedCount
 	ctx.Data["AllCount"] = issueStats.AllCount
-	linkStr := "?q=%s&type=%s&sort=%s&state=%s&labels=%s&milestone=%d&project=%d&assignee=%d&poster=%d&archived=%t"
+	linkStr := "?q=%s&type=%s&sort=%s&state=%s&labels=%s&milestone=%d&project=%d&assignee=%d&poster=%d&archived=%t&issue_type=%d"
 	ctx.Data["AllStatesLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "all", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["OpenLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "open", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["ClosedLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "closed", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["SelLabelIDs"] = labelIDs
 	ctx.Data["SelectLabels"] = selectLabels
 	ctx.Data["ViewType"] = viewType

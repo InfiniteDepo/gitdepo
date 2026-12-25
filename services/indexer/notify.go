@@ -176,6 +176,10 @@ func (r *indexerNotifier) IssueChangeAssignee(ctx context.Context, doer *user_mo
 	issue_indexer.UpdateIssueIndexer(ctx, issue.ID)
 }
 
+func (r *indexerNotifier) IssueChangeTypeFields(ctx context.Context, doer *user_model.User, issue *issues_model.Issue) {
+	issue_indexer.UpdateIssueIndexer(ctx, issue.ID)
+}
+
 func (r *indexerNotifier) IssueChangeMilestone(ctx context.Context, doer *user_model.User, issue *issues_model.Issue, oldMilestoneID int64) {
 	issue_indexer.UpdateIssueIndexer(ctx, issue.ID)
 }

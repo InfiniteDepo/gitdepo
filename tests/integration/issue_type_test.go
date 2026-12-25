@@ -8,15 +8,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/organization"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/queue"
 	api "forgejo.org/modules/structs"
+	org_service "forgejo.org/services/org"
 	"forgejo.org/tests"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -106,7 +114,7 @@ func TestAPIIssueTypeAndFields(t *testing.T) {
 	strangerToken := getUserToken(t, "user5", auth_model.AccessTokenScopeWriteIssue)
 	// a field of another organization, created directly
 	foreign := &issues_model.IssueField{OrgID: 17, Name: "Customer", Type: issues_model.IssueFieldTypeText}
-	require.NoError(t, issues_model.SaveIssueField(db.DefaultContext, foreign))
+	require.NoError(t, issues_model.SaveIssueField(audit_model.WithSystem(t.Context(), "test"), foreign))
 
 	issuesURL := "/api/v1/repos/org3/repo21/issues"
 	req := NewRequestWithJSON(t, "POST", issuesURL, &api.CreateIssueOption{
@@ -231,6 +239,37 @@ func TestIssueTypeWeb(t *testing.T) {
 	assert.Equal(t, 2, doc.Find("#issue-list .flex-item").Length())
 	doc.AssertElement(t, ".list-header-issue-type", true)
 
+	// another organization's type or field posted to the form is refused, and changes nothing
+	foreignType := &issues_model.IssueType{OrgID: 17, Name: "Bug"}
+	require.NoError(t, issues_model.SaveIssueType(audit_model.WithSystem(t.Context(), "test"), foreignType))
+	foreignField := &issues_model.IssueField{OrgID: 17, Name: "Customer", Type: issues_model.IssueFieldTypeText}
+	require.NoError(t, issues_model.SaveIssueField(audit_model.WithSystem(t.Context(), "test"), foreignField))
+	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org3/repo5/issues/1/type_fields", map[string]string{
+		"type_id": strconv.FormatInt(foreignType.ID, 10),
+	}), http.StatusSeeOther)
+	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org3/repo5/issues/1/type_fields", map[string]string{
+		"field_" + strconv.FormatInt(foreignField.ID, 10): "ACME",
+	}), http.StatusSeeOther)
+	assert.Equal(t, bug.ID, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 15}).TypeID)
+	unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{FieldID: foreignField.ID})
+
+	// the change is in the timeline
+	doc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org3/repo5/issues/1"), http.StatusOK).Body)
+	assert.Contains(t, doc.Find(".issue-type-fields-event").Text(), "Bug")
+
+	// renaming an option in the settings form keeps its values
+	low := priority.Options[0]
+	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/issue_types/field", map[string]string{
+		"id": strconv.FormatInt(priority.ID, 10), "name": "Priority", "type": "single_select",
+		"option_id": strconv.FormatInt(low.ID, 10), "option_name": "Minor",
+	}), http.StatusSeeOther)
+	renamed := unittest.AssertExistsAndLoadBean(t, &issues_model.IssueFieldOption{ID: low.ID})
+	assert.Equal(t, "Minor", renamed.Name)
+	unittest.AssertExistsAndLoadBean(t, &issues_model.IssueFieldValue{IssueID: 15, OptionID: low.ID})
+	unittest.AssertNotExistsBean(t, &issues_model.IssueFieldOption{ID: priority.Options[1].ID}) // left out: removed
+	resp = session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/issue_types"), http.StatusOK)
+	NewHTMLParser(t, resp.Body).AssertElement(t, fmt.Sprintf(`.issue-field-options input[name="option_id"][value="%d"]`, low.ID), true)
+
 	// the owner deletes the type from the settings page: the issue has none afterwards
 	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/issue_types/type/delete", map[string]string{"id": strconv.FormatInt(bug.ID, 10)}), http.StatusSeeOther)
 	assert.Zero(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 15}).TypeID)
@@ -262,4 +301,140 @@ func decodeAs[T any](t *testing.T, resp *httptest.ResponseRecorder) *T {
 	v := new(T)
 	DecodeJSON(t, resp, v)
 	return v
+}
+
+func TestAPIIssueTypesTokenLimits(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	owner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization)
+	bug, priority, _ := createIssueTypesAPI(t, owner)
+	writeScope := []auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteOrganization}
+	for name, token := range map[string]string{
+		"public-only": getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopePublicOnly),
+		"repo-only":   createFineGrainedRepoAccessToken(t, "user2", writeScope, []int64{32}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, req := range []*RequestWrapper{
+				NewRequestWithJSON(t, "POST", "/api/v1/orgs/org3/issue_types", &api.CreateIssueTypeOption{Name: "Task"}),
+				NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/issue_types/%d", bug.ID), &api.EditIssueTypeOption{Name: new("Defect")}),
+				NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/orgs/org3/issue_types/%d", bug.ID)),
+				NewRequestWithJSON(t, "POST", "/api/v1/orgs/org3/issue_fields", &api.CreateIssueFieldOption{Name: "Size", Type: "text"}),
+				NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/issue_fields/%d", priority.ID), &api.EditIssueFieldOption{Name: new("Urgency")}),
+				NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/orgs/org3/issue_fields/%d", priority.ID)),
+			} {
+				MakeRequest(t, req.AddTokenAuth(token), http.StatusForbidden)
+			}
+		})
+	}
+	assert.Equal(t, "Bug", unittest.AssertExistsAndLoadBean(t, &issues_model.IssueType{ID: bug.ID}).Name)
+	assert.Equal(t, "Priority", unittest.AssertExistsAndLoadBean(t, &issues_model.IssueField{ID: priority.ID}).Name)
+	unittest.AssertNotExistsBean(t, &issues_model.IssueType{OrgID: 3, LowerName: "task"})
+}
+
+func TestIssueTypesArchivedOrg(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	bug, _, _ := createIssueTypesAPI(t, getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization))
+	archiveOrg3(t, false)
+	token := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization)
+	MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/orgs/org3/issue_types", &api.CreateIssueTypeOption{Name: "Task"}).AddTokenAuth(token), http.StatusForbidden)
+	MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/orgs/org3/issue_types/%d", bug.ID)).AddTokenAuth(token), http.StatusForbidden)
+	session := loginUser(t, "user2")
+	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/issue_types/type", map[string]string{"name": "Task"}), http.StatusForbidden)
+	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/issue_types/type/delete", map[string]string{"id": strconv.FormatInt(bug.ID, 10)}), http.StatusForbidden)
+	unittest.AssertExistsAndLoadBean(t, &issues_model.IssueType{ID: bug.ID})
+	unittest.AssertNotExistsBean(t, &issues_model.IssueType{OrgID: 3, LowerName: "task"})
+}
+
+func TestIssueTypeKeywordFilter(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	bug, _, _ := createIssueTypesAPI(t, getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization))
+	token := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteIssue)
+	create := func(title, typ string, closed bool) {
+		req := NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/repo5/issues", &api.CreateIssueOption{Title: title, Type: typ, Closed: closed}).AddTokenAuth(token)
+		MakeRequest(t, req, http.StatusCreated)
+	}
+	_, err := db.GetEngine(db.DefaultContext).Exec("INSERT INTO issue_index (group_id, max_index) VALUES (5, 1)")
+	require.NoError(t, err)
+	create("zebra open typed", "Bug", false)
+	create("zebra closed typed", "Bug", true)
+	create("zebra untyped", "", false)
+	create("other typed", "Bug", false)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 10*time.Second))
+
+	session := loginUser(t, "user2")
+	list := func(query string) (titles []string, counts string) {
+		t.Helper()
+		doc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org3/repo5/issues?"+query), http.StatusOK).Body)
+		doc.Find("#issue-list .flex-item-title a").Each(func(_ int, s *goquery.Selection) { titles = append(titles, strings.TrimSpace(s.Text())) })
+		counts = strings.Join(strings.Fields(doc.Find(`[data-test-name="open-issue-count"]`).First().Text()+" "+doc.Find(`[data-test-name="closed-issue-count"]`).First().Text()), " ")
+		return titles, counts
+	}
+	typeParam := fmt.Sprintf("&issue_type=%d", bug.ID)
+
+	titles, counts := list("q=zebra" + typeParam)
+	assert.Equal(t, []string{"zebra open typed"}, titles)
+	assert.Equal(t, "1 Open 1 Closed", counts)
+	titles, _ = list("q=zebra&state=closed" + typeParam)
+	assert.Equal(t, []string{"zebra closed typed"}, titles)
+	// the keyword's own syntax still applies
+	titles, _ = list("q=zebra+is:closed" + typeParam)
+	assert.Equal(t, []string{"zebra closed typed"}, titles)
+	titles, counts = list("q=zebra")
+	assert.Len(t, titles, 2)
+	assert.Equal(t, "2 Open 1 Closed", counts)
+	titles, counts = list("state=open" + typeParam)
+	assert.ElementsMatch(t, []string{"zebra open typed", "other typed"}, titles)
+	assert.Equal(t, "2 Open 1 Closed", counts)
+
+	// the other links of the list keep the type
+	doc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org3/repo5/issues?q=zebra"+typeParam), http.StatusOK).Body)
+	href, _ := doc.Find(`[data-test-name="closed-issue-count"]`).Attr("href")
+	assert.Contains(t, href, typeParam)
+	assert.Positive(t, doc.Find(fmt.Sprintf(`.list-header-sort a[href*="issue_type=%d"]`, bug.ID)).Length())
+	doc.AssertElement(t, fmt.Sprintf(`.issue-list-search input[name="issue_type"][value="%d"]`, bug.ID), true)
+}
+
+func TestIssueTypeValuesDeleted(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	_, priority, _ := createIssueTypesAPI(t, getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization))
+	token := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteIssue, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization)
+
+	t.Run("issue delete", func(t *testing.T) {
+		req := NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/repo21/issues", &api.CreateIssueOption{Title: "x", Fields: map[string]string{"Priority": "Low"}}).AddTokenAuth(token)
+		created := decodeAs[api.Issue](t, MakeRequest(t, req, http.StatusCreated))
+		unittest.AssertExistsAndLoadBean(t, &issues_model.IssueFieldValue{IssueID: created.ID})
+		MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/repos/org3/repo21/issues/%d", created.Index)).AddTokenAuth(token), http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{IssueID: created.ID})
+	})
+
+	t.Run("repository delete", func(t *testing.T) {
+		req := NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/repo5/issues/1", &api.EditIssueOption{Fields: map[string]string{"Priority": "High"}}).AddTokenAuth(token)
+		MakeRequest(t, req, http.StatusCreated)
+		unittest.AssertExistsAndLoadBean(t, &issues_model.IssueFieldValue{IssueID: 15})
+		MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/repos/org3/repo5").AddTokenAuth(token), http.StatusNoContent)
+		unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{IssueID: 15})
+		unittest.AssertExistsAndLoadBean(t, &issues_model.IssueField{ID: priority.ID})
+	})
+
+	t.Run("organization delete", func(t *testing.T) {
+		ctx := audit_model.WithSystem(t.Context(), "test")
+		owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		org := &organization.Organization{Name: "issue-types-gone"}
+		require.NoError(t, organization.CreateOrganization(ctx, org, owner))
+		it := &issues_model.IssueType{OrgID: org.ID, Name: "Bug"}
+		require.NoError(t, issues_model.SaveIssueType(ctx, it))
+		f := &issues_model.IssueField{OrgID: org.ID, Name: "Priority", Type: issues_model.IssueFieldTypeSingleSelect, Options: []*issues_model.IssueFieldOption{{Name: "Low"}}}
+		require.NoError(t, issues_model.SaveIssueField(ctx, f))
+		require.NoError(t, db.Insert(ctx, &issues_model.IssueFieldValue{IssueID: 1, FieldID: f.ID, OptionID: f.Options[0].ID}))
+
+		require.NoError(t, org_service.DeleteOrganization(ctx, org, false))
+		unittest.AssertNotExistsBean(t, &issues_model.IssueType{OrgID: org.ID})
+		unittest.AssertNotExistsBean(t, &issues_model.IssueField{OrgID: org.ID})
+		unittest.AssertNotExistsBean(t, &issues_model.IssueFieldOption{FieldID: f.ID})
+		unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{FieldID: f.ID})
+		unittest.AssertExistsAndLoadBean(t, &issues_model.IssueField{ID: priority.ID})
+	})
 }

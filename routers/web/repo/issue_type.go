@@ -74,7 +74,7 @@ func UpdateIssueTypeFields(ctx *context.Context) {
 			values[f.ID] = ctx.FormString(name)
 		}
 	}
-	if err := issue_service.SetIssueTypeAndFields(ctx, issue, typeID, values); err != nil {
+	if err := issue_service.SetIssueTypeAndFields(ctx, ctx.Doer, issue, typeID, values, fields); err != nil {
 		if !errors.Is(err, util.ErrInvalidArgument) {
 			ctx.ServerError("SetIssueTypeAndFields", err)
 			return

@@ -32,12 +32,28 @@ import (
 
 // NewIssue creates new issue with labels for repository.
 func NewIssue(ctx context.Context, repo *repo_model.Repository, issue *issues_model.Issue, labelIDs []int64, uuids []string, assigneeIDs []int64) error {
+	return NewIssueWithTypeAndFields(ctx, repo, issue, labelIDs, uuids, assigneeIDs, nil)
+}
+
+// NewIssueWithTypeAndFields is NewIssue that also sets the issue's type and field values (checked by
+// CheckIssueTypeAndFields; nil sets none) in the transaction that creates it, so the issue is announced with them,
+// and a change refused at that point leaves no issue.
+func NewIssueWithTypeAndFields(ctx context.Context, repo *repo_model.Repository, issue *issues_model.Issue, labelIDs []int64, uuids []string, assigneeIDs []int64, typeAndFields *TypeAndFields) error {
 	// Check if the user is not blocked by the repo's owner.
 	if user_model.IsBlocked(ctx, repo.OwnerID, issue.PosterID) {
 		return user_model.ErrBlockedByUser
 	}
 
-	if err := issues_model.NewIssue(ctx, repo, issue, labelIDs, uuids); err != nil {
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := issues_model.NewIssue(ctx, repo, issue, labelIDs, uuids); err != nil {
+			return err
+		}
+		if typeAndFields == nil {
+			return nil
+		}
+		_, err := issues_model.ChangeIssueTypeAndFields(ctx, issue.Poster, issue, typeAndFields.ownerID, typeAndFields.typeID, typeAndFields.values, true)
+		return err
+	}); err != nil {
 		return err
 	}
 

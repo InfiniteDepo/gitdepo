@@ -7,6 +7,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"strconv"
 	"strings"
 
 	issues_model "forgejo.org/models/issues"
@@ -86,7 +87,9 @@ func IssueTypeDelete(ctx *context.Context) {
 	issueTypesDone(ctx, issues_model.DeleteIssueType(ctx, ctx.Org.Organization.ID, ctx.FormInt64("id")))
 }
 
-// IssueFieldPost creates (no id) or updates a field; options are one per line and keep their values by name
+// IssueFieldPost creates (no id) or updates a field. A new field's options are one per line; an existing field's
+// are option_id/option_name pairs, so a renamed option keeps its ID and values (an empty name removes the option,
+// ID 0 adds one).
 func IssueFieldPost(ctx *context.Context) {
 	f := &issues_model.IssueField{OrgID: ctx.Org.Organization.ID, Type: ctx.FormString("type")}
 	if id := ctx.FormInt64("id"); id != 0 {
@@ -99,9 +102,27 @@ func IssueFieldPost(ctx *context.Context) {
 	f.Name = ctx.FormString("name")
 	f.Options = nil
 	if f.Type == issues_model.IssueFieldTypeSingleSelect {
-		for line := range strings.SplitSeq(ctx.FormString("options"), "\n") {
-			if line = strings.TrimSpace(line); line != "" {
-				f.Options = append(f.Options, &issues_model.IssueFieldOption{Name: line})
+		if names, ok := ctx.Req.Form["option_name"]; ok && f.ID != 0 {
+			ids := ctx.Req.Form["option_id"]
+			if len(ids) != len(names) {
+				ctx.Error(http.StatusBadRequest)
+				return
+			}
+			for i, name := range names {
+				id, err := strconv.ParseInt(ids[i], 10, 64)
+				if err != nil {
+					ctx.Error(http.StatusBadRequest)
+					return
+				}
+				if strings.TrimSpace(name) != "" {
+					f.Options = append(f.Options, &issues_model.IssueFieldOption{ID: id, Name: name})
+				}
+			}
+		} else {
+			for line := range strings.SplitSeq(ctx.FormString("options"), "\n") {
+				if line = strings.TrimSpace(line); line != "" {
+					f.Options = append(f.Options, &issues_model.IssueFieldOption{Name: line})
+				}
 			}
 		}
 	}

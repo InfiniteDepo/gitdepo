@@ -120,6 +120,9 @@ func CreateIssueType(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	if !orgWideToken(ctx) {
+		return
+	}
 	form := web.GetForm(ctx).(*api.CreateIssueTypeOption)
 	t := &issues_model.IssueType{OrgID: ctx.Org().Organization.ID, Name: form.Name, Icon: form.Icon, Color: form.Color}
 	if err := issues_model.SaveIssueType(ctx, t); err != nil {
@@ -165,6 +168,9 @@ func EditIssueType(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	if !orgWideToken(ctx) {
+		return
+	}
 	form := web.GetForm(ctx).(*api.EditIssueTypeOption)
 	t, err := issues_model.GetIssueType(ctx, ctx.Org().Organization.ID, ctx.ParamsInt64(":id"))
 	if err != nil {
@@ -211,6 +217,9 @@ func DeleteIssueType(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	if !orgWideToken(ctx) {
+		return
+	}
 	if err := issues_model.DeleteIssueType(ctx, ctx.Org().Organization.ID, ctx.ParamsInt64(":id")); err != nil {
 		issueTypeError(ctx, err)
 		return
@@ -320,6 +329,9 @@ func CreateIssueField(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	if !orgWideToken(ctx) {
+		return
+	}
 	form := web.GetForm(ctx).(*api.CreateIssueFieldOption)
 	f := &issues_model.IssueField{OrgID: ctx.Org().Organization.ID, Name: form.Name, Type: form.Type, Options: fieldOptions(form.Options)}
 	for _, o := range f.Options {
@@ -371,6 +383,9 @@ func EditIssueField(ctx *context.APIContext) {
 	//     "$ref": "#/responses/error"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	if !orgWideToken(ctx) {
+		return
+	}
 	form := web.GetForm(ctx).(*api.EditIssueFieldOption)
 	f, err := issues_model.GetIssueField(ctx, ctx.Org().Organization.ID, ctx.ParamsInt64(":id"))
 	if err != nil {
@@ -418,6 +433,9 @@ func DeleteIssueField(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	if !orgWideToken(ctx) {
+		return
+	}
 	if err := issues_model.DeleteIssueField(ctx, ctx.Org().Organization.ID, ctx.ParamsInt64(":id")); err != nil {
 		issueTypeError(ctx, err)
 		return

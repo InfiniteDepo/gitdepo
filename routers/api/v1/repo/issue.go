@@ -768,8 +768,11 @@ func CreateIssue(ctx *context.APIContext) {
 		return
 	}
 
-	if err := issue_service.NewIssue(ctx, ctx.Repo().Repository, issue, form.Labels, nil, assigneeIDs); err != nil {
-		if errors.Is(err, user_model.ErrBlockedByUser) {
+	if err := issue_service.NewIssueWithTypeAndFields(ctx, ctx.Repo().Repository, issue, form.Labels, nil, assigneeIDs, typeAndFields); err != nil {
+		if errors.Is(err, util.ErrInvalidArgument) { // a type, field or option deleted since the check
+			ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+			return
+		} else if errors.Is(err, user_model.ErrBlockedByUser) {
 			ctx.Error(http.StatusForbidden, "BlockedByUser", err)
 			return
 		} else if repo_model.IsErrUserDoesNotHaveAccessToRepo(err) {
@@ -777,11 +780,6 @@ func CreateIssue(ctx *context.APIContext) {
 			return
 		}
 		ctx.Error(http.StatusInternalServerError, "NewIssue", err)
-		return
-	}
-
-	if err := typeAndFields.Apply(ctx, issue); err != nil {
-		ctx.InternalServerError(err)
 		return
 	}
 
@@ -861,6 +859,15 @@ func EditIssue(ctx *context.APIContext) {
 
 	typeAndFields := checkIssueTypeAndFields(ctx, issue.IsPull, form.Type, form.Fields)
 	if ctx.Written() {
+		return
+	}
+	// first, so that a change refused now (a type, field or option deleted since the check) changes nothing else
+	if err := typeAndFields.Apply(ctx, ctx.Doer(), issue); err != nil {
+		if errors.Is(err, util.ErrInvalidArgument) {
+			ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+		} else {
+			ctx.InternalServerError(err)
+		}
 		return
 	}
 
@@ -953,11 +960,6 @@ func EditIssue(ctx *context.APIContext) {
 			return
 		}
 	}
-	if err := typeAndFields.Apply(ctx, issue); err != nil {
-		ctx.InternalServerError(err)
-		return
-	}
-
 	if form.State != nil {
 		if issue.IsPull {
 			if err := issue.LoadPullRequest(ctx); err != nil {
@@ -1111,10 +1113,10 @@ func checkIssueTypeAndFields(ctx *context.APIContext, isPull bool, typeName *str
 		}
 	}
 	repo := ctx.Repo().Repository
-	typeID, values, err := issue_service.ResolveIssueTypeAndFields(ctx, repo.OwnerID, typeName, fields)
+	typeID, values, ownerFields, err := issue_service.ResolveIssueTypeAndFields(ctx, repo.OwnerID, typeName, fields)
 	if err == nil {
 		var c *issue_service.TypeAndFields
-		if c, err = issue_service.CheckIssueTypeAndFields(ctx, repo, isPull, typeID, values); err == nil {
+		if c, err = issue_service.CheckIssueTypeAndFields(ctx, repo, isPull, typeID, values, ownerFields); err == nil {
 			return c
 		}
 	}
