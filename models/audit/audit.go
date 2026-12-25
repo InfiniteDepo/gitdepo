@@ -141,6 +141,10 @@ var Fields = map[string][]string{
 		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id", "placeholder",
 		"allow_git_hook", "allow_import_local", "max_repo_creation", "personal_repo_size_limit", "category_id",
 	},
+	"backup_policy": {
+		"name", "schedule", "profile", "prefix", "tier", "keep_runs", "keep_days", "enabled", "repo_ids", "org_ids",
+		"run_id", "status", "trigger", "bytes", "reasons", "counts", "pruned",
+	},
 	"instance":     {"version", "config_sha256"},
 	"login_source": {"name", "type", "is_active", "is_sync_enabled", "config_changed", "counts"},
 	"user_group": {
