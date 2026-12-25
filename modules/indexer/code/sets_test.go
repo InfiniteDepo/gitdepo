@@ -441,3 +441,16 @@ func TestIndexSetsReportWhenPodDown(t *testing.T) {
 		assert.Equal(t, old, stored(), "the old list is still reported, so the new one isn't settled")
 	}
 }
+
+// The set states are cached for the sets they were read for: states read for another configuration (here none, as
+// any request without search pods reads them) are never taken for this one's.
+func TestIndexSetStatesFollowConfiguration(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	forgetSetStates()
+	t.Cleanup(forgetSetStates)
+	_ = ActiveSetContext(t.Context())
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{"http://search-0:3000"})()
+	s, err := activeSet(t.Context())
+	require.NoError(t, err)
+	assert.Empty(t, s.key, "blue, active by default")
+}

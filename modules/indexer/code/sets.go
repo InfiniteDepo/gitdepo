@@ -89,6 +89,7 @@ var clearDelay = setStateTTL + time.Second
 var setStates struct {
 	sync.Mutex
 	at     time.Time
+	of     string            // the configured sets they were read for
 	states map[string]string // by key
 	warned time.Time         // when no active set was last logged
 }
@@ -103,7 +104,11 @@ func forgetSetStates() {
 func statesOf(ctx context.Context, sets []indexSet) (map[string]string, error) {
 	setStates.Lock()
 	defer setStates.Unlock()
-	if !setStates.at.IsZero() && time.Since(setStates.at) < setStateTTL {
+	var of strings.Builder
+	for _, s := range sets {
+		of.WriteString(s.key + "\x00")
+	}
+	if !setStates.at.IsZero() && time.Since(setStates.at) < setStateTTL && setStates.of == of.String() {
 		return setStates.states, nil
 	}
 	states := make(map[string]string, len(sets))
@@ -120,7 +125,7 @@ func statesOf(ctx context.Context, sets []indexSet) (map[string]string, error) {
 		setStates.warned = time.Now()
 		log.Error("Code search: no configured index set is active, so nothing can be searched: configure the active set again, or switch to a complete one")
 	}
-	setStates.at, setStates.states = time.Now(), states
+	setStates.at, setStates.of, setStates.states = time.Now(), of.String(), states
 	return states, nil
 }
 
