@@ -26,8 +26,8 @@ type PVOptions struct {
 // (docs/storage-layout.md#git-on-nfs).
 var nfsMountOptions = []string{"nfsvers=4.1", "hard", "lookupcache=positive", "nconnect=4", "noresvport", "sec=sys"}
 
-// PVManifests writes the PersistentVolume of every project share that has a PVC with [git_pods] PERSISTENT_VOLUMES,
-// as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
+// PVManifests writes the PersistentVolume of every share that holds data, of any kind (also one not in SHARE_KINDS,
+// whose PVC is kept), for [git_pods] PERSISTENT_VOLUMES, as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
 // database. A share not ready in Azure yet is named in a comment and left out.
 func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if gitpod.Namespace() == "" {
@@ -37,11 +37,12 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if !azure && (opts.NFSServer == "" || opts.NFSPath == "") {
 		return errors.New("the local provider needs the NFS server and the exported path of the shares root")
 	}
-	_, volumes, _, err := wantedShares(ctx)
+	// every share that holds data, whatever its kind: a PV left out would be pruned while its kind is off
+	_, _, inUse, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}
-	for _, share := range volumes {
+	for _, share := range inUse {
 		var csi map[string]any
 		if azure {
 			account, name, err := azurestorage.Location(ctx, share)

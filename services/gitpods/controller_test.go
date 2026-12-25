@@ -312,6 +312,35 @@ func TestReconcileShareKinds(t *testing.T) {
 		assert.Equal(t, pvcObj, kube.objs[PVCs]["gitdepo-git-o-3-direct"])
 		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodReady}, gitPodStates(t))
 	})
+
+	// a share of a kind that is off keeps its PVC while it is only a move's target or only keeps an old copy
+	for _, c := range []struct {
+		name string
+		move repo_model.RepoMove
+	}{
+		{"move target only", repo_model.RepoMove{RepoID: 2, Active: 2, State: "copying", SourceShare: "p-1", SourceFolder: "y.git", TargetShare: "u-7", TargetFolder: "2.git"}},
+		{"kept copy only", repo_model.RepoMove{RepoID: 2, Active: -1000, State: "done", RetainUntil: timeutil.TimeStampNow() + 3600, SourceShare: "u-8", SourceFolder: "2.git", TargetShare: "p-1", TargetFolder: "y.git"}},
+	} {
+		t.Run("kind turned off, "+c.name, func(t *testing.T) {
+			move := c.move
+			require.NoError(t, db.Insert(ctx, &move))
+			share := move.TargetShare
+			if move.Active < 0 {
+				share = move.SourceShare
+			}
+			require.NoError(t, Reconcile(ctx, kube))
+			require.Contains(t, kube.names(PVCs), gitpod.ServiceName(share), "the kind is on")
+			restore := test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true})
+			defer restore()
+			require.NoError(t, Reconcile(ctx, kube))
+			assert.Contains(t, kube.names(PVCs), gitpod.ServiceName(share), "the PVC stays")
+			assert.NotContains(t, kube.names(Deployments), gitpod.ServiceName(share))
+			_, err := db.GetEngine(ctx).Exec("DELETE FROM repo_move WHERE id = ?", move.ID)
+			require.NoError(t, err)
+			require.NoError(t, Reconcile(ctx, kube))
+			assert.NotContains(t, kube.names(PVCs), gitpod.ServiceName(share), "gone once it holds nothing")
+		})
+	}
 }
 
 func gitPodStates(t *testing.T) map[string]string {
@@ -475,8 +504,10 @@ func TestReconcileErrors(t *testing.T) {
 	require.ErrorContains(t, Reconcile(ctx, kube), "refused")
 	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2", "gitdepo-git-p-3"}, kube.names(Deployments),
 		"the other shares are applied, the failing share keeps its pods, p-2's delete is refused")
-	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3"}, kube.names(Services), "the deletes go on after a refusal")
-	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3"}, kube.names(PVCs))
+	for _, kind := range []Kind{Services, Secrets, PVCs} {
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2", "gitdepo-git-p-3"}, kube.names(kind),
+			"%s: p-2 keeps its objects while its Deployment can't be deleted, p-4's go after the refusal", kind.Resource)
+	}
 	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "p-3": repo_model.GitPodReady}, gitPodStates(t),
 		"the failing share keeps its state")
 
@@ -489,7 +520,32 @@ func TestReconcileErrors(t *testing.T) {
 
 	kube.fail, kube.noDelete = "", ""
 	require.NoError(t, Reconcile(ctx, kube))
-	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3", "gitdepo-git-p-5"}, kube.names(Deployments))
+	for _, kind := range []Kind{Deployments, PVCs} {
+		assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3", "gitdepo-git-p-5"}, kube.names(kind), kind.Resource)
+	}
+}
+
+// Without the pinned projects, the controller doesn't know which autoscalers and budgets to keep, so it deletes none.
+func TestReconcileWarmProjectsError(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 3))
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	require.NoError(t, Reconcile(ctx, kube))
+	kube.mu.Lock()
+	kube.replicas["gitdepo-git-p-1"] = 2
+	kube.mu.Unlock()
+	require.NoError(t, Reconcile(ctx, kube))
+	require.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
+	require.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
+
+	t.Cleanup(test.MockVariableValue(&warmProjects, func(context.Context) (map[int64]bool, error) { return nil, errors.New("database gone") }))
+	require.ErrorContains(t, Reconcile(ctx, kube), "database gone")
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Deployments))
 }
 
 // The Git pods get the main instances' git settings, through environment-to-ini as the image's entrypoint applies it.

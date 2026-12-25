@@ -39,7 +39,7 @@ func TestPVManifests(t *testing.T) {
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.PersistentVolumes, true))
 	setShare(t, 1, "p-1")
 	setShare(t, 3, "p-2")
-	setShare(t, 4, "o-3-direct") // no Git pods unless SHARE_KINDS names org_direct
+	setShare(t, 4, "o-3-direct") // no Git pods unless SHARE_KINDS names org_direct, but its PV is written
 	ctx := t.Context()
 
 	t.Run("local", func(t *testing.T) {
@@ -47,7 +47,8 @@ func TestPVManifests(t *testing.T) {
 		require.Error(t, PVManifests(ctx, &out, PVOptions{}), "the NFS export is needed")
 		require.NoError(t, PVManifests(ctx, &out, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))
 		pvs := decodePVs(t, out.String())
-		require.Len(t, pvs, 2)
+		require.Len(t, pvs, 3)
+		assert.Contains(t, pvs, "gitdepo-gitdepo-git-o-3-direct", "a share in use keeps its PV while its kind is off")
 		spec := pvs["gitdepo-gitdepo-git-p-1"]["spec"].(map[string]any)
 		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "gitdepo-git-p-1"}, spec["claimRef"], "only the share's PVC binds it")
 		assert.Equal(t, "Retain", spec["persistentVolumeReclaimPolicy"])
@@ -58,7 +59,7 @@ func TestPVManifests(t *testing.T) {
 		assert.Contains(t, pvs, "gitdepo-gitdepo-git-p-2")
 	})
 
-	t.Run("organization direct share", func(t *testing.T) {
+	t.Run("organization direct share routed", func(t *testing.T) {
 		t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true}))
 		var out strings.Builder
 		require.NoError(t, PVManifests(ctx, &out, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))

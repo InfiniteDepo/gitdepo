@@ -110,9 +110,9 @@ func shareCond(col string) builder.Cond {
 	return cond
 }
 
-// kinds keeps the shares of a kind in kinds, sorted and once each.
-func kinds(shares []string, kinds map[string]bool) []string {
-	shares = slices.DeleteFunc(slices.Clone(shares), func(s string) bool { return !kinds[gitpod.ShareKind(s)] })
+// kinds keeps the shares of a kind in want, sorted and once each.
+func kinds(shares []string, want map[string]bool) []string {
+	shares = slices.DeleteFunc(slices.Clone(shares), func(s string) bool { return !want[gitpod.ShareKind(s)] })
 	return slices.Compact(slices.Sorted(slices.Values(shares)))
 }
 
@@ -267,7 +267,7 @@ func Reconcile(ctx context.Context, c Client) error {
 			log.Warn("Git pods: the PVC %s is not bound to the PersistentVolume %s: git for the share runs on the main instances", gitpod.ServiceName(share), PVName(share))
 		}
 	}
-	hpaNames, pdbNames, err := scaleShares(ctx, c, deployments)
+	hpaNames, pdbNames, scaled, err := scaleShares(ctx, c, deployments)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -280,12 +280,16 @@ func Reconcile(ctx context.Context, c Client) error {
 	for _, share := range inUse {
 		volumeNames = append(volumeNames, gitpod.ServiceName(share))
 	}
-	// the pods before their volumes
+	// the pods before their volumes; a share whose Deployment can't be deleted keeps its other objects
+	var held []string
 	for _, gc := range []struct {
 		kind Kind
 		keep []string
 		now  bool // no grace: an autoscaler or budget is made again in the next reconcile
 	}{{HPAs, hpaNames, true}, {PDBs, pdbNames, true}, {Deployments, podNames, false}, {Services, podNames, false}, {Secrets, podNames, false}, {PVCs, volumeNames, false}} {
+		if gc.now && !scaled {
+			continue // the autoscalers and budgets to keep aren't known
+		}
 		names, err := c.List(ctx, gc.kind, selector())
 		if err != nil {
 			errs = append(errs, err)
@@ -298,12 +302,15 @@ func Reconcile(ctx context.Context, c Client) error {
 		if gc.now {
 			gone = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(gc.keep, name) })
 		} else {
-			gone = due(gc.kind, names, gc.keep)
+			gone = due(gc.kind, names, append(slices.Clone(gc.keep), held...))
 		}
 		for _, name := range gone {
 			log.Info("Git pods: delete %s %s", gc.kind.Resource, name)
 			if err := c.Delete(ctx, gc.kind, name); err != nil {
 				errs = append(errs, err)
+				if gc.kind == Deployments {
+					held = append(held, name)
+				}
 			}
 		}
 	}
@@ -333,11 +340,15 @@ func applyPods(ctx context.Context, c Client, share string) (Object, error) {
 	return stored, nil
 }
 
-// scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep.
-func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, err error) {
-	warm, err := repo_model.GitPodWarmProjects(ctx)
+// warmProjects reads the pinned projects (a variable for tests).
+var warmProjects = repo_model.GitPodWarmProjects
+
+// scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep; scaled
+// is false when it couldn't run at all, so none may be deleted.
+func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, scaled bool, err error) {
+	warm, err := warmProjects(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	var errs []error
 	for _, share := range slices.Sorted(maps.Keys(deployments)) {
@@ -353,7 +364,7 @@ func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (
 			pdbs = append(pdbs, gitpod.ServiceName(share))
 		}
 	}
-	return hpas, pdbs, errors.Join(errs...)
+	return hpas, pdbs, true, errors.Join(errs...)
 }
 
 // PVName is the PersistentVolume a share's PVC is bound to with [git_pods] PERSISTENT_VOLUMES: the operator creates
