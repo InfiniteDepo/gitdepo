@@ -55,7 +55,7 @@ CI runs in this repository (`.github/workflows/ci.yml`) and its last job, "CI su
 
 ## Learnings
 
-Add a line here when you hit something the next person should know.
+Something the next person should know goes under "Learnings" in your pull request description, not here. Learnings are collected into this section in one pull request about once a day, so open pull requests don't all conflict on this file.
 
 - Grouped counts: use one `GROUP BY` query per list (see `countGroupedBy` in `models/organization/user_group.go`), not one query per row.
 - Deploy keys are referenced by `PublicKey` ID (`DeployKey.KeyID`) in protection rules, so org deploy keys can reuse the same lists later.
