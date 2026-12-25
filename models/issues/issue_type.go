@@ -21,6 +21,7 @@ import (
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/label"
+	"forgejo.org/modules/optional"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 
@@ -504,6 +505,8 @@ func DeleteOrgIssueTypesAndFields(ctx context.Context, orgID int64) error {
 
 // DropForeignIssueTypesAndFields clears the types and values of the repository's issues that are not of ownerID,
 // the repository's new owner.
+// It runs after the transfer wrote the repository row, so it takes the locks in the order ChangeIssueTypeAndFields
+// does (repository, then issues).
 func DropForeignIssueTypesAndFields(ctx context.Context, repoID, ownerID int64) error {
 	if _, err := db.GetEngine(ctx).Exec(`UPDATE issue SET type_id = 0 WHERE repo_id = ? AND type_id <> 0 AND NOT EXISTS (
 		SELECT 1 FROM issue_type WHERE issue_type.id = issue.type_id AND issue_type.org_id = ?)`, repoID, ownerID); err != nil {
@@ -595,8 +598,9 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 	}
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		e := db.GetEngine(ctx)
-		// every lock first (type, fields, issue: the order of every writer), so that the reads below see the rows as
-		// committed by whoever held them before (on MySQL, REPEATABLE READ takes its snapshot at the first read)
+		// every lock first (type, fields, repository, issue: a transfer writes the repository row and then the
+		// issues, in DropForeignIssueTypesAndFields), so that the reads below see the rows as committed by whoever
+		// held them before (on MySQL, REPEATABLE READ takes its snapshot at the first read)
 		if typeID != nil && *typeID != 0 {
 			if err := lockRows(ctx, "issue_type", ownerID, []int64{*typeID}); err != nil {
 				return err
@@ -610,8 +614,18 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 		if err := lockRows(ctx, "issue_field", ownerID, fieldIDs); err != nil {
 			return err
 		}
+		if _, err := db.Exec(ctx, "UPDATE repository SET owner_id = owner_id WHERE id = ?", issue.RepoID); err != nil {
+			return err
+		}
 		if _, err := db.Exec(ctx, "UPDATE issue SET type_id = type_id WHERE id = ?", issue.ID); err != nil {
 			return err
+		}
+		// the types and fields are the owner's: a transfer that committed meanwhile leaves none of the old one's
+		var repoOwnerID int64
+		if has, err := e.Table("repository").Where("id = ?", issue.RepoID).Cols("owner_id").Get(&repoOwnerID); err != nil {
+			return err
+		} else if !has || repoOwnerID != ownerID {
+			return util.NewInvalidArgumentErrorf("the repository is no longer owned by organization %d", ownerID)
 		}
 
 		row := new(Issue)
@@ -727,13 +741,17 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 	return changed, err
 }
 
-// FilterIssueIDsByType returns the issues of ids that have the type typeID, in the order of ids, with one query per
-// MaxQueryParameters IDs.
-func FilterIssueIDsByType(ctx context.Context, ids []int64, typeID int64) ([]int64, error) {
+// FilterIssueIDsByType returns the issues of ids that have the type typeID (and, if set, that state), in the order of
+// ids, with one query per MaxQueryParameters IDs.
+func FilterIssueIDsByType(ctx context.Context, ids []int64, typeID int64, isClosed optional.Option[bool]) ([]int64, error) {
 	match := make(container.Set[int64], len(ids))
 	for chunk := range slices.Chunk(ids, MaxQueryParameters) {
 		var found []int64
-		if err := db.GetEngine(ctx).Table("issue").Where("type_id = ?", typeID).In("id", chunk).Cols("id").Find(&found); err != nil {
+		sess := db.GetEngine(ctx).Table("issue").Where("type_id = ?", typeID).In("id", chunk)
+		if isClosed.Has() {
+			sess.And("is_closed = ?", isClosed.ValueOrZeroValue())
+		}
+		if err := sess.Cols("id").Find(&found); err != nil {
 			return nil, err
 		}
 		match.AddMultiple(found...)

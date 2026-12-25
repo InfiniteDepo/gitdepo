@@ -227,6 +227,13 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		IssueIDs:          nil,
 		TypeID:            issueTypeID,
 	}
+	// with a type, the keyword search's first MaxIssueTypeSearchHits hits (both states, in the list's order) are the
+	// set the counters, the tracked time and the list all cover: the type is not in the indexer
+	var typeSearchIDs []int64
+	if keyword != "" && issueTypeID != 0 {
+		statsOpts.Paginator = &db.ListOptions{Page: 1, PageSize: MaxIssueTypeSearchHits + 1}
+		statsOpts.SortType = sortType
+	}
 	if keyword != "" {
 		allIssueIDs, _, err := issueIDsFromSearch(ctx, keyword, statsOpts)
 		if err != nil {
@@ -236,6 +243,14 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			}
 			ctx.Data["IssueIndexerUnavailable"] = true
 			return
+		}
+		if issueTypeID != 0 {
+			statsOpts.Paginator = nil
+			if len(allIssueIDs) > MaxIssueTypeSearchHits {
+				allIssueIDs = allIssueIDs[:MaxIssueTypeSearchHits]
+				ctx.Data["IssueTypeSearchCut"] = MaxIssueTypeSearchHits
+			}
+			typeSearchIDs = allIssueIDs
 		}
 		statsOpts.IssueIDs = allIssueIDs
 	}
@@ -320,13 +335,17 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 				return
 			}
 		} else {
-			paginator := listOpts.Paginator
-			if issueTypeID != 0 {
-				listOpts.Paginator = nil // every match, filtered by type and paged below
-			}
 			var opts *issue_indexer.SearchOptions
-			ids, opts, err = issueIDsFromSearch(ctx, keyword, listOpts)
-			if err != nil {
+			if issueTypeID != 0 {
+				// the set the counters cover, filtered by type and state and paged here, in its search order
+				opts = issue_indexer.ToSearchOptions(ctx, ctx.Doer, keyword, listOpts)
+				if ids, err = issues_model.FilterIssueIDsByType(ctx, slices.Clone(typeSearchIDs), issueTypeID, opts.IsClosed); err != nil {
+					ctx.ServerError("FilterIssueIDsByType", err)
+					return
+				}
+				start := min((listOpts.Paginator.Page-1)*listOpts.Paginator.PageSize, len(ids))
+				ids = ids[start:min(start+listOpts.Paginator.PageSize, len(ids))]
+			} else if ids, opts, err = issueIDsFromSearch(ctx, keyword, listOpts); err != nil {
 				if issue_indexer.IsAvailable(ctx) {
 					ctx.ServerError("issueIDsFromSearch", err)
 					return
@@ -341,19 +360,6 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			sortType = opts.SortBy.ToIssueSort()
 			posterID = opts.PosterID.ValueOrZeroValue()
 			assigneeID = opts.AssigneeID.ValueOrZeroValue()
-
-			if issueTypeID != 0 {
-				if len(ids) > MaxIssueTypeSearchHits {
-					ids = ids[:MaxIssueTypeSearchHits]
-					ctx.Data["IssueTypeSearchCut"] = MaxIssueTypeSearchHits
-				}
-				if ids, err = issues_model.FilterIssueIDsByType(ctx, ids, issueTypeID); err != nil {
-					ctx.ServerError("FilterIssueIDsByType", err)
-					return
-				}
-				start := min((paginator.Page-1)*paginator.PageSize, len(ids))
-				ids = ids[start:min(start+paginator.PageSize, len(ids))]
-			}
 		}
 		issues, err = issues_model.GetIssuesByIDs(ctx, ids, true)
 		if err != nil {
@@ -547,9 +553,11 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 	ctx.Data["Page"] = pager
 }
 
-// MaxIssueTypeSearchHits is the number of keyword search hits, in the search's order, that the issue list filters
-// by type (the type is not in the indexer): at most a few dozen queries of MaxQueryParameters IDs per page view.
-var MaxIssueTypeSearchHits = 10000
+// MaxIssueTypeSearchHits is the number of keyword search hits, in the list's order, that the issue list, its
+// counters and its tracked time cover when a type is set (the type is not in the indexer): one search of this many
+// plus one (to tell a cut set) and at most a few dozen queries of MaxQueryParameters IDs per page view. It stays
+// below the 10,000 hits Elasticsearch and Meilisearch return at most, so the extra hit can be seen there too.
+var MaxIssueTypeSearchHits = 5000
 
 func issueIDsFromSearch(
 	ctx *context.Context,

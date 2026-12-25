@@ -22,6 +22,7 @@ import (
 	webhook_model "forgejo.org/models/webhook"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/queue"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	repo_router "forgejo.org/routers/web/repo"
@@ -400,11 +401,32 @@ func TestIssueTypeKeywordFilter(t *testing.T) {
 	doc.AssertElement(t, fmt.Sprintf(`.issue-list-search input[name="issue_type"][value="%d"]`, bug.ID), true)
 	doc.AssertElement(t, ".issue-type-search-cut", false)
 
-	// past the cap, only the first hits are filtered by type, and the page says so
-	defer test.MockVariableValue(&repo_router.MaxIssueTypeSearchHits, 1)()
+	// past the cap, only the first hits are filtered by type, and the page says so; the counters and the pages cover
+	// the same capped set, so every page up to the count has another issue
+	for i := range 4 {
+		create(fmt.Sprintf("zebra more %d", i), "Bug", false)
+	}
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 10*time.Second))
+	defer test.MockVariableValue(&repo_router.MaxIssueTypeSearchHits, 4)()
+	defer test.MockVariableValue(&setting.UI.IssuePagingNum, 1)()
 	doc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org3/repo5/issues?state=all&q=zebra"+typeParam), http.StatusOK).Body)
 	doc.AssertElement(t, ".issue-type-search-cut", true)
-	assert.LessOrEqual(t, doc.Find("#issue-list .flex-item").Length(), 1)
+	for _, state := range []string{"open", "closed", "all"} {
+		_, counts = list("q=zebra&state=" + state + typeParam)
+		var open, closed int
+		_, err := fmt.Sscanf(counts, "%d Open %d Closed", &open, &closed)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, open+closed, 4) // at most the capped hits
+		assert.Positive(t, open)
+		want := map[string]int{"open": open, "closed": closed, "all": open + closed}[state]
+		seen := map[string]bool{}
+		for page := 1; page <= want; page++ {
+			titles, _ := list(fmt.Sprintf("q=zebra&state=%s&page=%d%s", state, page, typeParam))
+			require.Len(t, titles, 1, "%s page %d", state, page)
+			assert.False(t, seen[titles[0]], "%s page %d repeats %s", state, page, titles[0])
+			seen[titles[0]] = true
+		}
+	}
 }
 
 func TestIssueTypeWebhookAndTimeline(t *testing.T) {

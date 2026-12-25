@@ -14,6 +14,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/optional"
 	"forgejo.org/modules/util"
 
 	"github.com/stretchr/testify/assert"
@@ -302,6 +303,19 @@ func TestChangeIssueTypeAndFieldsTimeline(t *testing.T) {
 	assert.False(t, changed)
 	assert.Zero(t, stale.TypeID)
 
+	// a real change: whether and from what come from the stored row (Task), not the copy (Bug)
+	_, err = change(t, 6, &task.ID, nil)
+	require.NoError(t, err)
+	stale.TypeID = bug.ID
+	changed, err = issues_model.ChangeIssueTypeAndFields(ctx, doer2, stale, typesOrgID, &bug.ID, nil, false)
+	require.NoError(t, err)
+	assert.True(t, changed)
+	assert.Equal(t, bug.ID, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6}).TypeID)
+	last := new(issues_model.Comment)
+	_, err = db.GetEngine(ctx).Where("issue_id = 6 AND type = ?", issues_model.CommentTypeIssueTypeFields).Desc("id").Get(last)
+	require.NoError(t, err)
+	assert.Equal(t, issues_model.IssueTypeFieldsChange{TypeChanged: true, FromType: "Task", ToType: "Bug"}, last.IssueTypeFieldsChange())
+
 	// a new issue gets no comment
 	doer := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	issue16 := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 16})
@@ -309,6 +323,22 @@ func TestChangeIssueTypeAndFieldsTimeline(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, changed)
 	unittest.AssertNotExistsBean(t, &issues_model.Comment{IssueID: 16, Type: issues_model.CommentTypeIssueTypeFields})
+}
+
+func TestChangeIssueTypeAndFieldsRefusesMovedRepo(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := db.DefaultContext
+	bug := newIssueType(t, typesOrgID, "Bug")
+	f := newIssueField(t, typesOrgID, "Customer", issues_model.IssueFieldTypeText)
+	issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6})
+
+	// the caller checked the old owner's type and field; the repository went to another owner before the change
+	_, err := db.GetEngine(ctx).Exec("UPDATE repository SET owner_id = 2 WHERE id = ?", issue.RepoID)
+	require.NoError(t, err)
+	_, err = change(t, 6, &bug.ID, map[int64]string{f.ID: "ACME"})
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	assert.Zero(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6}).TypeID)
+	unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{IssueID: 6})
 }
 
 func TestChangeIssueTypeAndFieldsRefusesGone(t *testing.T) {
@@ -392,9 +422,15 @@ func TestIssueListLoadTypesAndFields(t *testing.T) {
 	assert.Empty(t, byID[15].FieldValues)
 	require.Len(t, byID[16].FieldValues, 1)
 
-	ids, err := issues_model.FilterIssueIDsByType(ctx, []int64{16, 6, 15}, it.ID)
+	ids, err := issues_model.FilterIssueIDsByType(ctx, []int64{16, 6, 15}, it.ID, optional.None[bool]())
 	require.NoError(t, err)
 	assert.Equal(t, []int64{6}, ids)
+	ids, err = issues_model.FilterIssueIDsByType(ctx, []int64{16, 6, 15}, it.ID, optional.Some(false))
+	require.NoError(t, err)
+	assert.Equal(t, []int64{6}, ids)
+	ids, err = issues_model.FilterIssueIDsByType(ctx, []int64{16, 6, 15}, it.ID, optional.Some(true))
+	require.NoError(t, err)
+	assert.Empty(t, ids)
 }
 
 func TestIssueTypesAndFieldsAudit(t *testing.T) {
