@@ -365,7 +365,7 @@ func GetDivergingCommits(ctx context.Context, repoPath, baseBranch, targetBranch
 	return do, nil
 }
 
-// CreateBundle create bundle content to the target path
+// CreateBundle writes a bundle of the history of commit to out
 func (repo *Repository) CreateBundle(ctx context.Context, commit string, out io.Writer) error {
 	tmp, err := os.MkdirTemp(os.TempDir(), "gitea-bundle")
 	if err != nil {
@@ -389,18 +389,10 @@ func (repo *Repository) CreateBundle(ctx context.Context, commit string, out io.
 		return err
 	}
 
-	tmpFile := filepath.Join(tmp, "bundle")
-	_, _, err = NewCommand(ctx, "bundle", "create").AddDynamicArguments(tmpFile, "bundle", "HEAD").RunStdString(&RunOpts{Dir: tmp, Env: env})
-	if err != nil {
-		return err
+	// streamed ("-" is stdout), so the bundle never has to fit on the temp dir's disk
+	stderr := new(bytes.Buffer)
+	if err := NewCommand(ctx, "bundle", "create", "-", "bundle", "HEAD").Run(&RunOpts{Dir: tmp, Env: env, Stdout: out, Stderr: stderr}); err != nil {
+		return ConcatenateError(err, stderr.String())
 	}
-
-	fi, err := os.Open(tmpFile)
-	if err != nil {
-		return err
-	}
-	defer fi.Close()
-
-	_, err = io.Copy(out, fi)
-	return err
+	return nil
 }

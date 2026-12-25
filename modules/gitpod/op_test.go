@@ -170,13 +170,21 @@ func TestOpenSameOutput(t *testing.T) {
 		rc.Close()
 		require.NoError(t, err)
 		assert.Equal(t, want.Bytes(), got, "%+v", op)
+		if op.Name == OpBundle { // streamed to stdout, still a whole bundle
+			file := filepath.Join(t.TempDir(), "b.bundle")
+			require.NoError(t, os.WriteFile(file, got, 0o644))
+			out, err := exec.Command("git", "bundle", "list-heads", file).CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), second)
+		}
 	}
 
 	t.Run("unknown commit", func(t *testing.T) {
 		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpRawDiff, Commit: strings.Repeat("f", 40), Type: "diff"})
 		assert.True(t, git.IsErrNotExist(err), "%v", err)
 		_, err = Open(t.Context(), "p-1", "11.git", Op{Name: OpBundle, Commit: second})
-		assert.True(t, git.IsErrNotExist(err), "a missing repository: %v", err)
+		require.ErrorIs(t, err, ErrUnavailable, "a repository the pod lacks runs in the main instance")
+		assert.False(t, git.IsErrNotExist(err))
 	})
 	t.Run("invalid operation makes no call", func(t *testing.T) {
 		before := calls
@@ -227,4 +235,82 @@ func TestOpenTruncated(t *testing.T) {
 	got, err := io.ReadAll(rc)
 	require.ErrorContains(t, err, "git failed")
 	assert.Equal(t, "partial", string(got))
+}
+
+// Before any output, only a 404 is the operation's own answer (a missing commit); a refused token, a busy pod and a
+// failure are the pod's trouble, so the main instance runs the operation itself.
+func TestOpenFallbackStatuses(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	status := 0
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", status) }))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	op := Op{Name: OpBundle, Commit: strings.Repeat("a", 40)}
+	for _, status = range []int{
+		http.StatusUnauthorized, http.StatusMisdirectedRequest, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable,
+	} {
+		_, err := Open(t.Context(), "p-1", "10.git", op)
+		require.ErrorIs(t, err, ErrUnavailable, "%d", status)
+	}
+	status = http.StatusNotFound
+	_, err := Open(t.Context(), "p-1", "10.git", op)
+	assert.True(t, git.IsErrNotExist(err), "%v", err)
+	status = http.StatusBadRequest
+	_, err = Open(t.Context(), "p-1", "10.git", op)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrUnavailable)
+}
+
+// A pod runs at most MAX_OPERATIONS operations at once and answers any more 503 without using their tokens.
+func TestServeOpBusy(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	_, _, second := newOpRepo(t)
+	slots := make(chan struct{}, 1)
+	used := &usedTokens{ids: map[string]time.Time{}}
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveOp(w, r, "p-1", used, slots) }))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	op := Op{Name: OpRawDiff, Commit: second, Type: "diff"}
+
+	slots <- struct{}{} // one operation running
+	_, err := Open(t.Context(), "p-1", "10.git", op)
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Empty(t, used.ids, "a busy pod takes no token")
+	<-slots
+	rc, err := Open(t.Context(), "p-1", "10.git", op)
+	require.NoError(t, err)
+	_, err = io.ReadAll(rc)
+	rc.Close()
+	require.NoError(t, err)
+	assert.Empty(t, slots, "the slot is free again")
+}
+
+// A caller that goes away mid-stream gets an error, and the pod's request is cancelled with it.
+func TestOpenClientGone(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	cancelled := make(chan struct{})
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	ctx, cancel := context.WithCancel(t.Context())
+	rc, err := Open(ctx, "p-1", "10.git", Op{Name: OpBundle, Commit: strings.Repeat("a", 40)})
+	require.NoError(t, err)
+	defer rc.Close()
+	buf := make([]byte, 7)
+	_, err = io.ReadFull(rc, buf)
+	require.NoError(t, err)
+	cancel()
+	_, err = io.ReadAll(rc)
+	require.Error(t, err)
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pod's request wasn't cancelled")
+	}
 }

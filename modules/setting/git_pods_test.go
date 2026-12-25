@@ -50,6 +50,7 @@ func TestLoadGitPodsScale(t *testing.T) {
 	assert.Equal(t, 2*time.Hour, GitPods.IdleTimeout)
 	assert.Equal(t, time.Minute, GitPods.WakeTimeout)
 	assert.Zero(t, GitPods.AutoscaleMaxReplicas, "no autoscaler by default")
+	assert.Equal(t, 4, GitPods.MaxOperations)
 	require.NoError(t, load("IDLE_TIMEOUT = 0\nAUTOSCALE_MAX_REPLICAS = 5"))
 	assert.Zero(t, GitPods.IdleTimeout)
 	assert.Equal(t, 5, GitPods.AutoscaleMaxReplicas)
@@ -58,4 +59,7 @@ func TestLoadGitPodsScale(t *testing.T) {
 	require.ErrorContains(t, load("WAKE_TIMEOUT = 0"), "WAKE_TIMEOUT")
 	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 1"), "AUTOSCALE_MAX_REPLICAS")
 	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 4\nAUTOSCALE_CPU_PERCENT = 0"), "AUTOSCALE_CPU_PERCENT")
+	require.NoError(t, load("MAX_OPERATIONS = 16"))
+	assert.Equal(t, 16, GitPods.MaxOperations)
+	require.ErrorContains(t, load("MAX_OPERATIONS = 0"), "MAX_OPERATIONS")
 }

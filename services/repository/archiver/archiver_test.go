@@ -4,6 +4,14 @@
 package archiver
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +19,10 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/contexttest"
 
@@ -178,4 +189,74 @@ func TestArchiveStaleGeneratingTakeover(t *testing.T) {
 	assert.EqualValues(t, repo_model.ArchiverReady, row.Status)
 	_, err = storage.RepoArchives.Stat(row.RelativePath())
 	require.NoError(t, err)
+}
+
+// A build for a repository on a routed project share runs in its Git pod, which may wake the share only for a
+// request with Wake (a signed-in requester); a pod failure while the archive streams stores nothing, and a pod that
+// can't take it lets the build run here.
+func TestArchiveInGitPod(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx, _ := contexttest.MockContext(t, "user27/repo49")
+	contexttest.LoadRepo(t, ctx, 49)
+	contexttest.LoadGitRepo(t, ctx)
+	defer ctx.Repo.GitRepo.Close()
+	src := ctx.Repo.Repository.RepoPath()
+
+	root := t.TempDir()
+	defer test.MockVariableValue(&setting.RepoStorage.SharesRoot, root)()
+	require.NoError(t, os.CopyFS(filepath.Join(root, "p-1", "49.git"), os.DirFS(src)))
+	_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE repository SET storage_share = 'p-1', storage_folder = '49.git' WHERE id = 49")
+	require.NoError(t, err)
+	archives, err := storage.NewLocalStorage(t.Context(), &setting.Storage{Path: t.TempDir()})
+	require.NoError(t, err)
+	defer test.MockVariableValue(&storage.RepoArchives, archives)()
+	defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	var wakes []bool
+	defer test.MockVariableValue(&gitpod.Use, func(_ context.Context, _ string, mayWake bool) (bool, func(), error) {
+		wakes = append(wakes, mayWake)
+		return true, func() {}, nil
+	})()
+	status := http.StatusOK
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status != http.StatusOK {
+			http.Error(w, "busy", status)
+			return
+		}
+		w.Header().Set("Trailer", "Gitdepo-Git-Error")
+		_, _ = w.Write([]byte("partial"))
+		w.Header().Set("Gitdepo-Git-Error", "git failed")
+	}))
+	defer pod.Close()
+	defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
+
+	req, err := NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
+	require.NoError(t, err)
+	_, err = doArchive(db.DefaultContext, req)
+	require.ErrorContains(t, err, "git failed")
+	row, err := repo_model.GetRepoArchiver(db.DefaultContext, 49, git.ZIP, req.CommitID)
+	require.NoError(t, err)
+	assert.EqualValues(t, repo_model.ArchiverGenerating, row.Status)
+	_, err = storage.RepoArchives.Stat(row.RelativePath())
+	require.ErrorIs(t, err, os.ErrNotExist, "a cut-off archive is never stored")
+
+	status = http.StatusServiceUnavailable
+	req, err = NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	require.NoError(t, err)
+	req.Wake = true
+	got, err := doArchive(db.DefaultContext, req)
+	require.NoError(t, err)
+	assert.EqualValues(t, repo_model.ArchiverReady, got.Status)
+	copied, err := git.OpenRepository(t.Context(), filepath.Join(root, "p-1", "49.git"))
+	require.NoError(t, err)
+	defer copied.Close()
+	var want bytes.Buffer
+	require.NoError(t, copied.CreateArchive(t.Context(), git.TARGZ, &want, setting.Repository.PrefixArchiveFiles, req.CommitID))
+	f, err := storage.RepoArchives.Open(got.RelativePath())
+	require.NoError(t, err)
+	stored, err := io.ReadAll(f)
+	f.Close()
+	require.NoError(t, err)
+	assert.Equal(t, want.Bytes(), stored, "built here when the pod is busy")
+	assert.Equal(t, []bool{false, true}, wakes, "only a request with Wake may wake the share")
 }

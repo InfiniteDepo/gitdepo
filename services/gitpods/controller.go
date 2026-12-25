@@ -429,6 +429,7 @@ func deployment(share string) Object {
 							env("GITEA__REPOSITORY__STORAGE_SHARES_ROOT", sharesRoot),
 							env("GITEA__REPOSITORY__STORAGE_MOUNT_CHECK", setting.RepoStorage.MountCheck),
 							env("GITEA__GIT_PODS__MAIN_URL", setting.GitPods.MainURL),
+							env("GITEA__GIT_PODS__MAX_OPERATIONS", strconv.Itoa(setting.GitPods.MaxOperations)),
 							map[string]any{"name": gitpod.ShareKeyEnv, "valueFrom": map[string]any{
 								"secretKeyRef": map[string]any{"name": gitpod.ServiceName(share), "key": "SHARE_KEY"},
 							}},

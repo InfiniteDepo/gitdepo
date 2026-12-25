@@ -169,8 +169,8 @@ func RunOp(ctx context.Context, share, folder string, wiki bool, op Op, mayWake 
 }
 
 // Open runs op on a repository folder of share in its Git pod and returns its output. Errors come before any
-// output: a pod that can't be reached is ErrUnavailable (the caller runs the operation locally), a commit the pod
-// doesn't find is a git.ErrNotExist. A failure while the output streams is the reader's error at its end, so a
+// output: a pod that can't be reached, is busy, refuses the token, lacks the repository or fails before any output
+// is ErrUnavailable (the caller runs the operation locally), a commit the pod doesn't find is a git.ErrNotExist. A failure while the output streams is the reader's error at its end, so a
 // truncated output is never taken for a whole one.
 func Open(ctx context.Context, share, folder string, op Op) (io.ReadCloser, error) {
 	if !op.Valid() {
@@ -198,11 +198,16 @@ func Open(ctx context.Context, share, folder string, op Op) (io.ReadCloser, erro
 	}
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-	switch resp.StatusCode {
-	case http.StatusServiceUnavailable:
-		return nil, fmt.Errorf("%w: %s", ErrUnavailable, msg)
-	case http.StatusNotFound:
+	switch {
+	case resp.StatusCode == http.StatusNotFound: // only for a commit (or pull request ref) the repository lacks
 		return nil, git.ErrNotExist{ID: op.Commit + op.Base}
+	case resp.StatusCode == http.StatusServiceUnavailable: // busy or starting
+		return nil, fmt.Errorf("%w: %s", ErrUnavailable, msg)
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusMisdirectedRequest, resp.StatusCode >= 500:
+		// a refused token (another share key), a repository the pod doesn't have or a failure before any output:
+		// the main instance can still run it, but something is wrong with the pod
+		log.Error("Git pod %s answered %d to %s: %s", share, resp.StatusCode, op.Name, msg)
+		return nil, fmt.Errorf("%w: answered %d", ErrUnavailable, resp.StatusCode)
 	}
 	return nil, fmt.Errorf("git pod %s answered %d to %s: %s", share, resp.StatusCode, op.Name, msg)
 }
@@ -242,7 +247,14 @@ func (l *lazyWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
+func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, slots chan struct{}) {
+	select {
+	case slots <- struct{}{}: // [git_pods] MAX_OPERATIONS at once; the main instance runs any more itself
+		defer func() { <-slots }()
+	default:
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
 	folder := r.URL.Query().Get("folder")
 	encoded := r.Header.Get(opHeader)
 	op, err := decodeOp(encoded)
@@ -263,7 +275,9 @@ func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTok
 	}
 	gitRepo, err := git.OpenRepository(r.Context(), repostorage.Path(share, folder))
 	if err != nil {
-		http.Error(w, "repository not found", http.StatusNotFound)
+		// not a 404, which means a missing commit: the main instance runs the operation itself
+		log.Error("Git pod %s: %s: %v", share, folder, err)
+		http.Error(w, "repository not on this pod", http.StatusMisdirectedRequest)
 		return
 	}
 	defer gitRepo.Close()

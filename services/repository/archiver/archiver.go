@@ -37,6 +37,9 @@ type ArchiveRequest struct {
 	Type      git.ArchiveType
 	CommitID  string
 	ReleaseID int64
+	// Wake lets the build wake the project's Git pods when they are scaled to zero: set for a signed-in requester
+	// only, so anonymous visitors of a public repository can't keep pods running (docs/git-pods.md, "Wake")
+	Wake bool
 }
 
 // UnknownArchiveFormatError request archive format is not supported
@@ -267,15 +270,16 @@ func doArchive(ctx context.Context, r *ArchiveRequest) (*repo_model.RepoArchiver
 			}
 		}()
 
-		// in the project's Git pod when there is one, woken if need be: a build is the heaviest git work of a page
+		// in the project's Git pod when there is one (woken for a signed-in requester): the heaviest git work of a page
+		var err error
 		if archiver.Type == git.BUNDLE {
 			op := gitpod.Op{Name: gitpod.OpBundle, Commit: archiver.CommitID}
-			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, true, w, func() error {
+			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, r.Wake, w, func() error {
 				return gitRepo.CreateBundle(ctx, archiver.CommitID, w)
 			})
 		} else {
 			op := gitpod.Op{Name: gitpod.OpArchive, Commit: archiver.CommitID, Format: archiver.Type.String(), Prefix: setting.Repository.PrefixArchiveFiles}
-			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, true, w, func() error {
+			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, r.Wake, w, func() error {
 				return gitRepo.CreateArchive(ctx, archiver.Type, w, setting.Repository.PrefixArchiveFiles, archiver.CommitID)
 			})
 		}
