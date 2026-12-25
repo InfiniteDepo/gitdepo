@@ -114,6 +114,41 @@ gitPods:
   admissionPolicy:
     enabled: false
 
+# PgBouncer between the instances (and search pods) and PostgreSQL (docs/high-availability.md, "PgBouncer"): the
+# instances connect to its Service, it connects to database.host. Off by default. The Git pods have no database.
+pgbouncer:
+  enabled: false
+  replicas: 2
+  image:
+    repository: ghcr.io/cloudnative-pg/pgbouncer
+    # PgBouncer 1.25.2 (1.22 or later is needed for prepared statements in transaction mode); the digest pins it.
+    tag: 1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
+    pullPolicy: IfNotPresent
+  # transaction (default) or session. Transaction mode is safe for gitdepo (prepared statements are tracked by
+  # PgBouncer, no session state is used) except with config.database.SCHEMA, which sets search_path per connection:
+  # the chart refuses that combination; use session mode or "ALTER ROLE ... SET search_path" instead.
+  poolMode: transaction
+  # Server connections per pod (each pod has its own pool): replicas x poolSize + reservePoolSize must stay below the
+  # server's max_connections, with room for the admin and maintenance connections.
+  poolSize: 20
+  minPoolSize: 0
+  reservePoolSize: 5
+  # Client connections per pod: replicaCount x [database] MAX_OPEN_CONNS (default 30), plus the search pods'.
+  maxClientConn: 500
+  # Prepared statements kept per server connection (pgx caches up to 512 per client connection).
+  maxPreparedStatements: 512
+  # The CA bundle that checks the server's certificate with database.sslMode verify-ca or verify-full.
+  serverTlsCaFile: /etc/ssl/certs/ca-certificates.crt
+  # A kubernetes.io/tls Secret (tls.crt, tls.key; e.g. from cert-manager) for TLS from the instances to PgBouncer:
+  # then they connect with sslmode=require. Empty: plain TCP inside the cluster (SCRAM, the password isn't sent).
+  tlsSecret: ""
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  # A NetworkPolicy that lets only the gitdepo instances and search pods reach PgBouncer.
+  networkPolicy:
+    enabled: true
+
 persistence:
   size: 20Gi
   storageClassName: ""
@@ -157,3 +192,5 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# Of the instances, e.g. across zones (topology.kubernetes.io/zone); the label selector is added for you when empty.
+topologySpreadConstraints: []

@@ -34,6 +34,8 @@ See [`values.yaml`](values.yaml). The main ones:
 | `ingress.*` | `className`, `annotations`, `hosts`, `tls` |
 | `serviceAccount.annotations` | Workload identity |
 | `replicaCount`, `ha.*` | Several instances, see below |
+| `pgbouncer.*` | PgBouncer in front of PostgreSQL, see below |
+| `topologySpreadConstraints` | Spread of the instances (e.g. across zones); their label selector is filled in |
 
 SSH is served by gitdepo itself on container port 2222. Set `sshDomain` (and `sshPort` if the load balancer isn't on 22) so clone URLs are right.
 
@@ -81,7 +83,7 @@ helm install gitdepo ./helm/gitdepo -n gitdepo -f my-values.yaml \
 
 `ha.redis.internal: true` adds a single Redis without a password or persistence to the release instead, for tests only. The chart refuses to render with fewer than 2 replicas, without the Secrets or Redis, with a `ReadWriteOnce` volume, or with `replicaCount` above 1 and `ha.enabled` off.
 
-[`examples/values-aks.yaml`](examples/values-aks.yaml) is an HA example with Azure Blob Storage (workload identity) and Azure Cache for Redis. Its repositories volume is an Azure Files NFS share; create the class once from [`examples/storage-azurefile-nfs.yaml`](examples/storage-azurefile-nfs.yaml) (it also has a PersistentVolume for an existing share):
+[`examples/values-aks-production.yaml`](examples/values-aks-production.yaml) is a production example for about 2,000 users (three instances across zones, PgBouncer, search pods, project Git pods that scale to zero), with its runbook [docs/runbooks/aks-production.md](../../docs/runbooks/aks-production.md). [`examples/values-aks.yaml`](examples/values-aks.yaml) is a smaller HA example with Azure Blob Storage (workload identity) and Azure Cache for Redis. Its repositories volume is an Azure Files NFS share; create the class once from [`examples/storage-azurefile-nfs.yaml`](examples/storage-azurefile-nfs.yaml) (it also has a PersistentVolume for an existing share):
 
 ```yaml
 apiVersion: storage.k8s.io/v1
@@ -101,13 +103,25 @@ gitdepo checks the mount at start and refuses to run on NFS without `hard`, `loo
 
 `contrib/ha/kind-smoke.sh` installs the chart with two replicas on a local [kind](https://kind.sigs.k8s.io/) cluster and checks clones and API calls while a pod is deleted and a node drained, and that scheduled tasks run once across the instances. It needs docker, kind, kubectl, helm, jq and openssl; `IMAGE=<tag>` uses an image you built instead of building one, `KEEP=1` keeps the cluster. `NFS=1` puts the volume on a real NFSv4.1 mount instead of a host directory: the kernel NFS server in a pod and csi-driver-nfs with a StorageClass that has the mount options above. It needs a rootful Docker (kind nodes of rootless Docker or Podman can't mount NFS) and the `nfsd`, `nfs` and `nfsv4` kernel modules loaded on the host.
 
+## PgBouncer
+
+`pgbouncer.enabled: true` adds a PgBouncer Deployment (`pgbouncer.replicas`, default 2, with a PodDisruptionBudget of `maxUnavailable: 1` above one replica, preferred anti-affinity across nodes and a spread across zones) and its Service `<release>-pgbouncer:6432`, and points `[database] HOST` of the instances and search pods at it; PgBouncer connects to `database.host` with `database.sslMode`. The project Git pods have no database connection. Why transaction pooling is safe for gitdepo, and its one exception (`config.database.SCHEMA`, refused with it), are in [high-availability.md](../../docs/high-availability.md#pgbouncer).
+
+- **Image:** `ghcr.io/cloudnative-pg/pgbouncer` (PgBouncer 1.25.2, pinned by tag and digest in `pgbouncer.image.tag`), run as its own user (UID 998) with a read-only root file system, no capabilities and no service account token. PgBouncer 1.22 or later is required for transaction mode.
+- **Credentials:** only from `database.existingSecret`. An init container writes `userlist.txt` from it into a memory `emptyDir` at start; no password is in the values or the ConfigMap. PgBouncer authenticates the instances with SCRAM and logs in to the server with the same user and password, so after a password rotation restart PgBouncer (`kubectl rollout restart deploy/<release>-pgbouncer`) as well as the instances.
+- **TLS:** PgBouncer to the server with `database.sslMode` (`verify-full` checks against the image's CA bundle, `pgbouncer.serverTlsCaFile`). From the instances to PgBouncer: with `pgbouncer.tlsSecret` (a `kubernetes.io/tls` Secret for the Service name, e.g. from cert-manager) the instances connect with `sslmode=require`, else without TLS inside the cluster; `pgbouncer.networkPolicy` (on by default) lets only the instances and search pods reach it.
+- **Pools:** `poolMode` (`transaction`, or `session`), `poolSize` and `reservePoolSize` server connections per pod (so `replicas × (poolSize + reservePoolSize)` must fit the server's `max_connections`), `maxClientConn` per pod and `maxPreparedStatements`.
+- **Shutdown:** a stopping pod gets `SIGINT` after its endpoint is removed, so the transactions in flight finish (up to 55 s); PgBouncer's `SIGTERM` would wait for the instances to close their connections, which they never do.
+
+The chart refuses a pool mode other than `transaction` or `session`, transaction mode with `config.database.SCHEMA`, several or socket `database.host` values, and `database.type` other than `postgres`.
+
 ## Project Git pods
 
 `gitPods.enabled: true` runs git over HTTP of repositories in projects in one Git pod per project share, kept by a controller in the instances under a namespaced Role; `gitPods.admissionPolicy.enabled` adds an example ValidatingAdmissionPolicy, and `examples/storage-git-pods-azurefile-nfs.yaml` has StorageClasses for Azure Files NFS. Off by default. See [git-pods.md](../../docs/git-pods.md).
 
 ## Tests
 
-`helm/gitdepo/tests/run.sh` lints the chart and compares `helm template` with HA off, HA on with a shared volume, the AKS example and Git pods on against the files in `tests/golden` (`--update` rewrites them; with HA off the output must not change), and checks that the invalid HA settings are refused.
+`helm/gitdepo/tests/run.sh` lints the chart and compares `helm template` with HA off, HA on with a shared volume, the AKS examples, Git pods on and PgBouncer on against the files in `tests/golden` (`--update` rewrites them; with HA off the output must not change), and checks that the invalid HA, Git pod and PgBouncer settings are refused. It needs Helm 3.
 
 ## Upgrade and uninstall
 

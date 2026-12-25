@@ -62,10 +62,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 # mounted at /run/forgejo: let it create a folder of its own there
 - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
 - {name: GITEA__DATABASE__DB_TYPE, value: {{ .Values.database.type | quote }}}
+{{- if .Values.pgbouncer.enabled }}
+# through PgBouncer (pgbouncer.*), which connects to {{ .Values.database.host }}
+- {name: GITEA__DATABASE__HOST, value: "{{ include "gitdepo.pgbouncerName" . }}.{{ .Release.Namespace }}.svc:6432"}
+{{- else }}
 - {name: GITEA__DATABASE__HOST, value: {{ .Values.database.host | quote }}}
+{{- end }}
 - {name: GITEA__DATABASE__NAME, value: {{ .Values.database.name | quote }}}
 - {name: GITEA__DATABASE__USER, value: {{ .Values.database.user | quote }}}
-- {name: GITEA__DATABASE__SSL_MODE, value: {{ .Values.database.sslMode | quote }}}
+- {name: GITEA__DATABASE__SSL_MODE, value: {{ include "gitdepo.databaseSslMode" . | quote }}}
 - name: GITEA__DATABASE__PASSWD
   valueFrom:
     secretKeyRef:
@@ -200,4 +205,31 @@ whose ID modulo the number of pods is its ordinal). */}}
 - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}
 - name: GITEA__GIT_PODS__TOKEN_KEY
   valueFrom: {secretKeyRef: {name: {{ .Values.gitPods.existingSecret }}, key: TOKEN_KEY}}
+{{- end -}}
+
+{{- define "gitdepo.pgbouncerName" -}}
+{{ include "gitdepo.fullname" . | trunc 53 | trimSuffix "-" }}-pgbouncer
+{{- end -}}
+
+{{/* Not a superset of gitdepo.selector: the Service, PDB and anti-affinity of gitdepo must not select PgBouncer. */}}
+{{- define "gitdepo.pgbouncerSelector" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}-pgbouncer
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* sslmode of the instances: to PgBouncer require with pgbouncer.tlsSecret, else disable (PgBouncer itself
+connects to the server with database.sslMode). */}}
+{{- define "gitdepo.databaseSslMode" -}}
+{{- if not .Values.pgbouncer.enabled }}{{ .Values.database.sslMode }}{{ else if .Values.pgbouncer.tlsSecret }}require{{ else }}disable{{ end }}
+{{- end -}}
+
+{{- define "gitdepo.validatePgbouncer" -}}
+{{- with .Values.pgbouncer }}{{ if .enabled }}
+{{- if ne $.Values.database.type "postgres" }}{{ fail "pgbouncer.enabled needs database.type postgres" }}{{ end }}
+{{- if not (has .poolMode (list "transaction" "session")) }}{{ fail "pgbouncer.poolMode must be transaction or session" }}{{ end }}
+{{- if and (eq .poolMode "transaction") (($.Values.config.database | default dict).SCHEMA) }}{{ fail "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA (search_path is set per connection): use session" }}{{ end }}
+{{- if contains "," $.Values.database.host }}{{ fail "pgbouncer.enabled needs a single database.host" }}{{ end }}
+{{- if contains "/" $.Values.database.host }}{{ fail "pgbouncer.enabled needs database.host as host:port, not a socket" }}{{ end }}
+{{- if lt (int .replicas) 1 }}{{ fail "pgbouncer.replicas must be at least 1" }}{{ end }}
+{{- end }}{{ end }}
 {{- end -}}

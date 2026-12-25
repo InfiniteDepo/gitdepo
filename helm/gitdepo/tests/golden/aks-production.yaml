@@ -1,0 +1,951 @@
+---
+# Source: gitdepo/templates/pgbouncer.yaml
+# Only the gitdepo instances and search pods connect to PgBouncer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo-pgbouncer
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: pgbouncer
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-pgbouncer
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo
+              app.kubernetes.io/instance: gitdepo
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-search
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: pgbouncer}
+---
+# Source: gitdepo/templates/search.yaml
+# Only the gitdepo instances send requests to the search pods (the pods don't talk to each other).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-search
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: http, protocol: TCP}
+---
+# Source: gitdepo/templates/pdb.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/pgbouncer.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo-pgbouncer
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: pgbouncer
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-pgbouncer
+      app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/search.yaml
+# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
+# can't be searched until it is back.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-search
+      app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+---
+# Source: gitdepo/templates/pgbouncer.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitdepo-pgbouncer
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: pgbouncer
+data:
+  pgbouncer.ini: |
+    [databases]
+    gitdepo = host=gitdepo-prod.postgres.database.azure.com port=5432 dbname=gitdepo
+    
+    [pgbouncer]
+    listen_addr = *
+    listen_port = 6432
+    ; no Unix socket: the root file system is read-only
+    unix_socket_dir =
+    auth_type = scram-sha-256
+    ; written at start from database.existingSecret (user and password); PgBouncer logs in to the server with it
+    auth_file = /run/pgbouncer/userlist.txt
+    pool_mode = transaction
+    default_pool_size = 40
+    min_pool_size = 0
+    reserve_pool_size = 10
+    max_client_conn = 400
+    ; protocol-level prepared statements (pgx's statement cache) in transaction mode
+    max_prepared_statements = 512
+    server_tls_sslmode = verify-full
+    server_tls_ca_file = /etc/ssl/certs/ca-certificates.crt
+    client_tls_sslmode = require
+    client_tls_cert_file = /etc/pgbouncer-tls/tls.crt
+    client_tls_key_file = /etc/pgbouncer-tls/tls.key
+    ignore_startup_parameters = extra_float_digits
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, services, secrets]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [patch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, create, patch, delete]
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitdepo-git-pods
+subjects:
+  - kind: ServiceAccount
+    name: gitdepo
+    namespace: gitdepo
+---
+# Source: gitdepo/templates/pgbouncer.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-pgbouncer
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: pgbouncer
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gitdepo-pgbouncer
+    app.kubernetes.io/instance: gitdepo
+  ports:
+    - {name: pgbouncer, port: 6432, targetPort: pgbouncer}
+---
+# Source: gitdepo/templates/search.yaml
+# Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: gitdepo-search
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-http
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-ssh
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    service.beta.kubernetes.io/azure-load-balancer-health-probe-protocol: tcp
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  ports:
+    - name: ssh
+      port: 22
+      targetPort: ssh
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  replicas: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo
+        app.kubernetes.io/instance: gitdepo
+        azure.workload.identity/use: "true"
+    spec:
+      serviceAccountName: gitdepo
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: gitdepo
+          image: "ghcr.io/infinitedepo/gitdepo:261018.09.04"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: GITEA__SERVER__ROOT_URL, value: "https://git.example.com/"}
+            - {name: GITEA__SERVER__SSH_DOMAIN, value: "ssh.example.com"}
+            - {name: GITEA__SERVER__SSH_PORT, value: "22"}
+            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+            # mounted at /run/forgejo: let it create a folder of its own there
+            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+            - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
+            # through PgBouncer (pgbouncer.*), which connects to gitdepo-prod.postgres.database.azure.com:5432
+            - {name: GITEA__DATABASE__HOST, value: "gitdepo-pgbouncer.gitdepo.svc:6432"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__USER, value: "gitdepo"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - name: GITEA__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+            # app.ini of each instance, written from this environment at start: a shared one would race
+            - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
+            - name: SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: SECRET_KEY}}
+            - name: GITEA__OAUTH2__JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: JWT_SECRET}}
+            - name: GITEA__SERVER__LFS_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: LFS_JWT_SECRET}}
+            - name: GITDEPO_REDIS_URL
+              valueFrom: {secretKeyRef: {name: gitdepo-redis, key: url}}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+            - {name: GITEA__QUEUE__TYPE, value: redis}
+            - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
+            - {name: GITEA__CACHE__ADAPTER, value: redis}
+            - {name: GITEA__CACHE__HOST, value: "$(GITDEPO_REDIS_URL)/2"}
+            - {name: GITEA__SESSION__PROVIDER, value: redis}
+            - {name: GITEA__SESSION__PROVIDER_CONFIG, value: "$(GITDEPO_REDIS_URL)/3"}
+            - {name: GITEA__INDEXER__ISSUE_INDEXER_TYPE, value: db}
+            - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "true"}
+            - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
+            - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: "http://gitdepo-search-0.gitdepo-search.gitdepo.svc:3000,http://gitdepo-search-1.gitdepo-search.gitdepo.svc:3000"}
+            - {name: GITEA__STORAGE__STORAGE_TYPE, value: azureblob}
+            - {name: GITEA__STORAGE__AZURE_BLOB_ENDPOINT, value: "https://gitdepoprodblob.blob.core.windows.net/"}
+            - {name: GITEA__STORAGE__AZURE_BLOB_ACCOUNT_NAME, value: "gitdepoprodblob"}
+            - {name: GITEA__STORAGE__AZURE_BLOB_CONTAINER, value: "gitdepo"}
+            - {name: GITEA__GIT_PODS__ENABLED, value: "true"}
+            - {name: GITEA__GIT_PODS__INSTANCE, value: "gitdepo"}
+            - {name: GITEA__GIT_PODS__IMAGE, value: "ghcr.io/infinitedepo/gitdepo:261018.09.04"}
+            - {name: GITEA__GIT_PODS__STORAGE_CLASS, value: "gitdepo-git-shares"}
+            - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: "100Gi"}
+            - {name: GITEA__GIT_PODS__RESOURCES, value: "{\"limits\":{\"cpu\":\"2\",\"memory\":\"2Gi\"},\"requests\":{\"cpu\":\"250m\",\"memory\":\"512Mi\"}}"}
+            - {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: "2h"}
+            - {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: "60s"}
+            - {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: "4"}
+            - {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: "80"}
+            - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://gitdepo-http.gitdepo.svc:3000/"}
+            - name: GITEA__GIT_PODS__TOKEN_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-git-pods, key: TOKEN_KEY}}
+            - name: GITEA__BACKUPS__ENABLED
+              value: "true"
+            - name: GITEA__CRON_0X2E_UPDATE_CHECKER__ENABLED
+              value: "false"
+            - name: GITEA__DATABASE__CONN_MAX_LIFETIME
+              value: "30m"
+            - name: GITEA__DATABASE__MAX_OPEN_CONNS
+              value: "40"
+            - name: GITEA__METRICS__ENABLED
+              value: "true"
+            - name: GITEA__REPOSITORY__STORAGE_LAYOUT
+              value: "by-id"
+            - name: GITEA__SECURITY__REVERSE_PROXY_TRUSTED_PROXIES
+              value: "10.244.0.0/16"
+            - name: GITEA__METRICS__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  key: token
+                  name: gitdepo-metrics
+          ports:
+            - {name: http, containerPort: 3000}
+            - {name: ssh, containerPort: 2222}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            limits:
+              cpu: "4"
+              memory: 8Gi
+            requests:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gitdepo-repositories
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      nodeSelector:
+        agentpool: gitdepo
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gitdepo
+                    app.kubernetes.io/instance: gitdepo
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: gitdepo
+              app.kubernetes.io/name: gitdepo
+          maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+---
+# Source: gitdepo/templates/pgbouncer.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitdepo-pgbouncer
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/component: pgbouncer
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-pgbouncer
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo-pgbouncer
+        app.kubernetes.io/instance: gitdepo
+      annotations:
+        checksum/config: b62e857ff700f384
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # the image's pgbouncer user
+        runAsUser: 998
+        runAsGroup: 996
+        fsGroup: 996
+        seccompProfile:
+          type: RuntimeDefault
+      # long enough for the transactions in flight to finish after the SIGINT below
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # the credentials only from the Secret, never in values or the ConfigMap; a " is written as "" (userlist.txt)
+        - name: userlist
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          imagePullPolicy: IfNotPresent
+          command: [/bin/sh, -c]
+          args:
+            - |
+              umask 077
+              q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/"/""/g')"; }
+              printf '%s %s\n' "$(q "$DB_USER")" "$(q "$DB_PASSWORD")" >/run/pgbouncer/userlist.txt
+          env:
+            - {name: DB_USER, value: "gitdepo"}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 32Mi}
+          volumeMounts:
+            - {name: run, mountPath: /run/pgbouncer}
+      containers:
+        - name: pgbouncer
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          imagePullPolicy: IfNotPresent
+          args: [/etc/pgbouncer/pgbouncer.ini]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - {name: pgbouncer, containerPort: 6432}
+          readinessProbe:
+            tcpSocket: {port: pgbouncer}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: pgbouncer}
+            periodSeconds: 20
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              # SIGTERM would wait for every client to disconnect, and the instances keep theirs: after the endpoint
+              # is gone, SIGINT ("safe shutdown") lets the transactions in flight finish, then closes the rest
+              exec:
+                command: [/bin/sh, -c, "sleep 5 && kill -INT 1 && sleep 50"]
+          resources:
+            limits:
+              cpu: "1"
+              memory: 256Mi
+            requests:
+              cpu: 250m
+              memory: 64Mi
+          volumeMounts:
+            - {name: config, mountPath: /etc/pgbouncer, readOnly: true}
+            - {name: run, mountPath: /run/pgbouncer}
+            - {name: tls, mountPath: /etc/pgbouncer-tls, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: gitdepo-pgbouncer
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tls
+          secret:
+            secretName: gitdepo-pgbouncer-tls
+            defaultMode: 0440
+      nodeSelector:
+        agentpool: gitdepo
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gitdepo-pgbouncer
+                    app.kubernetes.io/instance: gitdepo
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-pgbouncer
+              app.kubernetes.io/instance: gitdepo
+---
+# Source: gitdepo/templates/search.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gitdepo-search
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  serviceName: gitdepo-search
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo-search
+      app.kubernetes.io/instance: gitdepo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gitdepo-search
+        app.kubernetes.io/instance: gitdepo
+    spec:
+      serviceAccountName: gitdepo
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: search
+          image: "ghcr.io/infinitedepo/gitdepo:261018.09.04"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: GITEA__SERVER__ROOT_URL, value: "https://git.example.com/"}
+            - {name: GITEA__SERVER__SSH_DOMAIN, value: "ssh.example.com"}
+            - {name: GITEA__SERVER__SSH_PORT, value: "22"}
+            - {name: GITEA__SERVER__SSH_LISTEN_PORT, value: "2222"}
+            # the server makes the socket's folder private (chmod 0700), which fails on the root-owned emptyDir
+            # mounted at /run/forgejo: let it create a folder of its own there
+            - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
+            - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
+            # through PgBouncer (pgbouncer.*), which connects to gitdepo-prod.postgres.database.azure.com:5432
+            - {name: GITEA__DATABASE__HOST, value: "gitdepo-pgbouncer.gitdepo.svc:6432"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__USER, value: "gitdepo"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - name: GITEA__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitdepo-db
+                  key: password
+            # app.ini of each instance, written from this environment at start: a shared one would race
+            - {name: GITEA_APP_INI, value: /run/forgejo/conf/app.ini}
+            - name: SECRET_KEY
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: SECRET_KEY}}
+            - name: GITEA__OAUTH2__JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: JWT_SECRET}}
+            - name: GITEA__SERVER__LFS_JWT_SECRET
+              valueFrom: {secretKeyRef: {name: gitdepo-ha, key: LFS_JWT_SECRET}}
+            - name: GITDEPO_REDIS_URL
+              valueFrom: {secretKeyRef: {name: gitdepo-redis, key: url}}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+            - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+            - {name: GITEA__QUEUE__TYPE, value: redis}
+            - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
+            - {name: GITEA__CACHE__ADAPTER, value: redis}
+            - {name: GITEA__CACHE__HOST, value: "$(GITDEPO_REDIS_URL)/2"}
+            - {name: GITEA__SESSION__PROVIDER, value: redis}
+            - {name: GITEA__SESSION__PROVIDER_CONFIG, value: "$(GITDEPO_REDIS_URL)/3"}
+            - {name: GITEA__INDEXER__ISSUE_INDEXER_TYPE, value: db}
+            - {name: GITEA__INDEXER__REPO_INDEXER_ENABLED, value: "true"}
+            - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
+            - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
+            - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
+            - {name: GITEA__STORAGE__STORAGE_TYPE, value: azureblob}
+            - {name: GITEA__STORAGE__AZURE_BLOB_ENDPOINT, value: "https://gitdepoprodblob.blob.core.windows.net/"}
+            - {name: GITEA__STORAGE__AZURE_BLOB_ACCOUNT_NAME, value: "gitdepoprodblob"}
+            - {name: GITEA__STORAGE__AZURE_BLOB_CONTAINER, value: "gitdepo"}
+            - name: GITEA__BACKUPS__ENABLED
+              value: "true"
+            - name: GITEA__CRON_0X2E_UPDATE_CHECKER__ENABLED
+              value: "false"
+            - name: GITEA__DATABASE__CONN_MAX_LIFETIME
+              value: "30m"
+            - name: GITEA__DATABASE__MAX_OPEN_CONNS
+              value: "40"
+            - name: GITEA__METRICS__ENABLED
+              value: "true"
+            - name: GITEA__REPOSITORY__STORAGE_LAYOUT
+              value: "by-id"
+            - name: GITEA__SECURITY__REVERSE_PROXY_TRUSTED_PROXIES
+              value: "10.244.0.0/16"
+            - name: GITEA__METRICS__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  key: token
+                  name: gitdepo-metrics
+          ports:
+            - {name: http, containerPort: 3000}
+          startupProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /api/healthz, port: http}
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            limits:
+              cpu: "4"
+              memory: 8Gi
+            requests:
+              cpu: "1"
+              memory: 4Gi
+          volumeMounts:
+            # the repositories, read to index them
+            - {name: data, mountPath: /var/lib/gitea}
+            - {name: index, mountPath: /var/lib/gitdepo-index}
+            - {name: tmp, mountPath: /tmp}
+            - {name: run, mountPath: /run/forgejo}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: gitdepo-repositories
+        - name: tmp
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      nodeSelector:
+        agentpool: gitdepo
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: gitdepo-search
+                    app.kubernetes.io/instance: gitdepo
+  volumeClaimTemplates:
+    - metadata:
+        name: index
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: gitdepo-managed-csi-premium-zrs
+        resources:
+          requests:
+            storage: 100Gi
+---
+# Source: gitdepo/templates/ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+    nginx.ingress.kubernetes.io/proxy-body-size: 2g
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+      - git.example.com
+      secretName: gitdepo-tls
+  rules:
+    - host: "git.example.com"
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gitdepo-http
+                port:
+                  name: http
+---
+# Source: gitdepo/templates/git-pods.yaml
+# An example: everything the controller creates, changes or deletes must be a labelled Git pod object of this release
+# named <release>-git-<share> after its gitdepo.io/share label; PVCs only of StorageClasses named for the release
+# namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
+# ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
+# non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
+# volumes only. The controller scales a Deployment only to 0 or 1 pods (the autoscaler, which adds more, runs as the
+# controller manager); autoscalers only of their own share's Deployment, budgets only of their own share's pods.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gitdepo-gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, services, secrets]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [deployments, deployments/scale]
+      - apiGroups: [autoscaling]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [horizontalpodautoscalers]
+      - apiGroups: [policy]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [poddisruptionbudgets]
+  matchConditions:
+    - name: the-controller
+      expression: request.userInfo.username == "system:serviceaccount:gitdepo:gitdepo"
+  variables:
+    # a DELETE has only the old object
+    - name: obj
+      expression: "request.operation == 'DELETE' ? oldObject : object"
+    - name: labels
+      expression: "has(variables.obj.metadata.labels) ? variables.obj.metadata.labels : {}"
+    - name: share
+      expression: "'gitdepo.io/share' in variables.labels ? variables.labels['gitdepo.io/share'] : ''"
+    - name: name
+      expression: "'gitdepo-git-' + variables.share"
+    - name: pod
+      # evaluated only for Deployments: variables are lazy
+      expression: object.spec.template.spec
+    # a Scale object has the Deployment's name but none of its labels (and no replicas when it scales to zero)
+    - name: scale
+      expression: "request.subResource == 'scale'"
+  validations:
+    - expression: >-
+        variables.scale ? (object.metadata.name.matches(r'^gitdepo-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
+        (!has(object.spec.replicas) || object.spec.replicas <= 1)) : (
+        'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
+        'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&
+        'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
+        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name)
+      message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
+        (has(object.spec.storageClassName) && object.spec.storageClassName.startsWith("gitdepo-") &&
+        object.spec.accessModes == ['ReadWriteMany'] && !has(object.spec.dataSource) &&
+        (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) &&
+        object.spec.volumeName == oldObject.spec.volumeName)))
+      message: >-
+        PVCs only of StorageClasses named gitdepo-..., ReadWriteMany, never created bound to an existing
+        volume (an update keeps the volume the binder chose)
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'services' || (object.spec.type == 'ClusterIP' && !has(object.spec.externalIPs))"
+      message: Services only of type ClusterIP
+    - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
+      message: Secrets only of type Opaque
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'deployments' || variables.scale || (
+        (!has(object.spec.replicas) || object.spec.replicas <= 4 ||
+        (request.operation == 'UPDATE' && has(oldObject.spec.replicas) && object.spec.replicas <= oldObject.spec.replicas)) &&
+        variables.pod.automountServiceAccountToken == false &&
+        (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
+        !has(variables.pod.serviceAccount) &&
+        !has(variables.pod.hostNetwork) && !has(variables.pod.hostPID) && !has(variables.pod.hostIPC) &&
+        variables.pod.securityContext.runAsNonRoot == true &&
+        !(has(object.spec.template.metadata.labels) && 'azure.workload.identity/use' in object.spec.template.metadata.labels) &&
+        variables.pod.volumes.all(v, has(v.emptyDir) || (has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == variables.name)) &&
+        !has(variables.pod.initContainers) && !has(variables.pod.ephemeralContainers) &&
+        variables.pod.containers.all(c, c.image == "ghcr.io/infinitedepo/gitdepo:261018.09.04" &&
+          (!has(c.ports) || c.ports.all(p, !has(p.hostPort))) &&
+          (!has(c.envFrom)) &&
+          (!has(c.env) || c.env.all(e, !has(e.valueFrom) || (has(e.valueFrom.secretKeyRef) && e.valueFrom.secretKeyRef.name == variables.name))) &&
+          c.securityContext.allowPrivilegeEscalation == false && !has(c.securityContext.privileged) &&
+          c.securityContext.capabilities.drop == ['ALL'] && !has(c.securityContext.capabilities.add)))
+      message: >-
+        Git pods only of the release image, at most 4 replicas (or no more than before), with their own share's PVC and Secret, non-root, without host access or
+        ports, privileges, a service account or workload identity, or other volume types
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'horizontalpodautoscalers' || (
+        object.spec.scaleTargetRef.kind == 'Deployment' && object.spec.scaleTargetRef.name == variables.name &&
+        object.spec.minReplicas >= 1 && object.spec.maxReplicas <= 4)
+      message: autoscalers only of their own share's Deployment, from 1 up to 4 pods
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'poddisruptionbudgets' || (
+        !has(object.spec.minAvailable) && has(object.spec.maxUnavailable) &&
+        type(object.spec.maxUnavailable) == int && object.spec.maxUnavailable == 1 &&
+        !has(object.spec.selector.matchExpressions) &&
+        object.spec.selector.matchLabels == {'app.kubernetes.io/name': 'gitdepo-git-pod', 'app.kubernetes.io/instance': "gitdepo", 'gitdepo.io/share': variables.share})
+      message: budgets only of their own share's Git pods, with maxUnavailable 1 (never one that blocks a drain)
+---
+# Source: gitdepo/templates/git-pods.yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gitdepo-gitdepo-git-pods
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  policyName: gitdepo-gitdepo-git-pods
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: gitdepo

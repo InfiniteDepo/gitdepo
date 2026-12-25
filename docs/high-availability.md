@@ -67,6 +67,21 @@ The Helm chart (`helm/gitdepo`) sets all of the above with `ha.enabled: true` an
 
 Git over HTTP of repositories in projects can run in project Git pods instead, kept by a controller in the instances: see [git-pods.md](git-pods.md).
 
+## PgBouncer
+
+Every instance keeps up to `[database] MAX_OPEN_CONNS` (default 30) connections, and the search pods theirs, so a server's `max_connections` limits how many instances you can run. PgBouncer pools them: the instances connect to it, and it shares a fixed number of server connections between them. The chart adds it with `pgbouncer.enabled` ([chart README](../helm/gitdepo/README.md#pgbouncer)); outside Kubernetes, the same settings apply.
+
+**Transaction pooling is safe for gitdepo**, and the chart's default: PgBouncer gives a client a server connection only for one transaction (or one statement outside a transaction). That breaks code that keeps state on a connection between transactions, which gitdepo doesn't:
+
+- **Prepared statements.** gitdepo's PostgreSQL driver is pgx (`jackc/pgx/v5` under xorm), which prepares each statement on the protocol level and caches it per connection. PgBouncer 1.22 or later tracks these (`max_prepared_statements` above 0; the chart sets 512, pgx's cache size) and prepares them again on whichever server connection runs them, including after pgx's `DEALLOCATE ALL`. Older PgBouncer versions, or `max_prepared_statements = 0`, need session mode (or `default_query_exec_mode=exec` in the connection string, which the chart doesn't set).
+- **No session state.** gitdepo takes no advisory locks, uses no `LISTEN`/`NOTIFY`, temporary tables, cursors held across transactions or `SET` of session settings: the locks between instances are in Redis (`[global_lock]`), and row locks (`SELECT … FOR UPDATE`, conditional `UPDATE`s) live inside one transaction. The one exception is `[database] SCHEMA`: the driver sets `search_path` once per connection, which transaction pooling would lose. The chart refuses `pgbouncer.poolMode: transaction` with `config.database.SCHEMA`; use `session`, or drop `SCHEMA` and set the search path on the role (`ALTER ROLE gitdepo SET search_path = gitdepo, public`).
+- **Long transactions** hold a server connection for their whole length (migrations at start, a large repository deletion, the audit purge). They don't break anything, but the pool must have room for them besides the short requests: `reserve_pool_size` adds connections when clients wait more than 5 seconds. A client waits at most `query_wait_timeout` (120 s) for a connection, then gets an error.
+- **Connections stay on one PgBouncer pod.** pgx keeps its connections until `[database] CONN_MAX_LIFETIME` (default never on PostgreSQL), so after a PgBouncer pod restarts, the instances' connections stay on the others. Set `CONN_MAX_LIFETIME` (the AKS production example uses `30m`) so they spread again.
+
+Checked with PgBouncer 1.22 in transaction mode (the chart's settings) in front of PostgreSQL 16: about 40 PostgreSQL integration tests (issues in parallel, pull request create, merge and merge queue, reviews, transfers, the audit log) pass through it, starting from an empty database (so the migrations ran through it too). With `max_prepared_statements = 0` the same tests fail with `prepared statement "stmtcache_…" already exists`.
+
+When a PgBouncer pod stops (rolling update, drain), the chart sends it `SIGINT` after its endpoint is removed: PgBouncer lets the transactions in flight finish, then closes. The instances' connections to that pod break; pgx opens new ones on the next query (to another pod), so a request in the middle of a transaction on that pod fails, as when a database fails over.
+
 ## Locks across instances (`[global_lock]`)
 
 Some changes must never run twice at once for the same object, because they work on one git repository or one set of rows. gitdepo takes a lock for each of them:

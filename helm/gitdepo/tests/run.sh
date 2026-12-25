@@ -39,6 +39,8 @@ helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$chart/examples/val
 helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml"
 helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
 helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" -f "$tests/values-search.yaml"
+helm lint --strict "$chart" -f "$tests/values-base.yaml" -f "$tests/values-ha.yaml" -f "$tests/values-pgbouncer.yaml"
+helm lint --strict "$chart" -n gitdepo -f "$tests/values-base.yaml" -f "$chart/examples/values-aks-production.yaml"
 
 golden ha-off                               # one instance: unchanged by the HA values
 golden ha-shared -f "$tests/values-ha.yaml" # several instances, in-chart Redis, data on the shared volume
@@ -46,6 +48,8 @@ golden aks -f "$chart/examples/values-aks.yaml"
 golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
 golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" --set gitPods.persistentVolumes=true --set gitPods.storageClassName=
 golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
+golden pgbouncer -f "$tests/values-ha.yaml" -f "$tests/values-pgbouncer.yaml"                # PgBouncer, TLS from the instances
+golden aks-production -f "$chart/examples/values-aks-production.yaml" # the 2,000-user AKS example (docs/runbooks)
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
@@ -73,6 +77,21 @@ refused "gitPods.storageClassName must be empty with gitPods.persistentVolumes" 
 if out=$(helm template gitdepo-with-a-long-name "$chart" -n gitdepo -f "$tests/values-base.yaml" "${pods[@]}" 2>&1) ||
 	! grep -qF "needs a release name of at most 16 characters" <<<"$out"; then
 	echo "FAIL: a long release name with gitPods.enabled should be refused"
+	failed=1
+fi
+
+pgb=(-f "$tests/values-pgbouncer.yaml")
+refused "pgbouncer.poolMode must be transaction or session" "${pgb[@]}" --set pgbouncer.poolMode=statement
+refused "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA" "${pgb[@]}" --set config.database.SCHEMA=gitdepo
+refused "pgbouncer.enabled needs a single database.host" "${pgb[@]}" --set 'database.host=a:5432\,b:5432'
+refused "pgbouncer.enabled needs database.host as host:port, not a socket" "${pgb[@]}" --set database.host=/run/postgresql
+refused "pgbouncer.replicas must be at least 1" "${pgb[@]}" --set pgbouncer.replicas=0
+refused "pgbouncer.enabled needs database.type postgres" "${pgb[@]}" --set database.type=mysql
+# session mode with a schema is allowed; one PgBouncer gets no budget; without tlsSecret the instances use no TLS to it
+out=$(render "${pgb[@]}" --set pgbouncer.poolMode=session --set config.database.SCHEMA=gitdepo --set pgbouncer.replicas=1 --set pgbouncer.tlsSecret=)
+if grep -q "name: gitdepo-pgbouncer$" <<<"$(grep -A3 "kind: PodDisruptionBudget" <<<"$out")" ||
+	! grep -qF 'GITEA__DATABASE__SSL_MODE, value: "disable"' <<<"$out" || ! grep -qF "pool_mode = session" <<<"$out"; then
+	echo "FAIL: pgbouncer with poolMode=session, one replica and no tlsSecret"
 	failed=1
 fi
 
