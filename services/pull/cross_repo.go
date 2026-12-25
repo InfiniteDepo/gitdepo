@@ -9,9 +9,13 @@ import (
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	unit_model "forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/structs"
 )
 
 // OrgAllowCrossRepoPullsKey is the user setting with which an organization allows pull requests between its
@@ -49,14 +53,15 @@ func SetOrgAllowCrossRepoPulls(ctx context.Context, org *user_model.User, allow 
 	})
 }
 
-// AllowsPullBetween reports whether a pull request from head into base may be opened: always within a fork family;
-// otherwise only between repositories of an organization that allows it ([repository.pull-request]
-// ALLOW_CROSS_REPO_IN_ORG), or of two organizations that both allow it (ALLOW_CROSS_REPO_ACROSS_ORGS). Read
-// permission on head is checked by the caller; whether the branches share history is checked when the pull request
-// is created (ErrNoSharedHistory).
-func AllowsPullBetween(ctx context.Context, head, base *repo_model.Repository) (bool, error) {
-	if repo_model.IsForkFamily(head, base) {
-		return true, nil
+// AllowsPullBetween reports whether a pull request from head into base may be opened by someone with headPerm on
+// head: always within a fork family; otherwise only between repositories of an organization that allows it
+// ([repository.pull-request] ALLOW_CROSS_REPO_IN_ORG), or of two organizations that both allow it
+// (ALLOW_CROSS_REPO_ACROSS_ORGS), and never when it would carry code into a more visible base (crossRepoExposes).
+// Read permission on head is checked by the caller; whether the branches share history is checked when the pull
+// request is created (ErrNoSharedHistory).
+func AllowsPullBetween(ctx context.Context, head, base *repo_model.Repository, headPerm access_model.Permission) (bool, error) {
+	if family, err := repo_model.IsForkFamily(ctx, head, base); err != nil || family {
+		return family, err
 	}
 	cfg := setting.Repository.PullRequest
 	if !cfg.AllowCrossRepoInOrg || head.OwnerID != base.OwnerID && !cfg.AllowCrossRepoAcrossOrgs {
@@ -73,7 +78,36 @@ func AllowsPullBetween(ctx context.Context, head, base *repo_model.Repository) (
 			return false, err
 		}
 	}
-	return true, nil
+	return !crossRepoExposes(head, base, headPerm), nil
+}
+
+// crossRepoExposes reports whether a pull request from head into base would show head's code to people who can't
+// read head: a pull request needs only read access to its head, so the head organization's private fork policy
+// applies to a private head, and a head less visible than base needs write access to head's code. Owners are loaded.
+func crossRepoExposes(head, base *repo_model.Repository, headPerm access_model.Permission) bool {
+	if visibilityRank(head) == 0 { // like a fork of a private repository
+		switch repo_module.EffectivePrivateForkPolicy(head.Owner) {
+		case user_model.PrivateForkAll:
+		case user_model.PrivateForkOrg:
+			if base.OwnerID != head.OwnerID {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return visibilityRank(head) < visibilityRank(base) && !headPerm.CanWrite(unit_model.TypeCode)
+}
+
+// visibilityRank orders who can read a repository: 0 private (repository or owner), 1 a limited owner, 2 public.
+func visibilityRank(repo *repo_model.Repository) int {
+	switch {
+	case repo.IsPrivate || repo.Owner.Visibility == structs.VisibleTypePrivate:
+		return 0
+	case repo.Owner.Visibility == structs.VisibleTypeLimited:
+		return 1
+	}
+	return 2
 }
 
 func onOff(b bool) string {

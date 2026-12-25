@@ -27,7 +27,6 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
-	"forgejo.org/services/branchworkflow"
 	"forgejo.org/services/mergequeue"
 	notify_service "forgejo.org/services/notify"
 	pull_service "forgejo.org/services/pull"
@@ -520,9 +519,9 @@ func handlePullRequestAutoMerge(pullID int64, sha string) {
 		}
 	}
 
-	alwaysDelete, err := branchworkflow.IsAlways(ctx, pr.BaseRepo)
+	alwaysDelete, err := repo_service.AlwaysDeletesHeadBranch(ctx, pr)
 	if err != nil {
-		log.Error("%d branchworkflow.IsAlways: %v", pr.ID, err)
+		log.Error("%d AlwaysDeletesHeadBranch: %v", pr.ID, err)
 	}
 	if scheduledPRM.DeleteBranchAfterMerge || alwaysDelete {
 		err := repo_service.DeleteBranchAfterMerge(ctx, doer, pr, headGitRepo)

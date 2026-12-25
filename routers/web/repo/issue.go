@@ -1898,7 +1898,19 @@ func ViewIssue(ctx *context.Context) {
 							ctx.Data["DeleteBranchLink"] = issue.Link() + "/cleanup"
 						}
 					}
-					ctx.Data["CanWriteToHeadRepo"] = true
+					// the maintainer edits switch: outside a fork family there are none to allow (#55)
+					family := pull.AllowMaintainerEdit
+					if !family {
+						if err := pull.LoadBaseRepo(ctx); err != nil {
+							ctx.ServerError("LoadBaseRepo", err)
+							return
+						}
+						if family, err = repo_model.IsForkFamily(ctx, pull.HeadRepo, pull.BaseRepo); err != nil {
+							ctx.ServerError("IsForkFamily", err)
+							return
+						}
+					}
+					ctx.Data["CanWriteToHeadRepo"] = family
 				}
 			}
 

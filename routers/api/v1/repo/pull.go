@@ -1221,7 +1221,7 @@ func MergePull(ctx *context.APIContext, pr *issues_model.PullRequest, form *form
 	}
 	log.Trace("Pull request merged: %d", pr.ID)
 
-	alwaysDelete, err := branchworkflow.IsAlways(ctx, ctx.Repo().Repository)
+	alwaysDelete, err := repo_service.AlwaysDeletesHeadBranch(ctx, pr)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "IsAlways", err)
 		return false
@@ -1310,12 +1310,17 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		if err == nil {
 			err = headRepo.LoadOwner(ctx)
 		}
-		if err != nil {
-			if repo_model.IsErrRepoNotExist(err) || user_model.IsErrUserNotExist(err) {
-				ctx.NotFound(fmt.Errorf("the head repository %s does not exist", headInfos[0]))
-			} else {
-				ctx.Error(http.StatusInternalServerError, "GetRepositoryByRef", err)
-			}
+		var permHead access_model.Permission
+		if err == nil {
+			permHead, err = access_model.GetUserRepoPermissionWithReducer(ctx, headRepo, ctx.Doer(), ctx.Reducer())
+		}
+		if err != nil && !repo_model.IsErrRepoNotExist(err) && !user_model.IsErrUserNotExist(err) {
+			ctx.Error(http.StatusInternalServerError, "GetRepositoryByRef", err)
+			return nil, nil, nil, "", ""
+		}
+		// a head repository the doer can't read answers exactly like a missing one
+		if err != nil || !permHead.CanRead(unit.TypeCode) {
+			ctx.NotFound()
 			return nil, nil, nil, "", ""
 		}
 		headUser = headRepo.Owner
@@ -1418,7 +1423,7 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		ctx.NotFound("Can't read headRepo UnitTypeCode")
 		return nil, nil, nil, "", ""
 	}
-	if allowed, err := pull_service.AllowsPullBetween(ctx, headRepo, baseRepo); err != nil || !allowed {
+	if allowed, err := pull_service.AllowsPullBetween(ctx, headRepo, baseRepo, permHead); err != nil || !allowed {
 		headGitRepo.Close()
 		if err != nil {
 			ctx.Error(http.StatusInternalServerError, "AllowsPullBetween", err)

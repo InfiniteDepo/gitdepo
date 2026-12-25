@@ -171,8 +171,8 @@ func IsUserAllowedToUpdate(ctx context.Context, pull *issues_model.PullRequest, 
 		return false, false, err
 	}
 
-	// between repositories that are not forks (#55) maintainers need write access to the head repository themselves
-	if pull.AllowMaintainerEdit && pull.HeadRepo != nil && repo_model.IsForkFamily(pull.HeadRepo, pull.BaseRepo) {
+	// AllowMaintainerEdit is only ever set within a fork family (SetAllowEdits, NewPullRequest)
+	if pull.AllowMaintainerEdit {
 		mergeAllowedMaintainer, err := IsUserAllowedToMerge(ctx, pr, baseRepoPerm, user)
 		if err != nil {
 			return false, false, err

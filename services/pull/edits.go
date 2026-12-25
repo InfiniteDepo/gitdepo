@@ -11,6 +11,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	access_model "forgejo.org/models/perm/access"
 	quota_model "forgejo.org/models/quota"
+	repo_model "forgejo.org/models/repo"
 	unit_model "forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/util"
@@ -83,6 +84,19 @@ func SetAllowEdits(ctx context.Context, doer *user_model.User, pr *issues_model.
 
 	if !permission.CanWrite(unit_model.TypeCode) {
 		return ErrUserHasNoPermissionForAction
+	}
+
+	// maintainer edits are decided when they are turned on, so a pull request keeps them whatever later happens to
+	// the fork chain: only within a fork family (#55), elsewhere base maintainers need write access to head of their own
+	if allow {
+		if err := pr.LoadBaseRepo(ctx); err != nil {
+			return err
+		}
+		if family, err := repo_model.IsForkFamily(ctx, pr.HeadRepo, pr.BaseRepo); err != nil {
+			return err
+		} else if !family {
+			return ErrUserHasNoPermissionForAction
+		}
 	}
 
 	pr.AllowMaintainerEdit = allow

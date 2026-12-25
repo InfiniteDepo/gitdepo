@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"forgejo.org/models/db"
@@ -489,13 +488,18 @@ func ParseCompareInfo(ctx *context.Context) *common.CompareInfo {
 			ctx.NotFound("ParseCompareInfo", nil)
 			return nil
 		}
-		ctx.Data["CanWriteToHeadRepo"] = permHead.CanWrite(unit.TypeCode)
-
-		allowed, err := pull_service.AllowsPullBetween(ctx, ci.HeadRepo, baseRepo)
+		allowed, err := pull_service.AllowsPullBetween(ctx, ci.HeadRepo, baseRepo, permHead)
 		if err != nil {
 			ctx.ServerError("AllowsPullBetween", err)
 			return nil
 		}
+		// the maintainer edits checkbox: outside a fork family there are none to allow (#55)
+		family, err := repo_model.IsForkFamily(ctx, ci.HeadRepo, baseRepo)
+		if err != nil {
+			ctx.ServerError("IsForkFamily", err)
+			return nil
+		}
+		ctx.Data["CanWriteToHeadRepo"] = family && permHead.CanWrite(unit.TypeCode)
 		if !allowed {
 			ci.PullNotAllowed = true
 			ctx.Data["PageIsComparePull"] = false
@@ -614,15 +618,31 @@ func crossRepoHeads(ctx *context.Context, baseRepo, headRepo *repo_model.Reposit
 		Actor:       ctx.Doer,
 		OwnerID:     baseRepo.OwnerID,
 		Private:     true,
-		UnitType:    unit.TypeCode,
 		OrderBy:     db.SearchOrderByAlphabetically,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(repos, func(r *repo_model.Repository) bool {
-		return r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty
-	}), nil
+	heads := make([]*repo_model.Repository, 0, len(repos))
+	for _, r := range repos {
+		if r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty {
+			continue
+		}
+		// the search finds repositories the doer can see, not necessarily their code
+		perm, err := access_model.GetUserRepoPermission(ctx, r, ctx.Doer)
+		if err != nil {
+			return nil, err
+		}
+		if !perm.CanRead(unit.TypeCode) {
+			continue
+		}
+		if ok, err := pull_service.AllowsPullBetween(ctx, r, baseRepo, perm); err != nil {
+			return nil, err
+		} else if ok {
+			heads = append(heads, r)
+		}
+	}
+	return heads, nil
 }
 
 // PrepareCompareDiff renders compare diff page

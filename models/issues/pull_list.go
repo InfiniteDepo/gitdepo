@@ -111,6 +111,8 @@ func CanMaintainerWriteToBranch(ctx context.Context, p access_model.Permission, 
 	}
 
 	for _, pr := range prs {
+		// AllowMaintainerEdit is only ever set within a fork family (services/pull SetAllowEdits, NewPullRequest), and
+		// is decided then, so a pull request keeps it whatever later happens to the fork chain (#55)
 		if pr.AllowMaintainerEdit {
 			// PR Poster must have write access to the head, so that when they turned on "AllowMaintainerEdit" they
 			// delegated that write access to the maintainers of the PR base.  If they don't currently have write
@@ -128,11 +130,6 @@ func CanMaintainerWriteToBranch(ctx context.Context, p access_model.Permission, 
 			err = pr.LoadBaseRepo(ctx)
 			if err != nil {
 				log.Error("LoadBaseRepo failed: %s", err)
-				continue
-			}
-			// between repositories that are not forks (#55) the maintainers of the base get nothing on the head: they
-			// need write access to the head repository of their own
-			if !repo_model.IsForkFamily(pr.HeadRepo, pr.BaseRepo) {
 				continue
 			}
 			prPerm, err := getUserRepoPermission(ctx, pr.BaseRepo, user)

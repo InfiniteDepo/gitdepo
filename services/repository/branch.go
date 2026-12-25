@@ -660,6 +660,23 @@ func IsBranchKept(err error) bool {
 	return ok
 }
 
+// AlwaysDeletesHeadBranch reports whether the "always delete the branch after merge" mode of pr's base repository
+// applies to its head branch: not in a head repository outside the base's fork family (#55), which the base's
+// settings don't govern. A head branch the merger chose to delete is deleted whatever this says.
+func AlwaysDeletesHeadBranch(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return false, err
+	}
+	always, err := branchworkflow.IsAlways(ctx, pr.BaseRepo)
+	if err != nil || !always || pr.HeadRepoID == pr.BaseRepoID {
+		return always, err
+	}
+	if err := pr.LoadHeadRepo(ctx); err != nil || pr.HeadRepo == nil {
+		return false, err
+	}
+	return repo_model.IsForkFamily(ctx, pr.HeadRepo, pr.BaseRepo)
+}
+
 // DeleteBranchAfterMerge deletes the head branch after a PR was merged associated with the head branch.
 func DeleteBranchAfterMerge(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, headRepo *git.Repository) error {
 	// The head branch of an AGit pull request ("<user>/<topic>") is not a real branch and can match an unrelated one.

@@ -475,11 +475,6 @@ func MergeStack(ctx *context.Context) {
 
 	base := ""
 	if len(merged) > 0 {
-		alwaysDelete, err := branchworkflow.IsAlways(workCtx, ctx.Repo.Repository)
-		if err != nil {
-			ctx.ServerError("IsAlways", err)
-			return
-		}
 		var kept []string
 		for _, index := range merged {
 			mpr, err := issues_model.GetPullRequestByIndex(workCtx, ctx.Repo.Repository.ID, index)
@@ -499,6 +494,11 @@ func MergeStack(ctx *context.Context) {
 			base = mpr.BaseBranch
 			if err := stopTimerIfAvailable(workCtx, ctx.Doer, mpr.Issue); err != nil {
 				ctx.ServerError("stopTimerIfAvailable", err)
+				return
+			}
+			alwaysDelete, err := repo_service.AlwaysDeletesHeadBranch(workCtx, mpr)
+			if err != nil {
+				ctx.ServerError("AlwaysDeletesHeadBranch", err)
 				return
 			}
 			if !form.DeleteBranchAfterMerge && !alwaysDelete {

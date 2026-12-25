@@ -1828,7 +1828,7 @@ func MergePullRequest(ctx *context.Context) {
 
 	log.Trace("Pull request merged: %d", pr.ID)
 
-	alwaysDelete, err := branchworkflow.IsAlways(workCtx, ctx.Repo.Repository)
+	alwaysDelete, err := repo_service.AlwaysDeletesHeadBranch(workCtx, pr)
 	if err != nil {
 		ctx.ServerError("IsAlways", err)
 		return

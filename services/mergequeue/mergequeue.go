@@ -41,7 +41,6 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
-	"forgejo.org/services/branchworkflow"
 	issue_service "forgejo.org/services/issue"
 	notify_service "forgejo.org/services/notify"
 	pull_service "forgejo.org/services/pull"
@@ -875,9 +874,9 @@ func (p *pass) finishMerge(it *item) {
 // deleteHeadBranch deletes the head branch of a merged pull request if that was asked for, or the repository always
 // does it
 func (p *pass) deleteHeadBranch(it *item) {
-	alwaysDelete, err := branchworkflow.IsAlways(p.ctx, p.repo)
+	alwaysDelete, err := repo_service.AlwaysDeletesHeadBranch(p.ctx, it.pr)
 	if err != nil {
-		log.Error("branchworkflow.IsAlways: %v", err)
+		log.Error("AlwaysDeletesHeadBranch: %v", err)
 	}
 	if !it.DeleteBranch && !alwaysDelete {
 		return

@@ -22,10 +22,45 @@ func GetRepositoriesByForkID(ctx context.Context, forkID int64) ([]*Repository, 
 		Find(&repos)
 }
 
-// IsForkFamily reports whether a and b are the same repository, one is a fork of the other, or both are forks of
-// the same repository.
-func IsForkFamily(a, b *Repository) bool {
-	return a.ID == b.ID || a.ForkID == b.ID || b.ForkID == a.ID || a.ForkID != 0 && a.ForkID == b.ForkID
+// maxForkDepth bounds the walk up a fork chain.
+const maxForkDepth = 64
+
+// forkRootID returns the ID of the repository at the root of repo's fork chain: the first one, walking up ForkID,
+// that is no fork or whose parent is gone.
+func forkRootID(ctx context.Context, repo *Repository) (int64, error) {
+	id, forkID := repo.ID, repo.ForkID
+	for range maxForkDepth {
+		if forkID == 0 {
+			break
+		}
+		parent := new(Repository)
+		has, err := db.GetEngine(ctx).ID(forkID).Cols("id", "fork_id").NoAutoCondition().Get(parent)
+		if err != nil {
+			return 0, err
+		}
+		if !has {
+			break
+		}
+		id, forkID = parent.ID, parent.ForkID
+	}
+	return id, nil
+}
+
+// IsForkFamily reports whether a and b are the same repository or have the same root in their fork chains (a fork
+// of a fork of b, two forks of one repository, ...).
+func IsForkFamily(ctx context.Context, a, b *Repository) (bool, error) {
+	if a.ID == b.ID || a.ForkID == b.ID || b.ForkID == a.ID || a.ForkID != 0 && a.ForkID == b.ForkID {
+		return true, nil
+	}
+	if a.ForkID == 0 && b.ForkID == 0 {
+		return false, nil
+	}
+	rootA, err := forkRootID(ctx, a)
+	if err != nil {
+		return false, err
+	}
+	rootB, err := forkRootID(ctx, b)
+	return err == nil && rootA == rootB, err
 }
 
 // GetForkedRepo checks if given user has already forked a repository with given ID.

@@ -67,6 +67,18 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return err
 	}
+	// outside a fork family (#55) there are no maintainer edits, and the branches must share history
+	family := pr.HeadRepoID == pr.BaseRepoID
+	if !family {
+		if err := pr.LoadHeadRepo(ctx); err != nil {
+			return err
+		}
+		var err error
+		if family, err = repo_model.IsForkFamily(ctx, pr.HeadRepo, pr.BaseRepo); err != nil {
+			return err
+		}
+		pr.AllowMaintainerEdit = pr.AllowMaintainerEdit && family
+	}
 	ctx, unlock, err := repo_module.LockWrite(ctx, pr.BaseRepo)
 	if err != nil {
 		return err
@@ -75,8 +87,7 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 
 	testPatchCtx, err := testPatch(ctx, pr)
 	defer testPatchCtx.close()
-	// a pull request between two repositories needs history they share; only forks are sure to have it (#55)
-	if testPatchCtx.noMergeBase && pr.HeadRepoID != pr.BaseRepoID {
+	if testPatchCtx.noMergeBase && !family {
 		return ErrNoSharedHistory
 	}
 	if err != nil {
