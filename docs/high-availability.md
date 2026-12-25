@@ -109,6 +109,7 @@ Some changes must never run twice at once for the same object, because they work
 | `bitbucket_import_<organization ID>` | a Bitbucket import runs into an organization (a second one is refused) |
 | `saml_assertion_<source ID>_<hash>`, `saml_logout_<source ID>_<hash>` | a SAML assertion or logout request ID is checked and marked as used (a concurrent second use is refused as a replay) |
 | `secret_poster_notices_<user ID>_<day>` | the daily count of secret alert mails to a poster is read and raised |
+| `ai_stream_<user ID>_<n>` | a user's request to an [AI provider](ai.md) is open (`n` is 0 or 1: at most two per user over all instances; a third is refused as busy, and a request whose lock is lost is cancelled) |
 | `git_pods_controller` | an instance is the [Git pods](git-pods.md) controller (the others try again every 5 seconds) |
 | `git_pod_scale_<share>` | a change of a share's Git pod replicas and state: a wake, the controller's idle scale-down and repairs ([Git pods](git-pods.md#scale-to-zero-and-wake)) |
 
