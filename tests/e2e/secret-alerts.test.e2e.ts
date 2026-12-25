@@ -42,10 +42,10 @@ test.describe('a writer', () => {
     await page.locator('select[name="type"]').selectOption({value: ''});
     await page.getByRole('button', {name: 'Filter', exact: true}).click();
     await expect(rows(page)).toHaveCount(5);
-    await page.getByRole('searchbox').fill('deploy/certs');
+    await page.locator('.page-content').getByRole('searchbox').fill('deploy/certs');
     await page.getByRole('button', {name: 'Filter', exact: true}).click();
     await expect(rows(page)).toHaveCount(1);
-    await page.getByRole('searchbox').fill('nothing-like-this');
+    await page.locator('.page-content').getByRole('searchbox').fill('nothing-like-this');
     await page.getByRole('button', {name: 'Filter', exact: true}).click();
     await page.getByRole('link', {name: 'Clear filters'}).click();
     await expect(rows(page)).toHaveCount(5);

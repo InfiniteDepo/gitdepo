@@ -66,10 +66,10 @@ test.describe('an organization owner', () => {
 
     // the repository search, and what an empty answer says
     await page.locator('select[name="type"]').selectOption('');
-    await page.getByRole('searchbox').fill('lists-api');
+    await page.locator('.page-content').getByRole('searchbox').fill('lists-api');
     await page.getByRole('button', {name: 'Search', exact: true}).click();
     await expect(rows(page)).toHaveCount(2);
-    await page.getByRole('searchbox').fill('no-such-repository');
+    await page.locator('.page-content').getByRole('searchbox').fill('no-such-repository');
     await page.getByRole('button', {name: 'Search', exact: true}).click();
     await expect(page.locator('#secret-search-none')).toContainText('No alerts match the filter.');
     await expect(page.locator('#secret-search-none')).toContainText('Repositories with secret scanning turned off are not listed.');
@@ -78,7 +78,7 @@ test.describe('an organization owner', () => {
     await expect(rows(page)).toHaveCount(3);
 
     // the download posts the filters and sends the file: no secret, a link to each alert
-    await page.getByRole('searchbox').fill('lists-api');
+    await page.locator('.page-content').getByRole('searchbox').fill('lists-api');
     await page.getByRole('button', {name: 'Search', exact: true}).click();
     const [download] = await Promise.all([
       page.waitForEvent('download'),
