@@ -76,6 +76,10 @@ var (
 		// Repository editor settings
 		Editor struct {
 			LineWrapExtensions []string
+			// MaxChangeFiles is the most files one change of the contents API may name (0 = no limit)
+			MaxChangeFiles int `ini:"MAX_CHANGE_FILES"`
+			// LFSThreshold refuses a file above this size (bytes, 0 = off) that LFS does not track
+			LFSThreshold int64 `ini:"LFS_THRESHOLD"`
 		} `ini:"-"`
 
 		// Repository upload settings
@@ -202,8 +206,13 @@ var (
 		// Repository editor settings
 		Editor: struct {
 			LineWrapExtensions []string
+			// MaxChangeFiles is the most files one change of the contents API may name (0 = no limit)
+			MaxChangeFiles int `ini:"MAX_CHANGE_FILES"`
+			// LFSThreshold refuses a file above this size (bytes, 0 = off) that LFS does not track
+			LFSThreshold int64 `ini:"LFS_THRESHOLD"`
 		}{
 			LineWrapExtensions: strings.Split(".txt,.md,.markdown,.mdown,.mkd,.livemd,", ","),
+			MaxChangeFiles:     1000,
 		},
 
 		// Repository upload settings

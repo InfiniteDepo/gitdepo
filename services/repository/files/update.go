@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -19,9 +18,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
-	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
-	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	asymkey_service "forgejo.org/services/asymkey"
 )
@@ -59,6 +56,9 @@ type ChangeRepoFilesOptions struct {
 	Dates                   *CommitDateOptions
 	Signoff                 bool
 	ForceOverwriteNewBranch bool
+	// BaseCommitID, when set, is the commit OldBranch must point at: the commit gets it as
+	// parent and lands only if the branch still points there when it is pushed.
+	BaseCommitID string
 }
 
 type RepoFileOptions struct {
@@ -132,6 +132,16 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		}
 		treePaths = append(treePaths, treePath)
 	}
+	if err := checkChangeSet(opts.Files); err != nil {
+		return nil, err
+	}
+	if opts.BaseCommitID != "" {
+		id, err := git.NewIDFromString(opts.BaseCommitID)
+		if err != nil || id.Type().Name() != repo.ObjectFormatName {
+			return nil, ErrInvalidBaseCommit{Given: opts.BaseCommitID}
+		}
+		opts.BaseCommitID = id.String()
+	}
 
 	// A NewBranch can be specified for the file to be created/updated in a new branch.
 	// Check to make sure the branch does not already exist, otherwise we can't proceed.
@@ -174,6 +184,10 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		}
 		hasOldBranch = false
 		opts.LastCommitID = ""
+		if opts.BaseCommitID != "" {
+			// the branch has no commit yet, so it can't point at the base
+			return nil, models.ErrCommitIDDoesNotMatch{GivenCommitID: opts.BaseCommitID}
+		}
 	}
 	if hasOldBranch {
 		if err := t.SetDefaultIndex(); err != nil {
@@ -181,22 +195,8 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		}
 	}
 
-	for _, file := range opts.Files {
-		if file.Operation == "delete" {
-			// Get the files in the index
-			filesInIndex, err := t.LsFiles(file.TreePath)
-			if err != nil {
-				return nil, fmt.Errorf("DeleteRepoFile: %w", err)
-			}
-
-			// Find the file we want to delete in the index
-			inFilelist := slices.Contains(filesInIndex, file.TreePath)
-			if !inFilelist {
-				return nil, models.ErrRepoFileDoesNotExist{
-					Path: file.TreePath,
-				}
-			}
-		}
+	if err := checkDeletedFilesExist(t, opts.Files); err != nil {
+		return nil, err
 	}
 
 	if hasOldBranch {
@@ -205,11 +205,16 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		if err != nil {
 			return nil, err // Couldn't get a commit for the branch
 		}
+		if opts.BaseCommitID != "" && opts.BaseCommitID != actualBaseCommit.ID.String() {
+			return nil, models.ErrCommitIDDoesNotMatch{GivenCommitID: opts.BaseCommitID, CurrentCommitID: actualBaseCommit.ID.String()}
+		}
 
 		var lastKnownCommit git.ObjectID // when nil, the sha provided in the opts.Files must match the current blob-sha
 		if opts.OldBranch != opts.NewBranch {
 			// when creating a new branch, ignore if a file has been changed in the meantime
 			// (such changes will visible when doing the merge)
+			lastKnownCommit = actualBaseCommit.ID
+		} else if opts.BaseCommitID != "" {
 			lastKnownCommit = actualBaseCommit.ID
 		} else if opts.LastCommitID != "" {
 			lastKnownCommit, err = t.gitRepo.ConvertToGitID(opts.LastCommitID)
@@ -230,21 +235,8 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		}
 	}
 
-	contentStore := lfs.NewContentStore()
-	for _, file := range opts.Files {
-		switch file.Operation {
-		case "create", "update":
-			if err := CreateOrUpdateFile(ctx, t, file, contentStore, repo.ID, hasOldBranch); err != nil {
-				return nil, err
-			}
-		case "delete":
-			// Remove the file from the index
-			if err := t.RemoveFilesFromIndex(file.TreePath); err != nil {
-				return nil, err
-			}
-		default:
-			return nil, fmt.Errorf("invalid file operation: %s %s, supported operations are create, update, delete", file.Operation, file.Options.treePath)
-		}
+	if err := applyChanges(ctx, t, opts.Files, repo.ID, hasOldBranch); err != nil {
+		return nil, err
 	}
 
 	// Now write the tree
@@ -264,9 +256,20 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		return nil, err
 	}
 
-	// Then push this tree to NewBranch
-	if err := t.Push(doer, commitHash, opts.NewBranch, opts.ForceOverwriteNewBranch); err != nil {
-		log.Error("%T %v", err, err)
+	// Then push this tree to NewBranch. With a base commit the push carries it as the
+	// expected old value, so the branch moves only if it still points there.
+	lease := ""
+	if opts.BaseCommitID != "" && opts.NewBranch == opts.OldBranch {
+		lease = git.BranchPrefix + opts.NewBranch + ":" + opts.BaseCommitID
+	}
+	if err := t.PushWithLease(doer, commitHash, opts.NewBranch, opts.ForceOverwriteNewBranch, lease); err != nil {
+		if git.IsErrPushOutOfDate(err) && opts.NewBranch == opts.OldBranch {
+			current, _ := gitRepo.GetRefCommitID(git.BranchPrefix + opts.NewBranch)
+			return nil, models.ErrCommitIDDoesNotMatch{GivenCommitID: opts.LastCommitID, CurrentCommitID: current}
+		}
+		if !git.IsErrPushRejected(err) {
+			log.Error("%T %v", err, err)
+		}
 		return nil, err
 	}
 
@@ -275,7 +278,11 @@ func ChangeRepoFiles(ctx context.Context, repo *repo_model.Repository, doer *use
 		return nil, err
 	}
 
-	filesResponse, err := GetFilesResponseFromCommit(ctx, repo, commit, opts.NewBranch, treePaths)
+	ref := opts.NewBranch
+	if opts.BaseCommitID != "" {
+		ref = commitHash // the branch may have moved on since: describe this commit
+	}
+	filesResponse, err := GetFilesResponseFromCommit(ctx, repo, commit, ref, treePaths)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +311,9 @@ func handleCheckErrors(file *ChangeRepoFile, actualBaseCommit *git.Commit, lastK
 		fromEntry, err := actualBaseCommit.GetTreeEntryByPath(file.Options.fromTreePath)
 		if err != nil {
 			return err
+		}
+		if fromEntry.IsDir() {
+			return models.ErrRepoFileDoesNotExist{Path: file.Options.fromTreePath}
 		}
 		if file.SHA != "" {
 			// If a SHA was given and the SHA given doesn't match the SHA of the fromTreePath, throw error
@@ -380,91 +390,6 @@ func handleCheckErrors(file *ChangeRepoFile, actualBaseCommit *git.Commit, lastK
 				return models.ErrRepoFileAlreadyExists{
 					Path: file.Options.treePath,
 				}
-			}
-		}
-	}
-
-	return nil
-}
-
-// CreateOrUpdateFile handles creating or updating a file for ChangeRepoFiles
-func CreateOrUpdateFile(ctx context.Context, t *TemporaryUploadRepository, file *ChangeRepoFile, contentStore *lfs.ContentStore, repoID int64, hasOldBranch bool) error {
-	// Get the two paths (might be the same if not moving) from the index if they exist
-	filesInIndex, err := t.LsFiles(file.TreePath, file.FromTreePath)
-	if err != nil {
-		return fmt.Errorf("UpdateRepoFile: %w", err)
-	}
-	// If is a new file (not updating) then the given path shouldn't exist
-	if file.Operation == "create" {
-		if slices.Contains(filesInIndex, file.TreePath) {
-			return models.ErrRepoFileAlreadyExists{
-				Path: file.TreePath,
-			}
-		}
-	}
-
-	// Remove the old path from the tree
-	if file.Options.fromTreePath != file.Options.treePath && len(filesInIndex) > 0 {
-		for _, indexFile := range filesInIndex {
-			if indexFile == file.Options.fromTreePath {
-				if err := t.RemoveFilesFromIndex(file.FromTreePath); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	treeObjectContentReader := file.ContentReader
-	var lfsMetaObject *git_model.LFSMetaObject
-	if setting.LFS.StartServer && hasOldBranch {
-		// Check there is no way this can return multiple infos
-		filterAttribute, err := t.gitRepo.GitAttributeFirst("", file.Options.treePath, "filter")
-		if err != nil {
-			return err
-		}
-
-		if filterAttribute == "lfs" {
-			// OK so we are supposed to LFS this data!
-			pointer, err := lfs.GeneratePointer(treeObjectContentReader)
-			if err != nil {
-				return err
-			}
-			lfsMetaObject = &git_model.LFSMetaObject{Pointer: pointer, RepositoryID: repoID}
-			treeObjectContentReader = strings.NewReader(pointer.StringContent())
-		}
-	}
-
-	// Add the object to the database
-	objectHash, err := t.HashObject(treeObjectContentReader)
-	if err != nil {
-		return err
-	}
-
-	// Add the object to the index
-	if err := t.AddObjectToIndex(file.Options.entryMode.String(), objectHash, file.Options.treePath); err != nil {
-		return err
-	}
-
-	if lfsMetaObject != nil {
-		// We have an LFS object - create it
-		lfsMetaObject, err = git_model.NewLFSMetaObject(ctx, lfsMetaObject.RepositoryID, lfsMetaObject.Pointer)
-		if err != nil {
-			return err
-		}
-		exist, err := contentStore.Exists(lfsMetaObject.Pointer)
-		if err != nil {
-			return err
-		}
-		if !exist {
-			_, err := file.ContentReader.Seek(0, io.SeekStart)
-			if err != nil {
-				return err
-			}
-			if err := contentStore.Put(lfsMetaObject.Pointer, file.ContentReader); err != nil {
-				if _, err2 := git_model.RemoveLFSMetaObjectByOid(ctx, repoID, lfsMetaObject.Oid); err2 != nil {
-					return fmt.Errorf("unable to remove failed inserted LFS object %s: %v (Prev Error: %w)", lfsMetaObject.Oid, err2, err)
-				}
-				return err
 			}
 		}
 	}

@@ -490,7 +490,7 @@ func ChangeFiles(ctx *context.APIContext) {
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 	//   "409":
-	//     "$ref": "#/responses/conflict"
+	//     "$ref": "#/responses/ChangeFilesConflict"
 	//   "413":
 	//     "$ref": "#/responses/quotaExceeded"
 	//   "422":
@@ -540,6 +540,7 @@ func ChangeFiles(ctx *context.APIContext) {
 		},
 		Signoff:                 apiOpts.Signoff,
 		ForceOverwriteNewBranch: apiOpts.ForceOverwriteNewBranch,
+		BaseCommitID:            apiOpts.BaseSHA,
 	}
 	if opts.Dates.Author.IsZero() {
 		opts.Dates.Author = time.Now()
@@ -789,13 +790,25 @@ func handleCreateOrUpdateFileError(ctx *context.APIContext, err error) {
 		ctx.Error(http.StatusUnprocessableEntity, "Invalid", err)
 		return
 	}
-	if models.IsErrCommitIDDoesNotMatch(err) ||
-		models.IsErrSHADoesNotMatch(err) {
+	if e, ok := err.(models.ErrCommitIDDoesNotMatch); ok {
+		ctx.JSON(http.StatusConflict, api.ChangeFilesConflict{Message: err.Error(), URL: setting.API.SwaggerURL, CurrentSHA: e.CurrentCommitID})
+		return
+	}
+	if errors.As(err, new(files_service.ErrTooManyFiles)) || errors.As(err, new(files_service.ErrInvalidBaseCommit)) ||
+		errors.As(err, new(files_service.ErrFileAboveLFSThreshold)) {
+		ctx.Error(http.StatusUnprocessableEntity, "Invalid", err)
+		return
+	}
+	if models.IsErrSHADoesNotMatch(err) {
 		ctx.Error(http.StatusConflict, "Conflict", err)
 		return
 	}
 	if git_model.IsErrBranchNotExist(err) || git.IsErrBranchNotExist(err) {
 		ctx.Error(http.StatusNotFound, "BranchDoesNotExist", err)
+		return
+	}
+	if models.IsErrRepoFileDoesNotExist(err) || git.IsErrNotExist(err) {
+		ctx.Error(http.StatusNotFound, "FileDoesNotExist", err)
 		return
 	}
 

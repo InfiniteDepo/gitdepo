@@ -16027,7 +16027,7 @@
             "$ref": "#/responses/notFound"
           },
           "409": {
-            "$ref": "#/responses/conflict"
+            "$ref": "#/responses/ChangeFilesConflict"
           },
           "413": {
             "$ref": "#/responses/quotaExceeded"
@@ -35785,7 +35785,7 @@
           "x-go-name": "FromPath"
         },
         "operation": {
-          "description": "indicates what to do with the file",
+          "description": "indicates what to do with the file; an update with `from_path` renames the file",
           "type": "string",
           "enum": [
             "create",
@@ -35807,6 +35807,26 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ChangeFilesConflict": {
+      "description": "ChangeFilesConflict is the answer when the branch does not point at the expected commit",
+      "type": "object",
+      "properties": {
+        "current_sha": {
+          "description": "the commit the branch points at now, empty if it has none",
+          "type": "string",
+          "x-go-name": "CurrentSHA"
+        },
+        "message": {
+          "type": "string",
+          "x-go-name": "Message"
+        },
+        "url": {
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ChangeFilesOptions": {
       "description": "ChangeFilesOptions options for creating, updating or deleting multiple files\nNote: `author` and `committer` are optional (if only one is given, it will be used for the other, otherwise the authenticated user will be used)",
       "type": "object",
@@ -35816,6 +35836,11 @@
       "properties": {
         "author": {
           "$ref": "#/definitions/Identity"
+        },
+        "base_sha": {
+          "description": "base_sha (optional) is the commit `branch` must point at: the new commit gets it as\nparent and lands only if the branch still points there, else the answer is 409 with\nthe current commit. File `sha`s are not needed for update and delete when it is given.",
+          "type": "string",
+          "x-go-name": "BaseSHA"
         },
         "branch": {
           "description": "branch (optional) to base this file from. if not given, the default branch is used",
@@ -48584,6 +48609,12 @@
         "items": {
           "$ref": "#/definitions/BranchProtection"
         }
+      }
+    },
+    "ChangeFilesConflict": {
+      "description": "ChangeFilesConflict",
+      "schema": {
+        "$ref": "#/definitions/ChangeFilesConflict"
       }
     },
     "ChangedFileList": {

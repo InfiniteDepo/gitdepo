@@ -70,7 +70,7 @@ func (o *UpdateFileOptions) Branch() string {
 
 // ChangeFileOperation for creating, updating or deleting a file
 type ChangeFileOperation struct {
-	// indicates what to do with the file
+	// indicates what to do with the file; an update with `from_path` renames the file
 	// required: true
 	// enum: ["create", "update", "delete"]
 	Operation string `json:"operation" binding:"Required"`
@@ -92,6 +92,18 @@ type ChangeFilesOptions struct {
 	// list of file operations
 	// required: true
 	Files []*ChangeFileOperation `json:"files" binding:"Required"`
+	// base_sha (optional) is the commit `branch` must point at: the new commit gets it as
+	// parent and lands only if the branch still points there, else the answer is 409 with
+	// the current commit. File `sha`s are not needed for update and delete when it is given.
+	BaseSHA string `json:"base_sha" binding:"MaxSize(64)"`
+}
+
+// ChangeFilesConflict is the answer when the branch does not point at the expected commit
+type ChangeFilesConflict struct {
+	Message string `json:"message"`
+	URL     string `json:"url"`
+	// the commit the branch points at now, empty if it has none
+	CurrentSHA string `json:"current_sha"`
 }
 
 // Branch returns branch name

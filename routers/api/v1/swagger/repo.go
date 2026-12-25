@@ -449,6 +449,13 @@ type swaggerFilesResponse struct {
 	Body api.FilesResponse `json:"body"`
 }
 
+// ChangeFilesConflict
+// swagger:response ChangeFilesConflict
+type swaggerChangeFilesConflict struct {
+	// in: body
+	Body api.ChangeFilesConflict `json:"body"`
+}
+
 // ContentsResponse
 // swagger:response ContentsResponse
 type swaggerContentsResponse struct {
