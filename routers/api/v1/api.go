@@ -1266,6 +1266,7 @@ func Routes() *web.Route {
 					})
 					m.Get("/refs", repo.GetGitAllRefs)
 					m.Get("/refs/*", repo.GetGitRefs)
+					m.Patch("/refs/*", reqToken(), reqRepoWriter(unit.TypeCode), mustNotBeArchived(), bind(api.UpdateGitRefOption{}), repo.UpdateGitRef)
 					m.Get("/trees/{sha}", repo.GetTree)
 					m.Get("/blobs", repo.GetBlobs)
 					m.Get("/blobs/{sha}", repo.GetBlob)

@@ -203,6 +203,9 @@ type swaggerParameterBodies struct {
 	CreateBranchRepoOption api.CreateBranchRepoOption
 
 	// in:body
+	UpdateGitRefOption api.UpdateGitRefOption
+
+	// in:body
 	DeleteBranchesOption api.DeleteBranchesOption
 
 	// in:body
