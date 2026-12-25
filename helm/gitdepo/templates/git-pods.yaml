@@ -42,6 +42,13 @@ subjects:
 {{- if .Values.gitPods.admissionPolicy.enabled }}
 {{- $sa := printf "system:serviceaccount:%s:%s" .Release.Namespace (include "gitdepo.serviceAccountName" .) }}
 {{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- /* the share names of the kinds in gitPods.shareKinds, as modules/gitpod ShareKind matches them; a DELETE takes
+     every kind, so the objects of a kind taken off the list can still be removed */}}
+{{- $kinds := dict "project" "p-[1-9][0-9]*(-o[1-9][0-9]*)?" "org_direct" "o-[1-9][0-9]*-direct" "personal" "u-[1-9][0-9]*" }}
+{{- $patterns := list }}
+{{- range .Values.gitPods.shareKinds }}{{ $patterns = append $patterns (get $kinds .) }}{{ end }}
+{{- $shares := printf "(%s)" (join "|" $patterns) }}
+{{- $allShares := printf "(%s|%s|%s)" $kinds.project $kinds.org_direct $kinds.personal }}
 ---
 # An example: everything the controller creates, changes or deletes must be a labelled Git pod object of this release
 # named <release>-git-<share> after its gitdepo.io/share label; PVCs only of StorageClasses named for the release
@@ -97,12 +104,13 @@ spec:
       expression: "request.subResource == 'scale'"
   validations:
     - expression: >-
-        variables.scale ? (object.metadata.name.matches(r'^{{ regexQuoteMeta .Release.Name }}-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
+        variables.scale ? (object.metadata.name.matches(r'^{{ regexQuoteMeta .Release.Name }}-git-{{ $shares }}$') &&
         (!has(object.spec.replicas) || object.spec.replicas <= 1)) : (
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == {{ .Release.Name | quote }} &&
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
-        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name)
+        variables.share.matches(request.operation == 'DELETE' ? '^{{ $allShares }}$' : '^{{ $shares }}$') &&
+        variables.obj.metadata.name == variables.name)
       message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
