@@ -142,14 +142,22 @@ func Storage(ctx *context.Context) {
 		type gitPod struct {
 			*repo_model.GitPodShare
 			Project *repo_model.RepoGroup
+			Owner   *user_model.User // who the organization direct or personal share was made for (the repositories' owner may differ after a transfer)
 		}
 		ids := make([]int64, 0, len(rows))
+		ownerIDs := make([]int64, 0, len(rows))
 		for _, r := range rows {
 			ids = append(ids, repo_model.ShareProjectID(r.Share))
+			ownerIDs = append(ownerIDs, repo_model.ShareOwnerID(r.Share))
 		}
 		projects := map[int64]*repo_model.RepoGroup{}
 		if err := db.GetEngine(ctx).In("id", ids).Find(&projects); err != nil {
 			ctx.ServerError("Find projects", err)
+			return
+		}
+		shareOwners := map[int64]*user_model.User{}
+		if err := db.GetEngine(ctx).In("id", ownerIDs).Find(&shareOwners); err != nil {
+			ctx.ServerError("Find share owners", err)
 			return
 		}
 		var shares []noVolume
@@ -158,11 +166,15 @@ func Storage(ctx *context.Context) {
 			if r.State == repo_model.GitPodNoVolume {
 				shares = append(shares, noVolume{r.Share, gitpods.PVName(r.Share), r.Since})
 			}
-			pods = append(pods, gitPod{r, projects[repo_model.ShareProjectID(r.Share)]})
+			pods = append(pods, gitPod{r, projects[repo_model.ShareProjectID(r.Share)], shareOwners[repo_model.ShareOwnerID(r.Share)]})
 		}
 		ctx.Data["GitPodsNoVolume"] = shares
 		ctx.Data["GitPods"] = pods
 		ctx.Data["GitPodsIdleTimeout"] = setting.GitPods.IdleTimeout
+		if setting.GitPods.ShareKinds[setting.GitPodSharePersonal] {
+			ctx.Data["GitPodsPersonal"] = true
+			ctx.Data["GitPodsPersonalIdleTimeout"] = setting.GitPods.PersonalIdleTimeout
+		}
 	}
 	ctx.Data["Total"] = count
 	ctx.Data["Owners"] = owners

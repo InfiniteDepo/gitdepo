@@ -1,8 +1,8 @@
 // Copyright 2026 The gitdepo contributors. All rights reserved.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package gitpod runs git over HTTP in project Git pods (docs/git-pods.md): the main instances call Run for a
-// repository on a project share, and the Git pod of that share (gitdepo git-pod, Handler) runs git on its own volume.
+// Package gitpod runs git over HTTP in Git pods (docs/git-pods.md): the main instances call Run for a repository on
+// a routed share, and the Git pod of that share (gitdepo git-pod, Handler) runs git on its own volume.
 // Every request carries a token that names the share, the repository folder, the git service and a hash of the
 // forwarded environment, signed with the share's own key (ShareKey: derived from [git_pods] TOKEN_KEY, which only the
 // main instances hold; a Git pod has only its share's key) and valid once for TokenLifetime. The hooks git runs in a Git pod reach the internal
@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,8 +41,8 @@ const TokenLifetime = time.Minute
 // ini file; `gitdepo git-pod` reads it and removes it from its environment before anything runs git.
 const ShareKeyEnv = "GITDEPO_GIT_POD_SHARE_KEY"
 
-// UnavailableMessage is what a git request answers while the Git pod of its project can't be reached.
-const UnavailableMessage = "This project's Git server is starting, try again in a moment"
+// UnavailableMessage is what a git request answers while the Git pod of its share can't be reached.
+const UnavailableMessage = "This repository's Git server is starting, try again in a moment"
 
 // UnavailableRetryAfter is the Retry-After, in seconds, of a refusal with UnavailableMessage.
 const UnavailableRetryAfter = 10
@@ -49,15 +50,40 @@ const UnavailableRetryAfter = 10
 // ErrUnavailable is a Git pod that can't be reached (not started yet, restarting).
 var ErrUnavailable = errors.New(UnavailableMessage)
 
-// Routed reports whether git for a repository on share runs in a Git pod: project shares (p-...) with [git_pods]
-// ENABLED.
+var shareKinds = []struct {
+	kind    string
+	pattern *regexp.Regexp
+}{
+	{setting.GitPodShareProject, regexp.MustCompile(`^p-[1-9][0-9]*(-o[1-9][0-9]*)?$`)},
+	{setting.GitPodShareOrgDirect, regexp.MustCompile(`^o-[1-9][0-9]*-direct$`)},
+	{setting.GitPodSharePersonal, regexp.MustCompile(`^u-[1-9][0-9]*$`)},
+}
+
+// ShareKind is the kind of a share that can have Git pods ([git_pods] SHARE_KINDS): a project share (p-<id> or
+// p-<id>-o<org>), an organization's direct share (o-<id>-direct) or a personal share (u-<id>); "" for any other,
+// also one longer than a share name may be (repostorage.ValidShare).
+func ShareKind(share string) string {
+	if !repostorage.ValidShare(share) {
+		return ""
+	}
+	for _, k := range shareKinds {
+		if k.pattern.MatchString(share) {
+			return k.kind
+		}
+	}
+	return ""
+}
+
+// Routed reports whether git for a repository on share runs in a Git pod: shares of a kind in [git_pods] SHARE_KINDS
+// with [git_pods] ENABLED.
 func Routed(share string) bool {
-	return setting.GitPods.Enabled && strings.HasPrefix(share, "p-")
+	return setting.GitPods.Enabled && setting.GitPods.ShareKinds[ShareKind(share)]
 }
 
 // ServiceName is the name of the Service, Deployment, PVC and key Secret of a share's Git pods: with INSTANCE in front,
 // so they never collide with other objects of the namespace. INSTANCE is at most 16 characters, so the longest
-// project share (p-<19 digits>-o<19 digits>) gives 63, the limit of a Service name.
+// share (p-<19 digits>-o<19 digits>; o-<19 digits>-direct and u-<19 digits> are shorter) gives 63, the limit of a
+// Service name.
 func ServiceName(share string) string {
 	return setting.GitPods.Instance + "-git-" + share
 }
@@ -205,14 +231,14 @@ func NewRelayToken(share string, now time.Time) (string, error) {
 	return newToken(claims{RegisteredClaims: jwt.RegisteredClaims{Audience: jwt.ClaimStrings{relayAudience}, Subject: share}}, now)
 }
 
-// VerifyRelayToken checks a relay token and returns the project share it was signed for.
+// VerifyRelayToken checks a relay token and returns the share it was signed for, which must be routed to Git pods.
 func VerifyRelayToken(token string, now time.Time) (string, error) {
 	c, err := verifyToken(token, relayAudience, now)
 	if err != nil {
 		return "", err
 	}
-	if !strings.HasPrefix(c.Subject, "p-") || !repostorage.ValidShare(c.Subject) {
-		return "", errors.New("token is not for a project share")
+	if !Routed(c.Subject) {
+		return "", errors.New("token is not for a share with Git pods")
 	}
 	return c.Subject, nil
 }

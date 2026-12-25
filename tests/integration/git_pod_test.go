@@ -187,6 +187,149 @@ func TestGitPodRouting(t *testing.T) {
 	})
 }
 
+// With [git_pods] SHARE_KINDS naming them, an organization's direct share and a personal share get Git pods like
+// a project share: a clone and a push go through the share's pod with its hooks, the relay takes only that share's
+// repositories, and the storage page names the owner. With the default (project shares only) they stay on the main
+// instances.
+func TestGitPodOwnerShares(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		orgRepo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+			Name: "direct-podded", Readme: "Default", AutoInit: true, DefaultBranch: "main",
+		})
+		require.NoError(t, err)
+		userRepo, err := repo_service.CreateRepository(ctx, user2, user2, repo_service.CreateRepoOptions{
+			Name: "personal-podded", Readme: "Default", AutoInit: true, DefaultBranch: "main",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "o-3-direct", orgRepo.StorageShare)
+		require.Equal(t, "u-2", userRepo.StorageShare)
+
+		defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
+		defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
+		var mu sync.Mutex
+		served := map[string][]string{}
+		pods := map[string]string{}
+		for _, repo := range []*repo_model.Repository{orgRepo, userRepo} {
+			share := repo.StorageShare
+			handler := gitpod.Handler(share)
+			pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				served[share] = append(served[share], r.URL.Query().Get("service")+" "+r.URL.Query().Get("advertise"))
+				mu.Unlock()
+				handler.ServeHTTP(w, r)
+			}))
+			defer pod.Close()
+			pods[share] = pod.URL
+		}
+		defer test.MockVariableValue(&gitpod.Address, func(s string) string {
+			if a, ok := pods[s]; ok {
+				return a
+			}
+			return "http://127.0.0.1:1" // nothing listens
+		})()
+		_, err = repo_model.SetGitPodShares(ctx, map[string]string{"o-3-direct": repo_model.GitPodReady, "u-2": repo_model.GitPodReady})
+		require.NoError(t, err)
+
+		repoURL := func(repo *repo_model.Repository) *url.URL {
+			r := *u
+			r.Path = "/" + repo.OwnerName + "/" + repo.Name + ".git"
+			r.User = url.UserPassword(user2.Name, userPassword)
+			return &r
+		}
+
+		t.Run("not routed by default", func(t *testing.T) {
+			doGitClone(t.TempDir(), repoURL(orgRepo))(t)
+			doGitClone(t.TempDir(), repoURL(userRepo))(t)
+			mu.Lock()
+			assert.Empty(t, served)
+			mu.Unlock()
+		})
+
+		defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{
+			setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true,
+		})()
+		for _, repo := range []*repo_model.Repository{orgRepo, userRepo} {
+			t.Run(repo.StorageShare, func(t *testing.T) {
+				dst := t.TempDir()
+				doGitClone(dst, repoURL(repo))(t)
+				doGitCreateBranch(dst, "from-pod")(t)
+				doGitAddSomeCommits(dst, "from-pod")(t)
+				doGitPushTestRepository(dst, "origin", "from-pod")(t)
+				_, err := git_model.GetBranch(ctx, repo.ID, "from-pod")
+				require.NoError(t, err, "the hooks ran")
+				mu.Lock()
+				assert.Subset(t, served[repo.StorageShare], []string{"upload-pack 1", "upload-pack ", "receive-pack 1", "receive-pack "})
+				mu.Unlock()
+			})
+		}
+
+		// git over SSH follows the same kinds: serv's session goes to the pod only for a share of a routed kind
+		t.Run("ssh follows the share kinds", func(t *testing.T) {
+			session := func(repo *repo_model.Repository) (ran bool, stdout string, pod int) {
+				mu.Lock()
+				before := len(served[repo.StorageShare])
+				mu.Unlock()
+				var out strings.Builder
+				ran, exit, extra := private.ServGitPod(t.Context(), repo.ID, false, "git-upload-pack", "", strings.NewReader("0000"), &out, io.Discard)
+				require.NoError(t, extra.Error)
+				assert.Zero(t, exit)
+				mu.Lock()
+				defer mu.Unlock()
+				return ran, out.String(), len(served[repo.StorageShare]) - before
+			}
+			for _, repo := range []*repo_model.Repository{orgRepo, userRepo} {
+				ran, stdout, pod := session(repo)
+				assert.True(t, ran, repo.StorageShare)
+				assert.Contains(t, stdout, "refs/heads/main", "the ref advertisement")
+				assert.Equal(t, 1, pod, repo.StorageShare)
+			}
+			defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
+			for _, repo := range []*repo_model.Repository{orgRepo, userRepo} {
+				ran, stdout, pod := session(repo)
+				assert.False(t, ran, "%s: serv runs git itself", repo.StorageShare)
+				assert.Empty(t, stdout)
+				assert.Zero(t, pod, repo.StorageShare)
+			}
+		})
+
+		t.Run("relay", func(t *testing.T) {
+			relay := func(share string, repoID int64) int {
+				token, err := gitpod.NewRelayToken(share, time.Now())
+				require.NoError(t, err)
+				req, err := http.NewRequest(http.MethodPost, strings.TrimSuffix(u.String(), "/")+gitpod.RelayPrefix+"/hook/push-audit/"+strconv.FormatInt(repoID, 10), strings.NewReader(`{}`))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+token)
+				resp, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				return resp.StatusCode
+			}
+			assert.Equal(t, http.StatusOK, relay("o-3-direct", orgRepo.ID))
+			assert.Equal(t, http.StatusOK, relay("u-2", userRepo.ID))
+			assert.Equal(t, http.StatusForbidden, relay("u-2", orgRepo.ID), "a repository on another share")
+			assert.Equal(t, http.StatusForbidden, relay("o-3-direct", userRepo.ID), "a repository on another share")
+			assert.Equal(t, http.StatusForbidden, relay("u-3", userRepo.ID), "another user's share")
+			defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
+			assert.Equal(t, http.StatusUnauthorized, relay("u-2", userRepo.ID), "personal shares no longer routed")
+		})
+
+		t.Run("admin", func(t *testing.T) {
+			resp := loginUser(t, "user1").MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+			page := NewHTMLParser(t, resp.Body)
+			assert.Contains(t, page.Find(`table.git-pods tr[data-share="o-3-direct"]`).Text(), org3.Name)
+			assert.Contains(t, page.Find(`table.git-pods tr[data-share="u-2"]`).Text(), user2.Name)
+			assert.Contains(t, page.Find(".git-pods").Parent().Text(), "Personal shares are scaled to zero after")
+		})
+	})
+}
+
 // scaleKube is the API server of TestGitPodWake: scaling the share's Deployment up starts its in-process pod after a
 // moment, like a pod that has to start.
 type scaleKube struct {

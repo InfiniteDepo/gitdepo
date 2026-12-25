@@ -57,7 +57,7 @@ type ServCommandResults struct {
 	ExpiresUnix     timeutil.TimeStamp // expiry of the key (deploy key or public key) used, 0 = never
 	AuditCredential string             // "type:id" of the credential, for the LFS token's cred claim
 	RequestID       string             // of the audit entries of this command, passed on to the hooks
-	GitPod          bool               // git runs in the Git pod of the repository's project share (ServGitPod)
+	GitPod          bool               // git runs in the Git pod of the repository's share (ServGitPod)
 }
 
 // ServCommand preps for a serv call

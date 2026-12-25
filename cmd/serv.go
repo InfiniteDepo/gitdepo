@@ -427,7 +427,7 @@ func runServ(ctx context.Context, c *cli.Command) error {
 	}
 
 	if results.GitPod {
-		// git runs in the Git pod of the repository's project share (docs/git-pods.md), through the server
+		// git runs in the Git pod of the repository's share (docs/git-pods.md), through the server
 		ran, exit, extra := private.ServGitPod(ctx, results.RepoID, results.IsWiki, verb,
 			gitpod.EncodeEnv(servGitEnv(results, sshClientIP(os.Getenv("SSH_CONNECTION")))), os.Stdin, os.Stdout, os.Stderr)
 		if extra.HasError() {
