@@ -326,7 +326,7 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 			var resp podSearchResponse
 			err := p.call(ctx, pod, "search", podSearchRequest{
 				RepoIDs: ids, Keyword: opts.Keyword, Language: opts.Language, Filename: opts.Filename, Mode: opts.Mode,
-				Branch: opts.Branch, AllBranches: opts.AllBranches, Query: opts.Query, CountRepos: opts.Report != nil, Take: skip + take,
+				Branch: opts.Branch, AllBranches: opts.AllBranches, Query: opts.Query, CountRepos: opts.Report != nil && opts.Report.CountFacets, Take: skip + take,
 			}, &resp)
 			if err == nil {
 				asked := container.SetOf(ids...)
@@ -532,7 +532,7 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 	defer release()
 	var report *internal.SearchReport
 	if req.CountRepos {
-		report = &internal.SearchReport{}
+		report = &internal.SearchReport{CountFacets: true}
 	}
 	total, results, langs, err := idx.Search(ctx, &internal.SearchOptions{
 		RepoIDs: req.RepoIDs, Keyword: req.Keyword, Language: req.Language, Filename: req.Filename, Mode: req.Mode,

@@ -53,7 +53,7 @@ func CodeSearch(ctx *context.Context) {
 		page = 1
 	}
 
-	report := &code_indexer.SearchReport{}
+	report := &code_indexer.SearchReport{CountFacets: true}
 	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, ctx.ContextUser.ID, nil, &code_indexer.SearchOptions{
 		Keyword:  opts.Keyword,
 		Mode:     mode,

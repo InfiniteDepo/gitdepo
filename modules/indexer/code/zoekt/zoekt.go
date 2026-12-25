@@ -661,7 +661,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		}
 	}
 
-	if opts.Report != nil {
+	if countFacets(opts) {
 		opts.Report.Repos = countRepos(result.Files)
 		opts.Report.Partial = result.FileCount > len(result.Files)
 	}

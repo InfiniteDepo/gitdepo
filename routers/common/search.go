@@ -8,10 +8,12 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	repo_model "forgejo.org/models/repo"
 	code_indexer "forgejo.org/modules/indexer/code"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
 )
@@ -93,36 +95,64 @@ type CodeFacet struct {
 	Link        string
 }
 
+// facetFilters finds the repo: and lang: filters of a query (not -repo:): name, then value, quoted or not.
+var facetFilters = regexp.MustCompile(`(?i)(^|\s)(repo|lang|language):("(?:[^"\\]|\\.)*"|\S+)`)
+
 // CodeSearchFacets sets the language and repository counts of a search, and what the indexer ignored of the query,
-// on the page. repos holds the repositories of report.Repos (codesearch.Search); nil for a repository page.
+// on the page. repos holds the repositories of report.Repos (codesearch.Search); nil for a repository page. A click
+// on a facet replaces the query's filters of its kind with its own, or removes them when it is the active one.
 func CodeSearchFacets(ctx *context.Context, langs []*code_indexer.SearchResultLanguages, report *code_indexer.SearchReport, repos map[int64]*repo_model.Repository) {
 	keyword, _ := ctx.Data["Keyword"].(string)
 	language, _ := ctx.Data["Language"].(string)
-	link := func(filter string, active bool) string {
-		q := " " + keyword + " "
-		if active {
-			q = strings.Replace(q, " "+filter+" ", " ", 1)
-		} else {
-			q += filter
+	is := func(name, kind string) bool {
+		name = strings.ToLower(name)
+		return name == kind || kind == "lang" && name == "language"
+	}
+	// values are the values of the query's filters of a kind; without is the query without them
+	values := func(kind string) (out []string) {
+		for _, m := range facetFilters.FindAllStringSubmatch(keyword, -1) {
+			if v := m[3]; is(m[2], kind) {
+				if strings.HasPrefix(v, `"`) && len(v) > 1 {
+					v = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(v[1 : len(v)-1])
+				}
+				out = append(out, v)
+			}
 		}
-		params := url.Values{"q": {strings.TrimSpace(q)}}
+		return out
+	}
+	without := func(kind string) string {
+		return strings.TrimSpace(facetFilters.ReplaceAllStringFunc(keyword, func(m string) string {
+			if is(facetFilters.FindStringSubmatch(m)[2], kind) {
+				return "" // with the space before it
+			}
+			return m
+		}))
+	}
+	link := func(kind, filter string, active bool) string {
+		q := without(kind)
+		if !active {
+			q = strings.TrimSpace(q + " " + filter)
+		}
+		params := url.Values{"q": {q}}
 		for key, data := range map[string]string{"mode": "CodeSearchMode", "branch": "SearchBranch", "path": "CodeSearchPath", "l": "Language"} {
-			if v, _ := ctx.Data[data].(string); v != "" && !(key == "l" && active) {
+			if v, _ := ctx.Data[data].(string); v != "" && !(key == "l" && kind == "lang") {
 				params.Set(key, v)
 			}
 		}
 		return "?" + params.Encode()
 	}
-	has := func(filter string) bool { return strings.Contains(" "+keyword+" ", " "+filter+" ") }
 
+	queryLangs := values("lang")
 	facets := make([]*CodeFacet, 0, len(langs))
 	for _, l := range langs {
 		filter := "lang:" + l.Language
 		if strings.ContainsAny(l.Language, " \"") {
 			filter = `lang:"` + strings.ReplaceAll(l.Language, `"`, `\"`) + `"`
 		}
-		active := has(filter) || language == l.Language
-		facets = append(facets, &CodeFacet{Name: l.Language, Color: l.Color, Count: l.Count, Active: active, Link: link(filter, active)})
+		active := strings.EqualFold(language, l.Language) || slices.ContainsFunc(queryLangs, func(v string) bool {
+			return strings.EqualFold(codequery.Language(v), l.Language)
+		})
+		facets = append(facets, &CodeFacet{Name: l.Language, Color: l.Color, Count: l.Count, Active: active, Link: link("lang", filter, active)})
 	}
 	ctx.Data["CodeSearchLanguages"] = facets
 
@@ -133,6 +163,7 @@ func CodeSearchFacets(ctx *context.Context, langs []*code_indexer.SearchResultLa
 	if report.Partial {
 		ctx.Data["CodeSearchCountsPartial"] = code_indexer.MaxSearchWindow
 	}
+	queryRepos := values("repo")
 	var repoFacets []*CodeFacet
 	for _, r := range report.Repos {
 		repo := repos[r.RepoID]
@@ -140,8 +171,8 @@ func CodeSearchFacets(ctx *context.Context, langs []*code_indexer.SearchResultLa
 			continue
 		}
 		filter := "repo:^" + regexp.QuoteMeta(repo.FullName()) + "$"
-		active := has(filter)
-		repoFacets = append(repoFacets, &CodeFacet{Name: repo.FullName(), Count: r.Count, Active: active, Link: link(filter, active)})
+		active := slices.ContainsFunc(queryRepos, func(v string) bool { return strings.EqualFold("repo:"+v, filter) })
+		repoFacets = append(repoFacets, &CodeFacet{Name: repo.FullName(), Count: r.Count, Active: active, Link: link("repo", filter, active)})
 	}
 	ctx.Data["CodeSearchRepos"] = repoFacets
 }

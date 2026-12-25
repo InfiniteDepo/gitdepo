@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/indexer/code/bleve"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/indexer/code/zoekt"
 	"forgejo.org/modules/setting"
@@ -40,7 +41,7 @@ type queryAnswer struct {
 
 func searchQuery(t *testing.T, keyword string, ids ...int64) (queryAnswer, error) {
 	t.Helper()
-	report := &SearchReport{}
+	report := &SearchReport{CountFacets: true}
 	_, res, _, err := PerformSearch(t.Context(), &SearchOptions{
 		RepoIDs: ids, Keyword: keyword, Mode: SearchModeExact, Report: report, Paginator: &db.ListOptions{Page: 1, PageSize: 20},
 	})
@@ -106,7 +107,7 @@ func TestQueryZoekt(t *testing.T) {
 	assert.Equal(t, []string{"q.go", "q.md"}, files(t, `"qmarker Alpha" OR "qmarker gamma"`, 1, 2))
 
 	// the counts cover every match, not only the files up to the page shown
-	report := &SearchReport{}
+	report := &SearchReport{CountFacets: true}
 	total, res, langs, err := PerformSearch(t.Context(), &SearchOptions{
 		RepoIDs: []int64{1, 2}, Keyword: "qmarker", Report: report, Paginator: &db.ListOptions{Page: 2, PageSize: 1},
 	})
@@ -142,6 +143,65 @@ func TestQueryZoekt(t *testing.T) {
 
 	_, err = searchQuery(t, "qmarker type:symbol", 1)
 	require.ErrorIs(t, err, ErrInvalidQuery)
+
+	// a filter beside OR applies to the whole query, and exact mode reads malformed quotes and slashes as code
+	assert.Equal(t, []string{"q.go", "r.go"}, files(t, "alpha OR delta lang:go", 1, 2))
+	assert.Equal(t, []string{"r.go"}, files(t, "alpha OR delta repo:repo2", 1, 2))
+	assert.Empty(t, files(t, `"qmarker";`, 1, 2))
+	assert.Empty(t, files(t, "/* qmarker */", 1, 2))
+
+	// a default branch has no name in the index: branch: searches one repository
+	_, err = searchQuery(t, "qmarker branch:master", 1, 2)
+	require.ErrorIs(t, err, ErrInvalidQuery)
+	require.ErrorContains(t, err, "branch: searches one repository")
+	assert.Equal(t, []string{"r.go"}, files(t, "qmarker branch:master repo:^user2/repo2$", 1, 2))
+}
+
+// repo: with a literal reads the repositories holding it in one query; the result is the one of reading every ID.
+func TestNarrowRepos(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	var all []int64
+	require.NoError(t, db.GetEngine(t.Context()).Table("repository").Asc("id").Cols("id").Find(&all))
+	for _, c := range []struct {
+		filters string
+		want    []int64
+	}{
+		{"repo:^user2/repo1$", []int64{1}},
+		{"repo:USER2/REPO1$", []int64{1}}, // any case
+		{"repo:repo1", nil},
+		{"repo:^org3/ -repo:repo5", nil},
+		{"-repo:^user2/", nil},
+		{"repo:^user2/repo[12]$ repo:^org3/repo3$", []int64{1, 2, 3}},
+		{"repo:^nobody/", []int64{}},
+	} {
+		q, err := codequery.Parse("x "+c.filters, codequery.Phrase)
+		require.NoError(t, err)
+		require.False(t, slices.ContainsFunc(append(slices.Clone(q.Repos), q.NotRepos...), func(e string) bool { return nameLiteral(e) == "" }), c.filters)
+		got, err := narrowRepos(t.Context(), all, q)
+		require.NoError(t, err)
+
+		// the same filters without a literal (`|\b\B` never matches): every ID is read
+		scan := &codequery.Query{}
+		for _, e := range q.Repos {
+			scan.Repos = append(scan.Repos, "(?:"+e+`)|\b\B`)
+		}
+		for _, e := range q.NotRepos {
+			scan.NotRepos = append(scan.NotRepos, "(?:"+e+`)|\b\B`)
+		}
+		for _, e := range append(slices.Clone(scan.Repos), scan.NotRepos...) {
+			require.Empty(t, nameLiteral(e), e)
+		}
+		want, err := narrowRepos(t.Context(), all, scan)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, c.filters)
+		if c.want != nil {
+			assert.Equal(t, c.want, got, c.filters)
+		}
+		assert.Subset(t, all, got, "never widens the set")
+	}
+	assert.Empty(t, nameLiteral(`(a|b)`))
+	assert.Equal(t, "repository", nameLiteral(`^org3/repository\d+$`), "the longest part")
+	assert.Empty(t, nameLiteral(`\x{212A}`), "beyond ASCII")
 }
 
 // An indexer without query support searches the plain terms and the first language, and reports the rest.

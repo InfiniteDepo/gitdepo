@@ -198,15 +198,21 @@ func lex(s string, bare Bare) ([]token, error) {
 		if bare != Regex {
 			switch {
 			case s[i] == '"':
+				n, d := len(toks), depth
 				v, j, err := readQuoted(s, i)
-				if err != nil {
+				if err == nil {
+					toks = append(toks, token{kind: tQuoted, text: v})
+					if j = closeGroups(j); j >= len(s) || isSpace(s[j]) {
+						i = j
+						continue
+					}
+					toks, depth = toks[:n], d
+					err = invalid("a quoted literal must be followed by a space")
+				}
+				if bare != Phrase {
 					return nil, err
 				}
-				toks = append(toks, token{kind: tQuoted, text: v})
-				if i = closeGroups(j); i < len(s) && !isSpace(s[i]) {
-					return nil, invalid("a quoted literal must be followed by a space")
-				}
-				continue
+				// in exact mode, code such as `"use strict";` or `"name":` is a word
 			case groups && s[i] == '(':
 				toks = append(toks, token{kind: tLParen})
 				depth++
@@ -214,9 +220,12 @@ func lex(s string, bare Bare) ([]token, error) {
 				continue
 			case s[i] == '/':
 				if v, j, ok := readRegex(s, i, groups); ok {
-					toks = append(toks, token{kind: tRegex, text: v})
-					i = closeGroups(j)
-					continue
+					if _, err := syntax.Parse(v, syntax.Perl); err == nil || bare != Phrase {
+						toks = append(toks, token{kind: tRegex, text: v})
+						i = closeGroups(j)
+						continue
+					}
+					// in exact mode, code such as `/* comment */` is words
 				}
 			}
 		}
@@ -278,6 +287,7 @@ type pnode struct {
 	filter *token
 	sub    []*pnode
 	kind   Kind
+	group  bool // in parentheses
 }
 
 type parser struct {
@@ -324,7 +334,7 @@ func join(kind Kind, parts []*pnode) *pnode {
 	}
 	n := &pnode{kind: kind}
 	for _, part := range parts {
-		if part.kind == kind && part.node == nil && part.filter == nil {
+		if part.kind == kind && part.node == nil && part.filter == nil && !part.group {
 			n.sub = append(n.sub, part.sub...)
 		} else {
 			n.sub = append(n.sub, part)
@@ -405,6 +415,7 @@ func (p *parser) unary(depth int) (*pnode, error) {
 			return nil, invalid("a parenthesis is not closed")
 		}
 		p.pos++
+		n.group = n.node == nil && n.filter == nil
 		return n, nil
 	case tRParen:
 		return nil, invalid("a parenthesis closes no group")
@@ -462,8 +473,32 @@ func Parse(s string, bare Bare) (*Query, error) {
 	q := &Query{}
 	var content []*pnode
 	top := []*pnode{root}
-	if root.kind == And && root.node == nil && root.filter == nil {
+	if composite(root, And) {
 		top = root.sub
+	} else if composite(root, Or) {
+		// a filter beside an OR applies to the whole query (`a OR b lang:go`), as on GitHub
+		top = nil
+		for i, part := range root.sub {
+			if part.filter != nil {
+				return nil, invalid("AND, OR and parentheses need a term on each side")
+			}
+			if !composite(part, And) {
+				continue
+			}
+			var rest []*pnode
+			for _, n := range part.sub {
+				if n.filter != nil {
+					top = append(top, n)
+				} else {
+					rest = append(rest, n)
+				}
+			}
+			if len(rest) == 0 {
+				return nil, invalid("AND, OR and parentheses need a term on each side")
+			}
+			root.sub[i] = join(And, rest)
+		}
+		top = append(top, root)
 	}
 	for _, n := range top {
 		if n.filter != nil {
@@ -477,6 +512,18 @@ func Parse(s string, bare Bare) (*Query, error) {
 			return nil, err
 		}
 		content = append(content, c)
+	}
+	if bare == Regex && len(content) > 1 {
+		// the text around filters is one regular expression (regex mode reads no operators)
+		parts := make([]string, 0, len(content))
+		for _, c := range content {
+			parts = append(parts, c.node.Value)
+		}
+		v := strings.Join(parts, " ")
+		if _, err := syntax.Parse(v, syntax.Perl); err != nil {
+			return nil, invalid("%q is not a valid regular expression: %w", v, err)
+		}
+		content = []*pnode{{kind: Term, node: &Node{Kind: Term, Value: v, Regex: true}}}
 	}
 	switch len(content) {
 	case 0:
@@ -493,6 +540,11 @@ func Parse(s string, bare Bare) (*Query, error) {
 		return nil, invalid("the query needs a term that is not negated")
 	}
 	return q, nil
+}
+
+// composite tells if n is an AND or OR of kind outside parentheses.
+func composite(n *pnode, kind Kind) bool {
+	return n.kind == kind && n.node == nil && n.filter == nil && !n.group
 }
 
 // contentNode turns a parse node into a content node; a filter below the top level is refused.

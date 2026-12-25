@@ -13,8 +13,9 @@ The same query language works on every search page, `GET /search/code`, `GET /re
 | Syntax | Meaning |
 | --- | --- |
 | `foo bar` | the text `foo bar`, spaces included (exact mode); in union and fuzzy mode any of the words |
-| `"foo bar"` | a literal; `\"` and `\\` inside are a quote and a backslash |
-| `/fo+\s+bar/` | a regular expression (RE2 syntax); `\/` is a slash. In regex mode the whole query, but its filters, is one |
+| `"foo bar"` | a literal; `\"` and `\\` inside are a quote and a backslash. In exact mode a quote that isn't one (`"use strict";`) is text |
+| `/fo+\s+bar/` | a regular expression (RE2 syntax); `\/` is a slash. In exact mode one that isn't valid (`/* comment */`) is text |
+| regex mode | the whole query but its filters is one regular expression, wherever the filters stand (`func lang:go \w+` is `func \w+`); escape a colon that starts it like a filter (`type\:\w+`) |
 | `a AND b`, `a OR b`, `NOT a`, `( )` | operators (uppercase); without one, parentheses are part of the text, so `if (x)` is searched as written |
 | `repo:REGEX`, `-repo:REGEX` | repositories whose `owner/name` or `owner/project/name` matches (any case); several `repo:` match any of them |
 | `file:REGEX` (`path:`), `-file:REGEX` | files whose path matches; several `file:` must all match |
@@ -23,20 +24,23 @@ The same query language works on every search page, `GET /search/code`, `GET /re
 | `branch:NAME` (`rev:`) | an indexed branch instead of the default branch |
 | `type:file` | the terms match file paths, not the content (`type:symbol` is not supported yet) |
 
-Filters go at the top level of the query, never inside parentheses, `OR` or `NOT`, and a query needs a term that
-isn't negated. A query holds at most 16 terms and filters, nested at most 4 levels deep, in 256 characters.
+Filters apply to the whole query: they go at its top level, also beside an `OR` (`a OR b lang:go` searches Go
+files for `a` or `b`), never inside parentheses or after `NOT`, and a query needs a term that isn't negated. A query holds at most 16 terms and filters, nested at most 4 levels deep, in 256 characters.
 
 - **Permissions.** `repo:` only narrows the repositories the searcher may read, decided as described below: it
   never widens them, so a repository the searcher can't read gives the same empty answer as one that doesn't exist.
   A query whose `repo:` filters leave no repository searches nothing.
 - **Regular expressions.** Every regular expression of the query must hold a literal of at least 3 characters when
   the search covers more than 100 repositories, counted after `repo:` narrowed them.
-- **Branches.** Across repositories, `branch:` searches the branch of that name of each repository; a repository's
-  default branch is indexed as the default branch, so it is found by leaving `branch:` out.
+- **Branches.** `branch:` searches one repository (a repository page, or a query whose `repo:` filters leave one):
+  the index knows each default branch under no name, which would be a different branch in every repository.
 - **Facets.** The result pages count the matching files per language and, with zoekt, per repository (at most 20,
-  each checked against the live permission); a click adds the filter to the query, a second click removes it. The
-  counts of bleve and Elasticsearch cover every match; zoekt's cover the best 1,000 matching files (the reachable
-  window), and when more files match the page says "Counts of the best 1000 matching files".
+  each checked against the live permission); a click replaces the query's `lang:` or `repo:` filters with its own, a
+  second click removes it. The counts of bleve and Elasticsearch cover every match; zoekt's cover the first 1,000
+  matching files (the reachable window), and when more files match the page says "Counts in the first 1000 matching
+  files". Only the pages that show them count: an API or MCP search builds the matches of its page only.
+- **Naming repositories.** `repo:` is matched against the repositories the searcher may read; a filter with a literal
+  part (`repo:^org/api$`) reads the repositories holding it in one query, any other (`repo:.*`) reads them all.
 - **bleve and Elasticsearch** search the plain terms (one as written, several as any of them), `lang:` (the first
   one) and `branch:`; the other parts (`AND`, `NOT`, regular expressions, `file:`, `-file:`, `case:`, `type:file`)
   are left out and named on the page and in the API header `X-Search-Ignored`. `repo:` works with every indexer.

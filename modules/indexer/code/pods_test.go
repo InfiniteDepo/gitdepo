@@ -150,23 +150,29 @@ func TestSearchPodsForeignResult(t *testing.T) {
 	assert.Empty(t, results)
 }
 
-// A pod's partial counts make the merged counts partial.
+// Only a page that shows the counts asks the pods for them, and a pod's partial counts make the merged ones partial.
 func TestSearchPodsPartialCounts(t *testing.T) {
-	for _, partial := range []bool{false, true} {
+	for _, c := range []struct{ facets, partial bool }{{false, false}, {true, false}, {true, true}} {
+		var asked podSearchRequest
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_ = json.NewEncoder(w).Encode(podSearchResponse{
-				Total: 1, Results: []*internal.SearchResult{{RepoID: 1, Filename: "x"}},
-				Repos: []*internal.SearchResultRepo{{RepoID: 1, Count: 1}}, Partial: partial,
-			})
+			_ = json.NewDecoder(r.Body).Decode(&asked)
+			resp := podSearchResponse{Total: 1, Results: []*internal.SearchResult{{RepoID: 1, Filename: "x"}}}
+			if asked.CountRepos {
+				resp.Repos, resp.Partial = []*internal.SearchResultRepo{{RepoID: 1, Count: 1}}, c.partial
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		}))
 		defer srv.Close()
 		defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{srv.URL})()
-		report := &SearchReport{}
+		report := &SearchReport{CountFacets: c.facets}
 		_, _, _, err := PerformSearch(t.Context(), &SearchOptions{
 			RepoIDs: []int64{1}, Keyword: "x", Report: report, Paginator: &db.ListOptions{Page: 1, PageSize: 10},
 		})
 		require.NoError(t, err)
-		assert.Equal(t, partial, report.Partial)
+		assert.Equal(t, c.facets, asked.CountRepos)
+		assert.Equal(t, 10, asked.Take, "the pod builds the files up to the page")
+		assert.Equal(t, c.partial, report.Partial)
+		assert.Equal(t, c.facets, len(report.Repos) == 1)
 	}
 }
 

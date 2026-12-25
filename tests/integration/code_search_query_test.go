@@ -73,7 +73,7 @@ func TestCodeSearchQuery(t *testing.T) {
 		if doerID != 0 {
 			doer = unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: doerID})
 		}
-		report := &code_indexer.SearchReport{}
+		report := &code_indexer.SearchReport{CountFacets: true}
 		total, results, langs, repos, err := codesearch.Search(t.Context(), doer, 0, nil, &code_indexer.SearchOptions{
 			Keyword: q, Mode: code_indexer.SearchModeExact, Report: report, Paginator: &db.ListOptions{Page: 1, PageSize: 50},
 		})
@@ -167,6 +167,18 @@ func TestCodeSearchQuery(t *testing.T) {
 		lang, ok := doc.Find(".flex-text-block a.label").First().Attr("href")
 		require.True(t, ok)
 		assert.Contains(t, lang, url.QueryEscape("lang:Go"))
+
+		// another repository replaces the filter, and the links of a query with OR lead to results
+		doc = page(t, nil, "/explore/code?q="+url.QueryEscape(leakMarker+" repo:^user"))
+		link, ok = doc.Find(`.code-search-repos a:contains("user5/repo4")`).Attr("href")
+		require.True(t, ok)
+		assert.Equal(t, "?"+url.Values{"mode": {"exact"}, "q": {leakMarker + " repo:^user5/repo4$"}}.Encode(), link)
+		doc = page(t, nil, "/explore/code?q="+url.QueryEscape(leakMarker+" OR nothingelse"))
+		link, ok = doc.Find(`.code-search-repos a:contains("user2/repo1")`).Attr("href")
+		require.True(t, ok)
+		doc = page(t, nil, "/explore/code"+link)
+		assert.Zero(t, doc.Find(".ui.error.message").Length())
+		assert.Equal(t, 1, doc.Find(".repo-search-result").Length())
 
 		for _, q := range []string{" repo:^user2/repo2$", " repo:^user2/nonexistent$"} {
 			doc = page(t, nil, "/explore/code?q="+url.QueryEscape(leakMarker+q))

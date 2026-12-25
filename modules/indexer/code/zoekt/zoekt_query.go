@@ -98,11 +98,16 @@ func contentQuery(q *codequery.Query, n *codequery.Node) (query.Q, error) {
 	return query.NewAnd(subs...), nil
 }
 
+// countFacets tells if the caller shows the language and repository counts (opts.Report.CountFacets).
+func countFacets(opts *internal.SearchOptions) bool {
+	return opts.Report != nil && opts.Report.CountFacets
+}
+
 // displayCount is how many of the best files zoekt returns: the results up to the page, or the whole window when the
-// caller asks for the counts (opts.Report), which cover the returned files; the first page alone would count only its
-// own files. Report.Partial marks counts of a window that holds fewer files than match.
+// caller shows the counts, which cover the returned files; the first page alone would count only its own files.
+// Report.Partial marks counts of a window that holds fewer files than match.
 func displayCount(opts *internal.SearchOptions, upToPage int) int {
-	if opts.Report != nil {
+	if countFacets(opts) {
 		return internal.MaxSearchWindow
 	}
 	return min(upToPage, internal.MaxSearchWindow)

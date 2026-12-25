@@ -140,7 +140,7 @@ func Search(ctx *context.Context) {
 	var total int
 	var searchResults []*code_indexer.Result
 	var searchResultLanguages []*code_indexer.SearchResultLanguages
-	report := &code_indexer.SearchReport{}
+	report := &code_indexer.SearchReport{CountFacets: true}
 	if useIndexer {
 		m := mode.ToIndexer()
 		ctx.Data["CodeSearchMode"] = m.String()

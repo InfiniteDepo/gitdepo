@@ -63,6 +63,20 @@ func TestParseContent(t *testing.T) {
 		{`("a" OR /b/)`, Phrase, `OR("a" /b/)`},
 		{"foo lang:go bar", Phrase, `AND("foo" "bar")`},
 		{"or and not", Phrase, `"or and not"`}, // operators are uppercase
+		// exact mode reads a malformed quote or slash as code, not as an error or a regex
+		{`"use strict";`, Phrase, `""use strict";"`},
+		{`"name": 1`, Phrase, `""name": 1"`},
+		{`"foo`, Phrase, `""foo"`},
+		{`"a"b`, Phrase, `""a"b"`},
+		{"/* comment */", Phrase, `"/* comment */"`},
+		{"/(/", Phrase, `"/(/"`},
+		{"x /* a */ OR y", Phrase, `OR("x /* a */" "y")`},
+		// filters beside an OR apply to the whole query
+		{"a OR b lang:go", Phrase, `OR("a" "b")`},
+		{"repo:x a OR b c", Phrase, `OR("a" "b c")`},
+		// regex mode: the text around filters is one regular expression
+		{`func lang:go \w+`, Regex, `/func \w+/`},
+		{`type\:\w+`, Regex, `/type\:\w+/`},
 	} {
 		q, err := Parse(c.in, c.bare)
 		require.NoError(t, err, c.in)
@@ -120,10 +134,7 @@ func TestParseErrors(t *testing.T) {
 		"":                     "empty",
 		"   ":                  "empty",
 		"lang:go":              "only filters",
-		`"foo`:                 "quote is not closed",
 		`""`:                   "empty term",
-		`"a"b`:                 "followed by a space",
-		"/(/":                  "not a valid regular expression",
 		"/a/ foo":              "", // valid: checked below
 		"foo AND":              "AND needs a term",
 		"AND foo":              "AND needs a term",
@@ -135,6 +146,10 @@ func TestParseErrors(t *testing.T) {
 		"foo OR NOT bar":       "not negated",
 		"NOT":                  "NOT needs a term",
 		"(foo OR lang:go)":     "can't be inside",
+		"(a repo:x) OR b":      "can't be inside",
+		"(a repo:x) AND b":     "can't be inside",
+		"foo OR lang:go":       "need a term on each side",
+		"foo OR lang:go bar":   "", // lang: applies to the whole query
 		"foo NOT repo:x":       "can't be inside",
 		"foo -lang:go":         "only -repo: and -file:",
 		"foo -case:yes":        "only -repo: and -file:",
@@ -157,6 +172,21 @@ func TestParseErrors(t *testing.T) {
 		require.ErrorIs(t, err, ErrInvalid, in)
 		assert.Contains(t, err.Error(), want, in)
 	}
+}
+
+// The union and fuzzy modes keep refusing malformed quotes and regular expressions.
+func TestParseErrorsWords(t *testing.T) {
+	for in, want := range map[string]string{
+		`"foo`: "quote is not closed",
+		`"a"b`: "followed by a space",
+		"/(/":  "not a valid regular expression",
+	} {
+		_, err := Parse(in, Words)
+		require.ErrorIs(t, err, ErrInvalid, in)
+		assert.Contains(t, err.Error(), want, in)
+	}
+	_, err := Parse(`type:\w+`, Regex)
+	require.ErrorContains(t, err, "not a type", "a filter name at the start of a regex needs type\\:")
 }
 
 func TestParseLimits(t *testing.T) {
