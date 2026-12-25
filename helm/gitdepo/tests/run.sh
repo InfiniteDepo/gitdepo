@@ -46,6 +46,7 @@ golden aks -f "$chart/examples/values-aks.yaml"
 golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
 golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" --set gitPods.persistentVolumes=true --set gitPods.storageClassName=
 golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
+golden standby -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" -f "$tests/values-standby.yaml" # replicas 0, strategy kept
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1

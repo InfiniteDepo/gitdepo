@@ -36,6 +36,11 @@ extraEnvFrom: []
 # Number of instances. More than 1 needs ha.enabled.
 replicaCount: 1
 
+# Warm standby in a second region (docs/disaster-recovery.md): everything is installed, but the instances and search
+# pods run 0 replicas, so nothing writes to the replicated database or storage. Failover sets it back to false.
+standby:
+  enabled: false
+
 # Several active instances behind the Service (docs/high-availability.md). Needs replicaCount >= 2, a ReadWriteMany
 # volume (persistence.accessModes, for the repositories), Redis and ha.existingSecret. Renders [global_lock], queues,
 # cache and sessions on Redis, the issue indexer on the database and the code indexer off unless elasticsearch is set.

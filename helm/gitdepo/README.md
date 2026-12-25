@@ -34,6 +34,7 @@ See [`values.yaml`](values.yaml). The main ones:
 | `ingress.*` | `className`, `annotations`, `hosts`, `tls` |
 | `serviceAccount.annotations` | Workload identity |
 | `replicaCount`, `ha.*` | Several instances, see below |
+| `standby.enabled` | A warm standby in a second region: 0 instances and search pods until failover ([disaster recovery](../../docs/disaster-recovery.md)) |
 
 SSH is served by gitdepo itself on container port 2222. Set `sshDomain` (and `sshPort` if the load balancer isn't on 22) so clone URLs are right.
 

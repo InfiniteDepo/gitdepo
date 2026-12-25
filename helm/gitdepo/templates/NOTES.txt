@@ -1,3 +1,7 @@
+{{- if .Values.standby.enabled }}
+gitdepo {{ .Chart.AppVersion }} is installed as a warm standby: no instance runs until failover
+(helm upgrade ... --set standby.enabled=false, see docs/disaster-recovery.md).
+{{- else }}
 gitdepo {{ .Chart.AppVersion }} is starting (the first start can take a minute while the database is set up).
 
 URL: {{ .Values.rootUrl }}
@@ -11,3 +15,4 @@ First administrator:
   - If it was set (the install is locked), create one:
     kubectl --namespace {{ .Release.Namespace }} exec -it deploy/{{ include "gitdepo.fullname" . }} -- \
       gitea admin user create --admin --username <name> --email <email> --must-change-password
+{{- end }}
