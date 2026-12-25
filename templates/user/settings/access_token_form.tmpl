@@ -169,6 +169,29 @@
 				</div>
 			{{end}}
 		</div>
+		<div class="field">
+			<label>{{ctx.Locale.Tr "settings.access_token.fine_grained"}}</label>
+			<p class="help">{{ctx.Locale.Tr "settings.access_token.fine_grained_help"}}</p>
+			{{range .FineScopeResources}}
+				<div class="field tw-pl-1 tw-pb-1 access-token-category{{if eq .Name "package"}} access-token-all-repos-only{{end}}">
+					<label class="category-label" for="access-token-fine-scope-{{.Name}}">
+						{{.Name}}
+					</label>
+					<div class="gitea-select">
+						<select class="ui selection access-token-select" name="scope" id="access-token-fine-scope-{{.Name}}">
+							<option value="">
+								{{ctx.Locale.Tr "settings.permission_no_access"}}
+							</option>
+							{{range $i, $level := .Levels}}
+								<option value="{{$level}}" {{if (SliceUtils.Contains $.scope (print $level))}} selected {{end}} {{if (SliceUtils.Contains $.DisallowedScopes (print $level))}} disabled {{end}}>
+									{{if eq $i 0}}{{ctx.Locale.Tr "settings.permission_read"}}{{else if eq $i 1}}{{ctx.Locale.Tr "settings.permission_write"}}{{else}}{{ctx.Locale.Tr "settings.permission_manage"}}{{end}}
+								</option>
+							{{end}}
+						</select>
+					</div>
+				</div>
+			{{end}}
+		</div>
 		<button id="scoped-access-submit" class="ui primary button">
 			{{ctx.Locale.Tr "settings.generate_token"}}
 		</button>

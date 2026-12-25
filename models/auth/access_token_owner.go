@@ -91,11 +91,15 @@ const ownedTokenScopeBits = accessTokenScopeWriteRepositoryBits | accessTokenSco
 // in the order the create form offers them; organization offers read only.
 var OwnedTokenScopeCategories = []string{"repository", "issue", "package", "organization"}
 
-// OrderedScopes is StringSlice in the order of OwnedTokenScopeCategories, the order of the create form.
+// OrderedScopes is StringSlice in the order of OwnedTokenScopeCategories, the order of the create form; a
+// fine-grained scope follows its category.
 func (s AccessTokenScope) OrderedScopes() []string {
 	scopes := s.StringSlice()
 	position := func(scope string) int {
 		_, category, _ := strings.Cut(scope, ":")
+		if c, ok := FineScopeCategory(AccessTokenScope(scope)); ok {
+			_, category, _ = strings.Cut(string(accessTokenScopes[Read][c]), ":")
+		}
 		if i := slices.Index(OwnedTokenScopeCategories, category); i >= 0 {
 			return i
 		}

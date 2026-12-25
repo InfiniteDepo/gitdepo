@@ -156,7 +156,12 @@ func Authenticate(ctx *context.Context) {
 		u = user_model.NewGhostUser()
 	}
 
-	// If there's an API scope, ensure it propagates.
+	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
+	// scope at all, so none is made.
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" {
+		APIUnauthorizedError(ctx)
+		return
+	}
 	scope := ctx.Authentication.Scope().ValueOrZeroValue()
 	exp := ctx.Authentication.ExpiresAt()
 

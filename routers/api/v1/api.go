@@ -98,6 +98,7 @@ import (
 
 	"code.forgejo.org/go-chi/binding"
 	ap "github.com/go-ap/activitypub"
+	"github.com/go-chi/chi/v5"
 )
 
 func sudo() func(ctx *context.APIContext) {
@@ -378,7 +379,8 @@ func requiredScopeLevel(ctx *context.APIContext) auth_model.AccessTokenScopeLeve
 func tokenRequiresScopes(requiredScopeCategories ...auth_model.AccessTokenScopeCategory) func(*context.APIContext) {
 	apiv1_permissions_testhelpers.RecordSignature(apiv1_permissions.TokenRequiresScopes, requiredScopeCategories)
 	return func(ctx *context.APIContext) {
-		apiv1_permissions.TokenRequiresScopes(ctx, requiredScopeCategories, requiredScopeLevel(ctx))
+		fine := apiv1_permissions.FineScopeForRoute(ctx.Req.Method, chi.RouteContext(ctx.Req.Context()).RoutePattern())
+		apiv1_permissions.TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel(ctx), fine)
 	}
 }
 

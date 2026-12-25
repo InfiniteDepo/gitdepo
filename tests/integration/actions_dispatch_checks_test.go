@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
 	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
@@ -17,7 +18,12 @@ import (
 	unit_model "forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
+	actions_service "forgejo.org/services/actions"
 	release_service "forgejo.org/services/release"
 	"forgejo.org/tests/forgery"
 
@@ -90,7 +96,7 @@ func TestActionsWorkflowDispatchChecks(t *testing.T) {
 
 		t.Run("no workflow_dispatch trigger", func(t *testing.T) {
 			for _, workflow := range []string{"push.yml", "schedule.yml", "release.yml", "call.yml"} {
-				for _, ref := range []string{repo.DefaultBranch, "v1", sha} {
+				for _, ref := range []string{repo.DefaultBranch, "v1"} {
 					before := countRuns()
 					apiError := apiDispatch(workflow, ref, token, http.StatusBadRequest)
 					assert.Contains(t, apiError.Message, "workflow_dispatch", "%s@%s", workflow, ref)
@@ -121,6 +127,75 @@ func TestActionsWorkflowDispatchChecks(t *testing.T) {
 			assert.Equal(t, before+1, countRuns())
 			assert.NotContains(t, webDispatch("dispatch.yml", repo.DefaultBranch), "disabled")
 			assert.Equal(t, before+2, countRuns())
+		})
+
+		t.Run("only branches and tags", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Actions.MaxDelayedRunDays, 30)()
+			_, _, gitErr := git.NewCommand(t.Context(), "update-ref").AddDynamicArguments("refs/pull/1/head", sha).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+			require.NoError(t, gitErr)
+			fine := getUserToken(t, owner.LowerName, "actions_run:write")
+			later := func() *time.Time { return new(time.Now().Add(time.Hour)) }
+			apiSchedule := func(ref string, status int) string {
+				resp := MakeRequest(t, NewRequestWithJSON(t, http.MethodPost,
+					fmt.Sprintf("/api/v1/repos/%s/%s/actions/workflows/dispatch.yml/dispatches", repo.OwnerName, repo.Name),
+					&api.DispatchWorkflowOption{Ref: ref, RunAt: later()},
+				).AddTokenAuth(fine), status)
+				return resp.Body.String()
+			}
+			webSchedule := func(ref string) string {
+				session.SetCookie(&http.Cookie{Name: "gitea_flash", Value: "", MaxAge: -1})
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", fmt.Sprintf("/%s/%s/actions/manual", repo.OwnerName, repo.Name), map[string]string{
+					"ref": ref, "workflow": "dispatch.yml", "run_mode": "later", "run_at": later().Format(time.RFC3339),
+				}), http.StatusSeeOther)
+				return bwFlash(session)
+			}
+			countScheduled := func() int {
+				return unittest.GetCount(t, &actions_model.ActionScheduledDispatch{RepoID: repo.ID})
+			}
+
+			for _, ref := range []string{"refs/pull/1/head", sha, sha[:10], "refs/notes/commits"} {
+				before, scheduled := countRuns(), countScheduled()
+				apiError := apiDispatch("dispatch.yml", ref, fine, http.StatusUnprocessableEntity)
+				assert.Contains(t, apiError.Message, "branch or a tag", ref)
+				assert.Contains(t, webDispatch("dispatch.yml", ref), "branch or a tag", ref)
+				assert.Contains(t, apiSchedule(ref, http.StatusUnprocessableEntity), "branch or a tag", ref)
+				assert.Contains(t, webSchedule(ref), "branch or a tag", ref)
+				assert.Equal(t, before, countRuns(), ref)
+				assert.Equal(t, scheduled, countScheduled(), ref)
+			}
+
+			// a short name is only ever a tag or a branch
+			for _, ref := range []string{"pull/1/head", "HEAD", "v1~0"} {
+				before := countRuns()
+				apiDispatch("dispatch.yml", ref, fine, http.StatusBadRequest)
+				assert.Equal(t, before, countRuns(), ref)
+			}
+
+			for _, ref := range []string{repo.DefaultBranch, "refs/heads/" + repo.DefaultBranch, "v1", "refs/tags/v1"} {
+				before, scheduled := countRuns(), countScheduled()
+				apiDispatch("dispatch.yml", ref, fine, http.StatusNoContent)
+				assert.NotContains(t, webDispatch("dispatch.yml", ref), "branch or a tag", ref)
+				assert.Equal(t, before+2, countRuns(), ref)
+				apiSchedule(ref, http.StatusCreated)
+				assert.NotContains(t, webSchedule(ref), "branch or a tag", ref)
+				assert.Equal(t, scheduled+2, countScheduled(), ref)
+			}
+
+			// a stored row is not trusted either: one that names another ref is cancelled when it is due
+			_, err := db.GetEngine(t.Context()).Exec("DELETE FROM action_scheduled_dispatch WHERE repo_id = ?", repo.ID)
+			require.NoError(t, err)
+			for _, ref := range []string{"refs/pull/1/head", sha} {
+				require.NoError(t, actions_model.InsertScheduledDispatch(t.Context(), &actions_model.ActionScheduledDispatch{
+					RepoID: repo.ID, DoerID: owner.ID, WorkflowID: "dispatch.yml", Ref: ref, CommitID: sha, Inputs: "{}",
+					RunAt: timeutil.TimeStamp(time.Now().Add(time.Hour).Unix()),
+				}))
+			}
+			before := countRuns()
+			timeutil.MockSet(time.Now().Add(time.Hour + time.Minute))
+			defer timeutil.MockUnset()
+			require.NoError(t, actions_service.StartDueScheduledDispatches(t.Context()))
+			assert.Equal(t, before, countRuns())
+			assert.Equal(t, 2, unittest.GetCount(t, &actions_model.ActionScheduledDispatch{RepoID: repo.ID, Status: actions_model.ScheduledDispatchCancelled}))
 		})
 
 		t.Run("read-only user", func(t *testing.T) {

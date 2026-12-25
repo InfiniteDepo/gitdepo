@@ -55,7 +55,10 @@ type AccessTokenList []*AccessToken
 type CreateAccessTokenOption struct {
 	// required: true
 	Name string `json:"name" binding:"Required"`
-	// example: ["all", "read:activitypub","read:issue", "write:misc", "read:notification", "read:organization", "read:package", "read:repository", "read:user"]
+	// Category scopes (read:<category>, write:<category>) and fine-grained scopes (<resource>:read, :write or
+	// :manage, e.g. code:read, pull_request:write, package:manage); a category scope holds the fine-grained scopes of
+	// its category
+	// example: ["all", "read:activitypub","read:issue", "write:misc", "read:notification", "read:organization", "read:package", "read:repository", "read:user", "code:read", "commit_status:write"]
 	Scopes []string `json:"scopes"`
 	// If provided and not-empty, creates an access token with access only to specified repositories.
 	Repositories []*RepoTargetOption `json:"repositories"`
@@ -69,8 +72,8 @@ type CreateAccessTokenOption struct {
 type CreateOwnedAccessTokenOption struct {
 	// required: true
 	Name string `json:"name" binding:"Required;MaxSize(255)"`
-	// At least one of read:repository, write:repository, read:issue, write:issue, read:package, write:package and
-	// read:organization
+	// At least one of read:repository, write:repository, read:issue, write:issue, read:package, write:package,
+	// read:organization and the fine-grained scopes of the repository, issue and package categories
 	// required: true
 	// example: ["write:repository"]
 	Scopes []string `json:"scopes"`

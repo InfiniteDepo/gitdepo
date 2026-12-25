@@ -117,7 +117,12 @@ func Authenticate(ctx *context.Context) {
 		return
 	}
 
-	// If there's an API scope, ensure it propagates.
+	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
+	// scope at all, so none is made.
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" {
+		apiError(ctx, http.StatusUnauthorized, nil)
+		return
+	}
 	scope := ctx.Authentication.Scope().ValueOrZeroValue()
 	exp := ctx.Authentication.ExpiresAt()
 

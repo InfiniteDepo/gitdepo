@@ -14806,6 +14806,9 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
           }
         }
       }
@@ -36904,6 +36907,7 @@
           "x-go-name": "Repositories"
         },
         "scopes": {
+          "description": "Category scopes (read:\u003ccategory\u003e, write:\u003ccategory\u003e) and fine-grained scopes (\u003cresource\u003e:read, :write or\n:manage, e.g. code:read, pull_request:write, package:manage); a category scope holds the fine-grained scopes of\nits category",
           "type": "array",
           "items": {
             "type": "string"
@@ -36918,7 +36922,9 @@
             "read:organization",
             "read:package",
             "read:repository",
-            "read:user"
+            "read:user",
+            "code:read",
+            "commit_status:write"
           ]
         }
       },
@@ -38256,7 +38262,7 @@
           "x-go-name": "Repositories"
         },
         "scopes": {
-          "description": "At least one of read:repository, write:repository, read:issue, write:issue, read:package, write:package and\nread:organization",
+          "description": "At least one of read:repository, write:repository, read:issue, write:issue, read:package, write:package,\nread:organization and the fine-grained scopes of the repository, issue and package categories",
           "type": "array",
           "items": {
             "type": "string"

@@ -15,6 +15,8 @@ import (
 	"forgejo.org/models"
 	actions_model "forgejo.org/models/actions"
 	asymkey_model "forgejo.org/models/asymkey"
+	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	perm_model "forgejo.org/models/perm"
@@ -123,9 +125,31 @@ func (ctx *preReceiveContext) assertCanWriteCode() bool {
 	return true
 }
 
+// pushTokenAllows reports whether the token the pusher authenticated with, if any, holds scope. A push with another
+// credential (a password, a session, an SSH key, the server itself) has no token scope to check. A token that can't be
+// confirmed as the pusher's has no scope to go by, so it holds none.
+func (ctx *preReceiveContext) pushTokenAllows(scope auth_model.AccessTokenScope) (bool, error) {
+	c := hookActor(ctx, ctx.Repo.Repository, ctx.opts).Credential
+	if c.Type == audit_model.CredentialUnknown && isTokenCredential(ctx.opts.AuditCredential) {
+		return false, nil
+	}
+	has, tokenScope, err := pushTokenScope(ctx, c)
+	if err != nil || !has {
+		return !has, err
+	}
+	return tokenScope.HasScope(scope)
+}
+
 // CanCreatePullRequest returns true if pusher can create pull requests
 func (ctx *preReceiveContext) CanCreatePullRequest() bool {
 	if !ctx.loadPusherAndPermission() {
+		return false
+	}
+	// an AGit pull request opened with a token needs pull_request:write, which write:repository holds
+	if ok, err := ctx.pushTokenAllows(auth_model.AccessTokenScopePullRequestWrite); err != nil {
+		log.Error("pushTokenAllows: %v", err)
+		return false
+	} else if !ok {
 		return false
 	}
 	if ctx.actionTokenPermissions || ctx.user.IsAccessTokenBot() {
@@ -155,6 +179,13 @@ func (ctx *preReceiveContext) canChangeSettings() error {
 	}
 
 	if !ctx.userPerm.IsOwner() && !ctx.userPerm.IsAdmin() {
+		return errPermissionDenied
+	}
+
+	// settings need the repository category scope from a token, as the API's settings routes do
+	if ok, err := ctx.pushTokenAllows(auth_model.AccessTokenScopeWriteRepository); err != nil {
+		return err
+	} else if !ok {
 		return errPermissionDenied
 	}
 

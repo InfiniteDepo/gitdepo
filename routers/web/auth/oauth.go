@@ -536,8 +536,8 @@ func AuthorizeOAuth(ctx *context.Context) {
 			return
 		}
 		// a scope that names no API scope (empty, openid, offline_access, …) would mean every API scope: name the
-		// MCP ones instead
-		if auth_method.GrantAPIScopes(form.Scope) == "" {
+		// MCP ones instead. One that names only invalid API scopes (resource:level) grants nothing and stays so.
+		if auth_method.GrantAPIScopes(form.Scope) == "" && !strings.Contains(form.Scope, ":") {
 			form.Scope = strings.TrimSpace(form.Scope + " " + strings.Join(auth_service.MCPDefaultScopes, " "))
 		}
 	}

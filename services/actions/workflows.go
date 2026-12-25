@@ -261,19 +261,25 @@ func (entry *Workflow) Dispatch(ctx context.Context, inputGetter InputValueGette
 	return run, jobNames, consistencyCheckRun(ctx, run)
 }
 
-// commitIDPattern is a commit ID, full or abbreviated: letters and digits only, so no revision syntax.
+// ErrDispatchRefNotAllowed refuses a manual run on anything but a branch or a tag.
+var ErrDispatchRefNotAllowed = util.NewInvalidArgumentErrorf("a workflow can only be run on a branch or a tag")
+
+// commitIDPattern is a commit ID, full or abbreviated; it only picks the error for a name that is no branch or tag.
 var commitIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
 
-// resolveDispatchRef resolves the name to one existing ref exactly and returns the full ref with the commit it points to.
-// A short name tries a tag, then a branch; a name that is neither must be a commit ID (letters and digits only, so no
-// revision syntax such as `main~1` or `x@{1}`). The ref is kept in the run, where rules of an environment read it as a
-// name: it must be what it says, and the commit is loaded by the ID found here, never by the name again.
+// resolveDispatchRef resolves the name to one existing branch or tag exactly and returns the full ref with the commit
+// it points to. A short name tries a tag, then a branch. Any other ref (a pull request head, notes, …) and a commit
+// ID are refused: a manual run gets the repository's secrets and a full job token, so it runs only what was pushed
+// to a branch or tag of the repository. The ref is kept in the run, where rules of an environment read it as a name:
+// it must be what it says, and the commit is loaded by the ID found here, never by the name again.
 func resolveDispatchRef(gitRepo *git.Repository, name string) (ref, commitID string, err error) {
 	candidates := []string{name}
 	if strings.HasPrefix(name, "tags/") || strings.HasPrefix(name, "heads/") {
 		candidates = []string{"refs/" + name}
 	} else if !strings.HasPrefix(name, "refs/") {
 		candidates = []string{git.TagPrefix + name, git.BranchPrefix + name}
+	} else if !strings.HasPrefix(name, git.TagPrefix) && !strings.HasPrefix(name, git.BranchPrefix) {
+		return "", "", ErrDispatchRefNotAllowed
 	}
 	for _, candidate := range candidates {
 		// one exact call: the commit is the one of this ref, never of another that git would resolve the name to
@@ -284,13 +290,13 @@ func resolveDispatchRef(gitRepo *git.Repository, name string) (ref, commitID str
 			return candidate, id, nil
 		}
 	}
-	if strings.HasPrefix(name, "refs/") || strings.HasPrefix(name, "tags/") || strings.HasPrefix(name, "heads/") {
+	if len(candidates) == 1 {
 		return "", "", util.NewInvalidArgumentErrorf("reference '%s' does not exist", name)
 	}
-	if !commitIDPattern.MatchString(name) || !gitRepo.IsCommitExist(name) {
-		return "", "", util.NewInvalidArgumentErrorf("could not expand reference '%s'", name)
+	if commitIDPattern.MatchString(name) {
+		return "", "", ErrDispatchRefNotAllowed
 	}
-	return name, name, nil
+	return "", "", util.NewInvalidArgumentErrorf("could not expand reference '%s'", name)
 }
 
 func GetWorkflowFromCommit(gitRepo *git.Repository, ref, workflowID string) (*Workflow, error) {
