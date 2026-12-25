@@ -17,17 +17,15 @@ lookup with them is refused.
   the standard Go parser, the other languages line by line with regular expressions, taking the enclosing class from
   the indentation. It needs no external program, and zoekt never runs a `universal-ctags` it finds on the `PATH`.
   The line-based extractors find definitions in conventionally formatted code and can miss or mistake one in unusual
-  code, so lookups are marked **search-based**, as opposed to precise answers from an uploaded code index (later).
-- **Limits.** Files over 1 MiB and lines over 1,000 bytes (minified code) get no symbols, a file keeps at most
-  5,000, and one repository index run extracts from at most 256 MiB or for 5 minutes; past that, files are still
-  searchable but without symbols.
+  code (for example a `/*` that opens a comment mid-line, or a definition-like line inside a multi-line template
+  literal), so lookups are marked **search-based**, as opposed to precise answers from an uploaded code index (later).
+- **Limits.** Files over 1 MiB, files with a NUL byte and lines over 1,000 bytes (minified code) get no symbols, a
+  file keeps at most 5,000, and one repository index run extracts from at most 256 MiB or for 5 minutes of extraction
+  time; past that, files are still searchable but without symbols.
 - **Lookup.** A name is an identifier and is matched whole and case-sensitively, on the default branch. It goes through
   the same readable set and live permission check as code search, in one repository or across every repository the
   viewer may read the code of; a name shorter than 3 characters is refused over more than 100 repositories, as a
   regular expression without a literal is.
-- **Upgrade.** The zoekt index format version went up with symbols, so an existing zoekt index is rebuilt once at
-  start. A search pod clears its old index but doesn't populate itself: run **Reindex all repositories** after
-  upgrading the pods.
 
 ## Deleted, trashed and moved repositories
 

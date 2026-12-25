@@ -43,7 +43,7 @@ func TestPerformSearchSymbols(t *testing.T) {
 	for i := range many {
 		many[i] = int64(i + 1)
 	}
-	require.ErrorIs(t, search(&SearchOptions{RepoIDs: many, Keyword: "ab", Mode: SearchModeSymbol, Paginator: page}), ErrRegexTooBroad)
+	require.ErrorIs(t, search(&SearchOptions{RepoIDs: many, Keyword: "ab", Mode: SearchModeSymbol, Paginator: page}), ErrSymbolTooShort)
 	require.NoError(t, search(&SearchOptions{RepoIDs: many, Keyword: "abc", Mode: SearchModeSymbol, Paginator: page}))
 	require.NoError(t, search(&SearchOptions{RepoIDs: many[:MaxRegexRepos], Keyword: "ab", Mode: SearchModeSymbol, Paginator: page}))
 }

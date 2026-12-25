@@ -53,9 +53,8 @@ func extractLines(content []byte, l *lineLang) []Symbol {
 		}
 		start := offset
 		offset += len(line) + 1
-		if len(line) > MaxLineBytes {
-			continue
-		}
+		// a long line (minified code) is not matched, but still opens and closes comments and strings
+		long := len(line) > MaxLineBytes
 		trimmed := bytes.TrimLeft(line, " \t")
 		indent := len(line) - len(trimmed)
 		trimmed = bytes.TrimRight(trimmed, " \t\r")
@@ -80,14 +79,14 @@ func extractLines(content []byte, l *lineLang) []Symbol {
 			continue
 		}
 
-		for len(stack) > 0 && indent <= stack[len(stack)-1].indent {
+		for !long && len(stack) > 0 && indent <= stack[len(stack)-1].indent {
 			stack = stack[:len(stack)-1]
 		}
 		var parent scope
 		if len(stack) > 0 {
 			parent = stack[len(stack)-1]
 		}
-		if first, _, _ := bytes.Cut(trimmed, []byte(" ")); !l.skipFirsts[string(first)] {
+		if first, _, _ := bytes.Cut(trimmed, []byte(" ")); !long && !l.skipFirsts[string(first)] {
 			if sym, kind, ok := matchLine(l, line, indent, parent); ok {
 				sym.Start += uint32(start)
 				sym.End += uint32(start)

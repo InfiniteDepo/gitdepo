@@ -16,6 +16,7 @@
 package symbols
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -36,30 +37,33 @@ const (
 	MaxLineBytes = 1000
 	// MaxSymbolsPerFile caps the symbols of one file.
 	MaxSymbolsPerFile = 5000
-	// MaxRepoBytes and MaxRepoTime cap the extraction of one Budget (one repository index run).
+	// MaxRepoBytes and MaxRepoTime cap the extraction of one Budget (one repository index run); MaxRepoTime counts
+	// only the time spent extracting, not git or the index.
 	MaxRepoBytes = 256 << 20
 	MaxRepoTime  = 5 * time.Minute
 )
 
 // Budget bounds the extraction of one repository index run; once spent, files get no symbols.
 type Budget struct {
-	bytes    int64
-	deadline time.Time
+	bytes int64
+	spent time.Duration
 }
 
 // NewBudget starts the budget of one index run.
 func NewBudget() *Budget {
-	return &Budget{bytes: MaxRepoBytes, deadline: time.Now().Add(MaxRepoTime)}
+	return &Budget{bytes: MaxRepoBytes}
 }
 
 // Extract returns the symbols of a file in content order, or nil when the language has no extractor or a cap is
-// reached. language is the go-enry name.
+// reached. language is the go-enry name. A file with a NUL byte, which the index skips as binary, gets none.
 func (b *Budget) Extract(filename, language string, content []byte) []Symbol {
 	extract := extractors[language]
-	if extract == nil || len(content) > MaxFileBytes || b.bytes < int64(len(content)) || time.Now().After(b.deadline) {
+	if extract == nil || len(content) > MaxFileBytes || bytes.IndexByte(content, 0) >= 0 || b.bytes < int64(len(content)) || b.spent >= MaxRepoTime {
 		return nil
 	}
 	b.bytes -= int64(len(content))
+	start := time.Now()
+	defer func() { b.spent += time.Since(start) }()
 	return normalize(extract(filename, content), len(content))
 }
 
@@ -107,7 +111,7 @@ func extractGo(filename string, content []byte) []Symbol {
 		if id == nil || id.Name == "_" || !id.Pos().IsValid() {
 			return
 		}
-		start := fset.Position(id.Pos()).Offset
+		start := fset.File(id.Pos()).Offset(id.Pos())
 		syms = append(syms, Symbol{Name: id.Name, Kind: kind, Parent: parent, Start: uint32(start), End: uint32(start + len(id.Name))})
 	}
 	for _, decl := range f.Decls {

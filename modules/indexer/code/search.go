@@ -62,6 +62,8 @@ var (
 	ErrSymbolsNotSupported = fmt.Errorf("%w: symbol search is not supported by this indexer", internal.ErrInvalidQuery)
 	// ErrInvalidSymbol is returned for a symbol name that isn't an identifier.
 	ErrInvalidSymbol = fmt.Errorf("%w: not a symbol name", internal.ErrInvalidQuery)
+	// ErrSymbolTooShort is returned for a symbol name under MinRegexLiteral characters over more than MaxRegexRepos repositories.
+	ErrSymbolTooShort = fmt.Errorf("%w: a symbol name needs at least %d characters, or a search of at most %d repositories", internal.ErrInvalidQuery, MinRegexLiteral, MaxRegexRepos)
 
 	symbolName = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
 )
@@ -76,7 +78,7 @@ func checkSymbol(opts *SearchOptions) error {
 		return ErrInvalidSymbol
 	}
 	if len(opts.RepoIDs) > MaxRegexRepos && utf8.RuneCountInString(opts.Keyword) < MinRegexLiteral {
-		return ErrRegexTooBroad
+		return ErrSymbolTooShort
 	}
 	return nil
 }

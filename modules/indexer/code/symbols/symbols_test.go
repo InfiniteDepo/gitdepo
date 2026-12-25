@@ -165,6 +165,15 @@ func TestExtractMalformedAndCaps(t *testing.T) {
 	// a line over MaxLineBytes (minified code) is skipped
 	long := "function a() {}" + strings.Repeat(" ", MaxLineBytes)
 	assert.Nil(t, defs(t, "JavaScript", long))
+	// but it still opens and closes comments and strings
+	pad := strings.Repeat("x", MaxLineBytes)
+	assert.Equal(t, []string{"function after"}, defs(t, "JavaScript", "/*\n"+pad+" */\nfunction after() {}\n"))
+	assert.Equal(t, []string{"function after"}, defs(t, "JavaScript", "/* "+pad+"\nfunction hidden() {}\n*/\nfunction after() {}\n"))
+	assert.Equal(t, []string{"function after"}, defs(t, "Python", "x = \"\"\"\n"+pad+" \"\"\"\ndef after(): pass\n"))
+	assert.Equal(t, []string{"function after"}, defs(t, "Python", "x = \"\"\" "+pad+"\ndef hidden(): pass\n\"\"\"\ndef after(): pass\n"))
+
+	// a file the index skips as binary (a NUL byte) gets nothing, and costs no budget
+	assert.Nil(t, defs(t, "Python", "def f(): pass\n\x00"))
 
 	// a file over MaxFileBytes gets nothing
 	big := "def f():\n    pass\n" + strings.Repeat("#\n", MaxFileBytes/2)
@@ -185,8 +194,12 @@ func TestExtractMalformedAndCaps(t *testing.T) {
 		n++
 	}
 	assert.Equal(t, MaxRepoBytes/len(file), n)
+	// only the time inside Extract counts
 	budget = NewBudget()
-	budget.deadline = time.Now().Add(-time.Second)
+	time.Sleep(50 * time.Millisecond)
+	assert.NotNil(t, budget.Extract("f", "Python", []byte("def f(): pass\n")))
+	assert.Less(t, budget.spent, 50*time.Millisecond)
+	budget.spent = MaxRepoTime
 	assert.Nil(t, budget.Extract("f", "Python", []byte("def f(): pass\n")))
 }
 

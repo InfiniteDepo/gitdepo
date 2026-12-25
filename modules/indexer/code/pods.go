@@ -502,6 +502,16 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 	if len(req.Keyword) > internal.MaxKeywordLength || len(req.Filename) > internal.MaxKeywordLength || req.Take <= 0 || req.Take > internal.MaxSearchWindow {
 		return nil, fmt.Errorf("%w: out of bounds", internal.ErrInvalidQuery)
 	}
+	// a mode this pod doesn't know, or symbols on an indexer without them, would run as another search
+	switch req.Mode {
+	case internal.CodeSearchModeExact, internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy, internal.CodeSearchModeRegex:
+	case internal.CodeSearchModeSymbol:
+		if s, ok := idx.(internal.SymbolSearcher); !ok || !s.SupportsSymbols() {
+			return nil, ErrSymbolsNotSupported
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown mode", internal.ErrInvalidQuery)
+	}
 	release, err := takeSearchSlot(ctx)
 	if err != nil {
 		return nil, err

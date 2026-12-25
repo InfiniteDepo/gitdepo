@@ -44,8 +44,7 @@ import (
 
 var errSkipIndexing = errors.New("skip indexing")
 
-// 2: documents carry symbols (rebuilds older indexes)
-const repoIndexerLatestVersion = 2
+const repoIndexerLatestVersion = 1
 
 type zoektFormatter struct{}
 

@@ -22,6 +22,7 @@ import (
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/services/authz"
 	"forgejo.org/services/codesearch"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
@@ -122,6 +123,20 @@ func TestCodeSearchDefinitionsPermissions(t *testing.T) {
 			assert.Equal(t, c.inPublic, find(t, user(c.doer), repo(1)))
 		})
 	}
+
+	// a public-only token sees no definition in a private repository, even its owner's or a site admin's
+	t.Run("public-only token", func(t *testing.T) {
+		for _, doer := range []int64{1, 2} {
+			reducer := &authz.PublicReposAuthorizationReducer{}
+			defs, err := codesearch.FindDefinitions(t.Context(), user(doer), reducer, 0, nil, symbolMarker, 10)
+			require.NoError(t, err)
+			require.Len(t, defs, 1, doer)
+			assert.EqualValues(t, 1, defs[0].Repo.ID)
+			defs, err = codesearch.FindDefinitions(t.Context(), user(doer), reducer, 0, repo(2), symbolMarker, 10)
+			require.NoError(t, err)
+			assert.Empty(t, defs, doer)
+		}
+	})
 
 	// a permission lost while the readable set is cached hides the repository
 	t.Run("revoked while cached", func(t *testing.T) {
