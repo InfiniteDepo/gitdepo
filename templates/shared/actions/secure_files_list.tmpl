@@ -1,0 +1,72 @@
+<h4 class="ui top attached header">
+	{{ctx.Locale.Tr "actions.secure_files"}}
+</h4>
+<div class="ui attached segment">
+	<p>{{ctx.Locale.Tr "actions.secure_files.description"}}</p>
+	{{if .SecureFiles}}
+	<div class="flex-list" id="secure-files">
+		{{range .SecureFiles}}
+		<div class="flex-item tw-items-center">
+			<div class="flex-item-leading">
+				{{svg "octicon-file-badge" 32}}
+			</div>
+			<div class="flex-item-main">
+				<div class="flex-item-title">{{.Name}}</div>
+				{{if .Description}}<div class="flex-item-body">{{.Description}}</div>{{end}}
+				<div class="flex-item-body">
+					{{ctx.Locale.TrSize .Size}} · <span class="tw-font-mono" data-tooltip-content="SHA-256">{{.SHA256}}</span>
+				</div>
+				<div class="flex-item-body">
+					{{ctx.Locale.Tr "actions.secure_files.updated" (DateUtils.AbsoluteShort .UpdatedUnix)}} ·
+					{{if .LastUsedUnix}}{{ctx.Locale.Tr "actions.secure_files.last_used" (DateUtils.AbsoluteShort .LastUsedUnix)}}{{else}}{{ctx.Locale.Tr "actions.secure_files.never_used"}}{{end}}
+				</div>
+			</div>
+			<div class="flex-item-trailing">
+				<button class="ui btn interact-bg link-action tw-p-2"
+					data-url="{{$.Link}}/{{PathEscape .Name}}/delete"
+					data-modal-id="delete-secure-file"
+					data-tooltip-content="{{ctx.Locale.Tr "actions.secure_files.delete"}}"
+				>
+					{{svg "octicon-trash"}}
+				</button>
+			</div>
+		</div>
+		{{end}}
+	</div>
+	{{else}}
+		<p>{{ctx.Locale.Tr "actions.secure_files.none"}}</p>
+	{{end}}
+</div>
+
+<h4 class="ui top attached header">
+	{{ctx.Locale.Tr "actions.secure_files.upload"}}
+</h4>
+<div class="ui attached segment">
+	<form class="ui form" method="post" action="{{.Link}}" enctype="multipart/form-data">
+		<div class="required field">
+			<label for="secure-file-name">{{ctx.Locale.Tr "name"}}</label>
+			<input id="secure-file-name" name="name" required maxlength="100" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" aria-describedby="secure-file-name-help">
+			<p id="secure-file-name-help" class="help">{{ctx.Locale.Tr "actions.secure_files.name_help"}}</p>
+		</div>
+		<div class="field">
+			<label for="secure-file-description">{{ctx.Locale.Tr "actions.secure_files.file_description"}}</label>
+			<input id="secure-file-description" name="description" maxlength="1024">
+		</div>
+		<div class="required field">
+			<label for="secure-file-file">{{ctx.Locale.Tr "actions.secure_files.file"}}</label>
+			<input id="secure-file-file" name="file" type="file" required aria-describedby="secure-file-file-help">
+			<p id="secure-file-file-help" class="help">{{ctx.Locale.Tr "actions.secure_files.file_help" (ctx.Locale.TrSize .SecureFileMaxSize)}}</p>
+		</div>
+		<button class="ui primary button">{{ctx.Locale.Tr "actions.secure_files.upload"}}</button>
+	</form>
+</div>
+
+<dialog class="modal" id="delete-secure-file">
+	<article>
+		<div class="content">{{ctx.Locale.Tr "actions.secure_files.delete_description"}}</div>
+		<div class="actions">
+			<button type="button" class="ui cancel button">{{ctx.Locale.Tr "settings.cancel"}}</button>
+			<button class="ui primary button ok">{{ctx.Locale.Tr "modal.confirm"}}</button>
+		</div>
+	</article>
+</dialog>

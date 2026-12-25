@@ -4,7 +4,9 @@
 		{{template "shared/actions/runner_list" .}}
 	{{else if eq .PageType "secrets"}}
 		{{template "shared/actions/secrets_list" .}}
-	{{else if eq .PageType "variables"}}
+	{{else if eq .PageType "secure_files"}}
+			{{template "shared/actions/secure_files_list" .}}
+		{{else if eq .PageType "variables"}}
 		{{template "shared/actions/variables_list" .}}
 	{{else if eq .PageType "retention"}}
 		<h4 class="ui top attached header">

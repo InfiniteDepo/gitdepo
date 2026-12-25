@@ -37,6 +37,8 @@ var (
 	TOTP = deriveKey("totp")
 	// Used for the `secret` table.
 	ActionSecret = deriveKey("action_secret")
+	// Used for the `action_secure_file` table.
+	ActionSecureFile = deriveKey("action_secure_file")
 	// Used for the `task` table where type == TaskTypeMigrateRepo.
 	MigrateTask = deriveKey("migrate_repo_task")
 	// Used for the `webhook` table.
