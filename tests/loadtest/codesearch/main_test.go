@@ -38,6 +38,8 @@ import (
 	"forgejo.org/modules/optional"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+	"forgejo.org/services/authz"
 	"forgejo.org/services/codesearch"
 	org_service "forgejo.org/services/org"
 	repo_service "forgejo.org/services/repository"
@@ -80,9 +82,10 @@ type instance struct {
 
 type searcher struct {
 	name     string
-	doer     *user_model.User // nil: anonymous
-	readable map[int64]bool   // ground truth, outside the churned repositories
-	all      bool             // site admin: every repository
+	doer     *user_model.User           // nil: anonymous
+	readable map[int64]bool             // ground truth, outside the churned repositories
+	all      bool                       // site admin: every repository
+	reducer  authz.AuthorizationReducer // a token's narrowing, as the API passes it; nil for the web
 }
 
 func (s *searcher) mayRead(id int64) bool { return s.all || s.readable[id] }
@@ -91,12 +94,12 @@ func TestCodeSearchLoad(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	ctx := audit_model.WithSystem(context.Background(), "loadtest")
 
-	setting.Indexer.RepoIndexerEnabled = true
-	setting.Indexer.RepoType = *flagIndexer
-	setting.Indexer.RepoPath = filepath.Join(setting.AppDataPath, "indexers", *flagIndexer)
+	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	defer test.MockVariableValue(&setting.Indexer.RepoType, *flagIndexer)()
+	defer test.MockVariableValue(&setting.Indexer.RepoPath, filepath.Join(setting.AppDataPath, "indexers", *flagIndexer))()
 	cfg, err := setting.NewConfigProviderFromData("[queue.code_indexer]\nTYPE = immediate\n")
 	require.NoError(t, err)
-	setting.CfgProvider = cfg // index runs in the caller: the harness times it and runs index-workers at once
+	defer test.MockVariableValue(&setting.CfgProvider, cfg)() // index runs in the caller: the harness times it and runs index-workers at once
 	code_indexer.Init()
 	require.Eventually(t, func() bool { return code_indexer.IsAvailable(ctx) }, time.Minute, 100*time.Millisecond, "indexer not available")
 
@@ -116,13 +119,16 @@ func TestCodeSearchLoad(t *testing.T) {
 	rep.IndexSeconds = time.Since(start).Seconds()
 	rep.IndexWorkers = *flagIndexWorkers
 	rep.IndexBytes = dirSize(t, setting.Indexer.RepoPath)
+	// the test database is in memory (unittest.CreateTestEngine): its size is RAM the harness needs
+	_, err = db.GetEngine(ctx).SQL("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()").Get(&rep.DBBytes)
+	require.NoError(t, err)
 	waitSearchable(t, in)
 	rep.ReadyAfterSeconds = time.Since(start).Seconds()
 
 	// the harness's ground truth and the permission code agree before the load starts, or the leak check is moot
 	codesearch.ReadableCache.Purge()
 	for _, s := range in.users {
-		ids, err := codesearch.ReadableRepoIDs(ctx, s.doer, 0, nil)
+		ids, err := codesearch.ReadableRepoIDs(ctx, s.doer, 0, s.reducer)
 		require.NoError(t, err)
 		want := make([]int64, 0, len(in.repos))
 		for _, r := range in.repos {
@@ -149,7 +155,8 @@ func TestCodeSearchLoad(t *testing.T) {
 //   - "few" reads the public repositories, those of one small team and two collaborations, and the churned ones
 //     while they are granted;
 //   - "most" reads every repository of every organization but the last, through teams that include all of them;
-//   - "admin" is a site admin; "anonymous" is signed out and reads the public repositories only.
+//   - "admin" is a site admin; "anonymous" is signed out and reads the public repositories only;
+//   - "token" is "most" through a public-only token: the public repositories only.
 func build(ctx context.Context, t *testing.T) *instance {
 	newUser := func(name string, admin bool) *user_model.User {
 		u := &user_model.User{Name: name, Email: name + "@example.com", Passwd: "password", IsAdmin: admin}
@@ -283,6 +290,7 @@ func build(ctx context.Context, t *testing.T) *instance {
 		{name: "most", doer: most, readable: mostSet},
 		{name: "admin", doer: admin, all: true},
 		{name: "anonymous", readable: public},
+		{name: "token", doer: most, readable: public, reducer: &authz.PublicReposAuthorizationReducer{}}, // a public-only token of "most"
 	}
 	return in
 }

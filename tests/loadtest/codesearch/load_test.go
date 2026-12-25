@@ -22,6 +22,7 @@ import (
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
+	"forgejo.org/modules/cache"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
@@ -134,12 +135,13 @@ const (
 	kindRegexRefused = "regex-refused" // a regex without a literal, instance-wide: refused past MaxRegexRepos (zoekt only)
 	kindRepo         = "repo"          // one repository's token, as the repository page searches
 	kindOwner        = "owner"         // an owner's token over that owner's repositories, as the profile page searches
+	kindInstance     = "instance"      // the token in every README, instance-wide, page 1 or 2
 )
 
 var kindWeights = []struct {
 	kind   string
 	weight int
-}{{kindLiteral, 30}, {kindUnion, 10}, {kindFuzzy, 10}, {kindRegex, 10}, {kindRegexRefused, 5}, {kindRepo, 20}, {kindOwner, 15}}
+}{{kindLiteral, 30}, {kindUnion, 10}, {kindFuzzy, 10}, {kindRegex, 10}, {kindRegexRefused, 5}, {kindRepo, 15}, {kindOwner, 15}, {kindInstance, 5}}
 
 type outcome int
 
@@ -167,7 +169,7 @@ func runLoad(ctx context.Context, t *testing.T, in *instance, rep *report) {
 	defer cancel()
 
 	churnErr := make(chan error, 1)
-	if *flagChurn > 0 {
+	if *flagChurn > 0 && len(in.churn.repos) > 0 {
 		go func() { churnErr <- in.churn.run(loadCtx, *flagChurn) }()
 	} else {
 		churnErr <- nil
@@ -181,7 +183,7 @@ func runLoad(ctx context.Context, t *testing.T, in *instance, rep *report) {
 			for loadCtx.Err() == nil {
 				kind := pickKind(r.Rand, regex)
 				s := in.users[r.Intn(len(in.users))]
-				samples <- searchOnce(ctx, in, s, kind, r)
+				samples <- searchOnce(cache.WithCacheContext(ctx), in, s, kind, r) // one request's cache, as the middleware gives it
 			}
 		})
 	}
@@ -236,6 +238,21 @@ func searchOnce(ctx context.Context, in *instance, s *searcher, kind string, r *
 		opts.Keyword, opts.Mode = r.pick()+`[A-Z]\w+`, code_indexer.SearchModeRegex
 	case kindRegexRefused:
 		opts.Keyword, opts.Mode = `[a-z]+[A-Z][a-z]`, code_indexer.SearchModeRegex
+	case kindInstance:
+		opts.Keyword = corpusToken
+		if r.Intn(2) == 1 {
+			opts.Paginator = &db.ListOptions{Page: 2, PageSize: setting.UI.RepoSearchPagingNum}
+		}
+		wantTotal = 0 // the README of every repository the searcher reads
+		for _, repo := range in.repos {
+			if in.churn.churned(s, repo.ID) {
+				wantTotal = -1 // the cached set may lag behind the churn: totals may count it (readableTTL)
+				break
+			}
+			if s.mayRead(repo.ID) {
+				wantTotal++
+			}
+		}
 	case kindOwner:
 		n := r.Intn(len(in.orgs) + 1)
 		opts.Keyword = ownerToken(n)
@@ -261,11 +278,15 @@ func searchOnce(ctx context.Context, in *instance, s *searcher, kind string, r *
 	}
 
 	start := time.Now()
-	total, results, _, repos, err := codesearch.Search(ctx, s.doer, ownerID, nil, opts)
+	total, results, langs, repos, err := codesearch.Search(ctx, s.doer, ownerID, s.reducer, opts)
 	end := time.Now()
 	sm.took = end.Sub(start)
 	if !classify(&sm, err) {
-		if kind == kindRegexRefused && sm.out == outRefused && !refusalExpected(in, s) {
+		switch {
+		case sm.out != outRefused:
+		case kind != kindRegexRefused:
+			sm.failures = append(sm.failures, kind+" search refused as too broad")
+		case !refusalExpected(in, s):
 			sm.failures = append(sm.failures, "regex refused for a set of at most MaxRegexRepos")
 		}
 		return sm
@@ -282,8 +303,25 @@ func searchOnce(ctx context.Context, in *instance, s *searcher, kind string, r *
 			sm.failures = append(sm.failures, "owner search returned another owner's repository")
 		}
 	}
-	if wantTotal >= 0 && total != wantTotal {
-		sm.failures = append(sm.failures, fmt.Sprintf("owner search total %d, want %d", total, wantTotal))
+	if wantTotal >= 0 {
+		if total != wantTotal {
+			sm.failures = append(sm.failures, fmt.Sprintf("%s search total %d, want %d", kind, total, wantTotal))
+		}
+		pageSize := setting.UI.RepoSearchPagingNum
+		skipped := (opts.Paginator.(*db.ListOptions).Page - 1) * pageSize
+		// every hit is a README, so the language counts are Markdown × total; zoekt counts only the files up to the
+		// page shown (MaxDocDisplayCount = skip+take), not every match
+		wantLang := wantTotal
+		if *flagIndexer == "zoekt" {
+			wantLang = min(wantTotal, skipped+pageSize)
+		}
+		if wantLang > 0 && (len(langs) != 1 || langs[0].Language != "Markdown" || langs[0].Count != wantLang) ||
+			wantLang == 0 && len(langs) != 0 {
+			sm.failures = append(sm.failures, kind+" search language counts don't match its total")
+		}
+		if want := min(pageSize, max(0, wantTotal-skipped)); len(results) != want {
+			sm.failures = append(sm.failures, fmt.Sprintf("%s search page %d holds %d results, want %d", kind, skipped/pageSize+1, len(results), want))
+		}
 	}
 	return sm
 }
@@ -310,12 +348,18 @@ func mayReadDuring(in *instance, s *searcher, id int64, start, end time.Time) bo
 }
 
 // searchRepo searches one repository as its search page does: the permission check of the page, then the engine
-// over that repository alone. Half the picks are repositories s may not read.
+// over that repository alone. The repository is any of them, so many picks are repositories s may not read.
 func searchRepo(ctx context.Context, in *instance, s *searcher, r *words, sm sample) sample {
 	i := r.Intn(len(in.repos))
 	repo := in.repos[i]
 	start := time.Now()
-	perm, err := access_model.GetUserRepoPermission(ctx, repo, s.doer)
+	var perm access_model.Permission
+	var err error
+	if s.reducer == nil {
+		perm, err = access_model.GetUserRepoPermission(ctx, repo, s.doer)
+	} else {
+		perm, err = access_model.GetUserRepoPermissionWithReducer(ctx, repo, s.doer, s.reducer)
+	}
 	if err != nil {
 		sm.took, sm.out = time.Since(start), outError
 		return sm
@@ -334,6 +378,9 @@ func searchRepo(ctx context.Context, in *instance, s *searcher, r *words, sm sam
 		sm.leaks++ // the page let s in
 	}
 	if !classify(&sm, err) {
+		if sm.out == outRefused {
+			sm.failures = append(sm.failures, "repository search refused as too broad")
+		}
 		return sm
 	}
 	sm.results = len(results)
@@ -355,7 +402,7 @@ func classify(sm *sample, err error) bool {
 		return true
 	case errors.Is(err, code_indexer.ErrSearchBusy):
 		sm.out = outBusy
-	case errors.Is(err, code_indexer.ErrInvalidQuery):
+	case errors.Is(err, code_indexer.ErrRegexTooBroad):
 		sm.out = outRefused
 	default:
 		sm.out = outError
@@ -378,6 +425,7 @@ type report struct {
 	IndexSeconds      float64         `json:"index_seconds"`
 	ReadyAfterSeconds float64         `json:"ready_after_seconds"`
 	IndexBytes        int64           `json:"index_bytes"`
+	DBBytes           int64           `json:"database_bytes"`
 	IndexRatio        float64         `json:"index_to_source"`
 	Readable          []readableCount `json:"readable"`
 	Concurrency       int             `json:"concurrency"`
@@ -399,18 +447,19 @@ type readableCount struct {
 }
 
 type stats struct {
-	Name    string  `json:"name"`
-	N       int     `json:"n"`
-	OK      int     `json:"ok"`
-	Busy    int     `json:"busy"`
-	Refused int     `json:"refused"`
-	Denied  int     `json:"denied"`
-	Errors  int     `json:"errors"`
-	Results int     `json:"results"`
-	P50ms   float64 `json:"p50_ms"`
-	P95ms   float64 `json:"p95_ms"`
-	P99ms   float64 `json:"p99_ms"`
-	MaxMs   float64 `json:"max_ms"`
+	Name    string `json:"name"`
+	N       int    `json:"n"`
+	OK      int    `json:"ok"`
+	Busy    int    `json:"busy"`
+	Refused int    `json:"refused"`
+	Denied  int    `json:"denied"`
+	Errors  int    `json:"errors"`
+	Results int    `json:"results"`
+	// latency of the answered (ok) searches
+	P50ms float64 `json:"p50_ms"`
+	P95ms float64 `json:"p95_ms"`
+	P99ms float64 `json:"p99_ms"`
+	MaxMs float64 `json:"max_ms"`
 }
 
 func (r *report) Failures() (n int) {
@@ -439,7 +488,7 @@ func (r *report) summarize(all []sample) {
 			r.ByKind = append(r.ByKind, statsOf(k.kind, byKind[k.kind]))
 		}
 	}
-	for _, u := range []string{"few", "most", "admin", "anonymous"} {
+	for _, u := range []string{"few", "most", "admin", "anonymous", "token"} {
 		r.ByUser = append(r.ByUser, statsOf(u, byUser[u]))
 	}
 	r.Total = statsOf("all", all)
@@ -462,7 +511,9 @@ func statsOf(name string, ss []sample) stats {
 			st.Errors++
 		}
 		st.Results += s.results
-		took = append(took, s.took)
+		if s.out == outOK {
+			took = append(took, s.took) // latency of answered searches only: refusals and busy answers are counted above
+		}
 	}
 	slices.Sort(took)
 	pct := func(p float64) float64 {
@@ -482,6 +533,7 @@ func (r *report) print(t *testing.T) {
 	fmt.Fprintf(&b, "\nCode search load test: %s, seed %d, %d CPUs\n", r.Indexer, r.Seed, r.CPUs)
 	fmt.Fprintf(&b, "corpus:  %d repositories (%d private) in %d organizations and one user, %d files, %.1f MiB source (setup %.1f s)\n", r.Repos, r.Private, r.Orgs, r.Files, mib(r.SourceBytes), r.SetupSeconds)
 	fmt.Fprintf(&b, "index:   %.1f s with %d workers (%.1f repositories/s), searchable after %.1f s; %.1f MiB on disk, %.2f× the source\n", r.IndexSeconds, r.IndexWorkers, float64(r.Repos)/r.IndexSeconds, r.ReadyAfterSeconds, mib(r.IndexBytes), r.IndexRatio)
+	fmt.Fprintf(&b, "database: %.1f MiB in memory (SQLite)\n", mib(r.DBBytes))
 	fmt.Fprintf(&b, "readable:")
 	for _, c := range r.Readable {
 		fmt.Fprintf(&b, " %s %d,", c.User, c.Repos)
