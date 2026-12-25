@@ -80,8 +80,15 @@ The API has the same actions (`admin` token scope, site administrators only):
 | `POST /api/v1/admin/code_search/reindex?repo=owner/name` | reindexes one repository (404 if there is no such repository) |
 | `POST /api/v1/admin/code_search/reindex` | reindexes every repository that isn't empty or in the trash |
 | `POST /api/v1/admin/code_search/purge` | queues the deleted and trashed repositories that are still in the index |
+| `GET /api/v1/admin/code_search/sets` | the [index sets](#index-sets-bluegreen): `name`, `state` (`idle`, `active`, `clearing`, `rebuilding`, `standby`), `pods`, `queueing`, `pending`, `ready`, `busy`, and `no_active_set`; `sets` is empty unless two are configured |
+| `POST /api/v1/admin/code_search/sets/{set}/rebuild` | **Rebuild** of the admin page; answers `202` with the set |
+| `POST /api/v1/admin/code_search/sets/{set}/switch` | **Switch**; answers `200` with the set |
+| `POST /api/v1/admin/code_search/sets/{set}/empty` | **Empty**; answers `202` with the set |
 
-The POST requests answer `202` with `{"queued": n}`; all of them answer `404` while code search is off.
+The reindex and purge requests answer `202` with `{"queued": n}`; all of them answer `404` while code search is off.
+The set actions follow the page's rules and record the same audit entries: `404` for a set that isn't configured,
+`409` when the set's state refuses the action (switching to a set that isn't complete, rebuilding or emptying the
+active set, any action on a busy set). Like the page's, they are refused in read-only maintenance mode.
 
 Every reindex and purge started by an administrator is in the audit log: `admin.code_search.reindexed` (target:
 the repository, or "all repositories") and `admin.code_search.orphans_purged` (with the number of repositories
@@ -194,4 +201,3 @@ names it.
 ### Not done yet
 
 - A load test at the target size.
-- An API for the index sets (they are on the admin page only).
