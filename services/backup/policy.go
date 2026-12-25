@@ -43,6 +43,9 @@ type PolicyOptions struct {
 	Enabled  bool
 }
 
+// MaxScope is the most repositories and organizations a policy names.
+const MaxScope = 1000
+
 var (
 	policyName   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	prefixFormat = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
@@ -89,6 +92,16 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	next, err := nextRun(opts.Schedule, timeutil.TimeStampNow())
 	if err != nil {
 		return err
+	}
+	names := len(opts.Repos) + len(opts.Orgs) // with what a change keeps
+	if opts.Repos == nil {
+		names += len(p.RepoIDs)
+	}
+	if opts.Orgs == nil {
+		names += len(p.OrgIDs)
+	}
+	if names > MaxScope {
+		return invalid("a policy names at most %d repositories and organizations", MaxScope)
 	}
 	repoIDs := p.RepoIDs
 	if opts.Repos != nil {

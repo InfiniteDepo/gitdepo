@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
@@ -41,6 +42,9 @@ func TestBackupPolicy(t *testing.T) {
 		MakeRequest(t, NewRequestWithJSON(t, "POST", policies, create).AddTokenAuth(getUserToken(t, "user2", auth_model.AccessTokenScopeWriteAdmin)), http.StatusForbidden)
 		bad := create
 		bad.Tier = "Archive" // an Azure tier on S3
+		MakeRequest(t, NewRequestWithJSON(t, "POST", policies, bad).AddTokenAuth(admin), http.StatusUnprocessableEntity)
+		bad = create
+		bad.Repos = slices.Repeat([]string{"user2/repo1"}, backup_service.MaxScope) // with the organization, one too many
 		MakeRequest(t, NewRequestWithJSON(t, "POST", policies, bad).AddTokenAuth(admin), http.StatusUnprocessableEntity)
 		var p api.BackupPolicy
 		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", policies, create).AddTokenAuth(admin), http.StatusCreated), &p)

@@ -51,7 +51,8 @@ func (r *Run) Done() bool {
 
 // RunRepo is the point a run backed up a repository at: a bundle and its chain (the full bundle's ID), with the refs
 // of that point. Failed is set when this run could not back the repository up and carries the previous run's point,
-// so the chain it needs stays.
+// so the chain it needs stays. A row without a bundle (BundleID 0) is the claim of a run that is working on the
+// chain: it is no point to restore, but it keeps the chain's objects like one.
 type RunRepo struct {
 	ID            int64             `xorm:"pk autoincr"`
 	RunID         int64             `xorm:"INDEX NOT NULL"`
@@ -121,14 +122,27 @@ func FindPoliciesWithRunningRuns(ctx context.Context) ([]int64, error) {
 	return ids, db.GetEngine(ctx).Table("backup_run").Where("status = ?", RunRunning).Distinct("policy_id").Find(&ids)
 }
 
-// InsertRunRepo records the point a run backed a repository up at.
+// InsertRunRepo records the point a run backed a repository up at, or its claim on a chain.
 func InsertRunRepo(ctx context.Context, rr *RunRepo) error {
 	return db.Insert(ctx, rr)
 }
 
+// UpdateRunRepo turns a run's claim on a chain into the point it backed the repository up at.
+func UpdateRunRepo(ctx context.Context, rr *RunRepo) error {
+	_, err := db.GetEngine(ctx).ID(rr.ID).AllCols().Update(rr)
+	return err
+}
+
+// DeleteRunRepo removes a run's claim on a chain it could not back up.
+func DeleteRunRepo(ctx context.Context, id int64) error {
+	_, err := db.DeleteByID[RunRepo](ctx, id)
+	return err
+}
+
 // GetLastRunRepos returns, per repository, the point of the policy's newest run that has one.
 func GetLastRunRepos(ctx context.Context, policyID int64) (map[int64]*RunRepo, error) {
-	newest := builder.Select("MAX(id)").From("backup_run_repo").Where(builder.Eq{"policy_id": policyID}).GroupBy("repo_id")
+	newest := builder.Select("MAX(id)").From("backup_run_repo").
+		Where(builder.Eq{"policy_id": policyID}.And(builder.Neq{"bundle_id": 0})).GroupBy("repo_id")
 	repos := make([]*RunRepo, 0, 8)
 	if err := db.GetEngine(ctx).Where(builder.In("id", newest)).Find(&repos); err != nil {
 		return nil, err
@@ -166,18 +180,24 @@ func DeleteRun(ctx context.Context, id int64) error {
 	return err
 }
 
-// FindUnneededObjects lists the objects of a policy whose chain no run of the policy needs any more.
-func FindUnneededObjects(ctx context.Context, policyID int64) ([]*Object, error) {
-	needed := builder.Select("1").From("backup_run_repo").Where(builder.Expr(
+// chainNeeded matches a run that needs (or claims) the chain of a backup_object row.
+func chainNeeded() *builder.Builder {
+	return builder.Select("1").From("backup_run_repo").Where(builder.Expr(
 		"backup_run_repo.policy_id = backup_object.policy_id AND backup_run_repo.chain_id = backup_object.chain_id",
 	))
+}
+
+// FindUnneededObjects lists the objects of a policy whose chain no run of the policy needs any more.
+func FindUnneededObjects(ctx context.Context, policyID int64) ([]*Object, error) {
 	objects := make([]*Object, 0, 8)
-	return objects, db.GetEngine(ctx).Where(builder.Eq{"policy_id": policyID}.And(builder.NotExists(needed))).
+	return objects, db.GetEngine(ctx).Where(builder.Eq{"policy_id": policyID}.And(builder.NotExists(chainNeeded()))).
 		Asc("id").Find(&objects)
 }
 
-// DeleteObject removes the row of an object deleted from the target.
-func DeleteObject(ctx context.Context, id int64) error {
-	_, err := db.DeleteByID[Object](ctx, id)
-	return err
+// DeleteUnneededObject removes the row of an object unless a run needs its chain (again), in one statement: a run
+// claims a chain before it looks for the chain's objects, so it either finds no row or keeps the object. It reports
+// whether the row was removed; only then may the object be deleted from the target.
+func DeleteUnneededObject(ctx context.Context, id int64) (bool, error) {
+	n, err := db.GetEngine(ctx).Where(builder.Eq{"id": id}.And(builder.NotExists(chainNeeded()))).Delete(new(Object))
+	return n == 1, err
 }

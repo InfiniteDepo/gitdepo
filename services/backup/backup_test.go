@@ -339,6 +339,17 @@ func TestPolicyValidation(t *testing.T) {
 		_, err := CreatePolicy(ctx, opts)
 		require.ErrorIs(t, err, util.ErrInvalidArgument, name)
 	}
+	t.Run("scope size", func(t *testing.T) {
+		opts := valid
+		opts.Name, opts.Prefix = "big", "big"
+		opts.Repos = slices.Repeat([]string{"user2/repo1"}, MaxScope)
+		_, err := CreatePolicy(ctx, opts)
+		require.ErrorIs(t, err, util.ErrInvalidArgument)
+		require.ErrorContains(t, err, "at most 1000")
+		opts.Orgs = nil
+		_, err = CreatePolicy(ctx, opts)
+		require.NoError(t, err)
+	})
 	t.Run("backups off", func(t *testing.T) {
 		defer test.MockVariableValue(&setting.Backups.Enabled, false)()
 		_, err := CreatePolicy(ctx, valid)

@@ -35,6 +35,8 @@ type flakyStore struct {
 	onSave   func()
 	onDelete func()
 	saves    []string
+	deletes  []string
+	delErr   func(path string) error
 }
 
 func (f *flakyStore) SaveTier(path string, r io.Reader, size int64, tier string) (int64, error) {
@@ -51,8 +53,14 @@ func (f *flakyStore) SaveTier(path string, r io.Reader, size int64, tier string)
 }
 
 func (f *flakyStore) Delete(path string) error {
+	f.deletes = append(f.deletes, path)
 	if f.onDelete != nil {
 		f.onDelete()
+	}
+	if f.delErr != nil {
+		if err := f.delErr(path); err != nil {
+			return err
+		}
 	}
 	return f.TieredStorage.Delete(path)
 }

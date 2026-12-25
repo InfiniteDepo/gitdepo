@@ -40,6 +40,9 @@ var (
 	ErrInterrupted = errors.New("the backup run was interrupted")
 )
 
+// deleteObjectRow is a variable for tests.
+var deleteObjectRow = backup_model.DeleteUnneededObject
+
 // DefaultKeepRuns is the number of completed runs a policy keeps unless it says otherwise.
 const DefaultKeepRuns = 30
 
@@ -286,6 +289,12 @@ func (r *runner) repo(ctx context.Context, repo *repo_model.Repository) error {
 	if err != nil {
 		return err
 	}
+	// the chain is claimed before its objects are looked for: from here on no retention deletes one this run found
+	// in the target (DeleteUnneededObject)
+	rr := &backup_model.RunRepo{RunID: r.run.ID, PolicyID: r.policy.ID, RepoID: repo.ID, RepoName: repo.FullName(), ChainID: b.ChainID()}
+	if err := backup_model.InsertRunRepo(ctx, rr); err != nil {
+		return err
+	}
 	for _, c := range chain {
 		if c.Path == "" {
 			continue // only refs: nothing to upload
@@ -297,16 +306,16 @@ func (r *runner) repo(ctx context.Context, repo *repo_model.Repository) error {
 		}
 		if reason, err := r.upload(ctx, c); reason != "" {
 			log.Error("Backup policy %s: bundle %d of repository %d: %s: %v", r.policy.Name, c.ID, repo.ID, reason, err)
+			if err := backup_model.DeleteRunRepo(ctx, rr.ID); err != nil {
+				return err
+			}
 			return r.fail(ctx, repo, reason)
 		} else if err != nil {
 			return err
 		}
 	}
-	rr := &backup_model.RunRepo{
-		RunID: r.run.ID, PolicyID: r.policy.ID, RepoID: repo.ID, RepoName: repo.FullName(), ChainID: b.ChainID(),
-		BundleID: b.ID, ObjectFormat: b.ObjectFormat, DefaultBranch: b.DefaultBranch, Refs: b.Refs,
-	}
-	if err := backup_model.InsertRunRepo(ctx, rr); err != nil {
+	rr.BundleID, rr.ObjectFormat, rr.DefaultBranch, rr.Refs = b.ID, b.ObjectFormat, b.DefaultBranch, b.Refs
+	if err := backup_model.UpdateRunRepo(ctx, rr); err != nil {
 		return err
 	}
 	r.run.ReposOK++
@@ -404,17 +413,21 @@ func (r *runner) addToCatalog(ctx context.Context, rr *backup_model.RunRepo, rea
 // objects of repositories it could not back up stay too: the next run of such a repository needs them, and a tier
 // like Archive charges for an early deletion.
 //
-// held is the context of the policy's lock. Once the lock is lost another instance can be running the policy, so
-// nothing more is deleted (the next run prunes), and the objects of a newer run are never deleted: they are
-// recorded when they are uploaded, before that run names the repositories it backed up.
+// held is the context of the policy's lock. Once it has ended, whatever ended it (the lock was lost, or the
+// instance is stopping and no longer renews it), another instance can be running the policy, so no further deletion
+// is started (the next run prunes). A deletion can still be under way then, and a paused instance notices nothing,
+// so an object is deleted in two steps that hold without the lock: its row first, in a statement that refuses while
+// a run needs or claims its chain (a run claims a chain before it looks for its objects), then the object itself,
+// only if the row was removed. A failure between the two leaves an object without a row in the target, never a row
+// without its object.
 func (r *runner) prune(ctx, held context.Context) (map[string]any, error) {
 	p := r.policy
 	pruned := map[string]any{"runs": 0, "objects": 0}
 	lost := func() bool {
-		if !errors.Is(context.Cause(held), globallock.ErrLockLost) {
+		if held.Err() == nil {
 			return false
 		}
-		log.Warn("Backup policy %s, run %d: the lock was lost, the next run applies the retention", p.Name, r.run.ID)
+		log.Warn("Backup policy %s, run %d: the run no longer holds the lock (%v), the next run applies the retention", p.Name, r.run.ID, context.Cause(held))
 		return true
 	}
 	if lost() {
@@ -460,10 +473,12 @@ func (r *runner) prune(ctx, held context.Context) (map[string]any, error) {
 		if lost() {
 			return pruned, nil
 		}
-		if err := r.store.Delete(r.key(o.ObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if deleted, err := deleteObjectRow(ctx, o.ID); err != nil {
 			return nil, err
+		} else if !deleted {
+			continue // a run needs the chain again
 		}
-		if err := backup_model.DeleteObject(ctx, o.ID); err != nil {
+		if err := r.store.Delete(r.key(o.ObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}
 		prunedObjects++

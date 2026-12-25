@@ -154,9 +154,9 @@ func TestBackupProfileInstanceStorage(t *testing.T) {
 	}
 }
 
-// Every storage of the instance is checked: a profile on any of them is refused, and names its section.
-func TestBackupProfileEveryInstanceStorage(t *testing.T) {
-	storages := map[string]**Storage{
+// instanceStorages lists the storages of the instance by the section the check names them with.
+func instanceStorages() map[string]**Storage {
+	return map[string]**Storage{
 		"attachment":          &Attachment.Storage,
 		"lfs":                 &LFS.Storage,
 		"avatar":              &Avatar.Storage,
@@ -168,6 +168,11 @@ func TestBackupProfileEveryInstanceStorage(t *testing.T) {
 		"backups":             &Backups.Storage,
 		"backups_offcluster":  &Backups.OffCluster.Storage,
 	}
+}
+
+// Every storage of the instance is checked: a profile on any of them is refused, and names its section.
+func TestBackupProfileEveryInstanceStorage(t *testing.T) {
+	storages := instanceStorages()
 	for _, s := range storages {
 		defer test.MockVariableValue(s, nil)()
 	}
@@ -191,8 +196,20 @@ func TestBackupProfileEveryInstanceStorage(t *testing.T) {
 
 // The check is part of loading the settings: an instance with such a profile doesn't start.
 func TestBackupProfileCheckedOnLoad(t *testing.T) {
+	// loading rewrites the instance's storages: later tests of the package must find them as they were
+	for section, s := range instanceStorages() {
+		before := *s
+		t.Cleanup(func() { assert.Same(t, before, *s, section) })
+	}
 	defer test.MockVariableValue(&BackupProfiles, BackupProfiles)()
 	defer test.MockVariableValue(&Backups, Backups)()
+	defer test.MockVariableValue(&Attachment, Attachment)()
+	defer test.MockVariableValue(&LFS, LFS)()
+	defer test.MockVariableValue(&Avatar, Avatar)()
+	defer test.MockVariableValue(&RepoAvatar, RepoAvatar)()
+	defer test.MockVariableValue(&RepoArchive, RepoArchive)()
+	defer test.MockVariableValue(&Packages, Packages)()
+	defer test.MockVariableValue(&Actions, Actions)()
 	load := func(container string) error {
 		cfg, err := NewConfigProviderFromData(`
 [storage]
