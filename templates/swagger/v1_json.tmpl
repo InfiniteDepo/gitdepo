@@ -43,7 +43,7 @@
     },
     "/actions/run/test_results": {
       "post": {
-        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases.\n",
+        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e, never \u003ccode\u003eapplication/x-www-form-urlencoded\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and 50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.\n",
         "consumes": [
           "application/xml"
         ],

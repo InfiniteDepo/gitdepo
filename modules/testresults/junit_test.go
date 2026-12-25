@@ -104,6 +104,10 @@ func TestParseJUnitLimits(t *testing.T) {
 	assert.Equal(t, "aé", cases[0].Name, "cut without splitting a character")
 	assert.Equal(t, "01234", cases[0].Details)
 
+	for in, want := range map[string]time.Duration{"9e9": MaxDuration, "86400": MaxDuration, "1e400": 0, "NaN": 0, "-1": 0, "0.001": time.Millisecond} {
+		assert.Equal(t, want, parseSeconds(in), in)
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	many := "<testsuite>" + strings.Repeat(`<property/>`, 5000) + "</testsuite>"

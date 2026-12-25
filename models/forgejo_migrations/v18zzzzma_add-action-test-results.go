@@ -17,18 +17,19 @@ func init() {
 }
 
 type v18zzzzmaActionTestReport struct {
-	ID       int64
-	RepoID   int64              `xorm:"index NOT NULL"`
-	RunID    int64              `xorm:"index NOT NULL"`
-	JobID    int64              `xorm:"NOT NULL"`
-	TaskID   int64              `xorm:"index NOT NULL"`
-	Name     string             `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
-	Total    int                `xorm:"NOT NULL DEFAULT 0"`
-	Failed   int                `xorm:"NOT NULL DEFAULT 0"`
-	Skipped  int                `xorm:"NOT NULL DEFAULT 0"`
-	Passed   int                `xorm:"NOT NULL DEFAULT 0"`
-	Duration int64              `xorm:"NOT NULL DEFAULT 0"`
-	Created  timeutil.TimeStamp `xorm:"created"`
+	ID        int64
+	RepoID    int64              `xorm:"index NOT NULL"`
+	RunID     int64              `xorm:"index NOT NULL"`
+	JobID     int64              `xorm:"NOT NULL"`
+	TaskID    int64              `xorm:"index NOT NULL"`
+	Name      string             `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
+	Total     int                `xorm:"NOT NULL DEFAULT 0"`
+	Failed    int                `xorm:"NOT NULL DEFAULT 0"`
+	Skipped   int                `xorm:"NOT NULL DEFAULT 0"`
+	Passed    int                `xorm:"NOT NULL DEFAULT 0"`
+	Duration  int64              `xorm:"NOT NULL DEFAULT 0"`
+	TextBytes int64              `xorm:"NOT NULL DEFAULT 0"`
+	Created   timeutil.TimeStamp `xorm:"created"`
 }
 
 func (v18zzzzmaActionTestReport) TableName() string {
@@ -43,7 +44,8 @@ type v18zzzzmaActionTestCase struct {
 	RepoID     int64              `xorm:"index(history) index(commit) NOT NULL"`
 	WorkflowID string             `xorm:"VARCHAR(255) index(history) index(commit) NOT NULL"`
 	CommitSHA  string             `xorm:"VARCHAR(64) index(commit) NOT NULL"`
-	CaseKey    string             `xorm:"VARCHAR(64) index(history) NOT NULL"`
+	CaseKey    string             `xorm:"VARCHAR(64) index(history) index(commit) NOT NULL"`
+	FromFork   bool               `xorm:"NOT NULL DEFAULT false"`
 	Suite      string             `xorm:"TEXT"`
 	Name       string             `xorm:"TEXT"`
 	Status     int                `xorm:"NOT NULL"`

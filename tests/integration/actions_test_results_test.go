@@ -46,6 +46,10 @@ func TestActionsTestResults(t *testing.T) {
 				".forgejo/workflows/test.yml": forgery.MapFile(
 					"name: test\non: [workflow_dispatch]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: go test\n",
 				),
+				".forgejo/workflows/matrix.yml": forgery.MapFile(
+					"name: matrix\non: [workflow_dispatch]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n" +
+						"    strategy:\n      matrix:\n        os: [linux, windows]\n    steps:\n      - run: go test\n",
+				),
 			},
 		})
 		forgery.EnableRepoUnits(t, repo, unit_model.TypeActions)
@@ -87,7 +91,8 @@ func TestActionsTestResults(t *testing.T) {
 				assert.Equal(t, api.ActionTestReport{ID: report.ID, Name: "unit.xml", Total: 3, Failed: 1, Skipped: 1, Passed: 1, Duration: 750}, *report)
 			}
 
-			upload(t, token, "junk", "not xml", http.StatusUnprocessableEntity)
+			resp := MakeRequest(t, NewRequestWithBody(t, "POST", "/api/v1/actions/run/test_results", strings.NewReader("not xml")).AddTokenAuth(token), http.StatusUnprocessableEntity)
+			assert.Contains(t, resp.Body.String(), "not application/x-www-form-urlencoded")
 			upload(t, token, "doctype", `<!DOCTYPE x [<!ENTITY a "b">]><testsuite/>`, http.StatusUnprocessableEntity)
 			upload(t, token, "large", "<testsuite>"+strings.Repeat(" ", actions_service.MaxTestReportSize)+"</testsuite>", http.StatusUnprocessableEntity)
 
@@ -151,6 +156,32 @@ func TestActionsTestResults(t *testing.T) {
 
 			// a test case is reached only through its own run
 			session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("%s/%d", testsLink(run1), tc.ID)), http.StatusNotFound)
+		})
+
+		t.Run("matrix legs are separate tests", func(t *testing.T) {
+			matrix, err := actions_service.GetWorkflowFromCommit(gitRepo, "main", "matrix.yml")
+			require.NoError(t, err)
+			_, _, err = matrix.Dispatch(db.DefaultContext, func(string) string { return "" }, repo, user2)
+			require.NoError(t, err)
+			// one leg fails TestFlips, the other passes it, on the same commit
+			var run *actions_model.ActionRun
+			for i := range 2 {
+				task := runner.fetchTask(t)
+				upload(t, task.Secrets["FORGEJO_TOKEN"], "unit.xml", junitReport(i == 0), http.StatusCreated)
+				runner.succeedAtTask(t, task)
+				row := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: task.GetId()})
+				require.NoError(t, row.LoadJob(db.DefaultContext))
+				require.NoError(t, row.Job.LoadRun(db.DefaultContext))
+				run = row.Job.Run
+			}
+			resp := session.MakeRequest(t, NewRequest(t, "GET", testsLink(run)+"?q=TestFlips"), http.StatusOK)
+			doc := NewHTMLParser(t, resp.Body)
+			assert.Equal(t, 2, doc.Find("#test-list .test-case").Length())
+			assert.Equal(t, 0, doc.Find("#test-list .test-flaky").Length())
+
+			failed := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTestCase{RunID: run.ID, Name: "TestFlips", Status: testresults.StatusFailed})
+			resp = session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("%s/%d", testsLink(run), failed.ID)), http.StatusOK)
+			assert.Equal(t, 1, NewHTMLParser(t, resp.Body).Find("#test-history .test-history-item").Length())
 		})
 
 		t.Run("permissions follow the run view", func(t *testing.T) {

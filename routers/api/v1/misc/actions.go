@@ -65,8 +65,9 @@ func UploadActionsTestResults(ctx *context.APIContext) {
 	//   (<code>Authorization: Bearer $&#x7b;&#x7b; forgejo.token &#x7d;&#x7d;</code>); other
 	//   types of tokens cannot be used. The results are stored with the job of the token, which must be still running,
 	//   and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with
-	//   <code>Content-Type: application/xml</code> (a form content type is read as a form); a job may upload
-	//   at most 50 files with at most 50000 test cases.
+	//   <code>Content-Type: application/xml</code>, never <code>application/x-www-form-urlencoded</code> (a form
+	//   content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and
+	//   50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.
 	// consumes:
 	// - application/xml
 	// produces:

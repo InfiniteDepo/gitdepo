@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -192,11 +191,17 @@ func toCase(jc junitCase, suite string, limits Limits) Case {
 	return c
 }
 
-// parseSeconds reads a JUnit time attribute ("1.25", sometimes "1,250.5"); anything else is 0.
+// MaxDuration is the longest duration of one test case; a longer one is stored as this, so no sum overflows.
+const MaxDuration = 24 * time.Hour
+
+// parseSeconds reads a JUnit time attribute ("1.25", sometimes "1,250.5"), at most MaxDuration; anything else is 0.
 func parseSeconds(s string) time.Duration {
 	f, err := strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(s), ",", ""), 64)
-	if err != nil || f < 0 || math.IsNaN(f) || f > float64(math.MaxInt64/int64(time.Second)) {
+	if err != nil || !(f >= 0) {
 		return 0
+	}
+	if f >= MaxDuration.Seconds() {
+		return MaxDuration
 	}
 	return time.Duration(f * float64(time.Second))
 }
