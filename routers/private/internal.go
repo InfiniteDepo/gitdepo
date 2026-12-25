@@ -45,6 +45,7 @@ func Routes() *web.Route {
 	r.Get("/serv/command/{keyid}/{owner}/{group}/{repo}", ServCommand)
 	r.Get("/serv/slot", ServOperationSlot)
 	r.Get("/serv/write/{repoid}", ServWriteLock)
+	r.Post("/serv/git-pod/{repoid}", ServGitPod)
 	r.Post("/manager/shutdown", Shutdown)
 	r.Post("/manager/restart", Restart)
 	r.Post("/manager/reload-templates", ReloadTemplates)
