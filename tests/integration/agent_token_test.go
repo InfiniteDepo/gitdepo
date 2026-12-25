@@ -510,6 +510,106 @@ func TestAgentTokenEntryPoints(t *testing.T) {
 		login(inside, http.StatusUnauthorized)
 	})
 
+	// a package JWT minted from a token is good only while that token is as it was: not rotated, revoked or deleted
+	t.Run("package JWTs", func(t *testing.T) {
+		conanLogin := func(t *testing.T, ip, user, secret string, status int) string {
+			t.Helper()
+			req := NewRequest(t, "GET", "/api/packages/org3/conan/v1/users/authenticate")
+			req.SetBasicAuth(user, secret)
+			return MakeRequest(t, from(ip, req), status).Body.String()
+		}
+		containerLogin := func(t *testing.T, ip, user, secret string, status int) string {
+			t.Helper()
+			req := NewRequest(t, "GET", "/v2/token")
+			req.SetBasicAuth(user, secret)
+			resp := MakeRequest(t, from(ip, req), status)
+			if status != http.StatusOK {
+				return ""
+			}
+			var out struct {
+				Token string `json:"token"`
+			}
+			DecodeJSON(t, resp, &out)
+			return out.Token
+		}
+		conan := func(owner, jwt string) int {
+			return MakeRequest(t, from(inside, NewRequest(t, "GET", "/api/packages/"+owner+"/conan/v1/users/check_credentials").AddTokenAuth(jwt)), NoExpectedStatus).Code
+		}
+		container := func(owner, jwt string) int {
+			return MakeRequest(t, from(inside, NewRequest(t, "GET", "/v2/"+owner+"/none/tags/list").AddTokenAuth(jwt)), NoExpectedStatus).Code
+		}
+		// both JWTs work until change runs, and neither after it
+		refusedAfter := func(t *testing.T, change func(t *testing.T, agent *api.AccessToken)) {
+			t.Helper()
+			agent := newAgent(t)
+			conanJWT, containerJWT := conanLogin(t, inside, "agent", agent.Token, http.StatusOK), containerLogin(t, inside, "agent", agent.Token, http.StatusOK)
+			require.Equal(t, http.StatusOK, conan("org3", conanJWT))
+			require.Equal(t, http.StatusNotFound, container("org3", containerJWT)) // no such image, so it got past the access check
+			change(t, agent)
+			assert.Equal(t, http.StatusUnauthorized, conan("org3", conanJWT))
+			assert.Equal(t, http.StatusUnauthorized, container("org3", containerJWT))
+		}
+		rotate := func(t *testing.T, agent *api.AccessToken) *api.AccessToken {
+			t.Helper()
+			var out api.AccessToken
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/rotate", agent.ID), api.RotateOwnedAccessTokenOption{}).AddTokenAuth(owner), http.StatusOK), &out)
+			return &out
+		}
+
+		t.Run("rotated", func(t *testing.T) {
+			refusedAfter(t, func(t *testing.T, agent *api.AccessToken) {
+				rotated := rotate(t, agent)
+				// the new secret starts over
+				assert.Equal(t, http.StatusOK, conan("org3", conanLogin(t, inside, "agent", rotated.Token, http.StatusOK)))
+				assert.Equal(t, http.StatusNotFound, container("org3", containerLogin(t, inside, "agent", rotated.Token, http.StatusOK)))
+			})
+		})
+		t.Run("revoked", func(t *testing.T) {
+			refusedAfter(t, func(t *testing.T, agent *api.AccessToken) {
+				MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d", agent.ID)).AddTokenAuth(owner), http.StatusNoContent)
+			})
+		})
+		t.Run("token row deleted", func(t *testing.T) {
+			refusedAfter(t, func(t *testing.T, agent *api.AccessToken) {
+				_, err := db.GetEngine(t.Context()).ID(agent.ID).Delete(&auth_model.AccessToken{})
+				require.NoError(t, err)
+			})
+		})
+		t.Run("user deleted", func(t *testing.T) {
+			conanJWT, containerJWT := conanLogin(t, inside, "user8", userPassword, http.StatusOK), containerLogin(t, inside, "user8", userPassword, http.StatusOK)
+			require.Equal(t, http.StatusOK, conan("user8", conanJWT))
+			require.Equal(t, http.StatusNotFound, container("user8", containerJWT))
+			admin := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
+			MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/admin/users/user8").AddTokenAuth(admin), http.StatusNoContent)
+			assert.Equal(t, http.StatusUnauthorized, conan("user2", conanJWT))
+			assert.Equal(t, http.StatusUnauthorized, container("user2", containerJWT))
+		})
+
+		// the token's identity is nobody outside its organization
+		t.Run("other owners", func(t *testing.T) {
+			agent := newAgent(t)
+			conanJWT, containerJWT := conanLogin(t, inside, "agent", agent.Token, http.StatusOK), containerLogin(t, inside, "agent", agent.Token, http.StatusOK)
+			require.Equal(t, http.StatusOK, conan("org3", conanJWT))
+			require.Equal(t, http.StatusNotFound, container("org3", containerJWT))
+			for _, other := range []string{"org17", "user2", "limited_org"} {
+				assert.Equal(t, http.StatusUnauthorized, conan(other, conanJWT), other)
+				assert.Equal(t, http.StatusUnauthorized, container(other, containerJWT), other)
+			}
+		})
+
+		// docker login: /v2/token checks the token itself
+		t.Run("container login", func(t *testing.T) {
+			agent := newAgent(t)
+			containerLogin(t, outside, "agent", agent.Token, http.StatusUnauthorized)
+			containerLogin(t, inside, "agent", agent.Token, http.StatusOK)
+			rotated := rotate(t, agent)
+			containerLogin(t, inside, "agent", agent.Token, http.StatusUnauthorized)
+			containerLogin(t, inside, "agent", rotated.Token, http.StatusOK)
+			disable(t, rotated)
+			containerLogin(t, inside, "agent", rotated.Token, http.StatusUnauthorized)
+		})
+	})
+
 	// a refusal is found in the audit log of the token's organization, project or repository
 	t.Run("audit scope", func(t *testing.T) {
 		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})

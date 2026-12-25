@@ -334,7 +334,8 @@ func RotateOwnedAccessToken(ctx context.Context, opts FindOwnedAccessTokensOptio
 		expiresBefore := t.ExpiresUnix
 		generateAccessToken(t)
 		t.ExpiresUnix = expires
-		t.RotatedUnix = timeutil.TimeStampNow()
+		// package JWTs minted from the token name this value, so it changes with every rotation
+		t.RotatedUnix = max(timeutil.TimeStampNow(), t.RotatedUnix+1)
 		t.RotatedByID = rotatedByID
 		if cnt, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ? AND token_hash = ?", id, before).
 			Cols("token_salt", "token_hash", "token_last_eight", "expires_unix", "rotated_unix", "rotated_by_id").NoAutoTime().Update(t); err != nil {

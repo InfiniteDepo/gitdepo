@@ -44,7 +44,7 @@ func (a *Auth) Name() string {
 
 // Verify extracts the user from the Bearer token
 func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.SessionStore) auth.MethodOutput {
-	uid, scope, cred, err := packages.ParseAuthorizationToken(req)
+	uid, scope, cred, rotated, err := packages.ParseAuthorizationToken(req)
 	if err != nil {
 		log.Trace("ParseAuthorizationToken: %v", err)
 		// Errors from ParseAuthorizationToken are almost all from malformed incoming input, which we'll consider an
@@ -64,11 +64,13 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 	}
 
 	u, err := user_model.GetPossibleUserByID(req.Context(), uid)
-	if err != nil {
+	if user_model.IsErrUserNotExist(err) { // deleted since the token was minted, or the access token it stands for
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("conan auth: %w", err)}
+	} else if err != nil {
 		log.Error("GetPossibleUserByID:  %v", err)
 		return &auth.AuthenticationError{Error: fmt.Errorf("conan auth GetPossibleUserByID failed: %w", err)}
 	}
-	if err := packages.TokenBotRefusal(req, u); err != nil {
+	if err := packages.TokenBotRefusal(req, u, rotated); err != nil {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("conan auth: %w", err)}
 	}
 
