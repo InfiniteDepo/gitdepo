@@ -216,3 +216,17 @@ func DeleteProjectSnapshot(ctx context.Context, id int64) error {
 	_, err := db.GetEngine(ctx).ID(id).Delete(new(ProjectSnapshot))
 	return err
 }
+
+// ProjectSnapshotCount is how many snapshots a project has, and when its newest was taken.
+type ProjectSnapshotCount struct {
+	GroupID int64
+	Count   int64
+	Latest  timeutil.TimeStamp
+}
+
+// CountProjectSnapshotsByProject returns the projects that have snapshots, the most recently snapshotted first.
+func CountProjectSnapshotsByProject(ctx context.Context) ([]*ProjectSnapshotCount, error) {
+	var out []*ProjectSnapshotCount
+	return out, db.GetEngine(ctx).Table("project_snapshot").Select("group_id, COUNT(*) AS count, MAX(created_unix) AS latest").
+		GroupBy("group_id").OrderBy("latest DESC, group_id").Find(&out)
+}

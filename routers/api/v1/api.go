@@ -1740,6 +1740,12 @@ func Routes() *web.Route {
 				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
 				m.Post("/restore-project", bind(api.RestoreProjectRepoBundlesOption{}), admin.RestoreProjectRepoBundles)
 			})
+			m.Group("/projects/{id}", func() {
+				m.Combo("/snapshots").Get(admin.ListProjectSnapshots).Post(admin.TakeProjectSnapshot)
+				m.Post("/snapshots/{snapshot}/restore", bind(api.RestoreProjectSnapshotOption{}), admin.RestoreProjectSnapshot)
+				m.Get("/restores", admin.ListProjectRestoreRuns)
+				m.Get("/restores/{run}", admin.GetProjectRestoreRun)
+			})
 			m.Group("/users", func() {
 				m.Get("", admin.SearchUsers)
 				m.Post("", bind(api.CreateUserOption{}), admin.CreateUser)

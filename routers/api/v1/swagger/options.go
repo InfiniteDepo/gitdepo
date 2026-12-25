@@ -115,6 +115,9 @@ type swaggerParameterBodies struct {
 	RestoreProjectRepoBundlesOption api.RestoreProjectRepoBundlesOption
 
 	// in:body
+	RestoreProjectSnapshotOption api.RestoreProjectSnapshotOption
+
+	// in:body
 	EditRepoBranchWorkflowOption api.EditRepoBranchWorkflowOption
 
 	// in:body
