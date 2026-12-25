@@ -163,3 +163,8 @@ user. */
 body:has(input[name="resource"][value="repo-specific"]:checked) #repo-selector {
   visibility: visible;
 }
+
+/* package scopes can't be limited to repositories */
+body:has(input[name="resource"][value="repo-specific"]:checked) .access-token-all-repos-only {
+  display: none;
+}

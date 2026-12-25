@@ -28,6 +28,7 @@ import (
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -191,6 +192,19 @@ func TestAPIFineScopes(t *testing.T) {
 		MakeRequest(t, NewRequest(t, "GET", repo+"/releases").AddTokenAuth(created.Token), http.StatusForbidden)
 	})
 
+	t.Run("token form", func(t *testing.T) {
+		resp := loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", "/user/settings/keys/tokens/new"), http.StatusOK)
+		doc := NewHTMLParser(t, resp.Body)
+		ids := container.Set[string]{}
+		doc.doc.Find("[id]").Each(func(_ int, sel *goquery.Selection) {
+			id := sel.AttrOr("id", "")
+			assert.True(t, ids.Add(id), "duplicate id %q", id)
+		})
+		assert.Equal(t, 1, doc.Find(`#access-token-fine-scope-package option[value="package:manage"]`).Length())
+		assert.Equal(t, 1, doc.Find(`#access-token-fine-scope-package`).Parents().Filter(".access-token-all-repos-only").Length())
+		assert.Equal(t, 0, doc.Find(`#access-token-fine-scope-code`).Parents().Filter(".access-token-all-repos-only").Length())
+	})
+
 	t.Run("API refuses an unknown level", func(t *testing.T) {
 		req := NewRequestWithJSON(t, "POST", "/api/v1/users/user2/tokens", map[string]any{
 			"name":   "fine-api-bad",
@@ -271,6 +285,25 @@ func TestPackageFineScopes(t *testing.T) {
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(write), http.StatusForbidden)
 	MakeRequest(t, NewRequest(t, "GET", apiPkg).AddTokenAuth(read), http.StatusOK)
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(manage), http.StatusNoContent)
+
+	t.Run("routes whose method doesn't say the level", func(t *testing.T) {
+		// cargo's unyank (PUT) needs manage like the yank; the crate doesn't exist, so manage gets past the scope
+		unyank := "/api/packages/user2/cargo/api/v1/crates/fine/1.0.0/unyank"
+		request("PUT", unyank, write, http.StatusUnauthorized)
+		request("PUT", unyank, manage, http.StatusNotFound)
+
+		// cancelling a container blob upload (DELETE) needs only write
+		req := NewRequest(t, "GET", "/v2/token")
+		req.Request.SetBasicAuth("user2", write)
+		var jwt struct {
+			Token string `json:"token"`
+		}
+		DecodeJSON(t, MakeRequest(t, req, http.StatusOK), &jwt)
+		resp := MakeRequest(t, NewRequest(t, "POST", "/v2/user2/fine-image/blobs/uploads").AddTokenAuth(jwt.Token), http.StatusAccepted)
+		location := resp.Header().Get("Location")
+		require.NotEmpty(t, location)
+		MakeRequest(t, NewRequest(t, "DELETE", location).AddTokenAuth(jwt.Token), http.StatusNoContent)
+	})
 
 	// the NuGet API key header is an access token like any other: its scope applies in every registry
 	t.Run("NuGet API key", func(t *testing.T) {
