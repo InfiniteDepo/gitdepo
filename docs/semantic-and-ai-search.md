@@ -66,7 +66,8 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 - `enabled` (off by default), the **chat** provider and the **embedding** provider (each: type, model, base URL or
   region, credentials), `max_context_tokens`, `max_output_tokens`, `requests_per_hour` per user,
   `index_tokens_per_day` (embedding budget for indexing), `orgs_may_opt_out`, `embed_private` (open question 1),
-  `audit_text` (off).
+  `audit_text` (off), and `plain_http_hosts`: the exact host names (or addresses) to which a key may go over plain
+  `http` (empty by default).
 - Credentials (API keys, Bedrock keys) are stored with `secret.EncryptSecret(setting.SecretKey, …)` and every
   decrypted value is passed to `log.RegisterSecret` when loaded; the same length limits as log shipping apply (8 to
   1024 characters), because a registered secret is redacted process-wide. A changed base URL needs the key again
@@ -84,8 +85,9 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 
 - Base URL: `http` or `https` only, a host, no userinfo, query or fragment; compared as raw text for the "key again"
   rule. Bedrock region: `^[a-z0-9-]+$`, and the host is built from it (`bedrock-runtime.<region>.amazonaws.com`).
-- A credential is never sent over plain `http`, except to a host the admin lists explicitly as internal (for a
-  self-hosted Ollama or vLLM on the cluster network); otherwise `Save` refuses.
+- A credential is never sent over plain `http`, except to a host listed in `plain_http_hosts` (for a self-hosted
+  Ollama or vLLM on the cluster network); otherwise `Save` refuses. Listing a host there doesn't allow it: the host
+  policy below still decides.
 - `CheckEndpoint` at save time refuses an address literal the host policy doesn't allow and the instance's own host
   (`setting.IsInstanceHost`, like `checkLoop`). As for log shipping, this is only an early answer: **the dial check is
   the real check**.
@@ -96,7 +98,9 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
   - `DialContext: hostmatcher.NewDialContext("ai", hostList(), nil, nil)`, with the webhook host policy
     (`setting.Webhook.AllowedHostList`, default `external`), exactly as `logshipping.DialContext`, so the resolved
     address is checked at connect time (DNS rebinding is caught). A self-hosted endpoint on the internal network
-    needs the admin to allow its host there, as for an internal webhook.
+    needs the admin to allow its host there, as for an internal webhook. An Ollama or vLLM server given as an IP
+    address needs that address (or its range) in the webhook `ALLOWED_HOST_LIST`, since `CheckEndpoint` refuses an
+    address literal the policy doesn't allow.
   - **No proxy** (`Proxy: nil`): through a proxy the dial check would only see the proxy's address, and
     `MatchHostName` never matches a host name against the default `external` builtin, so the real target would go
     unchecked. A fixed, allow-listed provider host behind a proxy is open question 6.
@@ -110,6 +114,9 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 - At most `2×GOMAXPROCS` provider calls run at once per process (`aiSlots`, like `searchSlots` in
   `modules/indexer/code/search.go`); past a short wait the request answers busy (web message, API 503 +
   `Retry-After`). Indexing uses its own smaller share so a reindex can't starve users.
+- Besides `aiSlots`, each user may have at most 2 provider streams open at once (a per-process counter keyed by user
+  ID, plus the same limit across instances through a short-lived claim with `cache.PutExpiring`); a third request
+  answers busy instead of waiting, so one user can't hold every slot.
 
 ### Masking before sending
 
@@ -139,10 +146,27 @@ the text rather than sending it unmasked. See open question 10.
     provider reported them, duration, status class.
   - Every new data key goes into `audit_model.Fields`. Strings there are capped at 255 bytes (`maxText`), so the
     prompt and answer text don't fit in the entry: with `audit_text` on they go to a separate table
-    `ai_request_text(audit_id, prompt, answer)`, masked as above, kept as long as the audit retention, readable on the
-    audit page by site admins. It is **not** part of the audit stream to log-shipping destinations
-    (`ship-<id>-audit`, Loki, New Relic); the setting says so, and says auditors can see it. Turning `audit_text` on
-    or off is itself an audit entry. See open question 12.
+    `ai_request_text(audit_id, repo_ids, prompt, answer)`, masked as above. Turning `audit_text` on or off is itself
+    an audit entry. See open question 12.
+
+### Stored prompt and answer text (`ai_request_text`)
+
+- **Who reads it:** site administrators only, on the audit entry's page in the web UI. Auditors (`admin.AuditReq`)
+  do **not** see it unless the owner decides otherwise (open question 12); the page shows them that text was stored,
+  not the text. A site admin may read private code anyway (`GetUserRepoPermission` gives them every repository),
+  which is why reading the snippets here adds no access; it is still the sole reason the reader is restricted.
+- **Not exported or shipped:** `GET /api/v1/admin/audit`, `admin audit export` (CSV and manifest) and the hash chain
+  leave it out; it is not in the audit stream to log-shipping destinations (`ship-<id>-audit`, Loki, New Relic). The
+  entry's data only says `text_stored: true`. The setting's help text says all of this.
+- **Erase:** the rows that name a repository in `repo_ids` are deleted when that repository is deleted for good,
+  moved to the trash, secret-purged (`backup-pull-requests-and-purge.md`), or its organization turns `ai.disabled`
+  on; one `DELETE` by repository through a JSON/ID-list match, run in the same transaction as that change, or queued
+  after it when the change can't take the extra work (purge). A restore from the trash doesn't bring them back.
+- **Retention:** `PurgeBatch` (`models/audit/purge.go`) deletes the rows of the audit IDs it purges, by `audit_id`, in
+  the same transaction, so text never outlives its entry.
+- **Failure:** the request entry before sending is fail closed; writing the text after the stream is **fail open**
+  (logged, counted in `WriteErrors`): the answer has already been shown, and the missing text is visible as
+  `text_stored` absent.
 
 ## 2. Permissions: the LLM only gets what the user's search returns
 
@@ -178,8 +202,9 @@ For #561 the AI service never takes repository IDs, paths or text from the clien
 rules:
 
 - **Issues and pull requests.** The issue search API (`AllPublic: true`, only `FilterHiddenUnits`, async indexer) is
-  not a safe source. The AI path builds its issue set like `ReadableRepoIDs` (`OrgUnitRepoCond` with the Issues or
-  Pull requests unit, `AllPublic` off, opt-out applied) and checks every result live with
+  not a safe source. The AI path builds its issue set like `ReadableRepoIDs` (`OrgUnitRepoCond` takes one unit type, so two
+  conditions ORed: `OrgUnitRepoCond(…, TypeIssues)` OR `OrgUnitRepoCond(…, TypePullRequests)`, each result kept only
+  for its own unit; `AllPublic` off, opt-out applied) and checks every result live with
   `CanRead(TypeIssues/TypePullRequests)` through the reducer. This is a separate slice (4b).
 - **Token identities and scope.** `GET /search/code` refuses negative-ID doers with 403 at site and owner scope and
   allows them at repository scope; AI search follows the same split (and refuses them entirely until open
@@ -201,11 +226,13 @@ rules:
 - API: `POST /api/v1/search/ai` and the repository form, registered through `mountRepoRoutes` so the project and ID
   forms exist and `TestRepoRouteParity` passes; `read:repository` scope, the token's reducer passed through as for
   `GET /search/code`. MCP gets no AI tool in this plan.
-- The POSTs only read, so they go into `ArchivedOrgOpenRoutes` (archived orgs stay searchable) and
+- The POSTs only read, so they go into `ArchivedOrgOpenRoutes` (`services/context/org.go`; archived orgs stay
+  searchable) and
   `MaintenanceReadRoutes` (`routers/common/maintenance.go`; `TestMaintenanceAllowed` checks them).
-- Streaming: the response is flushed through every writer on the chain (gzhttp, `context.Response`, the session
-  writer), each of which must `Unwrap`, and the write deadline is renewed per chunk as `serveExport` does, so a client
-  that stops reading frees its slot.
+- Streaming: the answer is flushed with `http.ResponseController` after each chunk, and the write deadline is renewed
+  per chunk as `serveExport` does, so a client that stops reading frees its slot. The session writer
+  (`common.sessionWriter`, `routers/common/middleware.go`) has no `Unwrap` on purpose and implements `Flush` and
+  `SetWriteDeadline` itself; gzhttp and `context.Response` unwrap. Slice 4a tests that both reach the connection.
 
 **Tests that prove it** (fake provider, which records everything it receives):
 
@@ -284,6 +311,9 @@ the same engine interface, not part of this plan.
   `embed_private` is off; a transfer or project move into an org with `ai.disabled`; an org turning `ai.disabled` on;
   delete and trash as for code. Between the event and the drop, the query-time filter of §2 (purpose set and live
   check) already hides them.
+- **Rebuilt** (queued as a new index, from scratch, within the daily budget): when an org turns `ai.disabled` off
+  again, a repository becomes public, `embed_private` is turned on, or a repository is restored from the trash or
+  transferred out of an opted-out org. Nothing of the old segments is kept, so a rebuild never revives a dropped one.
 - **Secret purge:** removing objects rewritten out of history (`backup-pull-requests-and-purge.md`) also drops and
   re-embeds the repository's segments, chunk hashes included, so a purged secret leaves no vector behind.
 
@@ -314,7 +344,7 @@ repository content (only the Test button's fixed request).
 | --- | --- | --- | --- |
 | 1 | Provider core | `modules/ai` interfaces and fake; `services/ai` settings (encrypted keys, `RegisterSecret`, endpoint validation, loop check), HTTP client (allowlist dial, no proxy, no redirects, timeouts, limits, `aiSlots`); admin page **AI** (off by default), Test button; `admin.ai.settings_changed` via `selfAuditedKeys` | — |
 | 2 | OpenAI-compatible and Anthropic providers | chat with SSE streaming, embeddings; tests against fake HTTP servers (a redirect that must not be followed, an over-long body, a stalled stream, a key over plain http) | 1 |
-| 3 | Quota, masking and audit | `ai_usage` and `ai_request_text` (migration), `ai.Chat`/`ai.Embed` wrapper: quota slot, token identities refused, `ai.Mask`, `activity.ai.request` (fail closed) and `activity.ai.completed`, `audit_text` kept out of shipping; `heavy` class on the routes | 1, open q. 10, 12 |
+| 3 | Quota, masking and audit | `ai_usage` and `ai_request_text` (migration; site-admin-only reading, erase, retention with `PurgeBatch`, left out of export and shipping), `ai.Chat`/`ai.Embed` wrapper: quota slot, token identities refused, `ai.Mask`, `activity.ai.request` (fail closed) and `activity.ai.completed`, `audit_text` kept out of shipping; `heavy` class on the routes | 1, open q. 10, 12 |
 | 4a | AI search API (code) | `readableKey` purpose, opt-out in the set and the live check, `SearchRepo`, raw text through `PerformSearch`, prompt builder with `max_context_tokens`, server-built citations, safe rendering; `POST /api/v1/search/ai` via `mountRepoRoutes`, archived/maintenance lists, streaming flush and deadline; org `ai.disabled` (web and API); the permission tests of §2 | 2, 3, **open q. 8 (blocking)**, 13 |
 | 4b | AI search: issues and pull requests | the issue set built like `ReadableRepoIDs` with the Issues/PR units, live `CanRead` per result through the reducer; tests | 4a |
 | 5 | AI search web | Normal/AI toggle on the explore, owner and repository code search pages, streamed answer with citations and the provider name | 4a |
@@ -359,8 +389,8 @@ and audit tests). #562 is done after slice 9, with slice 10 for the admin view t
 11. **Token identities.** Should org, project and repository tokens use AI at all? If so, whose quota: the token's
     `creator_id` or the organization's? Until decided they are refused.
 12. **Audit text.** With `audit_text` on, prompts and answers are kept in `ai_request_text`, visible to site admins
-    and auditors on the audit page and not shipped to log destinations. Should auditors see them, and should they ever
-    be shipped?
+    only, never exported or shipped. Should auditors see them too (they would then read private code they have no
+    repository access to), and should they ever be exported or shipped?
 13. **Personal repositories.** Organizations can opt out; users can't for their personal repositories. Should users
     get the same switch, or is the site setting enough?
 14. **Provider data retention.** Should the admin have to acknowledge the provider's data retention and training terms
