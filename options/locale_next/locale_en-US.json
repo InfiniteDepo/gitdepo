@@ -1586,6 +1586,7 @@
 	"actions.workflow.event_detection_error": "Unable to parse supported events in workflow: %v",
 	"actions.workflow.dispatch.no_trigger": "This workflow has no workflow_dispatch trigger.",
 	"actions.workflow.dispatch.disabled": "This workflow is disabled.",
+	"actions.workflow.dispatch.ref_not_allowed": "A workflow can only be run on a branch or a tag.",
 	"actions.workflow.dispatch.run_now": "Run now",
 	"actions.workflow.dispatch.run_later": "Run later",
 	"actions.workflow.dispatch.run_at": "Run at",

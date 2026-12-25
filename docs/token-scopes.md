@@ -12,14 +12,14 @@ A token can never do more than its owner's permissions allow: the scopes only na
 
 | Resource        | Category     | Levels               | What it covers |
 |-----------------|--------------|----------------------|----------------|
-| `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Manage covers branch and tag protection rules. |
-| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Manage covers merging (which may delete the head branch), the merge queue and dismissing reviews. |
+| `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Write can rename a branch, and renaming the default branch changes the repository's default branch. Manage covers branch and tag protection rules. |
+| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Write can delete the token owner's own reviews. Manage covers merging (which may delete the head branch), the merge queue, dismissing reviews and, for a site admin, deleting other users' reviews. |
 | `commit_status` | repository   | read, write          | Commit statuses. |
 | `release`       | repository   | read, write, manage  | Releases and their assets. Manage covers deletes. Write can also create the release's tag (`target_commitish`) and read commit and pull request titles through `generate-notes`. |
 | `wiki`          | repository   | read, write, manage  | Wiki pages through the API and the wiki git repository. |
-| `actions_run`   | repository   | read, write, manage  | Actions runs, jobs, logs, artifacts and scheduled runs. Manage covers deleting runs and artifacts and keeping runs. |
-| `issue`         | issue        | read, write, manage  | Issues and comments. Manage covers labels, milestones, deletes, pins and locks. |
-| `package`       | package      | read, write, manage  | Packages (package registries and the API). Manage covers deletes. |
+| `actions_run`   | repository   | read, write, manage  | Actions runs, jobs, logs, artifacts and scheduled runs. Write can start a workflow by hand, now or later, on a branch or a tag only. Manage covers deleting runs and artifacts and keeping runs. |
+| `issue`         | issue        | read, write, manage  | Issues and comments. Write can also delete comments, tracked times and attachments (of issues and comments), as far as the owner's permissions allow. Manage covers labels, milestones, deleting issues, pins and locks. |
+| `package`       | package      | read, write, manage  | Packages (package registries and the API). Write can overwrite what is published where the registry allows it (conan, arch, helm, container tags, npm dist-tags). Manage covers deletes. |
 
 ## Compatibility
 
@@ -41,6 +41,9 @@ A token can never do more than its owner's permissions allow: the scopes only na
 - OAuth2 applications may request fine-grained scopes like any other API scope (`openid code:read`); a grant's
   tokens then hold just those. A grant that names API scopes (`resource:level`) none of which is valid, e.g. a
   misspelled `code:admin`, grants nothing; a grant of OpenID scopes only (`openid profile`) still grants every scope.
+  An MCP authorization that names no API scope gets the MCP default scopes; one that names only invalid ones gets
+  nothing.
+- Scope names are exact: lower case, no spaces. `Code:Read` and ` code:read` are refused when a token is created.
 
 ## Where it is enforced
 
@@ -61,8 +64,9 @@ A token can never do more than its owner's permissions allow: the scopes only na
 - **Package registries (`/api/packages`, `/v2`):** need `package:read` / `package:write`, and `package:manage` to
   delete (any DELETE). Three routes don't follow the method: cargo's unyank (PUT) needs manage like the yank,
   conan's package delete (`POST …/packages/delete`, which deletes every binary for an empty list) needs manage, and
-  cancelling a container blob upload (DELETE) needs only write.
-- **Raw file downloads with a token:** need `code:read`.
+  cancelling a container blob upload (DELETE) needs only write. The login tokens of the container registry and
+  conan carry the scope of the token they were made with; a credential that holds no scope gets no login token.
+- **Raw file and archive downloads with a token:** need `code:read`.
 
 ## Not yet covered
 
@@ -82,7 +86,7 @@ These remain follow-ups:
   - the organization and instance Actions run lists (`/orgs/{org}/actions/runs`, `/admin/actions/runs`);
   - checks made in a handler with `HasScope` rather than through the route table, such as the `read:issue` check
     of secret scanning alerts found in issue and pull request text.
-- Web routes that accept tokens, apart from raw downloads (`code:read`): the wiki's raw pages and release
-  downloads still need `read:repository`.
+- Web routes that accept tokens, apart from raw file and archive downloads (`code:read`): release downloads still
+  need `read:repository`. The wiki's raw files take no token at all.
 - Attachments of issues and releases.
 - Pull request comments made through the issue comment routes, which follow `issue:*`.
