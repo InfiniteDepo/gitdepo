@@ -182,8 +182,10 @@ func do(req *http.Request) (int, []byte, error) {
 	c := &http.Client{Transport: t, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := c.Do(req)
 	if err != nil {
-		log.Warn("external secret request to %s: %v", req.URL.Host, err)
-		return 0, nil, fail(classify(req.Context(), err))
+		// the error's URL holds the secret's name: log only the host and the reason
+		reason := classify(req.Context(), err)
+		log.Warn("external secret request to %s failed: %s", req.URL.Host, reason)
+		return 0, nil, fail(reason)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

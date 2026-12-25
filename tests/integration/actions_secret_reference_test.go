@@ -18,6 +18,8 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	actions_module "forgejo.org/modules/actions"
+	"forgejo.org/modules/test"
+	actions_service "forgejo.org/services/actions"
 	"forgejo.org/services/externalsecret/externalsecrettest"
 
 	"github.com/stretchr/testify/assert"
@@ -79,6 +81,30 @@ jobs:
 		// the job gets the value like a stored secret
 		runner := newMockRunner()
 		runner.registerAsRepoRunner(t, user2.Name, repo.Name, "mock-runner", []string{"ubuntu-latest"})
+
+		// once a request's time to resolve references is used up, a job with references is left waiting, not failed,
+		// and the runner is told to ask again
+		jobStatuses := func() []actions_model.Status {
+			var jobs []*actions_model.ActionRunJob
+			require.NoError(t, db.GetEngine(t.Context()).Where("repo_id = ?", repo.ID).OrderBy("id").Find(&jobs))
+			statuses := make([]actions_model.Status, 0, len(jobs))
+			for _, j := range jobs {
+				statuses = append(statuses, j.Status)
+			}
+			return statuses
+		}
+		waiting := jobStatuses()
+		require.Equal(t, []actions_model.Status{actions_model.StatusWaiting, actions_model.StatusWaiting}, waiting)
+		func() {
+			defer test.MockVariableValue(&actions_service.ResolveBudget, 0)()
+			got, additional := runner.maybeFetchTaskWithTaskCapacity(t, 2)
+			assert.Nil(t, got)
+			assert.Empty(t, additional)
+			assert.Zero(t, runner.lastTasksVersion)
+		}()
+		assert.Equal(t, waiting, jobStatuses())
+		assert.Empty(t, fake.Gets())
+
 		task := runner.fetchTask(t)
 		assert.Equal(t, "hunter2-from-vault", task.Secrets["DB"])
 		assert.Equal(t, "s3cret-of-the-principal", fake.SignIns()[0].Get("client_secret"))

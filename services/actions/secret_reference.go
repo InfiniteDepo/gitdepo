@@ -26,6 +26,10 @@ import (
 // the next job.
 var errSecretReference = errors.New("a secret reference of the job could not be resolved")
 
+// errResolveBudgetUsed is a pick rolled back because the job has secret references and the request's ResolveBudget
+// is used up: the job stays waiting.
+var errResolveBudgetUsed = errors.New("the time to resolve secret references is used up")
+
 func init() {
 	externalsecret.SignAssertion = func(claims map[string]any) (string, error) {
 		keys, err := IDTokenKeys()
@@ -50,8 +54,9 @@ func WithResolveDeadline(ctx context.Context) context.Context {
 	return context.WithValue(ctx, resolveDeadlineKey{}, time.Now().Add(ResolveBudget))
 }
 
-// resolveDeadlinePassed tells whether the budget WithResolveDeadline started is used up.
-func resolveDeadlinePassed(ctx context.Context) bool {
+// ResolveDeadlinePassed tells whether the budget WithResolveDeadline started is used up: a fetch request then picks
+// no more jobs, and tells the runner to ask again (a job with references may have been left waiting).
+func ResolveDeadlinePassed(ctx context.Context) bool {
 	d, ok := ctx.Value(resolveDeadlineKey{}).(time.Time)
 	return ok && !time.Now().Before(d)
 }

@@ -576,6 +576,11 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 		oldKeys[repo.ID] = slices.DeleteFunc(keys, func(k *asymkey_model.OrgDeployKey) bool { return k.GroupID != 0 })
 	}
 
+	// the project's grants to reference a vault (its own and its repositories') are deleted by the move: counted for the entry
+	grants, err := db.GetEngine(ctx).Table("secret_reference_grant").Where(builder.Eq{"owner_id": oldOrg.ID, "group_id": group.ID}).Count()
+	if err != nil {
+		return err
+	}
 	if err := repo_model.MoveRepoGroupOwner(ctx, group, oldOrg, newOrg); err != nil {
 		return err
 	}
@@ -680,7 +685,7 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 		}
 	}
 
-	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens)), "storage_moves": int64(len(p.moves))}
+	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens)), "storage_moves": int64(len(p.moves)), "secret_reference_grants_deleted": grants}
 	maps.Copy(counts, p.Moved)
 	before := map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name}
 	after := map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name}

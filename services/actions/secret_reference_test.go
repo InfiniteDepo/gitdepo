@@ -177,10 +177,10 @@ __metadata:
 		// a request's deadline is set once: a later task of the same request gets what is left of it, not a new one
 		rctx := WithResolveDeadline(ctx)
 		ResolveBudget = time.Hour
-		assert.True(t, resolveDeadlinePassed(WithResolveDeadline(rctx)))
+		assert.True(t, ResolveDeadlinePassed(WithResolveDeadline(rctx)))
 		_, msg = resolveSecretReferences(rctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
 		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: the store did not answer in time.", msg)
-		assert.False(t, resolveDeadlinePassed(WithResolveDeadline(ctx)))
+		assert.False(t, ResolveDeadlinePassed(WithResolveDeadline(ctx)))
 	})
 
 	t.Run("Revoked grant fails the job", func(t *testing.T) {

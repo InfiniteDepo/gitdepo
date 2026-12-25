@@ -204,9 +204,15 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 		if err := repo_model.UpdateRepositoryCols(ctx, repo, "group_id", "group_name", "storage_folder"); err != nil {
 			return err
 		}
+		// a grant to reference a vault was made for the repository in its old project
+		grants, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID})
+		if err != nil {
+			return err
+		}
 		if err := repo_model.RecordRepo(ctx, "repo.repository.moved", repo, map[string]any{
 			"before": map[string]any{"group_id": oldGroupID, "group_name": oldGroupName},
 			"after":  map[string]any{"group_id": groupID, "group_name": groupName},
+			"counts": map[string]int64{"secret_reference_grants": grants},
 		}); err != nil {
 			return err
 		}
@@ -216,10 +222,6 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 			return err
 		}
 		if err := repo_model.NewRedirect(ctx, repo.OwnerID, oldGroupID, repo.ID, repo.Name); err != nil {
-			return err
-		}
-		// a grant to reference a vault was made for the repository in its old project
-		if _, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID}); err != nil {
 			return err
 		}
 		if err := syncRepoGroupTeams(ctx, repo); err != nil {

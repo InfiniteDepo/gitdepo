@@ -40,8 +40,11 @@ func PickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 	ctx = WithResolveDeadline(ctx)
 	for range maxFailedPicks {
 		task, job, err := pickTask(ctx, runner, requestKey, handle)
+		if errors.Is(err, errResolveBudgetUsed) {
+			return nil, actions_model.ErrNoMatchingJobFound // the job stays waiting for the next request
+		}
 		if errors.Is(err, errSecretReference) {
-			if resolveDeadlinePassed(ctx) {
+			if ResolveDeadlinePassed(ctx) {
 				break // the request's budget is used up: the runner asks again
 			}
 			continue // the job failed
@@ -122,6 +125,9 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 		secrets, err := getSecretsOfTask(ctx, t)
 		if err != nil {
 			return fmt.Errorf("GetSecretsOfTask: %w", err)
+		}
+		if pending.Found() && ResolveDeadlinePassed(ctx) {
+			return errResolveBudgetUsed // rolls the pick back: the references would only time out
 		}
 
 		vars, err := getVariablesOfJob(ctx, jobOfTask(t))

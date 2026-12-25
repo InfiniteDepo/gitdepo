@@ -224,7 +224,7 @@ func (s *Service) FetchTask(
 
 			taskCapacity := req.Msg.GetTaskCapacity()
 			taskCapacity-- // remove 1 for the task already fetched as `task`
-			for taskCapacity > 0 {
+			for taskCapacity > 0 && !actions_service.ResolveDeadlinePassed(ctx) {
 				t, err := actions_service.PickTask(ctx, runner, requestKey, nil)
 				if err != nil {
 					if !actions_service.IsNoTaskAvailable(err) {
@@ -240,6 +240,9 @@ func (s *Service) FetchTask(
 				taskCapacity--
 			}
 		}
+	}
+	if actions_service.ResolveDeadlinePassed(ctx) {
+		latestVersion = 0 // a job with secret references may have been left waiting: the runner asks again
 	}
 	res := connect.NewResponse(&runnerv1.FetchTaskResponse{
 		Task:            task,
@@ -297,6 +300,9 @@ func (*Service) FetchSingleTask(
 		} else {
 			task = t
 		}
+	}
+	if actions_service.ResolveDeadlinePassed(ctx) {
+		latestVersion = 0 // a job with secret references may have been left waiting: the runner asks again
 	}
 	res := connect.NewResponse(&runnerv1.FetchSingleTaskResponse{
 		TasksVersion: latestVersion,
