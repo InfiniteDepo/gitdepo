@@ -23,19 +23,34 @@ expect() { # name expected-rc [text the output must hold]
 
 mkdir -p docs templates/repo custom/templates/repo
 echo "upstream v1" > templates/repo/home.tmpl
+echo "edited in place" > templates/repo/list.tmpl
 echo "override" > custom/templates/repo/home.tmpl
+echo "new page" > custom/templates/repo/extra.tmpl
 cat > docs/fork-ui-changes.md <<'DOC'
 | Local file | Upstream file | Upstream blob | Approach | Why |
 | --- | --- | --- | --- | --- |
 | `custom/templates/repo/home.tmpl` | `templates/repo/home.tmpl` | `0000` | override | test |
+| `templates/repo/list.tmpl` | `templates/repo/list.tmpl` | `0000` | in-place | test |
+| `custom/templates/repo/extra.tmpl` | - | - | new | no upstream file |
+
+Another table, not part of the list:
+
+| Name | Value |
+| --- | --- |
+| `custom/templates/repo/gone.tmpl` | x |
 DOC
 git add -A && git commit -q -m base
 
 check; expect "wrong blob fails" 1 "templates/repo/home.tmpl changed"
-check --record custom/templates/repo/home.tmpl; expect "record" 0
+check --record custom/templates/repo/nothere.tmpl; expect "record of an unlisted file fails" 1 "no row"
+check --record custom/templates/repo/home.tmpl; expect "record one row" 0
 grep -qF "\`$(git hash-object templates/repo/home.tmpl)\`" docs/fork-ui-changes.md || { echo "FAIL: blob not recorded"; exit 1; }
-grep -qF "| override | test |" docs/fork-ui-changes.md || { echo "FAIL: record changed other cells"; exit 1; }
-check; expect "unchanged passes" 0 "ok"
+grep -qF '| `templates/repo/list.tmpl` | `templates/repo/list.tmpl` | `0000` | in-place | test |' docs/fork-ui-changes.md || { echo "FAIL: record changed another row"; exit 1; }
+grep -qF '| `custom/templates/repo/gone.tmpl` | x |' docs/fork-ui-changes.md || { echo "FAIL: record changed the second table"; exit 1; }
+check; expect "in-place row with an old blob fails" 1 "templates/repo/list.tmpl changed"
+check --record templates/repo/list.tmpl; expect "record in-place row" 0
+check; expect "unchanged passes (in-place, '-' upstream, second table ignored)" 0 "ok"
+grep -qF '| `custom/templates/repo/extra.tmpl` | - | - | new |' docs/fork-ui-changes.md || { echo "FAIL: '-' row changed"; exit 1; }
 
 echo "upstream v2" > templates/repo/home.tmpl
 git add -A && git commit -q -m "upstream merge"
@@ -43,6 +58,10 @@ check; expect "changed upstream fails with diff" 1 "+upstream v2"
 grep -qF -- "-upstream v1" <<< "$out" || { echo "FAIL: diff lacks old line"; echo "$out"; exit 1; }
 check --record; expect "record all" 0
 check; expect "recorded again passes" 0
+
+echo "edited again" > templates/repo/list.tmpl
+check; expect "later edit of an in-place file fails" 1 "templates/repo/list.tmpl changed"
+check --record templates/repo/list.tmpl; expect "record" 0
 
 mv custom/templates/repo/home.tmpl custom/home.tmpl.bak
 check; expect "missing override fails" 1 "listed but missing"
@@ -52,5 +71,12 @@ mv templates/repo/home.tmpl templates/home.tmpl.bak
 check; expect "missing upstream fails" 1 "upstream file templates/repo/home.tmpl is missing"
 mv templates/home.tmpl.bak templates/repo/home.tmpl
 
-echo "new" > custom/templates/repo/extra.tmpl
-check; expect "unlisted override fails" 1 "custom/templates/repo/extra.tmpl: override not listed"
+echo "local only" > custom/templates/repo/local.tmpl
+check; expect "untracked local override is ignored" 0
+git add custom/templates/repo/local.tmpl
+check; expect "unlisted committed override fails" 1 "custom/templates/repo/local.tmpl: override not listed"
+git rm -q --cached custom/templates/repo/local.tmpl
+
+echo '| `templates/repo/list.tmpl` | `templates/repo/list.tmpl` | `0000` | in-place | twice |' > row
+sed -i "/extra.tmpl/r row" docs/fork-ui-changes.md
+check; expect "file listed twice fails" 1 "listed more than once"

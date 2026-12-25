@@ -5166,5 +5166,6 @@
 	"repo.pulls.veto.merge_queue": "This pull request is in the merge queue: it merges only through the queue.",
 	"repo.pulls.veto.other": "Another check blocks the merge.",
 	"repo.clone_url": "Clone URL",
-	"repo.diff.fold_file": "Show or hide the file content"
+	"repo.diff.fold_file": "Show or hide the file content",
+	"markup.heading_permalink": "Permalink: %s"
 }
