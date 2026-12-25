@@ -290,13 +290,15 @@ func StartSSH(ctx context.Context, share, folder, service string, env []string, 
 	timer := time.AfterFunc(sshAnswerTimeout, cancel)
 	context.AfterFunc(ctx, func() { gate.Decide(false) }) // a cancelled request waits for its body to end
 	resp, err := post(ctx, share, "/ssh", sshTokenService(service), url.Values{"folder": {folder}, "service": {service}}, env, gate)
-	answered := timer.Stop()
+	if !timer.Stop() { // the timeout cancelled the request, also one whose answer came at that moment
+		if err == nil {
+			resp.Body.Close()
+		}
+		err = fmt.Errorf("%w: no answer within %s", ErrUnavailable, sshAnswerTimeout)
+	}
 	gate.Decide(err == nil)
 	if err != nil {
 		cancel()
-		if !answered {
-			return nil, fmt.Errorf("%w: no answer within %s", ErrUnavailable, sshAnswerTimeout)
-		}
 		return nil, err
 	}
 	return &SSHSession{share: share, service: service, resp: resp, cancel: cancel}, nil

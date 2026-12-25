@@ -164,10 +164,7 @@ func serveSSH(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 	var cmd *git.Command
 	switch service {
 	case "upload-pack":
-		cmd = git.NewCommand(r.Context(), "upload-pack")
-		if setting.Git.Timeout.Clone > 0 {
-			cmd.AddOptionFormat("--timeout=%d", setting.Git.Timeout.Clone)
-		}
+		cmd = git.NewCommand(r.Context(), "upload-pack") // no --timeout: local serv passes none either
 	case "receive-pack":
 		cmd = git.NewCommand(r.Context(), "receive-pack")
 	default:

@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	asymkey_model "forgejo.org/models/asymkey"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -490,6 +492,18 @@ func TestGitPodSSHRouting(t *testing.T) {
 				require.Error(t, err)
 				assert.Contains(t, stderr, gitpod.UnavailableMessage)
 				assert.Empty(t, servedSSH())
+			})
+			// serv's ServCommand call waits for the wake, also past the usual timeout of an internal request
+			t.Run("wake longer than an internal request may take", func(t *testing.T) {
+				defer test.MockVariableValue(&private.InternalTimeout, 100*time.Millisecond)()
+				started.Store(false)
+				_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodScaledToZero})
+				require.NoError(t, err)
+				key := unittest.AssertExistsAndLoadBean(t, &asymkey_model.PublicKey{OwnerID: user2.ID, Name: "gitpod-ssh"})
+				results, extra := private.ServCommand(t.Context(), key.ID, org3.Name, "sshpod/api", perm.AccessModeRead, "127.0.0.1", "git-upload-pack")
+				require.NoError(t, extra.Error)
+				assert.True(t, results.GitPod)
+				assert.True(t, started.Load(), "the pod started (300 ms) before ServCommand answered")
 			})
 		})
 

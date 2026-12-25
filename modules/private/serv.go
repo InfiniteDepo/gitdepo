@@ -17,6 +17,7 @@ import (
 
 	"forgejo.org/models/perm"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 )
 
@@ -96,6 +97,10 @@ func servCommand(ctx context.Context, keyID int64, ownerName, repoName string, m
 		reqURL.WriteString("&bitbucket=true")
 	}
 	req := newInternalRequest(ctx, reqURL.String(), "GET")
+	if setting.GitPods.Enabled {
+		// the server wakes a Git pod scaled to zero before it answers
+		req.SetTimeout(10*time.Second, max(InternalTimeout, setting.GitPods.WakeTimeout+30*time.Second))
+	}
 	return requestJSONResp(req, &ServCommandResults{})
 }
 
