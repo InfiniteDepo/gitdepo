@@ -77,27 +77,6 @@ const (
 	pullRequestTemplateKey = "PullRequestTemplate"
 )
 
-// generatePullRequestTemplateLocations generates all the file paths where we
-// look for a pull request template, e.g. ".forgejo/PULL_REQUEST_TEMPLATE.md".
-func generatePullRequestTemplateLocations() []string {
-	var result []string
-	prefixes := []string{"", ".forgejo/", ".gitea/", ".github/", "docs/"}
-	filenames := []string{"PULL_REQUEST_TEMPLATE", "pull_request_template"}
-	extensions := []string{".md", ".yaml", ".yml"}
-
-	for _, prefix := range prefixes {
-		for _, filename := range filenames {
-			for _, extension := range extensions {
-				result = append(result, prefix+filename+extension)
-			}
-		}
-	}
-
-	return result
-}
-
-var pullRequestTemplateCandidates = generatePullRequestTemplateLocations()
-
 func getRepository(ctx *context.Context, repoID int64) *repo_model.Repository {
 	repo, err := repo_model.GetRepositoryByID(ctx, repoID)
 	if err != nil {
