@@ -8,6 +8,7 @@ package code
 import (
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -157,51 +158,60 @@ func TestQueryZoekt(t *testing.T) {
 	assert.Equal(t, []string{"r.go"}, files(t, "qmarker branch:master repo:^user2/repo2$", 1, 2))
 }
 
-// repo: with a literal reads the repositories holding it in one query; the result is the one of reading every ID.
+// repo: with a literal reads the repositories holding it in one query, unless there are more than narrowRows of them
+// (then, and for few IDs or short literals, every ID is read); the result is always the one of reading every ID.
 func TestNarrowRepos(t *testing.T) {
 	unittest.PrepareTestEnv(t)
 	var all []int64
 	require.NoError(t, db.GetEngine(t.Context()).Table("repository").Asc("id").Cols("id").Find(&all))
-	for _, c := range []struct {
-		filters string
-		want    []int64
-	}{
-		{"repo:^user2/repo1$", []int64{1}},
-		{"repo:USER2/REPO1$", []int64{1}}, // any case
-		{"repo:repo1", nil},
-		{"repo:^org3/ -repo:repo5", nil},
-		{"-repo:^user2/", nil},
-		{"repo:^user2/repo[12]$ repo:^org3/repo3$", []int64{1, 2, 3}},
-		{"repo:^nobody/", []int64{}},
-	} {
-		q, err := codequery.Parse("x "+c.filters, codequery.Phrase)
-		require.NoError(t, err)
-		require.False(t, slices.ContainsFunc(append(slices.Clone(q.Repos), q.NotRepos...), func(e string) bool { return nameLiteral(e) == "" }), c.filters)
-		got, err := narrowRepos(t.Context(), all, q)
-		require.NoError(t, err)
+	defer test.MockVariableValue(&narrowBatch, 5)() // the fixtures are more than a batch
+	for _, rows := range []int{narrowRows, 1} {     // 1: every literal query hits the cap and falls back
+		t.Run(strconv.Itoa(rows), func(t *testing.T) {
+			defer test.MockVariableValue(&narrowRows, rows)()
+			for _, c := range []struct {
+				filters string
+				want    []int64
+			}{
+				{"repo:^user2/repo1$", []int64{1}},
+				{"repo:USER2/REPO1$", []int64{1}}, // any case
+				{"repo:repo1", nil},
+				{"repo:^org3/ -repo:repo5", nil},
+				{"-repo:^user2/", nil},
+				{"repo:^user2/repo[12]$ repo:^org3/repo3$", []int64{1, 2, 3}},
+				{"repo:^nobody/", []int64{}},
+				{"-repo:e", nil}, // a short literal: every ID is read
+			} {
+				q, err := codequery.Parse("x "+c.filters, codequery.Phrase)
+				require.NoError(t, err)
+				got, err := narrowRepos(t.Context(), all, q)
+				require.NoError(t, err)
 
-		// the same filters without a literal (`|\b\B` never matches): every ID is read
-		scan := &codequery.Query{}
-		for _, e := range q.Repos {
-			scan.Repos = append(scan.Repos, "(?:"+e+`)|\b\B`)
-		}
-		for _, e := range q.NotRepos {
-			scan.NotRepos = append(scan.NotRepos, "(?:"+e+`)|\b\B`)
-		}
-		for _, e := range append(slices.Clone(scan.Repos), scan.NotRepos...) {
-			require.Empty(t, nameLiteral(e), e)
-		}
-		want, err := narrowRepos(t.Context(), all, scan)
-		require.NoError(t, err)
-		assert.Equal(t, want, got, c.filters)
-		if c.want != nil {
-			assert.Equal(t, c.want, got, c.filters)
-		}
-		assert.Subset(t, all, got, "never widens the set")
+				// the same filters without a literal (`|\b\B` never matches): every ID is read
+				scan := &codequery.Query{}
+				for _, e := range q.Repos {
+					scan.Repos = append(scan.Repos, "(?:"+e+`)|\b\B`)
+				}
+				for _, e := range q.NotRepos {
+					scan.NotRepos = append(scan.NotRepos, "(?:"+e+`)|\b\B`)
+				}
+				for _, e := range append(slices.Clone(scan.Repos), scan.NotRepos...) {
+					require.Empty(t, nameLiteral(e), e)
+				}
+				want, err := narrowRepos(t.Context(), all, scan)
+				require.NoError(t, err)
+				assert.Equal(t, want, got, c.filters)
+				if c.want != nil {
+					assert.Equal(t, c.want, got, c.filters)
+				}
+				assert.Subset(t, all, got, "never widens the set")
+			}
+		})
 	}
 	assert.Empty(t, nameLiteral(`(a|b)`))
 	assert.Equal(t, "repository", nameLiteral(`^org3/repository\d+$`), "the longest part")
 	assert.Empty(t, nameLiteral(`\x{212A}`), "beyond ASCII")
+	assert.Equal(t, "ab", nameLiteral(`^ab/@12345/c$`), "no column holds @<id>")
+	assert.Empty(t, nameLiteral(`@12`))
 }
 
 // An indexer without query support searches the plain terms and the first language, and reports the rest.

@@ -28,8 +28,15 @@ type SearchResultRepo = internal.SearchResultRepo
 // MaxSearchWindow is how many of the best results a search reaches, and the files partial counts cover.
 const MaxSearchWindow = internal.MaxSearchWindow
 
-// narrowBatch bounds the IDs of one query (SQLite allows 999 parameters).
-const narrowBatch = 500
+var (
+	// narrowBatch bounds the IDs of one query (SQLite allows 999 parameters).
+	narrowBatch = 500
+	// narrowRows caps the repositories the literal query of narrowRepos reads; past it, ids are read in batches.
+	narrowRows = 5000
+)
+
+// narrowLiteral is the shortest literal narrowRepos looks up: a shorter one is in most names.
+const narrowLiteral = 3
 
 // prepareQuery parses opts.Keyword after opts.Mode, narrows opts.RepoIDs by the repo: filters and checks the
 // regular expressions against the narrowed set. The indexers that search regular expressions (zoekt, local or on
@@ -85,8 +92,9 @@ func prepareQuery(ctx context.Context, opts *SearchOptions) error {
 // narrowRepos keeps the repositories of ids whose full name (owner/[project/]name, any case) matches a repo: filter
 // (one of them, if there is any) and no -repo: filter. It only ever drops IDs: ids is the most a search may see, so a
 // repository the caller can't read is never named nor searched, and a filter that names only such repositories
-// leaves nothing to search. When every filter needs a literal (most do: repo:^org/api$), one query finds the
-// repositories that hold one, whatever the size of ids; otherwise ids are read in batches.
+// leaves nothing to search. ids are read in batches of narrowBatch, unless there are more and every filter needs a
+// literal of narrowLiteral characters (most do: repo:^org/api$): then one query finds the live repositories that hold
+// one, when they are at most narrowRows.
 func narrowRepos(ctx context.Context, ids []int64, q *codequery.Query) ([]int64, error) {
 	if len(q.Repos) == 0 && len(q.NotRepos) == 0 {
 		return ids, nil
@@ -117,7 +125,7 @@ func narrowRepos(ctx context.Context, ids []int64, q *codequery.Query) ([]int64,
 	}
 	cols := []string{"id", "owner_name", "group_id", "group_name", "name"}
 
-	if !slices.Contains(literals, "") {
+	if len(ids) > narrowBatch && !slices.ContainsFunc(literals, func(lit string) bool { return len(lit) < narrowLiteral }) {
 		// only a repository holding a filter's literal can match it: the one with -repo: is dropped, the one with
 		// repo: kept (with no repo:, every other one)
 		cond := builder.NewCond()
@@ -125,23 +133,25 @@ func narrowRepos(ctx context.Context, ids []int64, q *codequery.Query) ([]int64,
 			cond = cond.Or(db.BuildCaseInsensitiveLike("owner_name", lit), db.BuildCaseInsensitiveLike("group_name", lit), builder.Like{"lower_name", lit})
 		}
 		var repos []*repo_model.Repository
-		if err := db.GetEngine(ctx).Where(cond).Cols(cols...).Find(&repos); err != nil {
+		if err := db.GetEngine(ctx).Where(cond).And(builder.Eq{"trashed_unix": 0}).Cols(cols...).Limit(narrowRows + 1).Find(&repos); err != nil {
 			return nil, err
 		}
-		allowed := container.SetOf(ids...)
-		named, dropped := container.Set[int64]{}, container.Set[int64]{}
-		for _, r := range repos {
-			switch name := r.FullName(); {
-			case !allowed.Contains(r.ID):
-			case matches(exclude, name):
-				dropped.Add(r.ID)
-			case matches(include, name):
-				named.Add(r.ID)
+		if len(repos) <= narrowRows {
+			allowed := container.SetOf(ids...)
+			named, dropped := container.Set[int64]{}, container.Set[int64]{}
+			for _, r := range repos {
+				switch name := r.FullName(); {
+				case !allowed.Contains(r.ID):
+				case matches(exclude, name):
+					dropped.Add(r.ID)
+				case matches(include, name):
+					named.Add(r.ID)
+				}
 			}
+			return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool {
+				return dropped.Contains(id) || len(include) > 0 && !named.Contains(id)
+			}), nil
 		}
-		return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool {
-			return dropped.Contains(id) || len(include) > 0 && !named.Contains(id)
-		}), nil
 	}
 
 	kept := make([]int64, 0, len(ids))
@@ -160,8 +170,8 @@ func narrowRepos(ctx context.Context, ids []int64, q *codequery.Query) ([]int64,
 	return kept, nil
 }
 
-// nameLiteral is a lowercase ASCII text that every full name the expression matches holds within one of its parts
-// (owner, project or name: no slash), or "" when there is none.
+// nameLiteral is a lowercase ASCII text that every full name the expression matches holds within one of its stored
+// parts (owner, project or name: no slash, no @), or "" when there is none.
 func nameLiteral(expr string) string {
 	re, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
@@ -169,7 +179,8 @@ func nameLiteral(expr string) string {
 	}
 	best := ""
 	for part := range strings.SplitSeq(requiredText(re.Simplify()), "/") {
-		if len(part) > len(best) {
+		// a project segment @<id> (a project name not stored yet, see FullName) is in no column
+		if len(part) > len(best) && !strings.Contains(part, "@") {
 			best = part
 		}
 	}

@@ -138,8 +138,9 @@ func readQuoted(s string, i int) (string, int, error) {
 	return "", 0, invalid("a quote is not closed")
 }
 
-// readRegex reads the /expression/ at s[i]: it ends at a slash before a space, the end or (in a query with groups)
-// a closing parenthesis, and \/ is a slash. ok is false when there is none: the text is a word, such as /usr/bin.
+// readRegex reads the /expression/ at s[i]: it ends at its first slash, which must come before a space, the end or (in
+// a query with groups) a closing parenthesis, it doesn't start or end with a space, and \/ is a slash. ok is false
+// when there is none: the text is words, such as /usr/bin/ or a / b / c.
 func readRegex(s string, i int, groups bool) (string, int, bool) {
 	var b strings.Builder
 	for j := i + 1; j < len(s); j++ {
@@ -150,11 +151,14 @@ func readRegex(s string, i int, groups bool) (string, int, bool) {
 			}
 			b.WriteByte(s[j+1])
 			j++
-		case c == '/' && (j+1 == len(s) || isSpace(s[j+1]) || groups && s[j+1] == ')'):
-			if b.Len() == 0 {
+		case c == '/':
+			// the first slash ends it, before a space, the end or (in a query with groups) a closing parenthesis:
+			// `/usr/bin/ x` and `x / y / z` are text
+			v := b.String()
+			if v == "" || isSpace(v[0]) || isSpace(v[len(v)-1]) || j+1 < len(s) && !isSpace(s[j+1]) && !(groups && s[j+1] == ')') {
 				return "", 0, false
 			}
-			return b.String(), j + 1, true
+			return v, j + 1, true
 		default:
 			b.WriteByte(c)
 		}
@@ -476,8 +480,10 @@ func Parse(s string, bare Bare) (*Query, error) {
 	if composite(root, And) {
 		top = root.sub
 	} else if composite(root, Or) {
-		// a filter beside an OR applies to the whole query (`a OR b lang:go`), as on GitHub
+		// a filter beside an OR applies to the whole query (`a OR b lang:go`), as on GitHub; one kind in two parts
+		// (`a lang:go OR b lang:rust`) would read as "a or b, in Go or Rust", so it is refused
 		top = nil
+		kinds := map[string]int{} // the part of the OR each kind of filter is in
 		for i, part := range root.sub {
 			if part.filter != nil {
 				return nil, invalid("AND, OR and parentheses need a term on each side")
@@ -487,7 +493,15 @@ func Parse(s string, bare Bare) (*Query, error) {
 			}
 			var rest []*pnode
 			for _, n := range part.sub {
-				if n.filter != nil {
+				if f := n.filter; f != nil {
+					kind := f.name + ":"
+					if f.neg {
+						kind = "-" + kind
+					}
+					if j, ok := kinds[kind]; ok && j != i {
+						return nil, invalid("%s filters apply to the whole query: give them in one place, not on both sides of an OR", kind)
+					}
+					kinds[kind] = i
 					top = append(top, n)
 				} else {
 					rest = append(rest, n)

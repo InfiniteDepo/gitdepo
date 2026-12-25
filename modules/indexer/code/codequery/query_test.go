@@ -41,7 +41,13 @@ func TestParseContent(t *testing.T) {
 		{"fmt.Println(", Phrase, `"fmt.Println("`},
 		{"std::vector", Phrase, `"std::vector"`}, // not a filter name
 		{"-1", Phrase, `"-1"`},
-		{"/usr/bin", Phrase, `"/usr/bin"`}, // no closing slash: a word
+		{"/usr/bin", Phrase, `"/usr/bin"`},       // no closing slash: a word
+		{"/usr/bin/ x", Phrase, `"/usr/bin/ x"`}, // a slash inside: a word
+		{"x / y / z", Phrase, `"x / y / z"`},     // spaces inside the slashes: words
+		{"a/b/ c", Phrase, `"a/b/ c"`},
+		{`/a\/b/ c`, Phrase, `AND(/a/b/ "c")`},
+		{"/ab/ OR c", Phrase, `OR(/ab/ "c")`},
+		{"/a b/", Phrase, `/a b/`}, // a space within it is part of it
 		{"foo bar", Words, `OR("foo" "bar")`},
 		{"foo (bar)", Regex, `/foo (bar)/`},
 		{"foo OR bar)", Phrase, `OR("foo" "bar)")`}, // closes no group: code
@@ -131,36 +137,41 @@ func TestParseFilters(t *testing.T) {
 
 func TestParseErrors(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                     "empty",
-		"   ":                  "empty",
-		"lang:go":              "only filters",
-		`""`:                   "empty term",
-		"/a/ foo":              "", // valid: checked below
-		"foo AND":              "AND needs a term",
-		"AND foo":              "AND needs a term",
-		"foo AND AND bar":      "AND needs a term",
-		"foo OR":               "need a term",
-		"(foo OR bar":          "not closed",
-		") OR a":               "", // a word
-		"NOT foo":              "not negated",
-		"foo OR NOT bar":       "not negated",
-		"NOT":                  "NOT needs a term",
-		"(foo OR lang:go)":     "can't be inside",
-		"(a repo:x) OR b":      "can't be inside",
-		"(a repo:x) AND b":     "can't be inside",
-		"foo OR lang:go":       "need a term on each side",
-		"foo OR lang:go bar":   "", // lang: applies to the whole query
-		"foo NOT repo:x":       "can't be inside",
-		"foo -lang:go":         "only -repo: and -file:",
-		"foo -case:yes":        "only -repo: and -file:",
-		"foo repo:(":           "not a valid regular expression",
-		"foo -file:[":          "not a valid regular expression",
-		"foo case:maybe":       "case: takes yes, no or auto",
-		"foo case:yes case:no": "case: is given twice",
-		"foo branch:a rev:b":   "branch: is given twice",
-		"foo type:symbol":      "type:symbol is not supported yet",
-		"foo type:string":      "not a type",
-		`foo lang:""`:          "needs a value",
+		"":                              "empty",
+		"   ":                           "empty",
+		"lang:go":                       "only filters",
+		`""`:                            "empty term",
+		"/a/ foo":                       "", // valid: checked below
+		"foo AND":                       "AND needs a term",
+		"AND foo":                       "AND needs a term",
+		"foo AND AND bar":               "AND needs a term",
+		"foo OR":                        "need a term",
+		"(foo OR bar":                   "not closed",
+		") OR a":                        "", // a word
+		"NOT foo":                       "not negated",
+		"foo OR NOT bar":                "not negated",
+		"NOT":                           "NOT needs a term",
+		"(foo OR lang:go)":              "can't be inside",
+		"(a repo:x) OR b":               "can't be inside",
+		"(a repo:x) AND b":              "can't be inside",
+		"foo OR lang:go":                "need a term on each side",
+		"foo OR lang:go bar":            "", // lang: applies to the whole query
+		"a lang:go OR b lang:rust":      "lang: filters apply to the whole query",
+		"a repo:x OR b repo:y":          "repo: filters apply to the whole query",
+		"a lang:go lang:rust OR b":      "", // one place
+		"a repo:x OR b -repo:y":         "", // other kinds
+		"a -file:x OR b c OR d -file:y": "-file: filters apply",
+		"foo NOT repo:x":                "can't be inside",
+		"foo -lang:go":                  "only -repo: and -file:",
+		"foo -case:yes":                 "only -repo: and -file:",
+		"foo repo:(":                    "not a valid regular expression",
+		"foo -file:[":                   "not a valid regular expression",
+		"foo case:maybe":                "case: takes yes, no or auto",
+		"foo case:yes case:no":          "case: is given twice",
+		"foo branch:a rev:b":            "branch: is given twice",
+		"foo type:symbol":               "type:symbol is not supported yet",
+		"foo type:string":               "not a type",
+		`foo lang:""`:                   "needs a value",
 		"foo AND (a OR (b OR (c OR (d OR (e f)))))": "nested more than",
 		"NOT NOT NOT NOT NOT a b":                   "nested more than",
 	} {

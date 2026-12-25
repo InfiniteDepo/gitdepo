@@ -64,6 +64,11 @@ func TestCodeSearchFacetsLinks(t *testing.T) {
 	assert.Equal(t, `x LANGUAGE:"plain text" repo:^org3/repo5$`, query(t, f["org3/repo5"]))
 	assert.Equal(t, `x LANGUAGE:"plain text"`, query(t, f["user2/repo1"]))
 
+	f, _ = facets(t, `"a repo:x lang:go" foo`, nil)
+	assert.False(t, f["Go"].Active, "a quoted literal holds no filter")
+	assert.Equal(t, `"a repo:x lang:go" foo lang:Go`, query(t, f["Go"]))
+	assert.Equal(t, `"a repo:x lang:go" foo repo:^user2/repo1$`, query(t, f["user2/repo1"]))
+
 	f, _ = facets(t, "a OR b -repo:fork", nil)
 	assert.Equal(t, "a OR b -repo:fork lang:Go", query(t, f["Go"]), "-repo: stays, and a filter beside OR is valid")
 }

@@ -95,8 +95,9 @@ type CodeFacet struct {
 	Link        string
 }
 
-// facetFilters finds the repo: and lang: filters of a query (not -repo:): name, then value, quoted or not.
-var facetFilters = regexp.MustCompile(`(?i)(^|\s)(repo|lang|language):("(?:[^"\\]|\\.)*"|\S+)`)
+// facetFilters finds the repo: and lang: filters of a query (not -repo:): name, then value, quoted or not; a quoted
+// literal is matched as a whole (no name), so a filter-like text inside it is left alone.
+var facetFilters = regexp.MustCompile(`(?i)"(?:[^"\\]|\\.)*"|(^|\s)(repo|lang|language):("(?:[^"\\]|\\.)*"|\S+)`)
 
 // CodeSearchFacets sets the language and repository counts of a search, and what the indexer ignored of the query,
 // on the page. repos holds the repositories of report.Repos (codesearch.Search); nil for a repository page. A click
