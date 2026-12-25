@@ -1324,6 +1324,15 @@ func Routes() *web.Route {
 						m.Post("/{index}/redact", reqToken(), mustNotBeArchived(), bind(api.RedactSecretScanningTextOption{}), repo.RedactSecretScanningText)
 					})
 				}, repo.MustSeeSecretAlerts)
+				// uploads need write access to the code (a job token `contents: write`); the alerts have the gate above
+				m.Group("/code-scanning", func() {
+					m.Post("/sarifs", reqToken(), mustNotBeArchived(), reqRepoWriter(unit.TypeCode), common.RateLimitAPIHeavy, repo.LimitSarifBody, bind(api.UploadCodeScanningSarifOption{}), repo.UploadCodeScanningSarif)
+					m.Group("/alerts", func() {
+						m.Get("", repo.ListCodeScanningAlerts)
+						m.Combo("/{alert_number}").Get(repo.GetCodeScanningAlert).
+							Patch(reqToken(), mustNotBeArchived(), bind(api.EditCodeScanningAlertOption{}), repo.EditCodeScanningAlert)
+					}, repo.MustSeeCodeScanningAlerts)
+				})
 				m.Get("/activities/feeds", repo.ListRepoActivityFeeds)
 				m.Get("/new_pin_allowed", repo.AreNewIssuePinsAllowed)
 				m.Group("/avatar", func() {

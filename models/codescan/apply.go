@@ -139,7 +139,8 @@ func ApplyAnalysis(ctx context.Context, a *Analysis, findings []*Finding) (*Appl
 			return nil, err
 		}
 		noOpen := builder.NotExists(builder.Select("1").From("code_scanning_alert_instance").Where(builder.And(
-			builder.Expr("code_scanning_alert_instance.alert_id = code_scanning_alert.id"), builder.Eq{"code_scanning_alert_instance.state": StateOpen})))
+			builder.Expr("code_scanning_alert_instance.alert_id = code_scanning_alert.id"), builder.Eq{"code_scanning_alert_instance.state": StateOpen},
+		)))
 		n, err := e.Where(builder.In("id", ids).And(builder.Eq{"state": StateOpen}, noOpen)).Cols("state", "fixed_commit", "fixed_unix").
 			Update(&Alert{State: StateFixed, FixedCommit: a.CommitSHA, FixedUnix: now})
 		if err != nil {

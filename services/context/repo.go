@@ -17,6 +17,7 @@ import (
 
 	"forgejo.org/models"
 	"forgejo.org/models/actions"
+	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -1310,11 +1311,34 @@ func (ctx *Context) setSecurityTab() {
 		ctx.Data["SecretOpenCount"], ctx.Data["SecretClosedCount"] = secretOpen, secretClosed
 		open += secretOpen
 	}
-	if ctx.Data["ShowVulnAlerts"] == nil && ctx.Data["ShowSecretAlerts"] == nil {
+	if counts, ok := ctx.codeScanningCounts(); ok {
+		ctx.Data["ShowCodeScanning"] = true
+		ctx.Data["CodeScanningCounts"] = counts
+		ctx.Data["NumOpenCodeScanningAlerts"] = counts[codescan_model.StateOpen]
+		open += counts[codescan_model.StateOpen]
+	}
+	if ctx.Data["ShowVulnAlerts"] == nil && ctx.Data["ShowSecretAlerts"] == nil && ctx.Data["ShowCodeScanning"] == nil {
 		return
 	}
 	ctx.Data["ShowSecurityTab"] = true
 	ctx.Data["NumOpenSecurityAlerts"] = open
+}
+
+// codeScanningCounts counts the code scanning alerts by state; ok is false while nothing was ever uploaded.
+func (ctx *Context) codeScanningCounts() (map[string]int64, bool) {
+	counts, err := codescan_model.CountAlertsByState(ctx, ctx.Repo.Repository.ID)
+	if err != nil {
+		log.Error("count the code scanning alerts of repository %d: %v", ctx.Repo.Repository.ID, err)
+		return nil, false
+	}
+	if len(counts) > 0 {
+		return counts, true
+	}
+	has, err := codescan_model.HasAnalyses(ctx, ctx.Repo.Repository.ID)
+	if err != nil {
+		log.Error("look for code scanning analyses of repository %d: %v", ctx.Repo.Repository.ID, err)
+	}
+	return counts, has
 }
 
 // SecretScanningEnabled tells whether secret scanning is on for a repository. routers/init.go sets it: this package
