@@ -69,7 +69,7 @@
 							{{range .Snapshots}}
 								<tr>
 									<td>{{.ID}}</td>
-									<td>{{DateUtils.AbsoluteShort .CreatedUnix}}<br><span class="text grey">{{.Share}} {{.SnapshotID}}</span></td>
+									<td>{{DateUtils.AbsoluteShort .CreatedUnix}}<br><span class="text grey">{{.Share}} {{.SnapshotID}}</span>{{if .WritesPaused}}<br><span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.writes_paused"}}</span>{{end}}</td>
 									<td>
 										{{$s := .}}
 										{{range .Repos}}

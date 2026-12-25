@@ -40,6 +40,9 @@ type ProjectSnapshot struct {
 	// RestoredGroupIDs are the projects restores of this snapshot created: a run refused while the new project's share
 	// was prepared may go on in its (empty) project, never in another one.
 	RestoredGroupIDs []int64 `xorm:"'restored_group_ids' JSON TEXT"`
+	// WritesPaused is a snapshot taken while every repository on the share was held still (their write locks held
+	// exclusively), so they are at one consistent point; else it is crash-consistent.
+	WritesPaused bool `xorm:"NOT NULL DEFAULT false"`
 	// CreatedUnix is when gitdepo started to take the snapshot.
 	CreatedUnix timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 }

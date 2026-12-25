@@ -44714,6 +44714,11 @@
           "description": "the storage provider's name of the snapshot",
           "type": "string",
           "x-go-name": "Snapshot"
+        },
+        "writes_paused": {
+          "description": "the writes of its repositories were paused, so they are at one consistent point; else it is crash-consistent",
+          "type": "boolean",
+          "x-go-name": "WritesPaused"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
