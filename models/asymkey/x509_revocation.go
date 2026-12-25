@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -18,15 +19,31 @@ import (
 
 	"forgejo.org/modules/hostmatcher"
 	"forgejo.org/modules/setting"
+
+	"golang.org/x/sync/singleflight"
 )
 
-var errCertRevoked = errors.New("certificate revoked")
+var (
+	errCertRevoked = errors.New("certificate revoked")
+	// errExpiredNotOnCRL: the certificate has expired by now and its CRL doesn't promise to keep listing expired
+	// certificates, so a revocation may have been dropped from it
+	errExpiredNotOnCRL = errors.New("certificate expired and no longer covered by its CRL")
+)
 
-// crlFailureTTL is how long a failed CRL download is remembered, so a page of commits doesn't wait for it each time
-const crlFailureTTL = time.Minute
+const (
+	// crlFailureTTL is how long a failed CRL download is remembered, so a page of commits doesn't wait for it each time
+	crlFailureTTL = time.Minute
+	// maxCachedCRLs bounds the CRL cache
+	maxCachedCRLs = 100
+	// maxCRLDistributionPoints is how many distribution points of one certificate are tried
+	maxCRLDistributionPoints = 3
+	// crlClockSkew is how far in the future a CRL's this-update time may be
+	crlClockSkew = 5 * time.Minute
+)
 
-// maxCachedCRLs bounds the CRL cache; it is emptied when full
-const maxCachedCRLs = 100
+// oidExpiredCertsOnCRL is the CRL extension ExpiredCertsOnCRL (X.509, 2.5.29.60): certificates that expire on or
+// after its date stay on the CRL
+var oidExpiredCertsOnCRL = asn1.ObjectIdentifier{2, 5, 29, 60}
 
 type cachedCRL struct {
 	crl     *x509.RevocationList
@@ -34,14 +51,21 @@ type cachedCRL struct {
 	expires time.Time
 }
 
-var crlCache = struct {
-	sync.Mutex
-	m map[string]cachedCRL
-}{m: map[string]cachedCRL{}}
+var (
+	crlCache = struct {
+		sync.Mutex
+		m map[string]cachedCRL
+	}{m: map[string]cachedCRL{}}
+	crlFetches singleflight.Group
+)
 
-// checkChainRevocation checks every certificate of the chain but the root against the CRLs it names. A certificate
-// without CRL distribution points has nothing to check.
+// checkChainRevocation checks every certificate of the chain but the anchor against the CRLs it names, within one
+// time budget. A certificate without CRL distribution points has nothing to check. One that has expired by now is
+// refused unless its CRL keeps expired certificates (ExpiredCertsOnCRL): CAs drop expired serials from their CRLs, so
+// a backdated commit could otherwise pass with a revoked certificate.
 func checkChainRevocation(ctx context.Context, chain []*x509.Certificate) error {
+	ctx, cancel := context.WithTimeout(ctx, setting.X509Signatures.CRLTimeout)
+	defer cancel()
 	for i := 0; i+1 < len(chain); i++ {
 		if err := checkRevocation(ctx, chain[i], chain[i+1]); err != nil {
 			return err
@@ -51,8 +75,12 @@ func checkChainRevocation(ctx context.Context, chain []*x509.Certificate) error 
 }
 
 func checkRevocation(ctx context.Context, cert, issuer *x509.Certificate) error {
+	expired := time.Now().After(cert.NotAfter)
 	var lastErr error
-	for _, u := range cert.CRLDistributionPoints {
+	for i, u := range cert.CRLDistributionPoints {
+		if i == maxCRLDistributionPoints {
+			break
+		}
 		crl, err := getCRL(ctx, u, issuer)
 		if err != nil {
 			lastErr = err
@@ -63,34 +91,53 @@ func checkRevocation(ctx context.Context, cert, issuer *x509.Certificate) error 
 				return errCertRevoked
 			}
 		}
+		if expired && !keepsExpired(crl, cert) {
+			return errExpiredNotOnCRL
+		}
 		return nil
+	}
+	if expired && lastErr != nil {
+		return errExpiredNotOnCRL // also with CRL_FAIL_OPEN: only the CRL could vouch for it
 	}
 	return lastErr
 }
 
-// getCRL returns the CRL at u, issued by issuer and not past its next update. Downloads go through the outbound
-// host policy of webhooks (ALLOWED_HOST_LIST in [webhook], external hosts by default) and are cached.
+// keepsExpired: the CRL carries ExpiredCertsOnCRL with a date no later than the certificate's expiry.
+func keepsExpired(crl *x509.RevocationList, cert *x509.Certificate) bool {
+	for _, ext := range crl.Extensions {
+		if !ext.Id.Equal(oidExpiredCertsOnCRL) {
+			continue
+		}
+		var since time.Time
+		if rest, err := asn1.UnmarshalWithParams(ext.Value, &since, "generalized"); err != nil || len(rest) != 0 {
+			return false
+		}
+		return !cert.NotAfter.Before(since)
+	}
+	return false
+}
+
+// getCRL returns the CRL at u, issued by issuer and current. Downloads go through the outbound host policy of
+// webhooks (ALLOWED_HOST_LIST in [webhook], external hosts by default), are cached, and are shared by concurrent
+// callers.
 func getCRL(ctx context.Context, u string, issuer *x509.Certificate) (*x509.RevocationList, error) {
 	now := time.Now()
 	crlCache.Lock()
 	c, ok := crlCache.m[u]
 	crlCache.Unlock()
 	if !ok || now.After(c.expires) {
-		c = cachedCRL{}
-		c.crl, c.err = fetchCRL(ctx, u)
-		c.expires = now.Add(crlFailureTTL)
-		if c.err == nil {
-			c.expires = now.Add(setting.X509Signatures.CRLCacheTTL)
-			if !c.crl.NextUpdate.IsZero() && c.crl.NextUpdate.Before(c.expires) {
-				c.expires = c.crl.NextUpdate
-			}
+		ch := crlFetches.DoChan(u, func() (any, error) {
+			// detached from the caller, so a caller that gives up doesn't fail the others
+			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setting.X509Signatures.CRLTimeout)
+			defer cancel()
+			return fetchAndCacheCRL(fetchCtx, u), nil
+		})
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("CRL %s: %w", u, ctx.Err())
+		case r := <-ch:
+			c = r.Val.(cachedCRL)
 		}
-		crlCache.Lock()
-		if len(crlCache.m) >= maxCachedCRLs {
-			clear(crlCache.m)
-		}
-		crlCache.m[u] = c
-		crlCache.Unlock()
 	}
 	if c.err != nil {
 		return nil, c.err
@@ -103,6 +150,43 @@ func getCRL(ctx context.Context, u string, issuer *x509.Certificate) (*x509.Revo
 		return nil, fmt.Errorf("CRL %s is out of date", u)
 	}
 	return c.crl, nil
+}
+
+func fetchAndCacheCRL(ctx context.Context, u string) cachedCRL {
+	now := time.Now()
+	c := cachedCRL{expires: now.Add(crlFailureTTL)}
+	c.crl, c.err = fetchCRL(ctx, u)
+	switch {
+	case c.err != nil:
+	case !c.crl.NextUpdate.IsZero() && !now.Before(c.crl.NextUpdate):
+		c.crl, c.err = nil, fmt.Errorf("CRL %s is out of date", u) // remembered as a failure, not fetched again at once
+	case c.crl.ThisUpdate.After(now.Add(crlClockSkew)):
+		c.crl, c.err = nil, fmt.Errorf("CRL %s is not valid yet", u)
+	default:
+		c.expires = now.Add(setting.X509Signatures.CRLCacheTTL)
+		if !c.crl.NextUpdate.IsZero() && c.crl.NextUpdate.Before(c.expires) {
+			c.expires = c.crl.NextUpdate
+		}
+	}
+
+	crlCache.Lock()
+	defer crlCache.Unlock()
+	if _, ok := crlCache.m[u]; !ok && len(crlCache.m) >= maxCachedCRLs {
+		// drop what has expired, else the entry that expires first
+		first := ""
+		for k, v := range crlCache.m {
+			if now.After(v.expires) {
+				delete(crlCache.m, k)
+			} else if first == "" || v.expires.Before(crlCache.m[first].expires) {
+				first = k
+			}
+		}
+		if len(crlCache.m) >= maxCachedCRLs {
+			delete(crlCache.m, first)
+		}
+	}
+	crlCache.m[u] = c
+	return c
 }
 
 func crlHostList() *hostmatcher.HostMatchList {
@@ -118,12 +202,11 @@ func fetchCRL(ctx context.Context, u string) (*x509.RevocationList, error) {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return nil, fmt.Errorf("unsupported CRL location %q", u)
 	}
-	ctx, cancel := context.WithTimeout(ctx, setting.X509Signatures.CRLTimeout)
-	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
+	// every connection, redirects included, is checked by the host policy
 	client := &http.Client{Transport: &http.Transport{
 		DialContext:       hostmatcher.NewDialContext("x509_crl", crlHostList(), nil, nil),
 		DisableKeepAlives: true,

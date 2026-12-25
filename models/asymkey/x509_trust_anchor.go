@@ -13,6 +13,7 @@ import (
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 )
@@ -86,6 +87,23 @@ func FindX509TrustAnchors(ctx context.Context, ownerID int64) ([]*X509TrustAncho
 	return anchors, db.GetEngine(ctx).Where("owner_id = ?", ownerID).OrderBy("id").Find(&anchors)
 }
 
+// x509TrustAnchorPool is the site's trust store as a pool, read once per request.
+func x509TrustAnchorPool(ctx context.Context) (*x509.CertPool, error) {
+	return cache.GetWithContextCache(ctx, "x509_trust_anchors", int64(0), func() (*x509.CertPool, error) {
+		anchors, err := FindX509TrustAnchors(ctx, 0)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		for _, a := range anchors {
+			if cert := a.Certificate(); cert != nil {
+				pool.AddCert(cert)
+			}
+		}
+		return pool, nil
+	})
+}
+
 // AddX509TrustAnchor stores a CA certificate in the owner's trust store (0 = the site) and records it.
 func AddX509TrustAnchor(ctx context.Context, ownerID int64, content string) (*X509TrustAnchor, error) {
 	cert, err := parseTrustAnchorPEM(content)
@@ -98,23 +116,26 @@ func AddX509TrustAnchor(ctx context.Context, ownerID int64, content string) (*X5
 		Subject:     cert.Subject.String(),
 		Content:     string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})),
 	}
-	return a, db.WithTx(ctx, func(ctx context.Context) error {
-		has, err := db.GetEngine(ctx).Where("owner_id = ? AND fingerprint = ?", ownerID, a.Fingerprint).Exist(new(X509TrustAnchor))
-		if err != nil {
-			return err
-		}
-		if has {
-			return util.NewAlreadyExistErrorf("the certificate is already trusted")
-		}
+	err = db.WithTx(ctx, func(ctx context.Context) error {
 		if err := db.Insert(ctx, a); err != nil {
 			return err
 		}
 		return recordTrustAnchor(ctx, "admin.x509_trust_anchor.added", a, cert)
 	})
+	if err != nil {
+		// the unique key decides between concurrent adds; read after the rollback
+		if has, _ := db.GetEngine(ctx).Where("owner_id = ? AND fingerprint = ?", ownerID, a.Fingerprint).Exist(new(X509TrustAnchor)); has {
+			return nil, util.NewAlreadyExistErrorf("the certificate is already trusted")
+		}
+		return nil, err
+	}
+	cache.RemoveContextData(ctx, "x509_trust_anchors", int64(0))
+	return a, nil
 }
 
 // DeleteX509TrustAnchor removes a trust anchor of the owner (0 = the site) and records it.
 func DeleteX509TrustAnchor(ctx context.Context, ownerID, id int64) error {
+	defer cache.RemoveContextData(ctx, "x509_trust_anchors", int64(0))
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		a := new(X509TrustAnchor)
 		has, err := db.GetEngine(ctx).Where("id = ? AND owner_id = ?", id, ownerID).Get(a)

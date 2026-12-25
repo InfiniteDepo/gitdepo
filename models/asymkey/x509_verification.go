@@ -6,9 +6,11 @@ package asymkey
 import (
 	"context"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	user_model "forgejo.org/models/user"
@@ -29,7 +31,21 @@ const (
 	x509EmailMismatch     = "x509.error.email_mismatch"
 	x509Revoked           = "x509.error.revoked"
 	x509RevocationUnknown = "x509.error.revocation_unknown"
+	x509ExpiredUnchecked  = "x509.error.expired_unchecked"
+	x509WeakAlgorithm     = "x509.error.weak_algorithm"
+	x509NotForSigning     = "x509.error.not_for_signing"
 )
+
+// x509Digests are the digest algorithms accepted in a signature: no MD5 or SHA-1
+var x509Digests = []asn1.ObjectIdentifier{
+	pkcs7.OIDDigestAlgorithmSHA256, pkcs7.OIDDigestAlgorithmSHA384, pkcs7.OIDDigestAlgorithmSHA512,
+}
+
+// x509WeakSignatures are signature algorithm identifiers that name MD5 or SHA-1 themselves
+var x509WeakSignatures = []asn1.ObjectIdentifier{
+	pkcs7.OIDEncryptionAlgorithmRSAMD5, pkcs7.OIDEncryptionAlgorithmRSASHA1,
+	pkcs7.OIDDigestAlgorithmECDSASHA1, pkcs7.OIDDigestAlgorithmDSASHA1,
+}
 
 // X509Signer describes the certificate of a verified (or suspicious) X.509 signature.
 type X509Signer struct {
@@ -43,10 +59,14 @@ type X509Signer struct {
 // its certificate must chain to a trusted CA certificate and be valid at the commit (or tag) time, carry the
 // committer's email, which must be an activated email of the committer's account, and not be revoked.
 func ParseObjectWithX509Signature(ctx context.Context, c *GitObject, committer *user_model.User) *ObjectVerification {
+	trusted := false // until the chain is verified, subject and issuer are only what the signer wrote
 	fail := func(reason string, signer *x509.Certificate) *ObjectVerification {
 		v := &ObjectVerification{CommittingUser: committer, Reason: reason}
 		if signer != nil {
 			v.SigningX509 = describeX509Signer(signer)
+			if !trusted {
+				v.SigningX509.Subject, v.SigningX509.Issuer = "", ""
+			}
 			v.Warning = reason == x509BadSignature || reason == x509Revoked
 		}
 		return v
@@ -64,21 +84,26 @@ func ParseObjectWithX509Signature(ctx context.Context, c *GitObject, committer *
 	if signer == nil || len(p7.Content) != 0 { // one signer, detached
 		return fail("gpg.error.extract_sign", nil)
 	}
+	if !slices.ContainsFunc(x509Digests, p7.Signers[0].DigestAlgorithm.Algorithm.Equal) ||
+		slices.ContainsFunc(x509WeakSignatures, p7.Signers[0].DigestEncryptionAlgorithm.Algorithm.Equal) {
+		return fail(x509WeakAlgorithm, signer)
+	}
 	p7.Content = []byte(c.Signature.Payload)
 	if err := p7.Verify(); err != nil { // the signature only: the chain is checked below at the commit time
+		if _, ok := errors.AsType[*pkcs7.SigningTimeNotValidError](err); ok {
+			return fail(x509Expired, signer)
+		}
 		return fail(x509BadSignature, signer)
 	}
-
-	anchors, err := FindX509TrustAnchors(ctx, 0)
-	if err != nil {
-		log.Error("FindX509TrustAnchors: %v", err)
-		return fail(x509Untrusted, signer)
+	// with the extension, the key must be meant for signatures
+	if signer.KeyUsage != 0 && signer.KeyUsage&(x509.KeyUsageDigitalSignature|x509.KeyUsageContentCommitment) == 0 {
+		return fail(x509NotForSigning, signer)
 	}
-	roots := x509.NewCertPool()
-	for _, a := range anchors {
-		if cert := a.Certificate(); cert != nil {
-			roots.AddCert(cert)
-		}
+
+	roots, err := x509TrustAnchorPool(ctx)
+	if err != nil {
+		log.Error("x509TrustAnchorPool: %v", err)
+		return fail(x509Untrusted, signer)
 	}
 	intermediates := x509.NewCertPool()
 	for _, cert := range p7.Certificates {
@@ -97,6 +122,7 @@ func ParseObjectWithX509Signature(ctx context.Context, c *GitObject, committer *
 		}
 		return fail(x509Untrusted, signer)
 	}
+	trusted = true
 
 	if committer.ID == 0 || !x509EmailMatches(ctx, signer, committer, c.Committer.Email) {
 		return fail(x509EmailMismatch, signer)
@@ -105,6 +131,9 @@ func ParseObjectWithX509Signature(ctx context.Context, c *GitObject, committer *
 	if err := checkChainRevocation(ctx, chains[0]); err != nil {
 		if errors.Is(err, errCertRevoked) {
 			return fail(x509Revoked, signer)
+		}
+		if errors.Is(err, errExpiredNotOnCRL) {
+			return fail(x509ExpiredUnchecked, signer)
 		}
 		if !setting.X509Signatures.CRLFailOpen {
 			log.Warn("X.509 signature of %s: revocation unknown: %v", c.ID, err)

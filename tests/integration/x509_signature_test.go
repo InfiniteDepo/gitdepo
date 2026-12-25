@@ -87,6 +87,7 @@ func TestX509SignedCommits(t *testing.T) {
 		sign := func(payload string, leaf *x509.Certificate, key *ecdsa.PrivateKey) string {
 			sd, err := pkcs7.NewSignedData([]byte(payload))
 			require.NoError(t, err)
+			sd.SetDigestAlgorithm(pkcs7.OIDDigestAlgorithmSHA256)
 			require.NoError(t, sd.AddSigner(leaf, key, pkcs7.SignerInfoConfig{}))
 			sd.Detach()
 			der, err := sd.Finish()
