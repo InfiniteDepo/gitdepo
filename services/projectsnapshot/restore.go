@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
@@ -31,6 +33,24 @@ type RestoreOptions struct {
 	SnapshotID int64
 	// NewProject restores into a new project of this name in the snapshot's organization; "" restores in place.
 	NewProject string
+	// DryRun runs every check (fsck included) and reports what a restore would do, changing nothing.
+	DryRun bool
+	// Progress, if set, is called with the report as it grows: after the checks and after each repository.
+	Progress func(*Report)
+}
+
+// ErrRestoreRunning refuses a second restore of a project while one runs.
+var ErrRestoreRunning = util.NewAlreadyExistErrorf("a restore of this project is running")
+
+// restoreLock is held for every restore (and dry run) of a snapshot of the project: one runs at a time.
+func restoreLock(ctx context.Context, groupID int64) (context.Context, globallock.ReleaseFunc, error) {
+	ok, held, release, err := globallock.TryLock(ctx, fmt.Sprintf("project_restore_%d", groupID))
+	if err != nil {
+		return nil, nil, err
+	} else if !ok {
+		return nil, nil, ErrRestoreRunning
+	}
+	return held, release, nil
 }
 
 // Outcome is what the restore did with one repository.
@@ -45,11 +65,16 @@ type Outcome struct {
 	Reason string `json:"reason,omitempty"`
 	// NewRepoID is the repository a recreated one is now.
 	NewRepoID int64 `json:"new_repo_id,omitempty"`
+	// Wiki tells that the snapshot's copy of the wiki was restored with the repository.
+	Wiki bool `json:"wiki,omitempty"`
+	// PullRefs is the number of pull request refs (refs/pull/<n>/head) restored for pull requests that still exist.
+	PullRefs int `json:"pull_refs,omitempty"`
 }
 
 // Report is the result of Restore.
 type Report struct {
 	GroupID int64      `json:"group_id"`
+	DryRun  bool       `json:"dry_run,omitempty"`
 	Repos   []*Outcome `json:"repos"`
 }
 
@@ -68,6 +93,12 @@ func (r *Report) Lines() []string {
 		if o.NewRepoID != 0 && o.NewRepoID != o.RepoID {
 			line += fmt.Sprintf(", now repository %d", o.NewRepoID)
 		}
+		if o.Wiki {
+			line += ", with its wiki"
+		}
+		if o.PullRefs > 0 {
+			line += fmt.Sprintf(", %d pull request refs", o.PullRefs)
+		}
 		lines = append(lines, line)
 	}
 	return lines
@@ -77,6 +108,8 @@ func (r *Report) Lines() []string {
 type checked struct {
 	entry  repo_model.ProjectSnapshotRepo
 	src    string
+	// wikiSrc is the wiki's copy in the snapshot, "" when the snapshot holds no wiki of the repository
+	wikiSrc string
 	target *repo_model.Repository // nil: create it
 	// live is the repository a restore into a new project copies, while it exists: its write lock is held shared, so
 	// a secret purge of it doesn't run meanwhile
@@ -92,9 +125,31 @@ type checked struct {
 // (forced), one deleted since is created again under its name; one added since is left as it is. In both modes one
 // that moved out of the project (its live copy is elsewhere), is in the trash, is a mirror, or was purged since the
 // snapshot was started is skipped; into a new project, one archived now is created archived. The repositories being restored are read-only meanwhile: their write
-// locks are held exclusively for the whole restore, and every check runs again once they are held. Git data only:
-// the wiki, LFS objects, issues and pull requests stay as they are (pull requests: services/pullexport).
+// locks are held exclusively for the whole restore, and every check runs again once they are held. A repository's
+// wiki goes with it (skipped with it), and so do the refs/pull/<n>/head of its pull requests that still exist (into a
+// new project: of the live repository's); LFS objects, issues and pull request rows stay as they are (pull requests:
+// services/pullexport). One restore of a project's snapshots runs at a time (ErrRestoreRunning).
 func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*Report, error) {
+	if setting.GetMaintenance(ctx).ReadOnly() {
+		return nil, ErrReadOnly
+	}
+	if repostorage.GetSnapshotter() == nil {
+		return nil, ErrNoSnapshots
+	}
+	s, err := repo_model.GetProjectSnapshot(ctx, opts.SnapshotID)
+	if err != nil {
+		return nil, err
+	}
+	held, release, err := restoreLock(ctx, s.GroupID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return restore(held, doer, s, opts)
+}
+
+// restore is Restore with the project's restore lock held.
+func restore(ctx context.Context, doer *user_model.User, s *repo_model.ProjectSnapshot, opts RestoreOptions) (*Report, error) {
 	if setting.GetMaintenance(ctx).ReadOnly() {
 		return nil, ErrReadOnly
 	}
@@ -102,9 +157,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	if snapshotter == nil {
 		return nil, ErrNoSnapshots
 	}
-	s, err := repo_model.GetProjectSnapshot(ctx, opts.SnapshotID)
-	if err != nil {
-		return nil, err
+	progress := opts.Progress
+	if progress == nil {
+		progress = func(*Report) {}
 	}
 	owner, err := user_model.GetUserByID(ctx, s.OwnerID)
 	if err != nil {
@@ -124,7 +179,7 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 	if err != nil {
 		return nil, fmt.Errorf("snapshot %s of share %s can't be read at %s: %w", s.SnapshotID, s.Share, root, err)
 	}
-	report := &Report{}
+	report := &Report{DryRun: opts.DryRun}
 	var todo []*checked
 	inSnapshot := map[int64]bool{}
 	for _, e := range s.Repos {
@@ -142,6 +197,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		if _, stderr, err := git.NewCommand(ctx, "fsck", "--connectivity-only", "--no-dangling").RunStdString(&git.RunOpts{Dir: c.src}); err != nil {
 			return nil, fmt.Errorf("repository %d (%s) in snapshot %d is damaged: %w", e.ID, e.Name, s.ID, git.ConcatenateError(err, stderr))
 		}
+		if c.wikiSrc, err = wikiCopy(ctx, realRoot, e.Folder); err != nil {
+			return nil, fmt.Errorf("the wiki of repository %d (%s) in snapshot %d: %w", e.ID, e.Name, s.ID, err)
+		}
 		todo = append(todo, c)
 	}
 	group := inPlace
@@ -155,10 +213,27 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 				report.Repos = append(report.Repos, &Outcome{Name: r.Name, NewRepoID: r.ID, Result: "skipped", Reason: "added"})
 			}
 		}
+	} else if opts.DryRun {
+		if _, err := existingNewProject(ctx, s, owner, opts.NewProject); err != nil {
+			return nil, err
+		}
 	} else if group, err = newProject(ctx, s, owner, opts.NewProject); err != nil {
 		return nil, err
 	}
+	if opts.DryRun {
+		for _, c := range todo {
+			if err := c.preview(ctx); err != nil {
+				return nil, err
+			}
+		}
+		if inPlace != nil {
+			report.GroupID = inPlace.ID
+		}
+		progress(report)
+		return report, nil
+	}
 	report.GroupID = group.ID
+	progress(report)
 	// a share being prepared (a new Azure account takes minutes) is refused before anything is written: run again
 	if err := repostorage.GetProvider().CreateShare(ctx, group.StorageShare()); err != nil {
 		return report, err
@@ -211,7 +286,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		run = append(run, c)
 	}
 	for _, c := range run {
-		if err := restoreOne(held, doer, owner, group, s, c); err != nil {
+		err := restoreOne(held, doer, owner, group, s, c)
+		progress(report)
+		if err != nil {
 			return report, fmt.Errorf("repository %d (%s): %w; so far:\n%s", c.entry.ID, c.entry.Name, err, strings.Join(report.Lines(), "\n"))
 		}
 	}
@@ -266,15 +343,25 @@ func inside(dir, path string) bool {
 // snapshot created it and it is still empty: a run refused while the new project's share was prepared is run again
 // with the same name.
 func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
+	group, err := existingNewProject(ctx, s, owner, name)
+	if err != nil || group != nil {
+		return group, err
+	}
+	err = db.WithTx(ctx, func(ctx context.Context) error {
+		if group, err = repo_model.CreateRepoGroup(ctx, owner, name, ""); err != nil {
+			return err
+		}
+		return repo_model.AddProjectSnapshotRestoredGroup(ctx, s.ID, group.ID)
+	})
+	return group, err
+}
+
+// existingNewProject returns the project of that name a restore may go on in, nil if there is none, and refuses one
+// it may not use.
+func existingNewProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
 	group, err := repo_model.GetRepoGroupByName(ctx, owner.ID, name)
 	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
-		err = db.WithTx(ctx, func(ctx context.Context) error {
-			if group, err = repo_model.CreateRepoGroup(ctx, owner, name, ""); err != nil {
-				return err
-			}
-			return repo_model.AddProjectSnapshotRestoredGroup(ctx, s.ID, group.ID)
-		})
-		return group, err
+		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
@@ -364,13 +451,25 @@ func purgedIn(ctx context.Context, s *repo_model.ProjectSnapshot, repoID int64) 
 
 // restoreOne fills one repository from its copy in the snapshot, creating it first when needed.
 func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_model.RepoGroup, s *repo_model.ProjectSnapshot, c *checked) error {
-	data := map[string]any{"snapshot_id": s.ID, "source_repo_id": c.entry.ID}
+	pullRefs, err := snapshotPullRefs(ctx, c.src, c.pullRepoID())
+	if err != nil {
+		return err
+	}
+	data := map[string]any{"snapshot_id": s.ID, "source_repo_id": c.entry.ID, "counts": map[string]any{
+		"pull_refs": len(pullRefs), "wiki": c.wikiSrc != "",
+	}}
 	if c.target != nil {
-		c.out.Result = "restored"
-		if err := repobundle.Fill(ctx, doer, c.target, c.src, c.entry.DefaultBranch, true, "repo.repository.restored_from_snapshot", data); err != nil {
-			c.out.Result = "partly restored"
+		c.out.Result = "partly restored" // until every step is done
+		if err := restoreWiki(ctx, c.target, c.wikiSrc); err != nil {
 			return err
 		}
+		if err := repobundle.Fill(ctx, doer, c.target, c.src, c.entry.DefaultBranch, true, "repo.repository.restored_from_snapshot", data); err != nil {
+			return err
+		}
+		if err := writePullRefs(ctx, c.target.RepoPath(), c.src, pullRefs); err != nil {
+			return err
+		}
+		c.out.Result, c.out.Wiki, c.out.PullRefs = "restored", c.wikiSrc != "", len(pullRefs)
 		return nil
 	}
 	repo, err := repo_service.CreateRepositoryDirectly(ctx, doer, owner, repo_service.CreateRepoOptions{
@@ -385,9 +484,16 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	err = repo_model.InsertProjectSnapshotLineage(ctx, repo.ID, c.entry.ID, s.ID)
 	if err == nil {
 		err = repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
-			return repobundle.Fill(ctx, doer, repo, c.src, c.entry.DefaultBranch, false, "repo.repository.restored_from_snapshot", data)
+			if err := repobundle.Fill(ctx, doer, repo, c.src, c.entry.DefaultBranch, false, "repo.repository.restored_from_snapshot", data); err != nil {
+				return err
+			}
+			if err := restoreWiki(ctx, repo, c.wikiSrc); err != nil {
+				return err
+			}
+			return writePullRefs(ctx, repo.RepoPath(), c.src, pullRefs)
 		})
 	}
+	c.out.Wiki, c.out.PullRefs = c.wikiSrc != "", len(pullRefs)
 	if err == nil && c.archive {
 		err = repo_service.SetArchiveRepoState(ctx, repo, true)
 	}
@@ -402,7 +508,7 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	if err == nil && !purged {
 		return nil
 	}
-	c.out.Result, c.out.Reason = "not restored", ""
+	c.out.Result, c.out.Reason, c.out.Wiki, c.out.PullRefs = "not restored", "", false, 0
 	if purged {
 		c.out.Result, c.out.Reason = "skipped", "purged"
 	}
@@ -416,4 +522,129 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	}
 	c.out.NewRepoID = 0
 	return err
+}
+
+// pullRepoID is the repository whose pull requests decide which refs/pull/<n>/head of the copy are restored: the
+// target in place, the live repository into a new project; 0 for none (a deleted repository's pull requests are gone).
+func (c *checked) pullRepoID() int64 {
+	return c.lockedID()
+}
+
+// preview fills the outcome a dry run reports: what the restore would do after these checks.
+func (c *checked) preview(ctx context.Context) error {
+	refs, err := snapshotPullRefs(ctx, c.src, c.pullRepoID())
+	if err != nil {
+		return err
+	}
+	c.out.Result = "recreated"
+	if c.target != nil {
+		c.out.Result = "restored"
+	}
+	c.out.Wiki, c.out.PullRefs = c.wikiSrc != "", len(refs)
+	return nil
+}
+
+// wikiCopy returns the snapshot's copy of the wiki of the repository in folder, checked like the repository's (inside
+// the snapshot, no alternates, git fsck); "" when the snapshot holds no wiki of it.
+func wikiCopy(ctx context.Context, root, folder string) (string, error) {
+	wiki := repostorage.WikiPath(folder)
+	if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(wiki))); os.IsNotExist(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	src, err := snapshotCopy(root, wiki)
+	if err != nil {
+		return "", err
+	}
+	if _, stderr, err := git.NewCommand(ctx, "fsck", "--connectivity-only", "--no-dangling").RunStdString(&git.RunOpts{Dir: src}); err != nil {
+		return "", fmt.Errorf("damaged: %w", git.ConcatenateError(err, stderr))
+	}
+	return src, nil
+}
+
+// restoreWiki replaces the wiki of repo with its copy at src (forced: later branches and tags are removed), creating
+// it when missing; nothing when src is "" (the snapshot holds no wiki: a wiki made since is left as it is). ctx holds
+// repo's write lock.
+func restoreWiki(ctx context.Context, repo *repo_model.Repository, src string) error {
+	if src == "" {
+		return nil
+	}
+	dst := repo.WikiPath()
+	if !repo.HasWiki() {
+		if err := git.InitRepository(ctx, dst, true, repo.ObjectFormatName); err != nil {
+			return fmt.Errorf("init the wiki: %w", err)
+		}
+	}
+	if _, stderr, err := git.NewCommand(ctx, "fetch", "--atomic", "--no-tags", "--no-write-fetch-head", "--prune", "--force").
+		AddDynamicArguments(src).AddArguments("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*").
+		RunStdString(&git.RunOpts{Dir: dst}); err != nil {
+		return fmt.Errorf("restore the wiki: %w", git.ConcatenateError(err, stderr))
+	}
+	// the wiki's branch is the one its HEAD names in the snapshot, if the copy has it
+	head, _, err := git.NewCommand(ctx, "symbolic-ref", "--quiet", "HEAD").RunStdString(&git.RunOpts{Dir: src})
+	branch, ok := strings.CutPrefix(strings.TrimSpace(head), git.BranchPrefix)
+	if err != nil || !ok || branch == repo.GetWikiBranchName() {
+		return nil
+	}
+	if _, _, err := git.NewCommand(ctx, "rev-parse", "--verify", "--quiet").AddDynamicArguments(git.BranchPrefix + branch).
+		RunStdString(&git.RunOpts{Dir: dst}); err != nil {
+		return nil
+	}
+	if _, stderr, err := git.NewCommand(ctx, "symbolic-ref", "HEAD").AddDynamicArguments(git.BranchPrefix + branch).
+		RunStdString(&git.RunOpts{Dir: dst}); err != nil {
+		return git.ConcatenateError(err, stderr)
+	}
+	repo.WikiBranch = branch
+	return repo_model.UpdateRepositoryCols(ctx, repo, "wiki_branch")
+}
+
+// snapshotPullRefs returns the refs/pull/<n>/head of the copy at src whose pull request <n> still exists in the
+// repository repoID, sorted; none for repoID 0.
+func snapshotPullRefs(ctx context.Context, src string, repoID int64) ([]string, error) {
+	if repoID == 0 {
+		return nil, nil
+	}
+	var indexes []int64
+	if err := db.GetEngine(ctx).Table("issue").Where("repo_id = ? AND is_pull = ?", repoID, true).Cols("index").Find(&indexes); err != nil {
+		return nil, err
+	}
+	if len(indexes) == 0 {
+		return nil, nil
+	}
+	out, stderr, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname)").AddDynamicArguments(git.PullPrefix).
+		RunStdString(&git.RunOpts{Dir: src})
+	if err != nil {
+		return nil, git.ConcatenateError(err, stderr)
+	}
+	var refs []string
+	for _, ref := range strings.Fields(out) {
+		n, ok := strings.CutSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head")
+		if index, err := strconv.ParseInt(n, 10, 64); ok && err == nil && slices.Contains(indexes, index) {
+			refs = append(refs, ref)
+		}
+	}
+	slices.Sort(refs)
+	return refs, nil
+}
+
+// writePullRefs sets each ref (refs/pull/<n>/head) of the repository at repoPath to its value in the copy at src
+// (forced), and refs/pull-requests/<n>/from next to it. Other pull request refs are left as they are.
+func writePullRefs(ctx context.Context, repoPath, src string, refs []string) error {
+	for chunk := range slices.Chunk(refs, 500) {
+		cmd := git.NewCommand(ctx, "fetch", "--atomic", "--no-tags", "--no-write-fetch-head", "--force").AddDynamicArguments(src)
+		for _, ref := range chunk {
+			cmd.AddDynamicArguments("+" + ref + ":" + ref)
+		}
+		if _, stderr, err := cmd.RunStdString(&git.RunOpts{Dir: repoPath}); err != nil {
+			return fmt.Errorf("restore the pull request refs: %w", git.ConcatenateError(err, stderr))
+		}
+	}
+	for _, ref := range refs {
+		index, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head"), 10, 64)
+		if err := git.LinkPullRequestRef(ctx, repoPath, index); err != nil {
+			return err
+		}
+	}
+	return nil
 }
