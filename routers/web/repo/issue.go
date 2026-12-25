@@ -189,6 +189,29 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		mileIDs = []int64{milestoneID}
 	}
 
+	// issue types of the repository's owner, only on issue lists; the filter is a database query (not indexed)
+	var issueTypeID int64
+	if !isPullOption.ValueOrZeroValue() && ctx.Repo.Owner.IsOrganization() {
+		issueTypes, err := issues_model.GetIssueTypesByOrgID(ctx, repo.OwnerID)
+		if err != nil {
+			ctx.ServerError("GetIssueTypesByOrgID", err)
+			return
+		}
+		ctx.Data["IssueTypes"] = issueTypes
+		if id := ctx.FormInt64("issue_type"); id > 0 {
+			for _, t := range issueTypes {
+				if t.ID == id {
+					issueTypeID = id
+					ctx.Data["IssueType"] = t
+				}
+			}
+			if issueTypeID == 0 {
+				issueTypeID = -1 // a type of no issue: nothing matches
+			}
+		}
+	}
+	ctx.Data["IssueTypeID"] = issueTypeID
+
 	var issueStats *issues_model.IssueStats
 	statsOpts := &issues_model.IssuesOptions{
 		RepoIDs:           []int64{repo.ID},
@@ -202,6 +225,14 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		ReviewedID:        reviewedID,
 		IsPull:            isPullOption,
 		IssueIDs:          nil,
+		TypeID:            issueTypeID,
+	}
+	// with a type, the keyword search's first MaxIssueTypeSearchHits hits (both states, in the list's order) are the
+	// set the counters, the tracked time and the list all cover: the type is not in the indexer
+	var typeSearchIDs []int64
+	if keyword != "" && issueTypeID != 0 {
+		statsOpts.Paginator = &db.ListOptions{Page: 1, PageSize: MaxIssueTypeSearchHits + 1}
+		statsOpts.SortType = sortType
 	}
 	if keyword != "" {
 		allIssueIDs, _, err := issueIDsFromSearch(ctx, keyword, statsOpts)
@@ -212,6 +243,14 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			}
 			ctx.Data["IssueIndexerUnavailable"] = true
 			return
+		}
+		if issueTypeID != 0 {
+			statsOpts.Paginator = nil
+			if len(allIssueIDs) > MaxIssueTypeSearchHits {
+				allIssueIDs = allIssueIDs[:MaxIssueTypeSearchHits]
+				ctx.Data["IssueTypeSearchCut"] = MaxIssueTypeSearchHits
+			}
+			typeSearchIDs = allIssueIDs
 		}
 		statsOpts.IssueIDs = allIssueIDs
 	}
@@ -243,7 +282,8 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		isShowClosed = optional.None[bool]()
 	}
 
-	if repo.IsTimetrackerEnabled(ctx) {
+	// a keyword search without hits has no tracked time (an empty IssueIDs would be no filter)
+	if repo.IsTimetrackerEnabled(ctx) && (keyword == "" || len(statsOpts.IssueIDs) > 0) {
 		totalTrackedTime, err := issues_model.GetIssueTotalTrackedTime(ctx, statsOpts, isShowClosed)
 		if err != nil {
 			ctx.ServerError("GetIssueTotalTrackedTime", err)
@@ -269,7 +309,7 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 
 	var issues issues_model.IssueList
 	{
-		ids, opts, err := issueIDsFromSearch(ctx, keyword, &issues_model.IssuesOptions{
+		listOpts := &issues_model.IssuesOptions{
 			Paginator: &db.ListOptions{
 				Page:     pager.Paginater.Current(),
 				PageSize: setting.UI.IssuePagingNum,
@@ -286,27 +326,47 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			IsPull:            isPullOption,
 			LabelIDs:          labelIDs,
 			SortType:          sortType,
-		})
-		if err != nil {
-			if issue_indexer.IsAvailable(ctx) {
-				ctx.ServerError("issueIDsFromSearch", err)
+		}
+		var ids []int64
+		if issueTypeID != 0 && keyword == "" {
+			// the type is a database filter, not one of the indexer
+			listOpts.TypeID = issueTypeID
+			if ids, _, err = issues_model.IssueIDs(ctx, listOpts); err != nil {
+				ctx.ServerError("IssueIDs", err)
 				return
 			}
-			ctx.Data["IssueIndexerUnavailable"] = true
-			return
+		} else {
+			var opts *issue_indexer.SearchOptions
+			if issueTypeID != 0 {
+				// the set the counters cover, filtered by type and state and paged here, in its search order
+				opts = issue_indexer.ToSearchOptions(ctx, ctx.Doer, keyword, listOpts)
+				if ids, err = issues_model.FilterIssueIDsByType(ctx, slices.Clone(typeSearchIDs), issueTypeID, opts.IsClosed); err != nil {
+					ctx.ServerError("FilterIssueIDsByType", err)
+					return
+				}
+				start := min((listOpts.Paginator.Page-1)*listOpts.Paginator.PageSize, len(ids))
+				ids = ids[start:min(start+listOpts.Paginator.PageSize, len(ids))]
+			} else if ids, opts, err = issueIDsFromSearch(ctx, keyword, listOpts); err != nil {
+				if issue_indexer.IsAvailable(ctx) {
+					ctx.ServerError("issueIDsFromSearch", err)
+					return
+				}
+				ctx.Data["IssueIndexerUnavailable"] = true
+				return
+			}
+
+			// The values of these parameters may have been changed
+			// depending on the query syntax
+			isShowClosed = opts.IsClosed
+			sortType = opts.SortBy.ToIssueSort()
+			posterID = opts.PosterID.ValueOrZeroValue()
+			assigneeID = opts.AssigneeID.ValueOrZeroValue()
 		}
 		issues, err = issues_model.GetIssuesByIDs(ctx, ids, true)
 		if err != nil {
 			ctx.ServerError("GetIssuesByIDs", err)
 			return
 		}
-
-		// The values of these parameters may have been changed
-		// depending on the query syntax
-		isShowClosed = opts.IsClosed
-		sortType = opts.SortBy.ToIssueSort()
-		posterID = opts.PosterID.ValueOrZeroValue()
-		assigneeID = opts.AssigneeID.ValueOrZeroValue()
 	}
 
 	approvalCounts, err := issues.GetApprovalCounts(ctx)
@@ -449,16 +509,16 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 	ctx.Data["OpenCount"] = issueStats.OpenCount
 	ctx.Data["ClosedCount"] = issueStats.ClosedCount
 	ctx.Data["AllCount"] = issueStats.AllCount
-	linkStr := "?q=%s&type=%s&sort=%s&state=%s&labels=%s&milestone=%d&project=%d&assignee=%d&poster=%d&archived=%t"
+	linkStr := "?q=%s&type=%s&sort=%s&state=%s&labels=%s&milestone=%d&project=%d&assignee=%d&poster=%d&archived=%t&issue_type=%d"
 	ctx.Data["AllStatesLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "all", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["OpenLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "open", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["ClosedLink"] = fmt.Sprintf(linkStr,
 		url.QueryEscape(cleanedKeyword), url.QueryEscape(viewType), url.QueryEscape(sortType), "closed", url.QueryEscape(selectLabels),
-		milestoneID, projectID, assigneeID, posterID, archived)
+		milestoneID, projectID, assigneeID, posterID, archived, max(issueTypeID, 0))
 	ctx.Data["SelLabelIDs"] = labelIDs
 	ctx.Data["SelectLabels"] = selectLabels
 	ctx.Data["ViewType"] = viewType
@@ -488,10 +548,17 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 	pager.AddParam(ctx, "project", "ProjectID")
 	pager.AddParam(ctx, "assignee", "AssigneeID")
 	pager.AddParam(ctx, "poster", "PosterID")
+	pager.AddParam(ctx, "issue_type", "IssueTypeID")
 	pager.AddParam(ctx, "archived", "ShowArchivedLabels")
 
 	ctx.Data["Page"] = pager
 }
+
+// MaxIssueTypeSearchHits is the number of keyword search hits, in the list's order, that the issue list, its
+// counters and its tracked time cover when a type is set (the type is not in the indexer): one search of this many
+// plus one (to tell a cut set) and at most a few dozen queries of MaxQueryParameters IDs per page view. It stays
+// below the 10,000 hits Elasticsearch and Meilisearch return at most, so the extra hit can be seen there too.
+var MaxIssueTypeSearchHits = 5000
 
 func issueIDsFromSearch(
 	ctx *context.Context,
@@ -2400,6 +2467,10 @@ func ViewIssue(ctx *context.Context) {
 	ctx.Data["SignInLink"] = setting.AppSubURL + "/user/login?redirect_to=" + url.QueryEscape(ctx.Data["Link"].(string))
 	ctx.Data["IsIssuePoster"] = ctx.IsSigned && issue.IsPoster(ctx.Doer.ID)
 	ctx.Data["HasIssuesOrPullsWritePermission"] = ctx.Repo.CanWriteIssuesOrPulls(issue.IsPull)
+	prepareIssueTypeFields(ctx, issue)
+	if ctx.Written() {
+		return
+	}
 	ctx.Data["HasProjectsWritePermission"] = ctx.Repo.CanWrite(unit.TypeProjects)
 	ctx.Data["IsRepoAdmin"] = ctx.IsSigned && (ctx.Repo.IsAdmin() || ctx.Doer.IsAdmin)
 	ctx.Data["LockReasons"] = setting.Repository.Issue.LockReasons

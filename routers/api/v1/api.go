@@ -1575,6 +1575,20 @@ func Routes() *web.Route {
 					Patch(reqToken(), reqOrgOwnership(), bind(api.EditLabelOption{}), org.EditLabel).
 					Delete(reqToken(), reqOrgOwnership(), org.DeleteLabel)
 			})
+			m.Group("/issue_types", func() {
+				m.Get("", org.ListIssueTypes)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueTypeOption{}), org.CreateIssueType)
+				m.Combo("/{id}").Get(org.GetIssueType).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueTypeOption{}), org.EditIssueType).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueType)
+			}, org.HideInvisibleOrg)
+			m.Group("/issue_fields", func() {
+				m.Get("", org.ListIssueFields)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueFieldOption{}), org.CreateIssueField)
+				m.Combo("/{id}").Get(org.GetIssueField).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueFieldOption{}), org.EditIssueField).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueField)
+			}, org.HideInvisibleOrg)
 			m.Group("/hooks", func() {
 				m.Combo("").Get(org.ListHooks).
 					Post(bind(api.CreateHookOption{}), org.CreateHook)

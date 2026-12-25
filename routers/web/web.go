@@ -1392,6 +1392,14 @@ func registerRoutes(m *web.Route) {
 					})
 				}, webhooksEnabled)
 
+				m.Group("/issue_types", func() {
+					m.Get("", org.IssueTypes)
+					m.Post("/type", org.IssueTypePost)
+					m.Post("/type/delete", org.IssueTypeDelete)
+					m.Post("/field", org.IssueFieldPost)
+					m.Post("/field/delete", org.IssueFieldDelete)
+				})
+
 				m.Group("/labels", func() {
 					m.Get("", org.RetrieveLabels, org.Labels)
 					m.Post("/new", web.Bind(forms.CreateLabelForm{}), org.NewLabel)
@@ -1754,6 +1762,7 @@ func registerRoutes(m *web.Route) {
 				m.Post("/action-user-trust", reqRepoActionsReader, actions.MustEnableActions, reqRepoDelegateActionTrust, repo.UpdateTrustWithPullRequestActions)
 				m.Post("/content", repo.UpdateIssueContent)
 				m.Post("/deadline", web.Bind(structs.EditDeadlineOption{}), repo.UpdateIssueDeadline)
+				m.Post("/type_fields", repo.UpdateIssueTypeFields)
 				m.Post("/watch", repo.IssueWatch)
 				m.Post("/ref", repo.UpdateIssueRef)
 				m.Post("/pin", reqRepoAdmin, repo.IssuePinOrUnpin)

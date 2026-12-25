@@ -7637,6 +7637,408 @@
         }
       }
     },
+    "/orgs/{org}/issue_fields": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List an organization's issue fields",
+        "operationId": "orgListIssueFields",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueFieldList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an issue field of an organization",
+        "operationId": "orgCreateIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateIssueFieldOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/IssueField"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_fields/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Get an issue field of an organization",
+        "operationId": "orgGetIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueField"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete an issue field of an organization with its values",
+        "operationId": "orgDeleteIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Edit an issue field of an organization. Options, when given, replace the field's options; options left out are deleted with their values.",
+        "operationId": "orgEditIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditIssueFieldOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueField"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_types": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List an organization's issue types",
+        "operationId": "orgListIssueTypes",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueTypeList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an issue type of an organization",
+        "operationId": "orgCreateIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateIssueTypeOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/IssueType"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_types/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Get an issue type of an organization",
+        "operationId": "orgGetIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueType"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete an issue type of an organization; its issues have no type afterwards",
+        "operationId": "orgDeleteIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Edit an issue type of an organization",
+        "operationId": "orgEditIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditIssueTypeOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueType"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/orgs/{org}/keys": {
       "get": {
         "produces": [
@@ -37908,6 +38310,38 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateIssueFieldOption": {
+      "description": "CreateIssueFieldOption options for creating an issue field",
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateIssueOption": {
       "description": "CreateIssueOption options to create one issue",
       "type": "object",
@@ -37940,6 +38374,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "custom field values by field name: an option name, a number, a date as YYYY-MM-DD, or text",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Fields"
+        },
         "labels": {
           "description": "list of label ids",
           "type": "array",
@@ -37962,6 +38404,35 @@
         "title": {
           "type": "string",
           "x-go-name": "Title"
+        },
+        "type": {
+          "description": "name of an issue type of the repository's owner",
+          "type": "string",
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CreateIssueTypeOption": {
+      "description": "CreateIssueTypeOption options for creating an issue type",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color",
+          "example": "#e11d21"
+        },
+        "icon": {
+          "description": "an octicon name, such as octicon-bug",
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -40375,6 +40846,25 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "EditIssueFieldOption": {
+      "description": "options left out are deleted with their values.",
+      "type": "object",
+      "title": "EditIssueFieldOption options for editing an issue field. Options, when given, replace the field's options:",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "EditIssueOption": {
       "description": "EditIssueOption options for editing an issue",
       "type": "object",
@@ -40400,6 +40890,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "custom field values to change by field name (an empty value removes it); fields left out keep their values",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Fields"
+        },
         "milestone": {
           "type": "integer",
           "format": "int64",
@@ -40417,6 +40915,11 @@
           "type": "string",
           "x-go-name": "Title"
         },
+        "type": {
+          "description": "name of an issue type of the repository's owner, empty to remove the type",
+          "type": "string",
+          "x-go-name": "Type"
+        },
         "unset_due_date": {
           "type": "boolean",
           "x-go-name": "RemoveDeadline"
@@ -40425,6 +40928,25 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditIssueTypeOption": {
+      "description": "EditIssueTypeOption options for editing an issue type",
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color"
+        },
+        "icon": {
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -42596,6 +43118,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "the issue's custom field values",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldValue"
+          },
+          "x-go-name": "Fields"
+        },
         "html_url": {
           "type": "string",
           "x-go-name": "HTMLURL"
@@ -42654,6 +43184,9 @@
         "title": {
           "type": "string",
           "x-go-name": "Title"
+        },
+        "type": {
+          "$ref": "#/definitions/IssueType"
         },
         "updated_at": {
           "type": "string",
@@ -42727,6 +43260,94 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "Deadline"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueField": {
+      "description": "IssueField is a custom field of the issues of an organization's repositories",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "description": "the choices of a single_select field",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueFieldSelectOption": {
+      "description": "IssueFieldSelectOption is a choice of a single_select field",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "the option's ID; leave it out to add an option",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueFieldValue": {
+      "description": "IssueFieldValue is the value of a field on an issue",
+      "type": "object",
+      "properties": {
+        "field_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "FieldID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "option_id": {
+          "description": "the option of a single_select field",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OptionID"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        },
+        "value": {
+          "description": "the option's name for a single_select field, a number, a date as YYYY-MM-DD, or text",
+          "type": "string",
+          "x-go-name": "Value"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -42875,6 +43496,30 @@
       "type": "array",
       "items": {
         "type": "string"
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueType": {
+      "description": "IssueType is a type an issue of an organization's repositories can have",
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color"
+        },
+        "icon": {
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        }
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
@@ -50357,6 +51002,21 @@
         "$ref": "#/definitions/IssueDeadline"
       }
     },
+    "IssueField": {
+      "description": "IssueField",
+      "schema": {
+        "$ref": "#/definitions/IssueField"
+      }
+    },
+    "IssueFieldList": {
+      "description": "IssueFieldList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/IssueField"
+        }
+      }
+    },
     "IssueList": {
       "description": "IssueList",
       "schema": {
@@ -50381,6 +51041,21 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/IssueTemplate"
+        }
+      }
+    },
+    "IssueType": {
+      "description": "IssueType",
+      "schema": {
+        "$ref": "#/definitions/IssueType"
+      }
+    },
+    "IssueTypeList": {
+      "description": "IssueTypeList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/IssueType"
         }
       }
     },

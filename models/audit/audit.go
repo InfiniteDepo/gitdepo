@@ -123,6 +123,8 @@ var Fields = map[string][]string{
 	"upload":            {"kind", "op", "bytes", "object"},
 	"dependency_search": {"kind", "ecosystem", "name", "advisory", "owner", "state", "total"},
 	"secret_pattern":    {"name", "pattern_sha256", "keyword_count", "previous_name", "previous_pattern_sha256"},
+	"issue_type":        {"name", "icon", "color", "counts"},
+	"issue_field":       {"name", "type", "options", "counts"},
 	"dependency_export": {"kind", "format", "ecosystem", "name", "version", "range", "direct", "advisory", "owner", "project", "state", "severity", "count"},
 	"secret_export":     {"kind", "format", "state", "reason", "type", "owner", "project", "q", "count"},
 	"download":          {"kind", "bytes", "object"},
