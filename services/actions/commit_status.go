@@ -111,6 +111,13 @@ func createCommitStatus(ctx context.Context, job *actions_model.ActionRunJob) er
 		runName = wfs[0].Name
 	}
 	ctxname := fmt.Sprintf("%s / %s (%s)", runName, job.Name, event)
+	if run.RequiredWorkflowID != 0 {
+		// the stable name of RequiredWorkflow.CheckContext; merges are decided by the run itself, not by this status
+		if rw, err := actions_model.GetRequiredWorkflowByID(ctx, run.RequiredWorkflowID); err == nil {
+			runName = rw.Name
+		}
+		ctxname = fmt.Sprintf("%s / %s (required)", runName, job.Name)
+	}
 	state := toCommitStatus(job.Status)
 	if statuses, _, err := git_model.GetLatestCommitStatus(ctx, repo.ID, sha, db.ListOptionsAll); err == nil {
 		for _, v := range statuses {

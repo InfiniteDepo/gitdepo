@@ -33,7 +33,9 @@ func TestDeleteOrganization(t *testing.T) {
 	}
 	live := &secretscan_model.CustomPattern{OwnerID: 6, Name: "live", Pattern: "x", Keywords: "[]", Enabled: true}
 	require.NoError(t, db.Insert(db.DefaultContext, live))
+	require.NoError(t, db.Insert(db.DefaultContext, &actions.RequiredWorkflow{OwnerID: 6, Name: "Licence", RepoID: 1, Path: "a.yml", Ref: "refs/heads/main"}))
 	require.NoError(t, DeleteOrganization(db.DefaultContext, org, false))
+	unittest.AssertNotExistsBean(t, &actions.RequiredWorkflow{OwnerID: 6})
 	unittest.AssertNotExistsBean(t, &organization.Organization{ID: 6})
 	// the organization's patterns stay as tombstones without their text: a repository transferred out earlier still
 	// labels its alerts "Pattern of a previous owner"

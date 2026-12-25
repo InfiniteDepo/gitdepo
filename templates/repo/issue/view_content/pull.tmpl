@@ -42,6 +42,32 @@
 		)}}
 		</div>
 		{{end}}
+		{{if .RequiredWorkflowChecks}}
+		<div class="ui attached segment fitted" id="required-workflow-checks">
+			<div class="commit-status-panel">
+				<div class="ui top attached header commit-status-header">{{ctx.Locale.Tr "actions.required_workflows"}}</div>
+				<div class="commit-status-list">
+				{{range .RequiredWorkflowChecks}}
+					<div class="commit-status-item">
+						{{if eq .State "success"}}{{svg "octicon-check" 18 "commit-status icon text green"}}{{else if eq .State "pending"}}{{svg "octicon-dot-fill" 18 "commit-status icon text yellow"}}{{else}}{{svg "octicon-x" 18 "commit-status icon text red"}}{{end}}
+						<div class="status-context gt-ellipsis">{{.Context}}
+							<span class="text light-2">
+							{{if eq .Reason "source_missing"}}{{ctx.Locale.Tr "actions.required_workflows.reason.source_missing"}}
+							{{else if eq .Reason "source_unprotected"}}{{ctx.Locale.Tr "actions.required_workflows.reason.source_unprotected"}}
+							{{else if eq .Reason "actions_disabled"}}{{ctx.Locale.Tr "actions.required_workflows.reason.actions_disabled"}}
+							{{else if and (eq .State "pending") (not .RunLink)}}{{ctx.Locale.Tr "actions.required_workflows.reason.no_run"}}{{end}}
+							</span>
+						</div>
+						<div class="ui status-details">
+							<div class="ui label">{{ctx.Locale.Tr "repo.pulls.status_checks_requested"}}</div>
+							<span>{{if .RunLink}}<a href="{{.RunLink}}">{{ctx.Locale.Tr "repo.pulls.status_checks_details"}}</a>{{end}}</span>
+						</div>
+					</div>
+				{{end}}
+				</div>
+			</div>
+		</div>
+		{{end}}
 		{{if .PullTasks}}
 		<div class="ui attached segment pull-tasks-progress">
 			{{svg "octicon-checklist"}} <a href="#pull-tasks">{{ctx.Locale.Tr "repo.pulls.tasks.progress" .PullTasksDone (len .PullTasks)}}</a>

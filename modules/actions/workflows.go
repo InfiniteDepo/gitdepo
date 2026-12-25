@@ -31,6 +31,9 @@ type DetectedWorkflow struct {
 	EventDetectionError error
 	NeedApproval        actions_model.ApprovalType
 	SourceCommit        *git.Commit
+	// RequiredWorkflowID is the required workflow the file comes from, read at SourceCommit of RequiredWorkflowRepoID
+	RequiredWorkflowID     int64
+	RequiredWorkflowRepoID int64
 }
 
 // GetWorkflowPath returns the full path to the workflow from the repository root, for example,

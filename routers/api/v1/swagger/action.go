@@ -117,3 +117,17 @@ type swaggerResponseActionUsage struct {
 	// in:body
 	Body api.ActionUsage `json:"body"`
 }
+
+// RequiredWorkflowList
+// swagger:response RequiredWorkflowList
+type swaggerResponseRequiredWorkflowList struct {
+	// in:body
+	Body []api.RequiredWorkflow `json:"body"`
+}
+
+// RequiredWorkflow
+// swagger:response RequiredWorkflow
+type swaggerResponseRequiredWorkflow struct {
+	// in:body
+	Body api.RequiredWorkflow `json:"body"`
+}

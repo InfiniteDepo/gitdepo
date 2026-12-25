@@ -74,6 +74,9 @@ func MergeRequiredContextsCommitStatus(commitStatuses []*git_model.CommitStatus,
 
 // IsPullCommitStatusPass returns if all required status checks of every matching rule PASS
 func IsPullCommitStatusPass(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+	if _, state, err := RequiredWorkflowChecks(ctx, pr); err != nil || (state != "" && !state.IsSuccess()) {
+		return false, err
+	}
 	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, fmt.Errorf("GetMatchedProtectedBranchRules: %w", err)
@@ -88,6 +91,9 @@ func IsPullCommitStatusPass(ctx context.Context, pr *issues_model.PullRequest) (
 
 // IsPullCommitStatusFailed reports whether a required status check of pr has failed (not merely pending)
 func IsPullCommitStatusFailed(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+	if _, state, err := RequiredWorkflowChecks(ctx, pr); err != nil || state.IsFailure() || state.IsError() {
+		return err == nil, err
+	}
 	rules, err := git_model.GetPullRequestRules(ctx, pr.BaseRepoID, pr.BaseBranch)
 	if err != nil {
 		return false, fmt.Errorf("GetMatchedProtectedBranchRules: %w", err)

@@ -608,6 +608,9 @@ func pullBranchProtectionChecks(ctx context.Context, pr *issues_model.PullReques
 			return nil
 		}
 	}
+	if goOn, err := requiredWorkflowsVeto(ctx, pr, veto); err != nil || !goOn {
+		return err
+	}
 	queued := git_model.MergeQueueRule(rules) != nil
 	for _, pb := range rules {
 		// a rules file has no exemption: it only adds checks, an admin changes it on the target branch

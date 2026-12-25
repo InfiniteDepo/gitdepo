@@ -23,7 +23,7 @@
 		</a>
 		{{end}}
 		{{if .EnableActions}}
-		<details class="item toggleable-item" {{if or .PageIsSharedSettingsRunners .PageIsSharedSettingsSecrets .PageIsSharedSettingsVariables .PageIsSharedSettingsRetention .PageIsSharedSettingsEnvironments}}open{{end}}>
+		<details class="item toggleable-item" {{if or .PageIsSharedSettingsRunners .PageIsSharedSettingsSecrets .PageIsSharedSettingsVariables .PageIsSharedSettingsRetention .PageIsSharedSettingsEnvironments .PageIsSharedSettingsRequiredWorkflows}}open{{end}}>
 			<summary>{{ctx.Locale.Tr "actions.actions"}}</summary>
 			<div class="menu">
 				<a class="{{if .PageIsSharedSettingsRunners}}active {{end}}item" href="{{.OrgLink}}/settings/actions/runners">
@@ -41,8 +41,15 @@
 				<a class="{{if .PageIsSharedSettingsEnvironments}}active {{end}}item" href="{{.OrgLink}}/settings/actions/environments">
 					{{ctx.Locale.Tr "actions.environments"}}
 				</a>
+				<a class="{{if .PageIsSharedSettingsRequiredWorkflows}}active {{end}}item" href="{{.OrgLink}}/settings/actions/required_workflows">
+					{{ctx.Locale.Tr "actions.required_workflows"}}
+				</a>
 			</div>
 		</details>
+		{{else}}
+		<a class="{{if .PageIsSharedSettingsRequiredWorkflows}}active {{end}}item" href="{{.OrgLink}}/settings/actions/required_workflows">
+			{{ctx.Locale.Tr "actions.required_workflows"}}
+		</a>
 		{{end}}
 		<a class="{{if .PageIsOrgSettingsRepos}}active {{end}}item" href="{{.OrgLink}}/settings/repos">
 			{{ctx.Locale.Tr "settings.repos"}}

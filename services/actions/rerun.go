@@ -74,7 +74,7 @@ func RerunAllJobs(ctx context.Context, doer *user_model.User, run *actions_model
 	}
 
 	actionsConfig := run.Repo.MustGetUnit(ctx, unit.TypeActions).ActionsConfig()
-	if actionsConfig.IsWorkflowDisabled(run.WorkflowID) {
+	if run.RequiredWorkflowID == 0 && actionsConfig.IsWorkflowDisabled(run.WorkflowID) { // the target repo can't disable a required workflow
 		return nil, ErrRerunWorkflowDisabled
 	}
 
@@ -146,7 +146,7 @@ func RerunJob(ctx context.Context, doer *user_model.User, job *actions_model.Act
 	}
 
 	actionsConfig := job.Run.Repo.MustGetUnit(ctx, unit.TypeActions).ActionsConfig()
-	if actionsConfig.IsWorkflowDisabled(job.Run.WorkflowID) {
+	if job.Run.RequiredWorkflowID == 0 && actionsConfig.IsWorkflowDisabled(job.Run.WorkflowID) {
 		return nil, ErrRerunWorkflowDisabled
 	}
 

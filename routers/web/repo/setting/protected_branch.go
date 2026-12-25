@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	actions_model "forgejo.org/models/actions"
 	asymkey_model "forgejo.org/models/asymkey"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -529,6 +530,9 @@ func RenameBranchPost(ctx *context.Context) {
 			ctx.Redirect(fmt.Sprintf("%s/branches", ctx.Repo.RepoLink))
 		} else if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 			ctx.Flash.Error(html.EscapeString(refused.Text(ctx.Locale)))
+			ctx.Redirect(fmt.Sprintf("%s/branches", ctx.Repo.RepoLink))
+		} else if refused, ok := errors.AsType[actions_model.ErrRequiredWorkflowRename](err); ok {
+			ctx.Flash.Error(ctx.Tr("actions.required_workflows.rename_refused", refused.Name))
 			ctx.Redirect(fmt.Sprintf("%s/branches", ctx.Repo.RepoLink))
 		} else {
 			ctx.ServerError("RenameBranch", err)

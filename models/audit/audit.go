@@ -243,8 +243,9 @@ var Fields = map[string][]string{
 		"max_file_size_mb", "banned_file_patterns", "pr_title_regex", "pr_title_banned_regex", "pr_title_message",
 		"pr_title_branches", "pr_title_block_merge",
 	},
-	"actions_secret":   {"name", "value_changed", "environment_id"},
-	"actions_variable": {"name", "value_changed", "environment_id"},
+	"actions_secret":            {"name", "value_changed", "environment_id"},
+	"actions_variable":          {"name", "value_changed", "environment_id"},
+	"actions_required_workflow": {"repo_id", "path", "ref", "target", "target_repo_ids", "target_pattern", "branch_patterns"},
 	// actions_environment: the rules of an environment (no secret); actions_deployment: why a job was refused
 	"actions_environment": {"name", "ref_policy", "ref_patterns", "wait_timer_minutes", "prevent_self_review", "runner_labels", "allowed_workflows", "reviewers", "reviews_required", "reviewers_removed", "auto", "counts", "all_repos", "repo_ids", "addition"},
 	"actions_deployment":  {"environment_id", "ref", "run_id", "job_id", "attempt", "comment_length", "revoked_reviewer_id", "partial"},

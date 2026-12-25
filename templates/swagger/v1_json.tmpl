@@ -5914,6 +5914,121 @@
         }
       }
     },
+    "/orgs/{org}/actions/required_workflows": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List the required workflows of an organization",
+        "operationId": "orgListRequiredWorkflows",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/RequiredWorkflowList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create a required workflow of an organization",
+        "operationId": "orgCreateRequiredWorkflow",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateRequiredWorkflowOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/RequiredWorkflow"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/actions/required_workflows/{id}": {
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete a required workflow of an organization",
+        "operationId": "orgDeleteRequiredWorkflow",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the required workflow",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/orgs/{org}/actions/runners": {
       "get": {
         "produces": [
@@ -38686,6 +38801,65 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateRequiredWorkflowOption": {
+      "description": "CreateRequiredWorkflowOption creates a required workflow",
+      "type": "object",
+      "required": [
+        "name",
+        "repository",
+        "path",
+        "ref"
+      ],
+      "properties": {
+        "branch_patterns": {
+          "description": "at most 50, of at most 255 characters each",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "BranchPatterns"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "path": {
+          "type": "string",
+          "x-go-name": "Path"
+        },
+        "ref": {
+          "description": "a branch, a tag (stored as refs/heads/… or refs/tags/…; a name that is both must be written that way) or a\nfull commit ID; a branch needs protection that restricts pushes and merges and covers the file, a tag needs a\ntag protection rule",
+          "type": "string",
+          "x-go-name": "Ref"
+        },
+        "repository": {
+          "type": "string",
+          "x-go-name": "Repository"
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "all",
+            "selected",
+            "pattern"
+          ],
+          "x-go-name": "Target"
+        },
+        "target_pattern": {
+          "type": "string",
+          "x-go-name": "TargetPattern"
+        },
+        "target_repositories": {
+          "description": "at most 1000",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "TargetRepositories"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateStatusOption": {
       "description": "CreateStatusOption holds the information needed to create a new CommitStatus for a Commit",
       "type": "object",
@@ -46823,6 +46997,74 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "RequiredWorkflow": {
+      "description": "RequiredWorkflow is a workflow file of a repository of the organization that runs on the pull requests of the\nrepositories it targets, and must pass before they merge",
+      "type": "object",
+      "properties": {
+        "branch_patterns": {
+          "description": "the base branches it applies to; empty applies to every branch",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "BranchPatterns"
+        },
+        "check_context": {
+          "description": "the commit status context pattern its jobs report under",
+          "type": "string",
+          "x-go-name": "CheckContext"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "path": {
+          "type": "string",
+          "x-go-name": "Path"
+        },
+        "ref": {
+          "description": "refs/heads/\u003cbranch\u003e, refs/tags/\u003ctag\u003e or a full commit ID",
+          "type": "string",
+          "x-go-name": "Ref"
+        },
+        "repository": {
+          "description": "the repository of the organization the file is read from",
+          "type": "string",
+          "x-go-name": "Repository"
+        },
+        "target": {
+          "type": "string",
+          "enum": [
+            "all",
+            "selected",
+            "pattern"
+          ],
+          "x-go-name": "Target"
+        },
+        "target_pattern": {
+          "type": "string",
+          "x-go-name": "TargetPattern"
+        },
+        "target_repositories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "TargetRepositories"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "RestoreProjectRepoBundlesOption": {
       "description": "RestoreProjectRepoBundlesOption names the project to restore from its repositories' backup bundles",
       "type": "object",
@@ -50740,6 +50982,21 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/Repository"
+        }
+      }
+    },
+    "RequiredWorkflow": {
+      "description": "RequiredWorkflow",
+      "schema": {
+        "$ref": "#/definitions/RequiredWorkflow"
+      }
+    },
+    "RequiredWorkflowList": {
+      "description": "RequiredWorkflowList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/RequiredWorkflow"
         }
       }
     },

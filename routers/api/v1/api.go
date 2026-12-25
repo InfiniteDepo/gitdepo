@@ -1557,6 +1557,13 @@ func Routes() *web.Route {
 						Put(bind(api.UpdateVariableOption{}), repo.UpdateActionEnvironmentVariable)
 				})
 			}, reqToken(), org.HideInvisibleOrg, reqOrgActions, org.EnvironmentToken)
+			// listing and deleting stay open to owners while Actions is hidden for the organization: the required
+			// workflows keep blocking merges then, and removing one is the way out
+			m.Group("/actions/required_workflows", func() {
+				m.Combo("").Get(org.ListRequiredWorkflows).
+					Post(reqOrgActions, bind(api.CreateRequiredWorkflowOption{}), org.CreateRequiredWorkflow)
+				m.Delete("/{id}", org.DeleteRequiredWorkflow)
+			}, reqToken(), org.HideInvisibleOrg, reqOrgOwnership())
 			m.Group("/public_members", func() {
 				m.Get("", org.ListPublicMembers)
 				m.Combo("/{username}").Get(org.IsPublicMember).

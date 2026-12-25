@@ -38,6 +38,8 @@ var Actions = map[string]string{
 	"org.actions_env_variable.created":         CategoryOrg,
 	"org.actions_env_variable.deleted":         CategoryOrg,
 	"org.actions_env_variable.updated":         CategoryOrg,
+	"org.actions_required_workflow.created":    CategoryOrg,
+	"org.actions_required_workflow.deleted":    CategoryOrg,
 	"org.actions_secret.created":               CategoryOrg,
 	"org.actions_secret.deleted":               CategoryOrg,
 	"org.actions_secret.updated":               CategoryOrg,

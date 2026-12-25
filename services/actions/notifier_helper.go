@@ -147,7 +147,10 @@ var Notify = func(ctx context.Context, input *NotifyInput) error {
 			return DetectAndHandleSchedules(ctx, input.Repo)
 		}
 
-		return nil
+		// the required workflows still run, or a pull request the Actions user opened or pushed to could never merge
+		if !isRequiredWorkflowEvent(input) {
+			return nil
+		}
 	}
 	if input.Repo.IsEmpty || input.Repo.IsArchived {
 		return nil
@@ -175,19 +178,22 @@ var Notify = func(ctx context.Context, input *NotifyInput) error {
 	logger.Debug("Triggering workflow detection and workflows for commit %q (input Git ref: %q), event %s",
 		commit.ID, input.Ref, input.Event)
 
-	if skipWorkflows(input, commit) {
-		return nil
+	// a skip string in the commit message or title, or a head that already ran (for another pull request, say),
+	// doesn't skip the required workflows, whose check would stay missing
+	requiredWorkflows, closeRequired, err := detectRequiredWorkflows(ctx, input)
+	defer closeRequired()
+	if err != nil {
+		return err
 	}
-
-	if SkipPullRequestEvent(ctx, input.Event, input.Repo.ID, commit.ID.String()) {
-		log.Trace("repo %s with commit %s skip event %v", input.Repo.RepoPath(), commit.ID, input.Event)
-		return nil
+	if SkipPullRequestEvent(ctx, input.Event, input.Repo.ID, commit.ID.String()) || skipWorkflows(input, commit) || input.Doer.IsActions() {
+		return handleWorkflows(ctx, requiredWorkflows, commit, input, ref.String())
 	}
 
 	detectedWorkflows, schedules, err := detectWorkflows(ctx, input, gitRepo, commit, shouldDetectSchedules)
 	if err != nil {
 		return err
 	}
+	detectedWorkflows = append(detectedWorkflows, requiredWorkflows...)
 
 	if shouldDetectSchedules {
 		if err := handleSchedules(ctx, schedules, commit, input); err != nil {
@@ -386,6 +392,12 @@ func handleWorkflows(
 		if dwf.SourceCommit != nil && dwf.SourceCommit.ID.String() != commit.ID.String() {
 			run.WorkflowSourceCommit = optional.Some(dwf.SourceCommit.ID.String())
 			workflowSourceCommit = dwf.SourceCommit
+		}
+		if dwf.RequiredWorkflowID != 0 {
+			// the file and its local reusable workflows come from the source repository, at the commit recorded here
+			run.RequiredWorkflowID, run.RequiredWorkflowRepoID = dwf.RequiredWorkflowID, dwf.RequiredWorkflowRepoID
+			run.RequiredWorkflowBaseBranch = input.PullRequest.BaseBranch
+			run.WorkflowSourceCommit = optional.Some(dwf.SourceCommit.ID.String())
 		}
 
 		if !actions_module.IsDefaultBranchWorkflow(input.Event) {
