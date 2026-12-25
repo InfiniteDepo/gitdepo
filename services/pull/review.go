@@ -617,31 +617,37 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 		}
 	}
 
-	if err := issues_model.DismissReview(ctx, review, isDismiss); err != nil {
-		return nil, err
-	}
-	// a dismissed review's label votes count for nothing (an automatic dismissal on push leaves them alone)
-	if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{review.ID}, isDismiss); err != nil {
-		return nil, err
-	}
-
-	if dismissPriors {
+	// the review and its label votes are dismissed together: a dismissed review's votes count for nothing (an
+	// automatic dismissal on push leaves them alone)
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := issues_model.DismissReview(ctx, review, isDismiss); err != nil {
+			return err
+		}
+		if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{review.ID}, isDismiss); err != nil {
+			return err
+		}
+		if !dismissPriors {
+			return nil
+		}
 		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{
 			IssueID:    review.IssueID,
 			ReviewerID: review.ReviewerID,
 			Dismissed:  optional.Some(false),
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, oldReview := range reviews {
-			if err = issues_model.DismissReview(ctx, oldReview, true); err != nil {
-				return nil, err
+			if err := issues_model.DismissReview(ctx, oldReview, true); err != nil {
+				return err
 			}
 			if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{oldReview.ID}, true); err != nil {
-				return nil, err
+				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	if !isDismiss {
