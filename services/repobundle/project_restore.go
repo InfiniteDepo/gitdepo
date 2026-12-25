@@ -24,8 +24,9 @@ import (
 type ProjectRestoreOptions struct {
 	GroupID int64              // the project: every repository with a bundle written while it was in it, deleted ones too
 	At      timeutil.TimeStamp // each repository's newest bundle written at or before At; 0 for its newest one
-	// TargetGroupID is the project a deleted repository is created in when the project of its bundle is gone or not
-	// recorded; 0 for none (such a repository is skipped). A repository that exists is never moved.
+	// TargetGroupID is the project a deleted repository is created in when the project of its bundle is gone, belongs
+	// to another organization now or isn't recorded; 0 for none (a real run is then refused). It must belong to the
+	// bundle's organization, if that is recorded. A repository that exists is never moved.
 	TargetGroupID int64
 	Force         bool // replace the branches and tags of an existing repository that has some
 	DryRun        bool // decide and report only
@@ -97,9 +98,9 @@ type planned struct {
 	group *repo_model.RepoGroup  // or the project to create it in, named name
 	owner *user_model.User
 	name  string
-	// needsTarget marks a deleted repository whose project is gone or not recorded: a restore without a target
-	// project is refused
-	needsTarget bool
+	// refused marks a deleted repository the restore can't place as asked (no usable project or target): a real
+	// run with one is refused whole
+	refused bool
 }
 
 // RestoreProject restores the repositories of a project from their bundles. Each goes back into its current project:
@@ -146,10 +147,8 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 	if opts.DryRun {
 		return report, nil
 	}
-	for _, p := range plans {
-		if p.needsTarget {
-			return report, util.NewInvalidArgumentErrorf("repository %d needs a target project: %s", p.out.RepoID, p.out.Reason)
-		}
+	if err := refusal(report, plans, "nothing restored"); err != nil {
+		return report, err
 	}
 
 	tmp, err := repo_module.CreateTemporaryPath("bundle-restore")
@@ -177,9 +176,12 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 		}
 		// decided again on the rows as they are now: the checks took a while
 		if p, err = decide(ctx, opts, project, target, p.out.RepoID); err != nil {
-			return report, err
+			return report, fmt.Errorf("repository %d: %w; so far:\n%s", plans[i].out.RepoID, err, strings.Join(report.Lines(), "\n"))
 		}
 		report.Repos[i] = p.out
+		if err := refusal(report, []*planned{p}, "so far"); err != nil {
+			return report, err
+		}
 		if p.out.Action == ActionSkip {
 			continue
 		}
@@ -188,8 +190,11 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 			p.out.Action, p.out.Reason = ActionSkip, "a new bundle was written meanwhile: run the restore again"
 			continue
 		}
-		repo, err := apply(ctx, doer, p.repo, p.owner, p.groupID(), p.name, staging, p.b, opts.Force)
-		if err != nil {
+		repo, err := apply(ctx, doer, p.repo, p.owner, p.group, p.name, staging, p.b, opts.Force)
+		if errors.Is(err, errMoved) {
+			p.out.Action, p.out.Reason = ActionSkip, "moved while the restore ran: not restored"
+			continue
+		} else if err != nil {
 			return report, fmt.Errorf("repository %d: %w; so far:\n%s", p.out.RepoID, err, strings.Join(report.Lines(), "\n"))
 		}
 		p.out.Done = true
@@ -200,24 +205,33 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 	return report, nil
 }
 
-func (p *planned) groupID() int64 {
-	if p.group == nil {
-		return 0
+// refusal returns the error that refuses a restore when any of plans is refused, listing them and then the report
+// under head.
+func refusal(report *ProjectRestoreReport, plans []*planned, head string) error {
+	var refused []string
+	for _, p := range plans {
+		if p.refused {
+			refused = append(refused, fmt.Sprintf("repository %d: %s", p.out.RepoID, p.out.Reason))
+		}
 	}
-	return p.group.ID
+	if len(refused) == 0 {
+		return nil
+	}
+	return util.NewInvalidArgumentErrorf("%d repositories can't be restored as asked:\n  %s\n%s:\n%s", len(refused),
+		strings.Join(refused, "\n  "), head, strings.Join(report.Lines(), "\n"))
 }
 
 // decide chooses the bundle of repository repoID and what the restore does with it. project is the restored project,
 // nil if it is gone; target the explicit target project, nil if none was given.
 func decide(ctx context.Context, opts ProjectRestoreOptions, project, target *repo_model.RepoGroup, repoID int64) (*planned, error) {
 	p := &planned{out: &ProjectRestoreEntry{RepoID: repoID, Action: ActionSkip}}
-	skip := func(reason string) (*planned, error) {
+	skip := func(reason string) *planned {
 		p.out.Reason = reason
-		return p, nil
+		return p
 	}
 	b, err := Target(ctx, RestoreOptions{SourceRepoID: repoID, At: opts.At})
 	if errors.Is(err, util.ErrNotExist) {
-		return skip("no bundle written at or before that time")
+		return skip("no bundle written at or before that time"), nil
 	} else if err != nil {
 		return nil, err
 	}
@@ -225,56 +239,73 @@ func decide(ctx context.Context, opts ProjectRestoreOptions, project, target *re
 	p.out.RepoName, p.out.BundleID, p.out.BundleCreated = b.RepoName, b.ID, b.CreatedUnix
 	known := b.OwnerID != 0
 	if known && b.GroupID != opts.GroupID {
-		return skip("not in the project at that point")
+		return skip("not in the project at that point"), nil
+	}
+
+	// a project that moved to another organization (or whose ID now names another one's) isn't the bundle's home
+	home := project
+	if known && project != nil && project.OwnerID != b.OwnerID {
+		home = nil
 	}
 
 	repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, repoID)
 	if err == nil {
 		switch {
 		case repo.IsTrashed():
-			return skip("in the trash")
+			return skip("in the trash"), nil
 		case project == nil || repo.OwnerID != project.OwnerID || repo.GroupID != project.ID:
-			return skip("lives at " + repo.FullName() + " now: not moved")
+			return skip("lives at " + repo.FullName() + " now: not moved"), nil
+		case home == nil:
+			return skip("the project now belongs to another organization: not restored in place"), nil
 		}
 		if err := checkTarget(repo, b); err != nil {
-			return skip(err.Error())
+			return skip(err.Error()), nil
 		}
 		if !opts.Force {
 			refs, err := readRefs(ctx, repo.RepoPath())
 			if err != nil {
 				return nil, err
 			} else if len(refs) > 0 {
-				return skip("has branches or tags: force replaces them")
+				return skip("has branches or tags: force replaces them"), nil
 			}
 		}
-		p.repo = repo
+		p.repo, p.group = repo, project
 		p.out.Action, p.out.TargetGroupID, p.out.Target = ActionReplace, project.ID, repo.FullName()
 		return p, nil
 	} else if !repo_model.IsErrRepoNotExist(err) {
 		return nil, err
 	}
 
-	dest := project
+	refuse := func(reason string) *planned {
+		p.refused = true
+		return skip(reason)
+	}
+	dest := home
 	switch {
 	case !known && target == nil:
-		p.needsTarget = true
-		return skip("the bundle doesn't record its project: give a target project")
+		return refuse("the bundle doesn't record its project: give a target project"), nil
 	case !known:
-		dest = target
-	case project == nil && target == nil:
-		p.needsTarget = true
-		return skip("the project is gone: give a target project")
-	case project == nil:
+		dest = target // any explicit target: the bundle names no organization
+	case home != nil:
+	case target == nil && project != nil:
+		return refuse("the project now belongs to another organization: give a target project"), nil
+	case target == nil:
+		return refuse("the project is gone: give a target project"), nil
+	case target.OwnerID != b.OwnerID:
+		return refuse(fmt.Sprintf("the target project belongs to another organization than the repository (%d)", b.OwnerID)), nil
+	default:
 		dest = target
 	}
-	if p.owner, err = user_model.GetUserByID(ctx, dest.OwnerID); err != nil {
+	if p.owner, err = user_model.GetUserByID(ctx, dest.OwnerID); user_model.IsErrUserNotExist(err) {
+		return refuse(fmt.Sprintf("the organization of project %d is gone or in the trash", dest.ID)), nil
+	} else if err != nil {
 		return nil, err
 	}
 	name := path.Base(b.RepoName)
 	if taken, err := repo_model.IsNameTaken(ctx, dest.OwnerID, dest.ID, name); err != nil {
 		return nil, err
 	} else if taken {
-		return skip(fmt.Sprintf("the name %s is taken in %s/%s", name, p.owner.Name, dest.Name))
+		return skip(fmt.Sprintf("the name %s is taken in %s/%s", name, p.owner.Name, dest.Name)), nil
 	}
 	p.group, p.name = dest, name
 	p.out.Action, p.out.TargetGroupID, p.out.Target = ActionCreate, dest.ID, p.owner.Name+"/"+dest.Name+"/"+name

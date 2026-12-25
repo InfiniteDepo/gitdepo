@@ -115,7 +115,7 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 			return nil, nil, err
 		}
 	}
-	if repo, err = apply(ctx, doer, repo, owner, 0, opts.RepoName, staging, b, opts.Force); err != nil {
+	if repo, err = apply(ctx, doer, repo, owner, nil, opts.RepoName, staging, b, opts.Force); err != nil {
 		return nil, nil, err
 	}
 	return repo, b, nil
@@ -131,11 +131,19 @@ func stage(ctx context.Context, tmp string, b *repo_model.RepoBundle) (string, e
 	return staging, prepare(ctx, tmp, staging, chain, b)
 }
 
+// errMoved is returned by apply for a repository that left its project before the write lock was held.
+var errMoved = errors.New("the repository moved")
+
 // apply fills repo with the branches and tags at staging (b's point) under its write lock. With a nil repo it creates
-// one (private) named name in groupID (0 for the root) of owner first, and deletes it again when the fill fails.
-func apply(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, owner *user_model.User, groupID int64, name, staging string, b *repo_model.RepoBundle, force bool) (*repo_model.Repository, error) {
+// one (private) named name in group (nil for the root) of owner first, and deletes it again when the fill fails. With
+// a group, a repository that is no longer in it once the lock is held is left alone (errMoved).
+func apply(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, owner *user_model.User, group *repo_model.RepoGroup, name, staging string, b *repo_model.RepoBundle, force bool) (*repo_model.Repository, error) {
 	created := repo == nil
 	if created {
+		var groupID int64
+		if group != nil {
+			groupID = group.ID
+		}
 		var err error
 		if repo, err = repo_service.CreateRepositoryDirectly(ctx, doer, owner, repo_service.CreateRepoOptions{
 			Name: name, GroupID: groupID, IsPrivate: true, DefaultBranch: b.DefaultBranch, ObjectFormatName: b.ObjectFormat,
@@ -145,6 +153,17 @@ func apply(ctx context.Context, doer *user_model.User, repo *repo_model.Reposito
 	}
 
 	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
+		if group != nil {
+			now, err := repo_model.GetRepositoryByID(ctx, repo.ID)
+			if repo_model.IsErrRepoNotExist(err) || err == nil && (now.OwnerID != group.OwnerID || now.GroupID != group.ID) {
+				return errMoved // also gone to the trash
+			} else if err != nil {
+				return err
+			}
+		}
+		if err := AfterMoveCheck(ctx, repo); err != nil {
+			return err
+		}
 		return Fill(ctx, doer, repo, staging, b.DefaultBranch, force, "repo.repository.restored_from_bundle", map[string]any{
 			"bundle_id": b.ID, "source_repo_id": b.RepoID,
 		})
@@ -248,6 +267,9 @@ func download(b *repo_model.RepoBundle, file string) error {
 	}
 	return f.Close()
 }
+
+// AfterMoveCheck runs in apply right before Fill, with the write lock held; tests use it to fail the restore there.
+var AfterMoveCheck = func(context.Context, *repo_model.Repository) error { return nil }
 
 // AfterEmptyCheck runs in Fill right after the target's refs were read, with the write lock held; tests use it to
 // change the target at that moment.

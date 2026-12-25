@@ -69,8 +69,11 @@ func testRepoBundleRestoreProjectAPI(t *testing.T) {
 	opts.DryRun = false
 	t.Run("maintenance", func(t *testing.T) {
 		defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
-		resp := MakeRequest(t, NewRequestWithJSON(t, "POST", endpoint, opts).AddTokenAuth(adminToken), NoExpectedStatus)
-		assert.NotEqual(t, http.StatusOK, resp.Code)
+		// a dry run reads only; a real run is refused by the restore itself, as on the command line
+		dry := opts
+		dry.DryRun = true
+		MakeRequest(t, NewRequestWithJSON(t, "POST", endpoint, dry).AddTokenAuth(adminToken), http.StatusOK)
+		MakeRequest(t, NewRequestWithJSON(t, "POST", endpoint, opts).AddTokenAuth(adminToken), http.StatusForbidden)
 		_, err := repobundle.RestoreProject(ctx, admin, repobundle.ProjectRestoreOptions{GroupID: project.ID})
 		require.ErrorIs(t, err, util.ErrPermissionDenied)
 		unittest.AssertNotExistsBean(t, &repo_model.Repository{OwnerID: org3.ID, GroupID: project.ID, LowerName: "web"})
