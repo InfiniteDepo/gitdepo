@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -58,6 +59,12 @@ func (e ErrInvalid) Unwrap() error { return util.ErrInvalidArgument }
 
 // ErrChanged is returned when the snippet changed while it was being edited.
 var ErrChanged = errors.New("the snippet changed meanwhile")
+
+// ErrBusy is returned when another write to the snippet's repository held it for longer than lockWait.
+var ErrBusy = errors.New("the snippet is busy")
+
+// lockWait is how long LockRepo waits for another write, e.g. a slow push.
+var lockWait = 30 * time.Second
 
 // ValidName reports whether name may be a file name of a snippet: one path segment, no control characters.
 func ValidName(name string) bool {
@@ -163,16 +170,33 @@ func removeEmptyOwnerDir(path string) {
 	_ = os.Remove(filepath.Dir(path)) // fails, as it should, while the directory isn't empty
 }
 
-// LockRepo serializes the writes to the repository of snippet id (pushes, web edits and Compact): hold it until
-// the write is done, and do the write with the context it returns.
+// LockRepo serializes the writes to the repository of snippet id (pushes, web edits, Compact and Delete): hold it
+// until the write is done, and do the write with the context it returns. ErrBusy after lockWait.
 func LockRepo(ctx context.Context, id int64) (context.Context, globallock.ReleaseFunc, error) {
-	return globallock.Lock(ctx, "snippet_"+strconv.FormatInt(id, 10))
+	key := "snippet_" + strconv.FormatInt(id, 10)
+	deadline := time.Now().Add(lockWait)
+	for {
+		// TryLock: a lock context with the wait's timeout would end the write too
+		ok, held, release, err := globallock.TryLock(ctx, key)
+		if err != nil || ok {
+			return held, release, err
+		}
+		if time.Now().After(deadline) {
+			return nil, nil, ErrBusy
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Compact removes the objects that nothing reaches any more (a rewritten history, an edit that lost a race), so a
 // snippet at its size limit can shrink again. Hold LockRepo: a write running meanwhile could lose its objects.
 func Compact(ctx context.Context, path string) error {
-	// the reflogs (core.logAllRefUpdates is on) would keep everything a rewrite left behind
+	// the reflogs (core.logAllRefUpdates is on) would keep everything a rewrite left behind. A clone or fetch
+	// running meanwhile (reads don't take the lock) can fail once when its pack is repacked away; accepted.
 	_, _, err := git.NewCommand(ctx, "-c", "gc.reflogExpire=now", "-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now", "--quiet").
 		RunStdString(&git.RunOpts{Dir: path})
 	return err
@@ -258,6 +282,11 @@ func Delete(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet
 	} else if !ok {
 		return util.ErrPermissionDenied
 	}
+	ctx, release, err := LockRepo(ctx, s.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := db.WithTx(ctx, func(ctx context.Context) error { return snippet_model.Delete(ctx, s) }); err != nil {
 		return err
 	}

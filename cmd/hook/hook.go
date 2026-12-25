@@ -241,6 +241,14 @@ func runHookPreReceive(ctx context.Context, c *cli.Command) error {
 		Setup(ctx, c.Bool("debug"), true)
 		return snippetPreReceive(ctx, os.Getenv(private.EnvSnippetLimits), os.Stdin)
 	}
+	// the server sets the limits only for a snippet: a snippet that isn't found where it should be is refused,
+	// never pushed without its checks (a snippet push is an internal push, which returns below)
+	if os.Getenv(private.EnvSnippetLimits) != "" {
+		ctx, cancel := InstallSignals(ctx)
+		defer cancel()
+		Setup(ctx, c.Bool("debug"), true)
+		return Fail(ctx, "Unable to check the push: this is not a snippet's repository", "")
+	}
 	if isInternal, _ := strconv.ParseBool(os.Getenv(private.EnvIsInternal)); isInternal {
 		return nil
 	}

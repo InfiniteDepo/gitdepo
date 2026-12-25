@@ -447,7 +447,7 @@ func TestSnippetGit(t *testing.T) {
 			assert.Len(t, resp.Body.String(), 30000)
 		})
 
-		t.Run("a repository push never takes the snippet checks", func(t *testing.T) {
+		t.Run("snippet limits on a repository push refuse it", func(t *testing.T) {
 			t.Setenv(private.EnvSnippetLimits, "1:1")
 			r := *u
 			r.Path, r.User = "/user2/repo1.git", url.UserPassword("user2", userPassword)
@@ -455,7 +455,8 @@ func TestSnippetGit(t *testing.T) {
 			require.NoError(t, git.Clone(t.Context(), r.String(), dir, git.CloneRepoOptions{}))
 			doGitSetRemoteURL(dir, "origin", &r)(t)
 			commitSnippetFile(t, dir, "env.txt", "not a snippet\n")
-			doGitPushTestRepository(dir, "origin", "HEAD:refs/heads/snippet-env")(t)
+			// the limits never switch checks off: what isn't a snippet's repository is refused, not pushed unchecked
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "HEAD:refs/heads/snippet-env"), "not a snippet's repository")
 		})
 
 		t.Run("a private snippet is not found for others", func(t *testing.T) {

@@ -5179,6 +5179,7 @@
 	"snippets.error.too_large": "The files are larger than this instance allows for a snippet.",
 	"snippets.error.owner": "You can't create snippets for this owner.",
 	"snippets.error.changed": "The snippet was changed meanwhile. Reload it and make your change again.",
+	"snippets.error.busy": "The snippet is being changed by someone else. Try again in a moment.",
 	"snippets.error.edit_unsupported": "This snippet has a file that is too large or not text, or more files than this page shows, so it can't be edited here. Clone it with git instead.",
 	"snippets.error.storage_full": "The owner's storage is full.",
 	"snippets.error.too_many": "The owner has as many snippets as this instance allows.",

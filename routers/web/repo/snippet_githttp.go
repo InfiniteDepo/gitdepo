@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	gocontext "context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -214,7 +215,10 @@ func snippetRPC(ctx *context.Context, service string) {
 			return
 		}
 		lockCtx, release, err := snippet_service.LockRepo(ctx, s.ID)
-		if err != nil {
+		if errors.Is(err, snippet_service.ErrBusy) {
+			ctx.PlainText(http.StatusServiceUnavailable, "The snippet is busy, try again later")
+			return
+		} else if err != nil {
 			ctx.ServerError("LockRepo", err)
 			return
 		}

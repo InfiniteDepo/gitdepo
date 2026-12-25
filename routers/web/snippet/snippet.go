@@ -290,6 +290,8 @@ func EditPost(ctx *context.Context) {
 			renderForm(ctx, title, description, vis, rows, invalid.Key)
 		} else if errors.Is(err, snippet_service.ErrChanged) {
 			renderForm(ctx, title, description, vis, rows, "snippets.error.changed")
+		} else if errors.Is(err, snippet_service.ErrBusy) {
+			renderForm(ctx, title, description, vis, rows, "snippets.error.busy")
 		} else {
 			ctx.ServerError("Update", err)
 		}
@@ -301,7 +303,11 @@ func EditPost(ctx *context.Context) {
 // DeletePost deletes the snippet.
 func DeletePost(ctx *context.Context) {
 	s := current(ctx)
-	if err := snippet_service.Delete(ctx, ctx.Doer, s); err != nil {
+	if err := snippet_service.Delete(ctx, ctx.Doer, s); errors.Is(err, snippet_service.ErrBusy) {
+		ctx.Flash.Error(ctx.Tr("snippets.error.busy"))
+		ctx.Redirect(s.Link())
+		return
+	} else if err != nil {
 		ctx.ServerError("Delete", err)
 		return
 	}

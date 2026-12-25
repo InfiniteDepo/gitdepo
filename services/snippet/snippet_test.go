@@ -6,6 +6,7 @@ package snippet
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -49,4 +50,20 @@ func TestLimitedWriter(t *testing.T) {
 	require.ErrorIs(t, err, errDiffTooLarge) // stops git
 	assert.Equal(t, "abcde", string(w.buf))
 	assert.True(t, w.cut)
+}
+
+func TestLockRepoWaitsAtMostLockWait(t *testing.T) {
+	defer test.MockVariableValue(&lockWait, 300*time.Millisecond)()
+	_, release, err := LockRepo(t.Context(), 42)
+	require.NoError(t, err)
+	_, _, err = LockRepo(t.Context(), 42)
+	require.ErrorIs(t, err, ErrBusy)
+	// another snippet isn't held up
+	_, other, err := LockRepo(t.Context(), 43)
+	require.NoError(t, err)
+	other()
+	release()
+	_, again, err := LockRepo(t.Context(), 42)
+	require.NoError(t, err)
+	again()
 }
