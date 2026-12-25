@@ -111,6 +111,7 @@ type searchPods struct {
 	client, indexClient *http.Client
 	formatter           internal.ResultFormatter
 	regex               bool
+	symbols             bool
 
 	pingMu  sync.Mutex
 	pingAt  time.Time
@@ -128,9 +129,10 @@ func newPodTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 
 var (
-	_ internal.Indexer       = (*searchPods)(nil)
-	_ internal.RegexSearcher = (*searchPods)(nil)
-	_ internal.RepoLister    = (*searchPods)(nil)
+	_ internal.Indexer        = (*searchPods)(nil)
+	_ internal.RegexSearcher  = (*searchPods)(nil)
+	_ internal.SymbolSearcher = (*searchPods)(nil)
+	_ internal.RepoLister     = (*searchPods)(nil)
 )
 
 var podsRouter struct {
@@ -156,7 +158,7 @@ func currentIndexer() internal.Indexer {
 		// the pods answer in the format of their indexer type: format and offer regex as it does
 		if setting.Indexer.RepoType == "zoekt" {
 			z := zoekt.NewIndexer("")
-			r.formatter, r.regex = z.Formatter(), z.SupportsRegex()
+			r.formatter, r.regex, r.symbols = z.Formatter(), z.SupportsRegex(), z.SupportsSymbols()
 		}
 		podsRouter.pods, podsRouter.r = r.pods, r
 	}
@@ -243,6 +245,8 @@ func (p *searchPods) Ping(ctx context.Context) error {
 func (p *searchPods) Close() { p.client.CloseIdleConnections() }
 
 func (p *searchPods) SupportsRegex() bool { return p.regex }
+
+func (p *searchPods) SupportsSymbols() bool { return p.symbols }
 
 func (p *searchPods) Formatter() internal.ResultFormatter { return p.formatter }
 

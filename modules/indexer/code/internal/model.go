@@ -78,6 +78,8 @@ type Result struct {
 	Language    string
 	Color       string
 	Lines       []ResultLine
+	// MatchLines are the file line numbers of the matches, in order.
+	MatchLines []int
 }
 
 type ResultLine struct {
