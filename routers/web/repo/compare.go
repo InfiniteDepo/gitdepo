@@ -31,6 +31,7 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
+	"forgejo.org/modules/markup/drawio"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
@@ -51,7 +52,7 @@ const (
 )
 
 // setCompareContext sets context data.
-func setCompareContext(ctx *context.Context, before, head *git.Commit, headOwner, headName string) {
+func setCompareContext(ctx *context.Context, before, head *git.Commit, headRepo *repo_model.Repository) {
 	ctx.Data["BeforeCommit"] = before
 	ctx.Data["HeadCommit"] = head
 	ctx.Data["SignInLink"] = setting.AppSubURL + "/user/login?redirect_to=" + url.QueryEscape(ctx.Data["Link"].(string))
@@ -83,28 +84,29 @@ func setCompareContext(ctx *context.Context, before, head *git.Commit, headOwner
 		return st
 	}
 
-	setPathsCompareContext(ctx, before, head, headOwner, headName)
+	setPathsCompareContext(ctx, before, head, headRepo)
 	setImageCompareContext(ctx)
 	setCsvCompareContext(ctx)
+	ctx.Data["IsDrawioName"] = drawio.IsDiagram
+	ctx.Data["IsDrawioFile"] = func(diffFile *gitdiff.DiffFile) bool {
+		return drawio.IsDiagram(diffFile.Name) || drawio.IsDiagram(diffFile.OldName)
+	}
 }
 
-// SourceCommitURL creates a relative URL for a commit in the given repository
-func SourceCommitURL(owner, name string, commit *git.Commit) string {
-	return setting.AppSubURL + "/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/src/commit/" + url.PathEscape(commit.ID.String())
+// commitURL creates a relative URL of a commit in the given repository, kind is "src", "raw" or "render"
+func commitURL(repo *repo_model.Repository, kind string, commit *git.Commit) string {
+	return repo.Link() + "/" + kind + "/commit/" + url.PathEscape(commit.ID.String())
 }
 
-// RawCommitURL creates a relative URL for the raw commit in the given repository
-func RawCommitURL(owner, name string, commit *git.Commit) string {
-	return setting.AppSubURL + "/" + url.PathEscape(owner) + "/" + url.PathEscape(name) + "/raw/commit/" + url.PathEscape(commit.ID.String())
-}
-
-// setPathsCompareContext sets context data for source and raw paths
-func setPathsCompareContext(ctx *context.Context, base, head *git.Commit, headOwner, headName string) {
-	ctx.Data["SourcePath"] = SourceCommitURL(headOwner, headName, head)
-	ctx.Data["RawPath"] = RawCommitURL(headOwner, headName, head)
+// setPathsCompareContext sets context data for source, raw and render paths
+func setPathsCompareContext(ctx *context.Context, base, head *git.Commit, headRepo *repo_model.Repository) {
+	ctx.Data["SourcePath"] = commitURL(headRepo, "src", head)
+	ctx.Data["RawPath"] = commitURL(headRepo, "raw", head)
+	ctx.Data["RenderPath"] = commitURL(headRepo, "render", head)
 	if base != nil {
-		ctx.Data["BeforeSourcePath"] = SourceCommitURL(headOwner, headName, base)
-		ctx.Data["BeforeRawPath"] = RawCommitURL(headOwner, headName, base)
+		ctx.Data["BeforeSourcePath"] = commitURL(headRepo, "src", base)
+		ctx.Data["BeforeRawPath"] = commitURL(headRepo, "raw", base)
+		ctx.Data["BeforeRenderPath"] = commitURL(headRepo, "render", base)
 	}
 }
 
@@ -709,7 +711,7 @@ func PrepareCompareDiff(
 	ctx.Data["Username"] = ci.HeadUser.Name
 	ctx.Data["Reponame"] = ci.HeadRepo.Name
 
-	setCompareContext(ctx, beforeCommit, headCommit, ci.HeadUser.Name, ci.HeadRepo.Name)
+	setCompareContext(ctx, beforeCommit, headCommit, ci.HeadRepo)
 
 	return false
 }

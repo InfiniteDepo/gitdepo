@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"path"
 	"strings"
 
 	"forgejo.org/modules/markup"
@@ -22,6 +23,39 @@ func init() {
 // ViewerPath is the vendored draw.io viewer (jgraph/drawio v32.0.2, Apache-2.0).
 const ViewerPath = "/assets/vendor/drawio/viewer-static-32.0.2.min.js"
 
+// IsDiagram reports whether name is a draw.io diagram the viewer renders.
+func IsDiagram(name string) bool {
+	name = strings.ToLower(name)
+	return setting.DrawioEnabled && (strings.HasSuffix(name, ".drawio") || strings.HasSuffix(name, ".drawio.xml"))
+}
+
+// IsEmbeddable reports whether dest is a file, media or raw link to a draw.io
+// diagram of the repository at base. base and dest may be absolute URLs of this instance.
+func IsEmbeddable(base, dest string) bool {
+	toPath := func(s string) string {
+		if rest, ok := strings.CutPrefix(s, setting.AppURL); ok {
+			return setting.AppSubURL + "/" + rest
+		}
+		return s
+	}
+	dest, _, _ = strings.Cut(dest, "#")
+	dest, _, _ = strings.Cut(dest, "?")
+	base = strings.TrimSuffix(toPath(base), "/")
+	rest, ok := strings.CutPrefix(toPath(dest), base+"/")
+	lower := strings.ToLower(rest)
+	if !ok || !strings.HasPrefix(base, "/") || !IsDiagram(rest) || path.Clean("/"+rest) != "/"+rest ||
+		strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(rest, "\\") {
+		return false
+	}
+	kind, rest, _ := strings.Cut(rest, "/")
+	refType, rest, _ := strings.Cut(rest, "/")
+	if (kind != "src" && kind != "media" && kind != "raw") ||
+		(refType != "branch" && refType != "tag" && refType != "commit") || rest == "" {
+		return false
+	}
+	return true
+}
+
 // Renderer implements markup.Renderer for draw.io diagrams. Its output only
 // runs inside the sandboxed iframe served by the "/render" route.
 type Renderer struct{}
@@ -33,7 +67,7 @@ func (Renderer) Name() string {
 
 // Extensions implements markup.Renderer
 func (Renderer) Extensions() []string {
-	if !setting.DrawioEnabled {
+	if !setting.DrawioEnabled { // keep in step with IsDiagram
 		return nil
 	}
 	return []string{".drawio", ".drawio.xml"}
