@@ -53,11 +53,13 @@ func CodeSearch(ctx *context.Context) {
 		page = 1
 	}
 
+	report := &code_indexer.SearchReport{CountFacets: true}
 	total, searchResults, searchResultLanguages, repoMaps, err := codesearch.Search(ctx, ctx.Doer, ctx.ContextUser.ID, nil, &code_indexer.SearchOptions{
 		Keyword:  opts.Keyword,
 		Mode:     mode,
 		Language: opts.Language,
 		Filename: opts.Path,
+		Report:   report,
 		Paginator: &db.ListOptions{
 			Page:     page,
 			PageSize: setting.UI.RepoSearchPagingNum,
@@ -68,7 +70,7 @@ func CodeSearch(ctx *context.Context) {
 	}
 	ctx.Data["RepoMaps"] = repoMaps
 	ctx.Data["SearchResults"] = searchResults
-	ctx.Data["SearchResultLanguages"] = searchResultLanguages
+	common.CodeSearchFacets(ctx, searchResultLanguages, report, repoMaps)
 
 	pager := context.NewPagination(total, setting.UI.RepoSearchPagingNum, page, 5)
 	pager.SetDefaultParams(ctx)

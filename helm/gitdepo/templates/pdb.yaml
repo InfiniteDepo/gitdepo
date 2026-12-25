@@ -6,7 +6,12 @@ metadata:
   labels:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
+  {{- if gt (int .Values.replicaCount) 2 }}
+  # three or more instances: a drain takes one at a time
+  maxUnavailable: 1
+  {{- else }}
   minAvailable: 1
+  {{- end }}
   selector:
     matchLabels:
       {{- include "gitdepo.selector" . | nindent 6 }}

@@ -154,6 +154,10 @@ var Fields = map[string][]string{
 		"repository.personal_repos", "repository.default_branch_protection", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
 		"secret_scanning.enabled", "secret_scanning.config",
 	},
+	"ai": {
+		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
+		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
+	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
 		"header_names", "filter_changed",
@@ -183,7 +187,7 @@ var Fields = map[string][]string{
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
 	"tag":                {"name", "commit"},
-	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id"},
+	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause"},
 	"queue":              {"name"},
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},

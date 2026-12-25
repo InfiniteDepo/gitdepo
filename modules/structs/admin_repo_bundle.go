@@ -53,3 +53,51 @@ type RestoreRepoBundleOption struct {
 	// replace the branches and tags of a target that has some
 	Force bool `json:"force"`
 }
+
+// RestoreProjectRepoBundlesOption names the project to restore from its repositories' backup bundles
+type RestoreProjectRepoBundlesOption struct {
+	// the project; every repository with a bundle written while it was in it is restored, deleted ones too (the
+	// project may be deleted)
+	// required: true
+	ProjectID int64 `json:"project_id" binding:"Required"`
+	// restore each repository to its newest bundle written at or before this time; its newest bundle when not set
+	// swagger:strfmt date-time
+	At *time.Time `json:"at"`
+	// the project deleted repositories are created in when their project is gone or not recorded in the bundle;
+	// existing repositories are never moved
+	TargetProjectID int64 `json:"target_project_id"`
+	// replace the branches and tags of existing repositories that have some
+	Force bool `json:"force"`
+	// report what the restore would do, change nothing
+	DryRun bool `json:"dry_run"`
+}
+
+// ProjectRepoBundleRestore is what a project restore did, or would do, with one repository
+type ProjectRepoBundleRestore struct {
+	RepoID int64 `json:"repo_id"`
+	// the repository's full name when the chosen bundle was written
+	RepoName string `json:"repo_name,omitempty"`
+	// the bundle chosen, absent when the repository has none at that time
+	BundleID int64 `json:"bundle_id,omitempty"`
+	// swagger:strfmt date-time
+	BundleCreated *time.Time `json:"bundle_created,omitempty"`
+	// the project and the full name the branches and tags go to
+	TargetProjectID int64  `json:"target_project_id,omitempty"`
+	Target          string `json:"target,omitempty"`
+	// "replace refs" (an existing repository), "create" (a deleted one, private) or "skip"
+	Action string `json:"action"`
+	// why the repository is skipped
+	Reason string `json:"reason,omitempty"`
+	// the repository a created one is
+	NewRepoID int64 `json:"new_repo_id,omitempty"`
+	// whether the restore applied the action
+	Done bool `json:"done"`
+	// a deleted repository the restore can't place as asked: a real run with one is refused whole
+	RefusesRun bool `json:"refuses_run,omitempty"`
+}
+
+// ProjectRepoBundleRestoreReport is the result of a project restore from backup bundles
+type ProjectRepoBundleRestoreReport struct {
+	DryRun bool                        `json:"dry_run"`
+	Repos  []*ProjectRepoBundleRestore `json:"repos"`
+}

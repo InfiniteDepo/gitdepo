@@ -6,6 +6,7 @@
 package zoekt
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"regexp/syntax"
@@ -111,11 +112,12 @@ type stubSearcher struct {
 	opts  *zoekt.SearchOptions
 	files []zoekt.FileMatch
 	err   error
+	count int // FileCount of the stats, 12345 if 0
 }
 
 func (s *stubSearcher) Search(_ context.Context, _ query.Q, opts *zoekt.SearchOptions) (*zoekt.SearchResult, error) {
 	s.opts = opts
-	return &zoekt.SearchResult{Files: s.files, Stats: zoekt.Stats{FileCount: 12345}}, s.err
+	return &zoekt.SearchResult{Files: s.files, Stats: zoekt.Stats{FileCount: cmp.Or(s.count, 12345)}}, s.err
 }
 
 func matchFile(name string) zoekt.FileMatch {
@@ -152,6 +154,39 @@ func TestSearchCaps(t *testing.T) {
 	_, _, _, err = b.Search(t.Context(), &internal.SearchOptions{Keyword: "x", Paginator: &db.ListOptions{Page: 1000, PageSize: 50}})
 	require.NoError(t, err)
 	assert.LessOrEqual(t, stub.opts.MaxDocDisplayCount, internal.MaxSearchWindow)
+}
+
+// Asked for the counts of a page that shows them, a search returns the whole window and counts it; counts of fewer
+// files than match are partial. Any other search (API, MCP) builds only the files up to its page and counts nothing.
+func TestSearchCountsWindow(t *testing.T) {
+	files := make([]zoekt.FileMatch, 0, 50)
+	for i := range 50 {
+		files = append(files, matchFile("f"+strconv.Itoa(i)))
+		files[i].RepositoryID = uint32(1 + i%2)
+	}
+	for _, count := range []int{12345, 50} {
+		stub := &stubSearcher{files: files, count: count}
+		b := &Indexer{inner: &inner_zoekt.Indexer{Searcher: stub}}
+		report := &internal.SearchReport{CountFacets: true}
+		_, res, langs, err := b.Search(t.Context(), &internal.SearchOptions{Keyword: "x", Report: report, Paginator: &db.ListOptions{Page: 2, PageSize: 10}})
+		require.NoError(t, err)
+		assert.Equal(t, internal.MaxSearchWindow, stub.opts.MaxDocDisplayCount)
+		assert.Len(t, res, 10)
+		require.Len(t, langs, 1)
+		assert.Equal(t, 50, langs[0].Count)
+		assert.Equal(t, []*internal.SearchResultRepo{{RepoID: 1, Count: 25}, {RepoID: 2, Count: 25}}, report.Repos)
+		assert.Equal(t, count > 50, report.Partial)
+	}
+
+	stub := &stubSearcher{files: files}
+	b := &Indexer{inner: &inner_zoekt.Indexer{Searcher: stub}}
+	report := &internal.SearchReport{}
+	_, res, _, err := b.Search(t.Context(), &internal.SearchOptions{Keyword: "x", Report: report, Paginator: &db.ListOptions{Page: 2, PageSize: 10}})
+	require.NoError(t, err)
+	assert.Equal(t, 20, stub.opts.MaxDocDisplayCount)
+	assert.Len(t, res, 10)
+	assert.Empty(t, report.Repos)
+	assert.False(t, report.Partial)
 }
 
 // Only the requested page is converted: files outside it carry a chunk that would be visible if touched.

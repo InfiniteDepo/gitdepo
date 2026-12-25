@@ -190,7 +190,7 @@ type (
 	}
 	searchIn struct {
 		Repo   string `json:"repo,omitempty" jsonschema:"the repository: owner/repo or owner/project/repo (default: every repository the token can read)"`
-		Query  string `json:"query" jsonschema:"the search term, at most 256 characters"`
+		Query  string `json:"query" jsonschema:"the query, at most 256 characters: a term, or for an index search the query language of the tool description"`
 		Branch string `json:"branch,omitempty" jsonschema:"an indexed branch, or all (default: the default branch); needs repo"`
 		Ref    string `json:"ref,omitempty" jsonschema:"a branch, tag or commit to search exactly with git grep, indexed or not; needs repo, not with branch"`
 		Mode   string `json:"mode,omitempty" jsonschema:"exact (default), union, fuzzy or regex (POSIX extended with ref)"`
@@ -321,7 +321,7 @@ func newServer(c *caller) *mcp.Server {
 		}
 		return k.repoObject(in.repoRef, "/compare/"+escapePath(in.Base)+"..."+escapePath(in.Head), nil)
 	})
-	add(s, c, "code_search", "Search code: the index of every repository the token can read, the index of one repository, or one repository at any branch, tag or commit (incomplete is true when a limit cut that search short).", repoScope, func(k *call, in searchIn) (any, error) {
+	add(s, c, "code_search", "Search code: the index of every repository the token can read, the index of one repository, or one repository at any branch, tag or commit (incomplete is true when a limit cut that search short). An index search takes words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file; ignored lists the parts the code indexer left out.", repoScope, func(k *call, in searchIn) (any, error) {
 		q := url.Values{"q": {in.Query}}
 		for key, v := range map[string]string{"branch": in.Branch, "ref": in.Ref, "mode": in.Mode} {
 			if v != "" {

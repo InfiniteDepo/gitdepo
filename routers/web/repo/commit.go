@@ -21,6 +21,7 @@ import (
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/charset"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
@@ -401,7 +402,7 @@ func Diff(ctx *context.Context) {
 			return
 		}
 	}
-	setCompareContext(ctx, parentCommit, commit, userName, repoName)
+	setCompareContext(ctx, parentCommit, commit, ctx.Repo.Repository)
 	ctx.Data["Title"] = commit.Summary() + " · " + base.ShortSha(commitID)
 	ctx.Data["Commit"] = commit
 	ctx.Data["Diff"] = diff
@@ -472,12 +473,11 @@ func RawDiff(ctx *context.Context) {
 			return
 		}
 	}
-	if err := git.GetRawDiff(
-		gitRepo,
-		ctx.Params(":sha"),
-		git.RawDiffType(ctx.Params(":ext")),
-		ctx.Resp,
-	); err != nil {
+	sha, diffType := ctx.Params(":sha"), git.RawDiffType(ctx.Params(":ext"))
+	op := gitpod.Op{Name: gitpod.OpRawDiff, Commit: sha, Type: string(diffType)}
+	if err := gitpod.RunOp(ctx, ctx.Repo.Repository.StorageShare, ctx.Repo.Repository.StorageFolder, ctx.Data["PageIsWiki"] != nil, op, false, ctx.Resp, func() error {
+		return git.GetRawDiff(gitRepo, sha, diffType, ctx.Resp)
+	}); err != nil {
 		if git.IsErrNotExist(err) {
 			ctx.NotFound("GetRawDiff",
 				errors.New("commit "+ctx.Params(":sha")+" does not exist."))
