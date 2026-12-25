@@ -22,7 +22,7 @@ import (
 const maxListedRestoreRuns = 50
 
 func toProjectSnapshot(s *repo_model.ProjectSnapshot) *api.ProjectSnapshot {
-	res := &api.ProjectSnapshot{ID: s.ID, ProjectID: s.GroupID, Share: s.Share, Snapshot: s.SnapshotID, Created: s.CreatedUnix.AsTime()}
+	res := &api.ProjectSnapshot{ID: s.ID, ProjectID: s.GroupID, Share: s.Share, Snapshot: s.SnapshotID, Created: s.CreatedUnix.AsTime(), WritesPaused: s.WritesPaused}
 	for _, r := range s.Repos {
 		res.Repos = append(res.Repos, &api.ProjectSnapshotRepo{ID: r.ID, Name: r.Name, Purged: s.IsPurged(r.ID)})
 	}

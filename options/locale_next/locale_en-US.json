@@ -2530,6 +2530,7 @@
 	"admin.project_snapshots.created": "Taken",
 	"admin.project_snapshots.repos": "Repositories",
 	"admin.project_snapshots.purged": "purged, never restored from it",
+	"admin.project_snapshots.writes_paused": "writes paused",
 	"admin.project_snapshots.new_project": "New project",
 	"admin.project_snapshots.new_project_help": "Leave empty to restore in place. The repositories being restored are read-only until the restore ends.",
 	"admin.project_snapshots.new_project_required": "The project is deleted: name a new one",

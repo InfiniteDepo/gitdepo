@@ -17,6 +17,8 @@ type ProjectSnapshot struct {
 	Created time.Time `json:"created"`
 	// the repositories the snapshot holds
 	Repos []*ProjectSnapshotRepo `json:"repos"`
+	// the writes of its repositories were paused, so they are at one consistent point; else it is crash-consistent
+	WritesPaused bool `json:"writes_paused"`
 }
 
 // ProjectSnapshotRepo is a repository a project snapshot holds
