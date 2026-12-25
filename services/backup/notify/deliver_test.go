@@ -132,6 +132,8 @@ func TestSaveHTTPChannel(t *testing.T) {
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Headers: &[]NameValue{{Name: "X-Backup-Timestamp", Value: "1"}}},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Template: new("{{range 9}}x{{end}}")},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Template: new("{{.Secrets.nope}}")},
+		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Template: new("{{if len $.Run.URL.MarshalJSON}}{{end}}{}")},
+		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), ContentType: new("text/plain"), Template: new("{{.Run.StartedAt.String}}")},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Addresses: &[]string{"a@example.com"}},
 		{Type: backup_model.ChannelHTTP, Name: new("Not Valid"), URL: new("https://example.com/")},
 		{Type: backup_model.ChannelEmail, Name: new("a")},
@@ -452,14 +454,24 @@ func TestRecipientsTwoFactor(t *testing.T) {
 	assert.Equal(t, []string{"user1@example.com"}, to)
 }
 
-// An organization in the trash still has owners to mail.
+// The owners of an organization in the trash can't see or act on it, so they get no mail; site admins and listed
+// addresses still do.
 func TestRecipientsTrashedOrg(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
-	_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET trashed_unix = 1 WHERE id = 3")
+	ch := &backup_model.Channel{OwnerID: 3, Type: backup_model.ChannelEmail}
+	cfg := &backup_model.ChannelConfig{Addresses: []string{"ops@example.com"}, SiteAdmins: true, OrgOwners: true}
+	to, err := recipients(t.Context(), ch, cfg)
 	require.NoError(t, err)
-	to, err := recipients(t.Context(), &backup_model.Channel{OwnerID: 3, Type: backup_model.ChannelEmail}, &backup_model.ChannelConfig{OrgOwners: true})
+	assert.Equal(t, []string{"ops@example.com", "user1@example.com", "user2@example.com"}, to)
+
+	_, err = db.GetEngine(t.Context()).Exec("UPDATE `user` SET trashed_unix = 1 WHERE id = 3")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"user2@example.com"}, to)
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ops@example.com", "user1@example.com"}, to)
+	to, err = recipients(t.Context(), ch, &backup_model.ChannelConfig{OrgOwners: true})
+	require.NoError(t, err)
+	assert.Empty(t, to)
 }
 
 // A template that builds many values below the limit of one is refused when it's saved (the sample has every

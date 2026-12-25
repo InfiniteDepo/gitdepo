@@ -300,6 +300,52 @@ func TestTemplateWorkBudget(t *testing.T) {
 		}
 	}
 
+	// a method is no function: its result would not be counted, so a template can only read fields. With a JSON
+	// content type every text has MarshalJSON, and texts that grow when escaped make each call costly.
+	grown := *ev
+	grown.Run.URL = "https://git.example.com/" + strings.Repeat("<", 2000)
+	grown.Policy.Name = strings.Repeat("<", maxText)
+	grown.Failures = nil
+	for range maxFailures {
+		grown.Failures = append(grown.Failures, Failure{Repo: strings.Repeat("<", 100), Stage: "upload", Error: strings.Repeat("<", 370)})
+	}
+	for _, tmpl := range []string{
+		fill(`{{if len $.Run.URL.MarshalJSON}}{{end}}`),
+		fill(`{{if len $.Policy.Name.MarshalJSON}}{{end}}`),
+		fill(`{{if len (index $.Failures 0).Error.MarshalJSON}}{{end}}`),
+		fill(`{{if len .Error.MarshalJSON}}{{end}}`),
+		fill(`{{with .Error}}{{if len .MarshalJSON}}{{end}}{{end}}`),
+		`{{range $i, $f := .Failures}}{{if len $f.Error.MarshalJSON}}{{end}}{{end}}`,
+		`{{if len ($.Run.URL).MarshalJSON}}{{end}}`,
+		`{{if len (.Run.URL | json).MarshalJSON}}{{end}}`,
+		fill(`{{if len $.Run.StartedAt.String}}{{end}}`),
+		`{{.Run.StartedAt.UTC.Unix}}`,
+		`{{.Run.StartedAt.GoString}}`,
+		`{{.Run.FinishedAt.MarshalText}}`,
+	} {
+		for _, ct := range []string{"text/plain", "application/json"} {
+			var checkErr, saveErr, sendErr error
+			got := allocated(func() {
+				checkErr = CheckTemplate(tmpl)
+				saveErr = ValidateTemplate(tmpl, ct, nil)
+				_, sendErr = payload(tmpl, ct, &grown, nil)
+			})
+			require.ErrorIs(t, checkErr, util.ErrInvalidArgument, tmpl[:min(len(tmpl), 60)])
+			require.ErrorIs(t, saveErr, util.ErrInvalidArgument, tmpl[:min(len(tmpl), 60)])
+			require.ErrorIs(t, sendErr, util.ErrInvalidArgument, tmpl[:min(len(tmpl), 60)])
+			assert.Less(t, got, uint64(4<<20), tmpl[:min(len(tmpl), 60)]) // three parses of a template of full length, nothing rendered
+		}
+	}
+	// no field of the event has the name of a method, and a secret of such a name is read with index
+	for tmpl, ct := range map[string]string{
+		`{{.Event}} {{.Instance}} {{.Policy.ID}} {{.Policy.Name}} {{.Run.ID}} {{.Run.Status}} {{.Run.StartedAt}} {{.Run.FinishedAt}} {{.Run.URL}}`: "text/plain",
+		`{{.Summary.ReposTotal}}{{range .Failures}}{{.Repo}} {{.Stage}} {{.Error}}{{end}} {{index .Secrets "String"}} {{.Run.StartedAt.Unix}}`:     "text/plain",
+		`{"a":"{{.Run.URL}}","b":{{json .Policy.Name}},"c":{{json .}},"d":"{{index .Secrets "String"}}","e":{{.Run.FinishedAt.Unix}}}`:             "application/json",
+	} {
+		require.NoError(t, ValidateTemplate(tmpl, ct, []string{"String"}), tmpl)
+	}
+	require.ErrorIs(t, CheckTemplate(`{{.Secrets.String}}`), util.ErrInvalidArgument)
+
 	// a payload that lists every failure stays far below the budget
 	for tmpl, ct := range map[string]string{
 		`{{range .Failures}}{{json .}}{{printf "%s: %s\n" .Repo .Error}}{{end}}`:               "text/plain",

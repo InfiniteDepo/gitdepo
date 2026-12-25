@@ -419,9 +419,33 @@ func usable(u *user_model.User) bool {
 	return u.IsActive && !u.ProhibitLogin && u.Email != ""
 }
 
+// actingOwners are the owners of the organization who can see it: none while it is in the trash, and not those its
+// two-factor requirement blocks.
+func actingOwners(ctx context.Context, org *organization.Organization) ([]*user_model.User, error) {
+	if org.TrashedUnix != 0 {
+		return nil, nil
+	}
+	team, err := organization.GetTeam(ctx, org.ID, organization.OwnerTeamName)
+	if err != nil {
+		return nil, fmt.Errorf("owner team: %w", err)
+	}
+	if err := team.LoadMembers(ctx); err != nil {
+		return nil, err
+	}
+	var owners []*user_model.User
+	for _, u := range team.Members {
+		if blocked, err := u.TwoFactorBlocked(ctx, org.AsUser()); err != nil {
+			return nil, err
+		} else if !blocked {
+			owners = append(owners, u)
+		}
+	}
+	return owners, nil
+}
+
 // recipients are the channel's addresses, and the usable site admins and acting owners of the channel's
-// organization who want backup mail. An owner the organization's two-factor requirement blocks can't see its
-// repositories, so gets no mail naming them.
+// organization who want backup mail: an owner who can't see the organization's repositories gets no mail naming
+// them.
 func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.ChannelConfig) ([]string, error) {
 	to := slices.Clone(cfg.Addresses)
 	var users []*user_model.User
@@ -433,24 +457,15 @@ func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model
 		users = append(users, admins...)
 	}
 	if cfg.OrgOwners && ch.OwnerID != 0 {
-		team, err := organization.GetTeam(ctx, ch.OwnerID, organization.OwnerTeamName)
-		if err != nil {
-			return nil, fmt.Errorf("owner team: %w", err)
-		}
-		if err := team.LoadMembers(ctx); err != nil {
-			return nil, err
-		}
 		org, err := organization.GetOrgByIDIncludingTrashed(ctx, ch.OwnerID)
 		if err != nil {
 			return nil, err
 		}
-		for _, u := range team.Members {
-			if blocked, err := u.TwoFactorBlocked(ctx, org.AsUser()); err != nil {
-				return nil, err
-			} else if !blocked {
-				users = append(users, u)
-			}
+		owners, err := actingOwners(ctx, org)
+		if err != nil {
+			return nil, err
 		}
+		users = append(users, owners...)
 	}
 	users = slices.DeleteFunc(users, func(u *user_model.User) bool { return !usable(u) })
 	users, err := mailer.FilterBackupRecipients(ctx, users)

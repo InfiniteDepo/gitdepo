@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"text/template"
@@ -326,7 +327,7 @@ func checkNodes(n parse.Node, inRange bool) error {
 
 // checkPipe refuses what lets a template build a value in memory, however small the template: a variable (assigned
 // to itself it doubles a text each time; only a range may declare its index and element), a function that isn't in
-// allowedFuncs, and a method call with arguments (a time's Format reads the digits of its own result as layout).
+// allowedFuncs, a method that isn't in allowedMethods (checkFields), and a method call with arguments.
 func checkPipe(p *parse.PipeNode, rangeDecl bool) error {
 	if p == nil {
 		return nil
@@ -373,7 +374,54 @@ func checkArg(a parse.Node) error {
 	case *parse.PipeNode:
 		return checkPipe(a, false)
 	case *parse.ChainNode:
-		return checkArg(a.Node)
+		return cmp.Or(checkFields(a.Field), checkArg(a.Node))
+	case *parse.FieldNode:
+		return checkFields(a.Ident)
+	case *parse.VariableNode:
+		return checkFields(a.Ident[1:])
+	}
+	return nil
+}
+
+// allowedMethods are the methods a template may call: they return a number, so there is no text to count.
+var allowedMethods = []string{"Unix"}
+
+// dataMethods are the names of every method of every type a template can reach in its data.
+var dataMethods = methodNames(map[string]bool{}, map[reflect.Type]bool{}, reflect.TypeFor[templateData](), reflect.TypeFor[jsonTemplateData]())
+
+func methodNames(names map[string]bool, seen map[reflect.Type]bool, types ...reflect.Type) map[string]bool {
+	for _, t := range types {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		for m := range t.Methods() {
+			names[m.Name] = true
+		}
+		switch t.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Map:
+			methodNames(names, seen, t.Elem())
+		case reflect.Struct:
+			for f := range t.Fields() {
+				if f.IsExported() {
+					methodNames(names, seen, f.Type)
+				}
+			}
+		}
+		if t.Kind() != reflect.Pointer {
+			methodNames(names, seen, reflect.PointerTo(t))
+		}
+	}
+	return names
+}
+
+// checkFields refuses a name that is a method of any type in the data, whatever value it is read from: what a
+// method returns isn't counted (a text's MarshalJSON is a copy of it), so a template only reads fields.
+func checkFields(idents []string) error {
+	for _, id := range idents {
+		if dataMethods[id] && !slices.Contains(allowedMethods, id) {
+			return util.NewInvalidArgumentErrorf("payload template: the method %s is not allowed", id)
+		}
 	}
 	return nil
 }
