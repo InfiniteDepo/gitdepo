@@ -67,13 +67,15 @@ func overviewJob(t *testing.T, run *actions_model.ActionRun, name string, status
 	return job
 }
 
-func overviewRunner(t *testing.T, ownerID, repoID int64, labels []string, lastOnline timeutil.TimeStamp) {
+func overviewRunner(t *testing.T, ownerID, repoID int64, labels []string, lastOnline timeutil.TimeStamp) int64 {
 	t.Helper()
 	overviewSeq++
-	require.NoError(t, db.Insert(t.Context(), &actions_model.ActionRunner{
+	runner := &actions_model.ActionRunner{
 		UUID: fmt.Sprintf("00000000-0000-0000-0000-%012d", overviewSeq), Name: "r", TokenHash: fmt.Sprintf("hash%d", overviewSeq),
 		OwnerID: ownerID, RepoID: repoID, AgentLabels: labels, LastOnline: lastOnline,
-	}))
+	}
+	require.NoError(t, db.Insert(t.Context(), runner))
+	return runner.ID
 }
 
 func TestOrgOverviewCards(t *testing.T) {
@@ -247,4 +249,34 @@ func TestOrgQueue(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, jobs)
 	assert.Zero(t, total)
+}
+
+// A sticky job of a pinned run only counts its run's runner, as the dispatcher does.
+func TestOrgQueueSticky(t *testing.T) {
+	org, now := overviewSetup(t)
+	w := actions_model.StatusWaiting
+	overviewRunner(t, 0, 0, []string{"linux"}, now-10) // a free global runner
+	online := overviewRunner(t, 3, 0, []string{"linux"}, now-10)
+	offline := overviewRunner(t, 3, 0, []string{"linux"}, now-120)
+
+	job := func(name string, pin int64, sticky actions_model.StickyMode) {
+		run := overviewRun(t, 3, 3, "a.yaml", "refs/heads/main", w, now-1000)
+		_, err := db.GetEngine(t.Context()).Exec("UPDATE action_run SET sticky_runner_id = ? WHERE id = ?", pin, run.ID)
+		require.NoError(t, err)
+		j := overviewJob(t, run, name, w, []string{"linux"}, now-900, 0, 0)
+		_, err = db.GetEngine(t.Context()).Exec("UPDATE action_run_job SET sticky = ? WHERE id = ?", sticky, j.ID)
+		require.NoError(t, err)
+	}
+	job("unpinned", 0, actions_model.StickyFail)
+	job("online", online, actions_model.StickyFail)
+	job("offline", offline, actions_model.StickyFail)
+	job("not sticky", offline, actions_model.StickyNone)
+
+	jobs, _, err := FindOrgQueue(t.Context(), org, nil, true, nil, 50, now)
+	require.NoError(t, err)
+	got := map[string]bool{}
+	for _, j := range jobs {
+		got[j.Job.Name] = j.HasRunner
+	}
+	assert.Equal(t, map[string]bool{"unpinned": true, "online": true, "offline": false, "not sticky": true}, got)
 }

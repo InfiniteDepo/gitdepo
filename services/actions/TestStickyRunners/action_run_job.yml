@@ -1,0 +1,63 @@
+- id: 47351
+  run_id: 34951
+  owner_id: 2
+  repo_id: 62 # test_workflows
+  job_id: build
+  status: 5 # StatusWaiting
+  runs_on: '["debian"]'
+  sticky: 1 # StickyFail
+  attempt: 1
+  task_id: 0
+  handle: sticky-build
+  updated: 1
+  workflow_payload: |
+    "on":
+        push:
+    jobs:
+      build:
+        name: build
+        runs-on: debian
+        steps:
+          - run: echo OK
+- id: 47352
+  run_id: 34951
+  owner_id: 2
+  repo_id: 62 # test_workflows
+  job_id: test
+  status: 5 # StatusWaiting
+  runs_on: '["debian"]'
+  sticky: 1 # StickyFail
+  attempt: 1
+  task_id: 0
+  handle: sticky-test
+  updated: 2
+  workflow_payload: |
+    "on":
+        push:
+    jobs:
+      test:
+        name: test
+        runs-on: debian
+        steps:
+          - run: echo OK
+- id: 47353
+  run_id: 34951
+  owner_id: 2
+  repo_id: 62 # test_workflows
+  job_id: lint
+  status: 5 # StatusWaiting
+  runs_on: '["debian"]'
+  sticky: 0 # StickyNone
+  attempt: 1
+  task_id: 0
+  handle: sticky-lint
+  updated: 3
+  workflow_payload: |
+    "on":
+        push:
+    jobs:
+      lint:
+        name: lint
+        runs-on: debian
+        steps:
+          - run: echo OK

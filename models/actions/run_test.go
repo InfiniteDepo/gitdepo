@@ -498,9 +498,18 @@ func TestPrepareNextAttempt(t *testing.T) {
 					PreviousDuration: time.Minute,
 					Priority:         MaxRunPriority,
 					Prioritize:       true,
+					StickyRunnerID:   7,
+					PreExecutionWarningCodes: []PreExecutionWarning{
+						WarningCodeStickyRunnerLost, WarningCodePermissionsIgnored, WarningCodeStickyRunnerReleased,
+					},
+					PreExecutionWarningDetails: [][]any{{"build"}, {"job", "x"}, {"test"}},
 				}
 
 				require.NoError(t, run.PrepareNextAttempt())
+
+				assert.Zero(t, run.StickyRunnerID, "the next attempt picks its runner anew")
+				assert.Equal(t, []PreExecutionWarning{WarningCodePermissionsIgnored}, run.PreExecutionWarningCodes, "the warnings about an attempt go")
+				assert.Equal(t, [][]any{{"job", "x"}}, run.PreExecutionWarningDetails)
 
 				assert.Equal(t, time.Minute+4*time.Second, run.PreviousDuration)
 				assert.Equal(t, StatusWaiting, run.Status)

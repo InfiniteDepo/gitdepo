@@ -244,21 +244,26 @@ func GetJobEnvironment(sw *jobparser.SingleWorkflow) (*JobEnvironment, error) {
 
 // SetJobEnvironment sets the environment of the job of sw (it survives sw.Marshal, not sw.SetJob).
 func SetJobEnvironment(sw *jobparser.SingleWorkflow, env *JobEnvironment) error {
+	return setJobKey(sw, environmentKey, env)
+}
+
+// setJobKey sets key of the job of sw to v.
+func setJobKey(sw *jobparser.SingleWorkflow, key string, v any) error {
 	job := jobNode(sw)
 	if job == nil {
 		return errors.New("workflow has no job")
 	}
 	var value yaml.Node
-	if err := value.Encode(env); err != nil {
+	if err := value.Encode(v); err != nil {
 		return err
 	}
 	for i := 0; i+1 < len(job.Content); i += 2 {
-		if job.Content[i].Value == environmentKey {
+		if job.Content[i].Value == key {
 			job.Content[i+1] = &value
 			return nil
 		}
 	}
-	job.Content = append(job.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: environmentKey}, &value)
+	job.Content = append(job.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &value)
 	return nil
 }
 

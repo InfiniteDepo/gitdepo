@@ -365,6 +365,7 @@ func GetAvailableJobsForRunner(ctx context.Context, runner *ActionRunner) ([]*Ac
 		Join("INNER", "repo_unit", "action_run_job.repo_id = repo_unit.repo_id").
 		Where("task_id=? AND action_run_job.status=? AND `repo_unit`.type=?", 0, StatusWaiting, unit.TypeActions).
 		And(jobCond).
+		And(stickyCond(runner.ID)).
 		And(repo_model.NotTrashedCond("action_run_job.repo_id")).
 		And(unitCond).
 		Desc("action_run.priority").
