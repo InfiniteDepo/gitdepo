@@ -116,6 +116,7 @@ var auditedWrites = map[string]string{
 	"models/repo.UpdateDefaultBranch":                     "its caller SetRepoDefaultBranch records repo.repository.updated",
 	"modules/repository.UpdateRepository":                 "records repo.repository.updated",
 	"models/snippet.Update":                               "not the user table: a snippet's visibility change records account|org.snippet.visibility_changed",
+	"models/snippet.lockOwner":                            "a no-op UPDATE (is_active = is_active) that only locks the owner's row against a concurrent delete",
 	"modules/repository.ApplyVisibilityChange":            "not the repository table: the actions' is_private follows the recorded visibility change",
 	"services/mirror.checkAndUpdateEmptyRepository":       "records repo.repository.updated (the default branch of a mirror's first sync)",
 	"services/org.ArchiveOrganization":                    "its repositories, counted in org.organization.archived",

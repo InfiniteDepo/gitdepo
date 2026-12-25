@@ -5,6 +5,7 @@ package integration
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,14 +14,20 @@ import (
 	"testing"
 	"time"
 
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
+	"forgejo.org/models/organization"
 	snippet_model "forgejo.org/models/snippet"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+	org_service "forgejo.org/services/org"
 	snippet_service "forgejo.org/services/snippet"
 	user_service "forgejo.org/services/user"
 	"forgejo.org/tests"
@@ -39,6 +46,25 @@ func createSnippet(t *testing.T, session *TestSession, owner int64, title, visib
 	}
 	resp := session.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/-/snippets/new", values), http.StatusSeeOther)
 	return resp.Header().Get("Location")
+}
+
+// snippetHead is the commit of the snippet's branch, "" when it has none.
+func snippetHead(t *testing.T, s *snippet_model.Snippet) string {
+	t.Helper()
+	rev, err := snippet_service.OpenRevision(t.Context(), s, "")
+	if git.IsErrNotExist(err) {
+		return ""
+	}
+	require.NoError(t, err)
+	defer rev.Close()
+	return rev.Commit.ID.String()
+}
+
+// editSnippet posts the edit form on the snippet's current revision.
+func editSnippet(t *testing.T, session *TestSession, link string, values url.Values, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	values.Set("last_commit", snippetHead(t, snippetByLink(t, link)))
+	return session.MakeRequest(t, NewRequestWithURLValues(t, "POST", link+"/edit", values), status)
 }
 
 func snippetByLink(t *testing.T, link string) *snippet_model.Snippet {
@@ -76,29 +102,51 @@ func TestSnippetWeb(t *testing.T) {
 	t.Run("private is hidden", func(t *testing.T) {
 		other.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
 		other.MakeRequest(t, NewRequest(t, "GET", link+"/raw/main/run.sh"), http.StatusNotFound)
+		other.MakeRequest(t, NewRequest(t, "GET", link+"/revisions"), http.StatusNotFound)
+		other.MakeRequest(t, NewRequest(t, "GET", link+"/revisions/"+snippetHead(t, s)), http.StatusNotFound)
+		MakeRequest(t, NewRequest(t, "GET", link+"/revisions/"+snippetHead(t, s)), http.StatusNotFound)
 		MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
 		assert.NotContains(t, other.MakeRequest(t, NewRequest(t, "GET", "/explore/snippets"), http.StatusOK).Body.String(), link)
 		other.MakeRequest(t, NewRequestWithValues(t, "POST", link+"/edit", map[string]string{"title": "x"}), http.StatusNotFound)
 	})
 
+	t.Run("owner and id must match", func(t *testing.T) {
+		wrong := "/user4/-/snippets/" + strconv.FormatInt(s.ID, 10)
+		for _, path := range []string{"", "/raw/main/run.sh", "/revisions", "/revisions/" + snippetHead(t, s), "/edit"} {
+			owner.MakeRequest(t, NewRequest(t, "GET", wrong+path), http.StatusNotFound)
+		}
+		owner.MakeRequest(t, NewRequestWithValues(t, "POST", wrong+"/delete", map[string]string{"confirm": "on"}), http.StatusNotFound)
+		MakeRequest(t, NewRequest(t, "GET", wrong+".git/info/refs?service=git-upload-pack").AddBasicAuth("user2"), http.StatusNotFound)
+		unittest.AssertExistsAndLoadBean(t, &snippet_model.Snippet{ID: s.ID})
+	})
+
 	t.Run("edit and history", func(t *testing.T) {
-		owner.MakeRequest(t, NewRequestWithURLValues(t, "POST", link+"/edit", url.Values{
+		stale := snippetHead(t, s)
+		editSnippet(t, owner, link, url.Values{
 			"title": {"Deploy helper"}, "visibility": {"internal"}, "message": {"Say bye"},
 			"file_name": {"run.sh"}, "file_content": {"echo bye\n"},
-		}), http.StatusSeeOther)
+		}, http.StatusSeeOther)
 		s = snippetByLink(t, link)
 		assert.Equal(t, snippet_model.VisibilityInternal, s.Visibility)
+
+		// an edit of the revision before is refused
+		body := owner.MakeRequest(t, NewRequestWithURLValues(t, "POST", link+"/edit", url.Values{
+			"title": {"Lost"}, "visibility": {"internal"}, "last_commit": {stale},
+			"file_name": {"run.sh"}, "file_content": {"echo lost\n"},
+		}), http.StatusUnprocessableEntity).Body.String()
+		assert.Contains(t, body, "changed meanwhile")
+		assert.Equal(t, "Deploy helper", snippetByLink(t, link).Title)
 
 		rev, err := snippet_service.OpenRevision(t.Context(), s, "")
 		require.NoError(t, err)
 		head := rev.Commit.ID.String()
-		files, err := rev.Files()
+		files, _, err := rev.Files()
 		rev.Close()
 		require.NoError(t, err)
 		require.Len(t, files, 1)
 		assert.Equal(t, "run.sh", files[0].Name)
 
-		body := owner.MakeRequest(t, NewRequest(t, "GET", link+"/revisions"), http.StatusOK).Body.String()
+		body = owner.MakeRequest(t, NewRequest(t, "GET", link+"/revisions"), http.StatusOK).Body.String()
 		assert.Contains(t, body, "Say bye")
 		assert.Contains(t, body, "Create snippet")
 
@@ -107,6 +155,16 @@ func TestSnippetWeb(t *testing.T) {
 		assert.Contains(t, body, "notes.md") // removed in this revision
 		owner.MakeRequest(t, NewRequest(t, "GET", link+"/revisions/"+strings.Repeat("0", 40)), http.StatusNotFound)
 		owner.MakeRequest(t, NewRequest(t, "GET", link+"/revisions/main%20--output=x"), http.StatusNotFound)
+		owner.MakeRequest(t, NewRequest(t, "GET", link+"/revisions/"+head[:7]), http.StatusOK)
+	})
+
+	t.Run("line ends", func(t *testing.T) {
+		crlf := createSnippet(t, owner, 2, "Windows", "private", "a.txt", "one\r\ntwo\r\n", "b.txt", "\nleading newline\n")
+		assert.Equal(t, "one\ntwo\n", owner.MakeRequest(t, NewRequest(t, "GET", crlf+"/raw/main/a.txt"), http.StatusOK).Body.String())
+		assert.Equal(t, "\nleading newline\n", owner.MakeRequest(t, NewRequest(t, "GET", crlf+"/raw/main/b.txt"), http.StatusOK).Body.String())
+		// the form keeps the leading newline: browsers drop one right after <textarea>
+		body := owner.MakeRequest(t, NewRequest(t, "GET", crlf+"/edit"), http.StatusOK).Body.String()
+		assert.Contains(t, body, "spellcheck=\"false\">\n\nleading newline")
 	})
 
 	t.Run("internal is hidden from anonymous users", func(t *testing.T) {
@@ -147,6 +205,30 @@ func TestSnippetWeb(t *testing.T) {
 		exist, err := util.IsExist(orgSnippet.RepoPath())
 		require.NoError(t, err)
 		assert.False(t, exist)
+	})
+
+	t.Run("archived organization", func(t *testing.T) {
+		orgLink := createSnippet(t, owner, 3, "Archived notes", "internal", "a.txt", "a\n")
+		require.NoError(t, user_model.UpdateUserCols(t.Context(), &user_model.User{ID: 3, IsArchived: true}, "is_archived"))
+		defer func() {
+			require.NoError(t, user_model.UpdateUserCols(t.Context(), &user_model.User{ID: 3}, "is_archived"))
+		}()
+		owner.MakeRequest(t, NewRequest(t, "GET", orgLink), http.StatusOK)
+		assert.NotContains(t, owner.MakeRequest(t, NewRequest(t, "GET", "/-/snippets/new"), http.StatusOK).Body.String(), `value="3"`)
+		owner.MakeRequest(t, NewRequestWithURLValues(t, "POST", "/-/snippets/new", url.Values{
+			"owner": {"3"}, "title": {"x"}, "visibility": {"private"}, "file_name": {"a"}, "file_content": {"a"},
+		}), http.StatusUnprocessableEntity)
+		owner.MakeRequest(t, NewRequest(t, "GET", orgLink+"/edit"), http.StatusNotFound)
+	})
+
+	t.Run("maintenance read-only", func(t *testing.T) {
+		defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+		owner.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+		editSnippet(t, owner, link, url.Values{
+			"title": {"In maintenance"}, "visibility": {"internal"}, "file_name": {"run.sh"}, "file_content": {"x"},
+		}, http.StatusSeeOther)
+		assertMaintenanceFlash(t, owner)
+		assert.Equal(t, "Deploy helper", snippetByLink(t, link).Title)
 	})
 
 	t.Run("disabled", func(t *testing.T) {
@@ -200,7 +282,83 @@ func TestSnippetGit(t *testing.T) {
 			resp := owner.MakeRequest(t, NewRequest(t, "GET", link+"/raw/main/b.txt"), http.StatusOK)
 			assert.Equal(t, "pushed\n", resp.Body.String())
 			// deleting the branch is refused
-			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", ":main"), "deletion prohibited")
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", ":main"), "can't be deleted")
+		})
+
+		t.Run("only the branch main", func(t *testing.T) {
+			dir := clone(t, "user2", userPassword)
+			commitSnippetFile(t, dir, "c.txt", "other branch\n")
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "HEAD:refs/heads/other"), "only ref you can push")
+			_, _, err := git.NewCommand(t.Context(), "tag", "v1").RunStdString(&git.RunOpts{Dir: dir})
+			require.NoError(t, err)
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "v1"), "only ref you can push")
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "HEAD:refs/for/main"), "only ref you can push")
+		})
+
+		t.Run("limited tokens", func(t *testing.T) {
+			publicOnly := getTokenForLoggedInUser(t, owner, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopePublicOnly)
+			require.Error(t, git.Clone(t.Context(), snippetGitURL(u, link, "user2", publicOnly).String(), t.TempDir(), git.CloneRepoOptions{}))
+			repoLimited := createFineGrainedRepoAccessToken(t, "user2", []auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteRepository}, []int64{1})
+			require.Error(t, git.Clone(t.Context(), snippetGitURL(u, link, "user2", repoLimited).String(), t.TempDir(), git.CloneRepoOptions{}))
+		})
+
+		t.Run("reads and pushes are recorded", func(t *testing.T) {
+			audit_model.ResetActivity()
+			since := auditSinceID(t)
+			dir := clone(t, "user2", userPassword)
+			commitSnippetFile(t, dir, "d.txt", "recorded\n")
+			doGitPushTestRepository(dir, "origin", "main")(t)
+			var actions []string
+			require.NoError(t, db.GetEngine(t.Context()).Table("audit_event").Cols("action").
+				Where("id > ? AND target_type = ? AND target_id = ?", since, "snippet", s.ID).OrderBy("id").Find(&actions))
+			// a clone with protocol v2 reads twice (refs, then objects)
+			require.NotEmpty(t, actions)
+			assert.Equal(t, "activity.git.read", actions[0])
+			assert.Equal(t, "activity.git.push", actions[len(actions)-1])
+		})
+
+		t.Run("web edits keep what git pushed", func(t *testing.T) {
+			dir := clone(t, "user2", userPassword)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "tool.sh"), []byte("#!/bin/sh\n"), 0o755))
+			require.NoError(t, os.Symlink("a.txt", filepath.Join(dir, "link")))
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, "sub"), 0o755))
+			commitSnippetFile(t, dir, "sub/inner.txt", "inner\n")
+			doGitPushTestRepository(dir, "origin", "main")(t)
+
+			values := url.Values{"title": {"Git snippet"}, "visibility": {"internal"}}
+			for _, name := range []string{"a.txt", "b.txt", "d.txt", "tool.sh"} {
+				values.Add("file_name", name)
+				values.Add("file_content", "edited "+name+"\n")
+			}
+			editSnippet(t, owner, link, values, http.StatusSeeOther)
+			tree, _, err := git.NewCommand(t.Context(), "ls-tree", "main").RunStdString(&git.RunOpts{Dir: s.RepoPath()})
+			require.NoError(t, err)
+			assert.Regexp(t, `100755 blob \w+\ttool.sh`, tree)
+			assert.Regexp(t, `120000 blob \w+\tlink`, tree)
+			assert.Regexp(t, `040000 tree \w+\tsub`, tree)
+
+			// a file that isn't text is changed only with git
+			_, _, err = git.NewCommand(t.Context(), "pull", "origin", "main").RunStdString(&git.RunOpts{Dir: dir})
+			require.NoError(t, err)
+			commitSnippetFile(t, dir, "image.bin", "\x00\x01\x02")
+			doGitPushTestRepository(dir, "origin", "main")(t)
+			owner.MakeRequest(t, NewRequest(t, "GET", link+"/edit"), http.StatusSeeOther)
+			body := editSnippet(t, owner, link, url.Values{
+				"title": {"Git snippet"}, "visibility": {"internal"}, "file_name": {"a.txt"}, "file_content": {"x"},
+			}, http.StatusUnprocessableEntity).Body.String()
+			assert.Contains(t, body, "can&#39;t be edited here")
+			assert.Contains(t, owner.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK).Body.String(), "This file is not text.")
+
+			// a page shows at most MAX_FILES files
+			defer test.MockVariableValue(&setting.Snippets.MaxFiles, 2)()
+			assert.Contains(t, owner.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK).Body.String(), "more files are not shown")
+		})
+
+		t.Run("maintenance read-only", func(t *testing.T) {
+			defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+			dir := clone(t, "user2", userPassword)
+			commitSnippetFile(t, dir, "e.txt", "in maintenance\n")
+			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "main"), "503")
 		})
 
 		t.Run("a push larger than the limit is refused", func(t *testing.T) {
@@ -208,6 +366,30 @@ func TestSnippetGit(t *testing.T) {
 			dir := clone(t, "user2", userPassword)
 			commitSnippetFile(t, dir, "big.txt", strings.Repeat("random-ish content "+time.Now().String(), 200))
 			assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "main"), "maximum allowed size")
+		})
+
+		t.Run("revision limits", func(t *testing.T) {
+			fresh := createSnippet(t, owner, 2, "Limits", "private", "a.txt", "a\n")
+			v := snippetGitURL(u, fresh, "user2", userPassword)
+			push := func(t *testing.T, files int, content string) string {
+				dir := t.TempDir()
+				require.NoError(t, git.Clone(t.Context(), v.String(), dir, git.CloneRepoOptions{}))
+				doGitSetRemoteURL(dir, "origin", v)(t)
+				for i := range files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "f"+strconv.Itoa(i)), []byte(content), 0o644))
+				}
+				commitSnippetFile(t, dir, "a.txt", "changed\n")
+				return doGitPushTestRepositoryFail(t, dir, "origin", "main")
+			}
+			t.Run("files", func(t *testing.T) {
+				defer test.MockVariableValue(&setting.Snippets.MaxFiles, 3)()
+				assert.Contains(t, push(t, 3, "x"), "at most 3 files")
+			})
+			t.Run("bytes of a revision", func(t *testing.T) {
+				// one compressed blob in many files: a small pack, a large revision
+				defer test.MockVariableValue(&setting.Snippets.MaxSize, 4000)()
+				assert.Contains(t, push(t, 10, strings.Repeat("a", 1000)), "at most 4000 bytes together")
+			})
 		})
 
 		t.Run("a private snippet is not found for others", func(t *testing.T) {
@@ -233,6 +415,33 @@ func commitSnippetFile(t *testing.T, dir, name, content string) {
 	require.NoError(t, git.AddChanges(dir, true))
 	sig := &git.Signature{Name: "test", Email: "test@example.com", When: time.Now()}
 	require.NoError(t, git.CommitChanges(dir, git.CommitChangesOptions{Committer: sig, Author: sig, Message: "add " + name}))
+}
+
+func TestSnippetTrashedOwner(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	u := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 8})
+	s := &snippet_model.Snippet{Title: "trashed", Visibility: snippet_model.VisibilityPublic}
+	require.NoError(t, snippet_service.Create(t.Context(), u, u, s, []snippet_service.File{{Name: "a.txt", Content: "a"}}))
+	MakeRequest(t, NewRequest(t, "GET", s.Link()), http.StatusOK)
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET trashed_unix = ? WHERE id = ?", timeutil.TimeStampNow(), u.ID)
+	require.NoError(t, err)
+	MakeRequest(t, NewRequest(t, "GET", s.Link()), http.StatusNotFound)
+	MakeRequest(t, NewRequest(t, "GET", s.Link()+"/raw/main/a.txt"), http.StatusNotFound)
+	assert.NotContains(t, MakeRequest(t, NewRequest(t, "GET", "/explore/snippets"), http.StatusOK).Body.String(), s.Link())
+}
+
+func TestSnippetOrgDelete(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	owner := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	org := &organization.Organization{Name: "snippet-org", Visibility: structs.VisibleTypePublic}
+	require.NoError(t, organization.CreateOrganization(t.Context(), org, owner))
+	s := &snippet_model.Snippet{Title: "team"}
+	require.NoError(t, snippet_service.Create(t.Context(), owner, org.AsUser(), s, []snippet_service.File{{Name: "a.txt", Content: "a"}}))
+	require.NoError(t, org_service.DeleteOrganization(t.Context(), org, false))
+	unittest.AssertNotExistsBean(t, &snippet_model.Snippet{ID: s.ID})
+	exist, err := util.IsExist(snippet_model.OwnerPath(org.ID))
+	require.NoError(t, err)
+	assert.False(t, exist)
 }
 
 func TestSnippetUserDelete(t *testing.T) {

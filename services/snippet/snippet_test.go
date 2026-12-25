@@ -11,6 +11,7 @@ import (
 	"forgejo.org/modules/test"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestValidName(t *testing.T) {
@@ -25,7 +26,7 @@ func TestValidName(t *testing.T) {
 func TestValidate(t *testing.T) {
 	defer test.MockVariableValue(&setting.Snippets.MaxSize, 10)()
 	ok := []File{{Name: "a", Content: "12345"}, {Name: "b", Content: "12345"}}
-	assert.NoError(t, Validate("title", ok))
+	require.NoError(t, Validate("title", ok))
 	for key, files := range map[string][]File{
 		"snippets.error.files":          nil,
 		"snippets.error.file_duplicate": {{Name: "a"}, {Name: "A"}},
@@ -36,4 +37,16 @@ func TestValidate(t *testing.T) {
 	}
 	assert.Equal(t, ErrInvalid{"snippets.error.title"}, Validate(" ", ok))
 	assert.Equal(t, ErrInvalid{"snippets.error.files"}, Validate("t", make([]File, setting.Snippets.MaxFiles+1)))
+}
+
+func TestLimitedWriter(t *testing.T) {
+	w := &limitedWriter{max: 5}
+	n, err := w.Write([]byte("abc"))
+	assert.Equal(t, 3, n)
+	require.NoError(t, err)
+	n, err = w.Write([]byte("defg"))
+	assert.Equal(t, 2, n)
+	require.ErrorIs(t, err, errDiffTooLarge) // stops git
+	assert.Equal(t, "abcde", string(w.buf))
+	assert.True(t, w.cut)
 }
