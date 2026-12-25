@@ -26133,7 +26133,7 @@
           },
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -29220,7 +29220,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
