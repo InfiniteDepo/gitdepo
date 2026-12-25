@@ -37,9 +37,13 @@ var ErrEphemeralRunnerHasAssignedTask = errors.New("ephemeral runner already has
 // variables (it was deleted after the release) fails and the runner gets the next one, or none: such a job never
 // stops the runner from taking the others.
 func PickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKey, handle *string) (*runnerv1.Task, error) {
+	ctx = WithResolveDeadline(ctx)
 	for range maxFailedPicks {
 		task, job, err := pickTask(ctx, runner, requestKey, handle)
 		if errors.Is(err, errSecretReference) {
+			if resolveDeadlinePassed(ctx) {
+				break // the request's budget is used up: the runner asks again
+			}
 			continue // the job failed
 		}
 		if !errors.Is(err, errEnvironmentNotReleased) || job == nil {
@@ -182,6 +186,7 @@ func IsNoTaskAvailable(err error) bool {
 }
 
 func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*runnerv1.Task, error) {
+	ctx = WithResolveDeadline(ctx)
 	retval := make([]*runnerv1.Task, 0, len(tasks))
 	var failed []*actions_model.ActionTask    // tasks whose environment is gone
 	var recovered []*actions_model.ActionTask // tasks with secret references, at their index in retval (nil: none)

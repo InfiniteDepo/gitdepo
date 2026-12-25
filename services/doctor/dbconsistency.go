@@ -252,6 +252,16 @@ func checkDBConsistency(ctx context.Context, logger log.Logger, autofix bool) er
 				return -1, nil
 			},
 		},
+		// find grants to reference a vault whose owner, project or repository is gone
+		consistencyCheck{
+			Name: "Secret reference grants without existing owner, project or repository",
+			Counter: func(ctx context.Context) (int64, error) {
+				return db.GetEngine(ctx).Table("secret_reference_grant").Where(orphanedGrantCond).Count()
+			},
+			Fixer: func(ctx context.Context) (int64, error) {
+				return db.GetEngine(ctx).Table("secret_reference_grant").Where(orphanedGrantCond).Delete()
+			},
+		},
 		// find project deploy keys without existing project
 		consistencyCheck{
 			Name: "Project deploy keys without existing project",
@@ -331,6 +341,16 @@ func init() {
 		Priority:  3,
 	})
 }
+
+// orphanedGrantCond matches the secret reference grants whose owner is gone, and the project and repository grants
+// whose project or repository is.
+var orphanedGrantCond = builder.Or(
+	builder.NotExists(builder.Select("1").From("`user`").Where(builder.Expr("`user`.id = secret_reference_grant.owner_id"))),
+	builder.And(builder.Eq{"repo_id": 0}, builder.Neq{"group_id": 0}, builder.NotExists(builder.Select("1").From("repo_group").
+		Where(builder.Expr("repo_group.id = secret_reference_grant.group_id AND repo_group.owner_id = secret_reference_grant.owner_id")))),
+	builder.And(builder.Neq{"repo_id": 0}, builder.NotExists(builder.Select("1").From("repository").
+		Where(builder.Expr("repository.id = secret_reference_grant.repo_id")))),
+)
 
 // orphanedGroupRowsCond matches the project rows of table (secret, action_variable, org_deploy_key) whose project is
 // gone, belongs to another organization, or whose owner (ownerCol) is not an organization.

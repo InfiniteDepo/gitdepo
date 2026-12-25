@@ -172,6 +172,8 @@ jobs:
 		}), http.StatusSeeOther)
 		moved := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID})
 		require.EqualValues(t, 3, moved.OwnerID)
+		// the grant was made for the repository at user2: it doesn't follow it, or come back if it returns
+		unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: grant.ID})
 
 		assert.Nil(t, runner.maybeFetchTask(t))
 		var job actions_model.ActionRunJob
@@ -186,9 +188,12 @@ jobs:
 		}), http.StatusBadRequest)
 		assert.Contains(t, resp.Body.String(), "No grant allows")
 
+		// a grant of the repository at its new owner goes when the repository is deleted
+		regrant := &secret_model.ReferenceGrant{ConnectionID: conn.ID, Vault: "https://kv1.vault.azure.net", SecretPattern: "db-*", OwnerID: moved.OwnerID, RepoID: moved.ID}
+		require.NoError(t, secret_model.InsertGrant(t.Context(), regrant))
 		session.MakeRequest(t, NewRequestWithValues(t, "POST", moved.Link()+"/settings", map[string]string{
 			"action": "delete", "repo_name": moved.FullName(),
 		}), http.StatusSeeOther)
-		unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: grant.ID})
+		unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: regrant.ID})
 	})
 }

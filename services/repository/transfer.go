@@ -23,6 +23,7 @@ import (
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
@@ -294,6 +295,10 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 	}
 	if err := auth_model.DropOwnedAccessTokensOfTransferredRepo(ctx, repo.ID); err != nil {
 		return fmt.Errorf("DropOwnedAccessTokensOfTransferredRepo: %w", err)
+	}
+	// a grant to reference a vault was made for the repository where it was: it doesn't follow it, or come back with it
+	if _, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID}); err != nil {
+		return fmt.Errorf("delete secret reference grants: %w", err)
 	}
 	oldKeyIDs := make([]int64, 0, len(oldOrgKeys))
 	for _, key := range oldOrgKeys {

@@ -4,8 +4,10 @@
 package actions
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
@@ -136,10 +138,49 @@ __metadata:
 		assert.Equal(t, map[string]string{"UPPER": "hunter2!", "USER": "alice", "SAME": "true", "PLAIN": "the sky is blue"}, withoutTokens(secrets))
 	})
 
-	t.Run("The references of a task share a time budget", func(t *testing.T) {
+	// with secrets: inherit, the inner job's names decide: a reference it doesn't read is not resolved, even a failing one
+	t.Run("An inherited reference the reusable workflow doesn't name is not resolved", func(t *testing.T) {
+		broken, err := secret_model.InsertSecretReference(ctx, 2, 0, 0, 0, "BROKEN", &secret_model.Reference{
+			Provider: secret_model.ProviderAzureKeyVault, ConnectionID: c.ID, Vault: vault, Name: "db-missing",
+		})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, secret_model.DeleteSecret(ctx, broken)) }()
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_run_job SET workflow_payload = ? WHERE id = 611", `"on":
+  workflow_dispatch:
+jobs:
+  invoke-reusable:
+    uses: ./.forgejo/workflows/produce-specific.yml
+    secrets: inherit
+__metadata:
+  workflow_call_id: b5a9f46f1f2513d7777fde50b169d323a6519e349cc175484c947ac315a209ed
+`)
+		require.NoError(t, err)
+		job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: 610})
+		job.WorkflowPayload = []byte(strings.Replace(string(job.WorkflowPayload), `echo "OK!"`, "echo ${{ secrets.DB }}", 1))
+		require.NoError(t, job.LoadRun(ctx))
+		require.NoError(t, job.Run.LoadRepo(ctx))
+		secrets, msg := resolveSecretReferences(ctx, &actions_model.ActionTask{ID: 79, JobID: job.ID, Job: job})
+		assert.Empty(t, msg)
+		assert.Equal(t, "hunter2", secrets["DB"])
+		assert.NotContains(t, secrets, "BROKEN")
+		assert.NotContains(t, secrets, "DB_JSON")
+		for _, get := range fake.Gets() {
+			assert.NotContains(t, get, "db-missing")
+		}
+	})
+
+	t.Run("The references of a fetch request share a time budget", func(t *testing.T) {
 		defer test.MockVariableValue(&ResolveBudget, 0)()
 		_, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
 		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: the store did not answer in time.", msg)
+
+		// a request's deadline is set once: a later task of the same request gets what is left of it, not a new one
+		rctx := WithResolveDeadline(ctx)
+		ResolveBudget = time.Hour
+		assert.True(t, resolveDeadlinePassed(WithResolveDeadline(rctx)))
+		_, msg = resolveSecretReferences(rctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
+		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: the store did not answer in time.", msg)
+		assert.False(t, resolveDeadlinePassed(WithResolveDeadline(ctx)))
 	})
 
 	t.Run("Revoked grant fails the job", func(t *testing.T) {
@@ -151,4 +192,18 @@ __metadata:
 		require.NotEmpty(t, entries)
 		assert.Contains(t, entries[len(entries)-1].Data, `"reason":"no_grant"`)
 	})
+}
+
+// A task whose reference failed is stopped even when the runner gave up on the request (its context is cancelled).
+func TestFailTaskForSecretAfterCancel(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	task := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+	require.Equal(t, actions_model.StatusRunning, task.Status)
+	task.LogFilename, task.LogSize, task.LogLength, task.LogIndexes = "fail-after-cancel.log", 0, 0, nil // the fixture's log file doesn't exist
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(t, failTaskForSecret(ctx, task, "The secret DB could not be read from Azure Key Vault: the store did not answer in time."))
+	task = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+	assert.Equal(t, actions_model.StatusFailure, task.Status)
+	assert.EqualValues(t, 1, task.LogLength)
 }
