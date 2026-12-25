@@ -524,6 +524,10 @@ func DeleteOrganization(ctx context.Context, org *Organization) error {
 	); err != nil {
 		return fmt.Errorf("DeleteBeans: %w", err)
 	}
+	// review labels of the organization (models/issues imports this package); its repositories and their votes are gone
+	if _, err := db.GetEngine(ctx).Exec("DELETE FROM review_label WHERE owner_id = ? AND repo_id = 0", org.ID); err != nil {
+		return err
+	}
 
 	// the patterns stay as tombstones: repositories transferred out earlier label their alerts with them
 	if err := secretscan_model.TombstoneOwnerPatterns(ctx, org.ID); err != nil {

@@ -130,6 +130,7 @@ func TestReviewLabels(t *testing.T) {
 			vote(writer, http.StatusForbidden, &api.ReviewLabelVote{Label: "QA", Value: 1})       // not listed
 			vote(writer, http.StatusUnprocessableEntity, &api.ReviewLabelVote{Label: "Verified", Value: 2})
 			vote(writer, http.StatusUnprocessableEntity, &api.ReviewLabelVote{Label: "Nope", Value: 1})
+			call(writer, "POST", repoAPI+"/pulls/1/reviews", &api.CreatePullReviewOptions{Event: api.ReviewStatePending, Labels: []*api.ReviewLabelVote{{Label: "Verified", Value: 1}}}, http.StatusUnprocessableEntity)
 			vote(reader, http.StatusOK, &api.ReviewLabelVote{Label: "QA", Value: 1}) // listed, read access is enough
 			assert.NotEmpty(t, labelVetoes(), "nothing counted on Verified")
 

@@ -13,6 +13,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/cache"
+	"forgejo.org/modules/git"
 )
 
 // CountedVote is a current review label vote that counts.
@@ -42,15 +43,17 @@ func CountedReviewLabelVotes(ctx context.Context, pr *issues_model.PullRequest) 
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return nil, err
 	}
+	labels, err := issues_model.GetReviewLabels(ctx, pr.BaseRepo)
+	if err != nil || len(labels) == 0 {
+		return nil, err
+	}
 	head, err := issues_model.PullHeadCommitID(ctx, pr)
-	if err != nil {
+	if git.IsErrNotExist(err) {
+		head = "" // no head: votes of a label that resets on push don't count
+	} else if err != nil {
 		return nil, err
 	}
 	return cache.GetWithContextCache(ctx, "review_label_votes", fmt.Sprintf("%d:%s", pr.ID, head), func() ([]*LabelVotes, error) {
-		labels, err := issues_model.GetReviewLabels(ctx, pr.BaseRepo)
-		if err != nil || len(labels) == 0 {
-			return nil, err
-		}
 		votes, err := issues_model.GetCurrentReviewLabelVotes(ctx, pr.IssueID)
 		if err != nil {
 			return nil, err
@@ -69,7 +72,7 @@ func CountedReviewLabelVotes(ctx context.Context, pr *issues_model.PullRequest) 
 			for _, v := range votes {
 				i := slices.IndexFunc(voters, func(u *user_model.User) bool { return u.ID == v.VoterID })
 				if v.LabelID != l.ID || i < 0 || !voters[i].IsActive || voters[i].ProhibitLogin || pr.Issue.IsPoster(v.VoterID) ||
-					(l.ResetOnPush && v.CommitID != head) {
+					(l.ResetOnPush && (head == "" || v.CommitID != head)) {
 					continue
 				}
 				if ok, err := issues_model.MayVote(ctx, l, pr.BaseRepo, voters[i], v.Value); err != nil {

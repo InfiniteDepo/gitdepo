@@ -435,7 +435,10 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 		return nil, nil, err
 	}
 	var votes []*issues_model.ReviewLabelVote
-	if len(labelVotes) > 0 {
+	if len(labelVotes) > 0 && len(labelVotes[0]) > 0 {
+		if reviewType == issues_model.ReviewTypePending {
+			return nil, nil, util.NewInvalidArgumentErrorf("a pending review can't vote on review labels: vote when you submit it")
+		}
 		var err error
 		if votes, err = issues_model.CheckReviewLabelVotes(ctx, doer, issue, labelVotes[0]); err != nil {
 			return nil, nil, err
