@@ -24,6 +24,9 @@ import (
 // MaxAllowedIPs caps the entries of a token's IP allow-list.
 const MaxAllowedIPs = 64
 
+// MaxEchoedAllowedIP caps, in characters, the refused entry an allow-list error repeats.
+const MaxEchoedAllowedIP = 64
+
 // AgentMaxLifetimeDays is the longest an agent token may live, whatever the instance's expiry policy allows.
 const AgentMaxLifetimeDays = 365
 
@@ -68,6 +71,7 @@ func (t *AccessToken) IsDisabled() bool {
 // IPv6 clients, and one shorter than /96 that covers the mapped range (::/0) is refused: it could never match the
 // IPv4 clients it seems to include.
 func ParseAllowedIPs(entries []string) (string, error) {
+	echoAllowedIP := func(e string) string { return util.TruncateRunes(util.StripControl(e), MaxEchoedAllowedIP) }
 	if len(entries) > MaxAllowedIPs {
 		return "", fmt.Errorf("%w: at most %d entries", ErrAllowedIPs, MaxAllowedIPs)
 	}
@@ -81,18 +85,18 @@ func ParseAllowedIPs(entries []string) (string, error) {
 		if strings.Contains(e, "/") {
 			var err error
 			if p, err = netip.ParsePrefix(e); err != nil {
-				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, util.StripControl(e))
+				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, echoAllowedIP(e))
 			}
 		} else {
 			a, err := netip.ParseAddr(e)
 			if err != nil || a.Zone() != "" {
-				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, util.StripControl(e))
+				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, echoAllowedIP(e))
 			}
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
 		if p.Bits() < 96 && p.Masked().Contains(mappedIPv4) {
 			// IPv4 clients are matched as IPv4 (AllowsIP unmaps them), so such an entry would never match them
-			return "", fmt.Errorf("%w: %q covers IPv4-mapped addresses, list IPv4 ranges as IPv4", ErrAllowedIPs, util.StripControl(e))
+			return "", fmt.Errorf("%w: %q covers IPv4-mapped addresses, list IPv4 ranges as IPv4", ErrAllowedIPs, echoAllowedIP(e))
 		}
 		if p.Addr().Is4In6() {
 			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)

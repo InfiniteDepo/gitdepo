@@ -17,6 +17,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -115,7 +116,10 @@ func TestAgentTokens(t *testing.T) {
 		assert.Equal(t, "user2", out.DisabledBy)
 		assert.NotNil(t, out.DisabledAt)
 		assert.Equal(t, agent.ID, auditOne(t, since, "credential.access_token.disabled").TargetID)
+		audit_model.ResetActivity()
+		since = auditMaxID(t)
 		assert.Equal(t, http.StatusUnauthorized, use(t, agent.Token))
+		tokenRefused(t, since, agent.ID, "token_disabled")
 
 		// access reviews show it, disabled
 		var rows []*api.AccessRow
@@ -149,7 +153,10 @@ func TestAgentTokens(t *testing.T) {
 		get := func(ip string) int {
 			return MakeRequest(t, from(ip, NewRequest(t, "GET", "/api/v1/repos/org3/repo3").AddTokenAuth(agent.Token)), NoExpectedStatus).Code
 		}
+		audit_model.ResetActivity()
+		since := auditMaxID(t)
 		assert.Equal(t, http.StatusUnauthorized, get("198.51.100.1"))
+		tokenRefused(t, since, agent.ID, "ip_not_allowed")
 		assert.NotEqual(t, http.StatusUnauthorized, get("203.0.113.9"))
 		// a client address that can't be read is outside any list
 		resp := MakeRequest(t, NewRequest(t, "GET", "/api/v1/repos/org3/repo3").AddTokenAuth(agent.Token), http.StatusUnauthorized)
@@ -157,7 +164,7 @@ func TestAgentTokens(t *testing.T) {
 
 		path := fmt.Sprintf("%s/%d", projectPath, agent.ID)
 		edit(t, path, owner, api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"300.1.1.1"}}, http.StatusUnprocessableEntity)
-		since := auditMaxID(t)
+		since = auditMaxID(t)
 		out := edit(t, path, owner, api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"198.51.100.0/24", "2001:db8::/32"}}, http.StatusOK)
 		assert.Equal(t, []string{"198.51.100.0/24", "2001:db8::/32"}, out.AllowedIPs)
 		e := auditOne(t, since, "credential.access_token.updated")
@@ -227,10 +234,15 @@ func TestAgentTokens(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusOK, v2("203.0.113.9"))
 		// a JWT minted from an allowed address is no good elsewhere
+		audit_model.ResetActivity()
+		since := auditMaxID(t)
 		assert.Equal(t, http.StatusUnauthorized, v2("198.51.100.1"))
+		tokenRefused(t, since, agent.ID, "ip_not_allowed")
 		// nor once its token is disabled
 		MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/disable", agent.ID)).AddTokenAuth(owner), http.StatusNoContent)
+		since = auditMaxID(t)
 		assert.Equal(t, http.StatusUnauthorized, v2("203.0.113.9"))
+		tokenRefused(t, since, agent.ID, "token_disabled")
 	})
 
 	// disabling, like revoking, stays possible where nothing else may change: read-only maintenance, an archived org
@@ -244,6 +256,26 @@ func TestAgentTokens(t *testing.T) {
 		webTok := create(t, "/api/v1/orgs/org3/tokens", api.CreateOwnedAccessTokenOption{
 			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
 		}, http.StatusCreated)
+		// a repository in a project, for the project mount of the repository routes
+		sys := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		group, err := repo_model.CreateRepoGroup(sys, org3, "tokproj", "")
+		require.NoError(t, err)
+		_, err = repo_service.CreateRepositoryDirectly(sys, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2}), org3, repo_service.CreateRepoOptions{Name: "tokrepo", GroupID: group.ID})
+		require.NoError(t, err)
+		projTok := create(t, "/api/v1/repos/org3/tokproj/tokrepo/-/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
+		}, http.StatusCreated)
+		repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "repo3"})
+		// every repository mount of the token routes
+		mounts := []struct {
+			tok  *api.AccessToken
+			path string
+		}{
+			{repoTok, fmt.Sprintf("/api/v1/repos/org3/repo3/tokens/%d", repoTok.ID)},
+			{repoTok, fmt.Sprintf("/api/v1/repositories/%d/tokens/%d", repo3.ID, repoTok.ID)},
+			{projTok, fmt.Sprintf("/api/v1/repos/org3/tokproj/tokrepo/-/tokens/%d", projTok.ID)},
+		}
 		disabled := func(id int64) bool {
 			return unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: id}).IsDisabled()
 		}
@@ -258,6 +290,7 @@ func TestAgentTokens(t *testing.T) {
 			set(t, orgTok, "org", false)
 			set(t, repoTok, "repo", false)
 			set(t, webTok, "web", true)
+			set(t, projTok, "project repo", true)
 
 			// enabling and changing the allow-list stay refused
 			resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d", orgTok.ID), api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), NoExpectedStatus)
@@ -275,6 +308,16 @@ func TestAgentTokens(t *testing.T) {
 			MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/repos/org3/repo3/tokens/%d/disable", repoTok.ID)).AddTokenAuth(owner), http.StatusNoContent)
 			assert.True(t, disabled(orgTok.ID))
 			assert.True(t, disabled(repoTok.ID))
+			// on every repository mount, a PATCH can't enable a disabled token or change its allow-list; disabling works
+			no := false
+			for _, m := range mounts {
+				resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", m.path, api.EditOwnedAccessTokenOption{Disabled: &no, AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), NoExpectedStatus)
+				assert.NotEqual(t, http.StatusOK, resp.Code, m.path)
+				row := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: m.tok.ID})
+				assert.True(t, row.IsDisabled(), m.path)
+				assert.Empty(t, row.AllowedIPs, m.path)
+				MakeRequest(t, NewRequest(t, "POST", m.path+"/disable").AddTokenAuth(owner), http.StatusNoContent)
+			}
 			set(t, webTok, "web", false)
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/keys/tokens/disable", map[string]string{"id": fmt.Sprint(webTok.ID)}), http.StatusSeeOther)
 			assert.True(t, disabled(webTok.ID))
@@ -289,4 +332,18 @@ func TestAgentTokens(t *testing.T) {
 			check(t)
 		})
 	})
+}
+
+// tokenRefused checks that a refused use of the token id after the entry since was recorded under the token's name
+// with reason, and not as an anonymous bad credential.
+func tokenRefused(t *testing.T, since, id int64, reason string) {
+	t.Helper()
+	var entries []*audit_model.Entry
+	require.NoError(t, db.GetEngine(t.Context()).Where("id > ? AND action IN (?, ?)", since, "auth.refused", "auth.signin.failed").Find(&entries))
+	require.Len(t, entries, 1)
+	assert.Equal(t, "auth.refused", entries[0].Action)
+	assert.Equal(t, audit_model.CredentialAccessToken, entries[0].TargetType)
+	assert.Equal(t, id, entries[0].TargetID)
+	assert.NotEmpty(t, entries[0].TargetName)
+	assert.Equal(t, reason, auditData(t, entries[0])["reason"])
 }

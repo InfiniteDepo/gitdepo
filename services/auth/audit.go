@@ -67,6 +67,16 @@ func RecordRefusal(ctx context.Context, reason string, ownerID, subject int64, k
 	}, reason+"|"+key)
 }
 
+// RecordTokenRefused records, aggregated per token, reason and client address (an IPv6 /48), that the access token id
+// was refused after it matched: it is disabled ("token_disabled") or used from outside its IP allow-list
+// ("ip_not_allowed").
+func RecordTokenRefused(ctx context.Context, reason string, id int64, name string) {
+	audit_model.RecordAggregated(ctx, audit_model.Event{
+		Action: "auth.refused", Result: audit_model.ResultRefused, TargetType: audit_model.CredentialAccessToken,
+		TargetID: id, TargetName: name, Data: map[string]any{"reason": reason},
+	}, reason+"|"+strconv.FormatInt(id, 10)+"|"+ActorIPKey(ctx, 48))
+}
+
 // RecordConnectionRefused records, aggregated per rate limit class and client address (an IPv6 /64), that the rate
 // limiter closed a connection of remoteAddr ("host:port") before any request: there is no request, so the actor is an
 // anonymous one with that address. It writes to the database, so callers outside a request run it off their hot path.

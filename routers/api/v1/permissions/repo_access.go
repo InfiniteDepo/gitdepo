@@ -112,9 +112,8 @@ var CredentialRevokeRoutes = []string{
 }
 
 // isArchivedOrgOpenRoute reports whether the request's route stays writable in an archived organization (revoking or
-// disabling a token). Those API routes are DELETEs and POSTs of patterns no other method has, so the pattern decides.
+// disabling a token). Method and pattern both decide: a token's pattern also has a PATCH, which must stay refused.
 func isArchivedOrgOpenRoute(ctx Context) bool {
 	rctx := chi.RouteContext(ctx.Context())
-	return rctx != nil && (slices.Contains(CredentialRevokeRoutes, http.MethodDelete+" "+rctx.RoutePattern()) ||
-		slices.Contains(CredentialRevokeRoutes, http.MethodPost+" "+rctx.RoutePattern()))
+	return rctx != nil && slices.Contains(CredentialRevokeRoutes, rctx.RouteMethod+" "+rctx.RoutePattern())
 }

@@ -17,6 +17,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestParseAllowedIPsEchoCapped(t *testing.T) {
+	// a refused entry is echoed in the error, cut to MaxEchoedAllowedIP characters
+	for _, long := range []string{strings.Repeat("x", 5000), "10.0.0.0/" + strings.Repeat("9", 5000), "::/0" + strings.Repeat(" ", 10)} {
+		_, err := auth_model.ParseAllowedIPs([]string{long})
+		require.ErrorIs(t, err, auth_model.ErrAllowedIPs)
+		assert.LessOrEqual(t, len(err.Error()), len(auth_model.ErrAllowedIPs.Error())+auth_model.MaxEchoedAllowedIP+64, err.Error())
+	}
+	_, err := auth_model.ParseAllowedIPs([]string{strings.Repeat("é", 100)})
+	assert.Contains(t, err.Error(), `"`+strings.Repeat("é", auth_model.MaxEchoedAllowedIP)+`"`)
+}
+
 func TestParseAllowedIPs(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                                "",

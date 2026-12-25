@@ -4,7 +4,6 @@
 package auth
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -29,13 +28,20 @@ func AccessTokenUser(req *http.Request, token *auth_model.AccessToken) (*user_mo
 		return nil, &CredentialOwnerError{Err: fmt.Errorf("access token %q: %w", token.Name, err)}
 	}
 	if !token.AllowsIP(httplib.ClientIP(req)) {
-		return nil, &CredentialOwnerError{Err: fmt.Errorf("access token %q: %w", token.Name, ErrAccessTokenIPNotAllowed)}
+		return nil, &CredentialOwnerError{Err: ErrAccessTokenIPNotAllowed{ID: token.ID, Name: token.Name}}
 	}
 	return user_model.NewAccessTokenBot(token), nil
 }
 
 // ErrAccessTokenIPNotAllowed refuses a token used from an address outside its IP allow-list.
-var ErrAccessTokenIPNotAllowed = errors.New("client address not allowed")
+type ErrAccessTokenIPNotAllowed struct {
+	ID   int64
+	Name string
+}
+
+func (err ErrAccessTokenIPNotAllowed) Error() string {
+	return fmt.Sprintf("access token %q: client address not allowed", err.Name)
+}
 
 // TokenUseIP is the client address a token's last use records: "" when it can't be parsed or a trusted proxy sent
 // disagreeing headers (the address may be one the client chose), as httplib.ClientIP decides.
