@@ -92,10 +92,22 @@ const MaxRepoFacets = 20
 // (nil for the web; the API passes the token's); opts.RepoIDs is set here, and repo: filters of the query only narrow
 // it. The returned map holds the repository of every result and of every repository count in opts.Report.
 func Search(ctx context.Context, doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer, opts *code_indexer.SearchOptions) (int, code_indexer.Results, []*code_indexer.SearchResultLanguages, map[int64]*repo_model.Repository, error) {
+	return search(ctx, doer, ownerID, reducer, opts, 0)
+}
+
+// search is Search, narrowed to the repository only when it is not 0 (and in the readable set).
+func search(ctx context.Context, doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer, opts *code_indexer.SearchOptions, only int64) (int, code_indexer.Results, []*code_indexer.SearchResultLanguages, map[int64]*repo_model.Repository, error) {
 	for retry := true; ; retry = false {
 		ids, err := ReadableRepoIDs(ctx, doer, ownerID, reducer)
 		if err != nil {
 			return 0, nil, nil, nil, err
+		}
+		if only != 0 {
+			if slices.Contains(ids, only) {
+				ids = []int64{only}
+			} else {
+				ids = nil
+			}
 		}
 		opts.RepoIDs = ids
 		total, results, langs, err := code_indexer.PerformSearch(ctx, opts)

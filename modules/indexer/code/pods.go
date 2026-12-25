@@ -127,6 +127,7 @@ type searchPods struct {
 	client, indexClient *http.Client
 	formatter           internal.ResultFormatter
 	regex               bool
+	symbols             bool
 
 	pingMu  sync.Mutex
 	pingAt  time.Time
@@ -144,9 +145,10 @@ func newPodTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 
 var (
-	_ internal.Indexer       = (*searchPods)(nil)
-	_ internal.RegexSearcher = (*searchPods)(nil)
-	_ internal.RepoLister    = (*searchPods)(nil)
+	_ internal.Indexer        = (*searchPods)(nil)
+	_ internal.RegexSearcher  = (*searchPods)(nil)
+	_ internal.SymbolSearcher = (*searchPods)(nil)
+	_ internal.RepoLister     = (*searchPods)(nil)
 )
 
 var podsRouter struct {
@@ -180,7 +182,7 @@ func podsOf(pods []string) *searchPods {
 	// the pods answer in the format of their indexer type: format and offer regex as it does
 	if setting.Indexer.RepoType == "zoekt" {
 		z := zoekt.NewIndexer("")
-		r.formatter, r.regex = z.Formatter(), z.SupportsRegex()
+		r.formatter, r.regex, r.symbols = z.Formatter(), z.SupportsRegex(), z.SupportsSymbols()
 	}
 	if podsRouter.byPods == nil {
 		podsRouter.byPods = map[string]*searchPods{}
@@ -277,6 +279,8 @@ func (p *searchPods) Ping(ctx context.Context) error {
 func (p *searchPods) Close() { p.client.CloseIdleConnections() }
 
 func (p *searchPods) SupportsRegex() bool { return p.regex }
+
+func (p *searchPods) SupportsSymbols() bool { return p.symbols }
 
 func (p *searchPods) Formatter() internal.ResultFormatter { return p.formatter }
 
@@ -582,6 +586,16 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 	}
 	if len(req.Keyword) > internal.MaxKeywordLength || len(req.Filename) > internal.MaxKeywordLength || req.Take <= 0 || req.Take > internal.MaxSearchWindow {
 		return nil, fmt.Errorf("%w: out of bounds", internal.ErrInvalidQuery)
+	}
+	// a mode this pod doesn't know, or symbols on an indexer without them, would run as another search
+	switch req.Mode {
+	case internal.CodeSearchModeExact, internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy, internal.CodeSearchModeRegex:
+	case internal.CodeSearchModeSymbol:
+		if s, ok := idx.(internal.SymbolSearcher); !ok || !s.SupportsSymbols() {
+			return nil, ErrSymbolsNotSupported
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown mode", internal.ErrInvalidQuery)
 	}
 	release, err := takeSearchSlot(ctx)
 	if err != nil {

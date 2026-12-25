@@ -31,6 +31,8 @@ const (
 	CodeSearchModeUnion
 	CodeSearchModeFuzzy
 	CodeSearchModeRegex
+	// CodeSearchModeSymbol finds the definitions named exactly Keyword (case-sensitive) in the indexed symbols.
+	CodeSearchModeSymbol
 )
 
 const (
@@ -54,6 +56,11 @@ type RegexSearcher interface {
 	SupportsRegex() bool
 }
 
+// SymbolSearcher is implemented by indexers that index symbols and can search them (CodeSearchModeSymbol).
+type SymbolSearcher interface {
+	SupportsSymbols() bool
+}
+
 // BranchIndexer is implemented by indexers that index all branches of a repo in one go,
 // instead of one Index call per branch. The default branch comes first.
 type BranchIndexer interface {
@@ -74,6 +81,8 @@ func (mode CodeSearchMode) String() string {
 		return "union"
 	case CodeSearchModeRegex:
 		return "regexp"
+	case CodeSearchModeSymbol:
+		return "symbol"
 	default:
 		return "exact"
 	}

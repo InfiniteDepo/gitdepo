@@ -502,6 +502,17 @@ custom: "http://localhost:3003/"
 			Filename: "diagram.md",
 			Versions: []string{"![arch](arch.drawio.svg)\n"},
 		},
+		{
+			Filename: "docs/flow.drawio",
+			Versions: []string{
+				`<mxfile><diagram id="d" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="Old box" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`,
+				`<mxfile><diagram id="d" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="2" value="New box" style="rounded=0;whiteSpace=wrap;html=1;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="120" height="60" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>`,
+			},
+		},
+		{
+			Filename: "inline.md",
+			Versions: []string{"![Flow diagram](docs/flow.drawio)\n"},
+		},
 	}, nil)
 	newRepo(t, 2, "actions-graph-test", map[unit_model.Type]convert.Conversion{
 		unit_model.TypeCode:    nil,

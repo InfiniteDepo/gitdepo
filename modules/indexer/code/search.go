@@ -8,11 +8,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"regexp/syntax"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"forgejo.org/models/db"
 	"forgejo.org/modules/indexer/code/internal"
@@ -36,6 +38,8 @@ const (
 	SearchModeUnion = internal.CodeSearchModeUnion
 	SearchModeFuzzy = internal.CodeSearchModeFuzzy
 	SearchModeRegex = internal.CodeSearchModeRegex
+	// SearchModeSymbol is a lookup of definitions; results found by it are search-based, not precise.
+	SearchModeSymbol = internal.CodeSearchModeSymbol
 )
 
 // ErrInvalidQuery is wrapped by the errors of a query that can't be searched for.
@@ -45,6 +49,38 @@ var ErrInvalidQuery = internal.ErrInvalidQuery
 func SupportsRegex() bool {
 	r, ok := currentIndexer().(internal.RegexSearcher)
 	return ok && r.SupportsRegex()
+}
+
+// SupportsSymbols tells if the indexer in use indexes symbols (zoekt only; bleve and Elasticsearch don't).
+func SupportsSymbols() bool {
+	r, ok := currentIndexer().(internal.SymbolSearcher)
+	return ok && r.SupportsSymbols()
+}
+
+var (
+	// ErrSymbolsNotSupported is returned for the symbol mode on an indexer without symbols.
+	ErrSymbolsNotSupported = fmt.Errorf("%w: symbol search is not supported by this indexer", internal.ErrInvalidQuery)
+	// ErrInvalidSymbol is returned for a symbol name that isn't an identifier.
+	ErrInvalidSymbol = fmt.Errorf("%w: not a symbol name", internal.ErrInvalidQuery)
+	// ErrSymbolTooShort is returned for a symbol name under MinRegexLiteral characters over more than MaxRegexRepos repositories.
+	ErrSymbolTooShort = fmt.Errorf("%w: a symbol name needs at least %d characters, or a search of at most %d repositories", internal.ErrInvalidQuery, MinRegexLiteral, MaxRegexRepos)
+
+	symbolName = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
+)
+
+// checkSymbol refuses a name that isn't an identifier, and a short one (without a trigram, zoekt reads every
+// symbol) over more than MaxRegexRepos repositories.
+func checkSymbol(opts *SearchOptions) error {
+	if !SupportsSymbols() {
+		return ErrSymbolsNotSupported
+	}
+	if !symbolName.MatchString(opts.Keyword) {
+		return ErrInvalidSymbol
+	}
+	if len(opts.RepoIDs) > MaxRegexRepos && utf8.RuneCountInString(opts.Keyword) < MinRegexLiteral {
+		return ErrSymbolTooShort
+	}
+	return nil
 }
 
 // MinRegexLiteral is the shortest literal a regular expression must hold to search more than MaxRegexRepos
@@ -240,7 +276,11 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 	if opts.Mode == SearchModeRegex && !SupportsRegex() {
 		return 0, nil, nil, internal.ErrRegexNotSupported
 	}
-	if err := prepareQuery(ctx, opts); err != nil {
+	if opts.Mode == SearchModeSymbol { // a symbol name is no query: nothing of it is parsed
+		if err := checkSymbol(opts); err != nil {
+			return 0, nil, nil, err
+		}
+	} else if err := prepareQuery(ctx, opts); err != nil {
 		return 0, nil, nil, err
 	}
 	if len(opts.RepoIDs) == 0 { // repo: left none of them
@@ -284,6 +324,11 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 		if err != nil {
 			return 0, nil, nil, err
 		}
+		for _, m := range result.Matches {
+			displayResults[i].MatchLines = append(displayResults[i].MatchLines, m.LineNumber)
+		}
+		slices.Sort(displayResults[i].MatchLines)
+		displayResults[i].MatchLines = slices.Compact(displayResults[i].MatchLines)
 	}
 	return int(total), displayResults, resultLanguages, nil
 }
