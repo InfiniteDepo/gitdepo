@@ -663,6 +663,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 
 	if opts.Report != nil {
 		opts.Report.Repos = countRepos(result.Files)
+		opts.Report.Partial = result.FileCount > len(result.Files)
 	}
 	return int64(result.FileCount), pagedHits, getSearchResultLanguages(result), nil
 }

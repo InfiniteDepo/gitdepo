@@ -153,6 +153,7 @@ func TestCodeSearchQuery(t *testing.T) {
 		slices.Sort(repos)
 		assert.Equal(t, []string{"org3/repo5", "user2/repo1", "user5/repo4"}, repos)
 		assert.Equal(t, 3, doc.Find(".repo-search-result").Length())
+		assert.Zero(t, doc.Find(".code-search-counts-partial").Length(), "every matching file is counted")
 
 		link, ok := doc.Find(`.code-search-repos a:contains("user2/repo1")`).Attr("href")
 		require.True(t, ok)

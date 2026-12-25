@@ -98,14 +98,12 @@ func contentQuery(q *codequery.Query, n *codequery.Node) (query.Q, error) {
 	return query.NewAnd(subs...), nil
 }
 
-// facetWindow is how many of the best files the language and repository counts cover at least, when the caller asks
-// for the counts (opts.Report): the first page alone would count only its own files.
-const facetWindow = 200
-
-// displayCount is how many files zoekt builds the matches of: the results up to the page, or facetWindow for counts.
+// displayCount is how many of the best files zoekt returns: the results up to the page, or the whole window when the
+// caller asks for the counts (opts.Report), which cover the returned files; the first page alone would count only its
+// own files. Report.Partial marks counts of a window that holds fewer files than match.
 func displayCount(opts *internal.SearchOptions, upToPage int) int {
 	if opts.Report != nil {
-		upToPage = max(upToPage, facetWindow)
+		return internal.MaxSearchWindow
 	}
 	return min(upToPage, internal.MaxSearchWindow)
 }

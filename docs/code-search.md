@@ -35,7 +35,8 @@ isn't negated. A query holds at most 16 terms and filters, nested at most 4 leve
   default branch is indexed as the default branch, so it is found by leaving `branch:` out.
 - **Facets.** The result pages count the matching files per language and, with zoekt, per repository (at most 20,
   each checked against the live permission); a click adds the filter to the query, a second click removes it. The
-  counts cover the best 200 matching files, or all of them up to the page shown when that is further.
+  counts of bleve and Elasticsearch cover every match; zoekt's cover the best 1,000 matching files (the reachable
+  window), and when more files match the page says "Counts of the best 1000 matching files".
 - **bleve and Elasticsearch** search the plain terms (one as written, several as any of them), `lang:` (the first
   one) and `branch:`; the other parts (`AND`, `NOT`, regular expressions, `file:`, `-file:`, `case:`, `type:file`)
   are left out and named on the page and in the API header `X-Search-Ignored`. `repo:` works with every indexer.

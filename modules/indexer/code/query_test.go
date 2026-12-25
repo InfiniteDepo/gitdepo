@@ -105,9 +105,25 @@ func TestQueryZoekt(t *testing.T) {
 	assert.Equal(t, []string{"q.go"}, files(t, `/ALPHA/`, 1, 2), "a regex ignores case")
 	assert.Equal(t, []string{"q.go", "q.md"}, files(t, `"qmarker Alpha" OR "qmarker gamma"`, 1, 2))
 
-	// type:file matches the path and shows no lines
+	// the counts cover every match, not only the files up to the page shown
 	report := &SearchReport{}
-	_, res, _, err := PerformSearch(t.Context(), &SearchOptions{
+	total, res, langs, err := PerformSearch(t.Context(), &SearchOptions{
+		RepoIDs: []int64{1, 2}, Keyword: "qmarker", Report: report, Paginator: &db.ListOptions{Page: 2, PageSize: 1},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 4, total)
+	assert.Len(t, res, 1)
+	counts := map[string]int{}
+	for _, l := range langs {
+		counts[l.Language] = l.Count
+	}
+	assert.Equal(t, map[string]int{"Go": 3, "Markdown": 1}, counts)
+	assert.Equal(t, []*SearchResultRepo{{RepoID: 1, Count: 3}, {RepoID: 2, Count: 1}}, report.Repos)
+	assert.False(t, report.Partial, "every matching file is counted")
+
+	// type:file matches the path and shows no lines
+	report = &SearchReport{}
+	_, res, _, err = PerformSearch(t.Context(), &SearchOptions{
 		RepoIDs: []int64{1, 2}, Keyword: "q_test type:file", Report: report, Paginator: &db.ListOptions{Page: 1, PageSize: 20},
 	})
 	require.NoError(t, err)

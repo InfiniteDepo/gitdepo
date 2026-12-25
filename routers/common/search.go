@@ -130,6 +130,9 @@ func CodeSearchFacets(ctx *context.Context, langs []*code_indexer.SearchResultLa
 		return
 	}
 	ctx.Data["CodeSearchIgnored"] = strings.Join(report.Ignored, " ")
+	if report.Partial {
+		ctx.Data["CodeSearchCountsPartial"] = code_indexer.MaxSearchWindow
+	}
 	var repoFacets []*CodeFacet
 	for _, r := range report.Repos {
 		repo := repos[r.RepoID]

@@ -20,6 +20,9 @@ type SearchReport = internal.SearchReport
 
 type SearchResultRepo = internal.SearchResultRepo
 
+// MaxSearchWindow is how many of the best results a search reaches, and the files partial counts cover.
+const MaxSearchWindow = internal.MaxSearchWindow
+
 // narrowBatch bounds the IDs of one query (SQLite allows 999 parameters).
 const narrowBatch = 500
 

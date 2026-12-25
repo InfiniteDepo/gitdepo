@@ -80,6 +80,7 @@ type podSearchResponse struct {
 	Results   []*internal.SearchResult
 	Languages []*internal.SearchResultLanguages
 	Repos     []*internal.SearchResultRepo `json:",omitempty"`
+	Partial   bool                         `json:",omitempty"`
 }
 
 type podRepoRequest struct {
@@ -362,6 +363,7 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 	}
 	if opts.Report != nil {
 		opts.Report.Repos = mergePodRepos(got)
+		opts.Report.Partial = slices.ContainsFunc(got, func(a podSearchResponse) bool { return a.Partial })
 	}
 	return mergePodAnswers(got, skip, take)
 }
@@ -541,7 +543,7 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 	}
 	resp := &podSearchResponse{Total: total, Results: results, Languages: langs}
 	if report != nil {
-		resp.Repos = report.Repos
+		resp.Repos, resp.Partial = report.Repos, report.Partial
 	}
 	return resp, nil
 }

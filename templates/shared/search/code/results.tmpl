@@ -6,6 +6,7 @@
 		<div class="detail">{{$facet.Count}}</div>
 	</a>
 	{{end}}
+	{{if .CodeSearchCountsPartial}}<span class="help code-search-counts-partial">{{ctx.Locale.Tr "search.code_search_counts_partial" .CodeSearchCountsPartial}}</span>{{end}}
 </div>
 {{if .CodeSearchRepos}}
 <div class="flex-text-block tw-flex-wrap tw-mt-2 code-search-repos" aria-label="{{ctx.Locale.Tr "search.code_search_repositories"}}">

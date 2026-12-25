@@ -11,6 +11,9 @@ type SearchReport struct {
 	// Repos counts the matching files per repository, of the indexers that count them (zoekt), in the same window
 	// as the language counts.
 	Repos []*SearchResultRepo
+	// Partial is true when the language and repository counts cover only the best MaxSearchWindow files of more
+	// matching files (zoekt); bleve and Elasticsearch count every match.
+	Partial bool
 }
 
 // SearchResultRepo is the number of matching files of a repository.
