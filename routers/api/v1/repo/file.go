@@ -313,6 +313,7 @@ func archiveDownload(ctx *context.APIContext) {
 		}
 		return
 	}
+	aReq.Wake = ctx.Doer() != nil
 
 	need, err := aReq.NeedsBuild(ctx)
 	if err != nil {
