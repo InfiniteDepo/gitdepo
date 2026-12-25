@@ -738,6 +738,7 @@ func Routes() *web.Route {
 			})
 
 			m.Get("/actions/run", misc.GetActionsRun)
+			m.Post("/actions/run/test_results", misc.UploadActionsTestResults)
 		})
 
 		// A token of an organization, a project or a repository rotating itself: needs no scope, only the token's own
@@ -1743,6 +1744,12 @@ func Routes() *web.Route {
 				m.Combo("").Get(admin.ListBackupPolicies).Post(bind(api.CreateBackupPolicyOption{}), admin.CreateBackupPolicy)
 				m.Combo("/{name}").Patch(bind(api.EditBackupPolicyOption{}), admin.EditBackupPolicy).Delete(admin.DeleteBackupPolicy)
 				m.Combo("/{name}/runs").Get(admin.ListBackupRuns).Post(admin.StartBackupRun)
+			})
+			m.Group("/projects/{id}", func() {
+				m.Combo("/snapshots").Get(admin.ListProjectSnapshots).Post(admin.TakeProjectSnapshot)
+				m.Post("/snapshots/{snapshot}/restore", bind(api.RestoreProjectSnapshotOption{}), admin.RestoreProjectSnapshot)
+				m.Get("/restores", admin.ListProjectRestoreRuns)
+				m.Get("/restores/{run}", admin.GetProjectRestoreRun)
 			})
 			m.Group("/users", func() {
 				m.Get("", admin.SearchUsers)

@@ -1,0 +1,70 @@
+{{template "base/head" .}}
+<div class="page-content repository actions action-tests">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		<h2 class="ui header">
+			{{ctx.Locale.Tr "actions.tests.title"}}
+			<div class="sub header"><a href="{{.Run.Link}}">{{.Run.Title}} #{{.Run.Index}}</a></div>
+		</h2>
+		{{if .TestSummary.Reports}}
+			<div class="ui segment" id="test-summary">
+				<span class="tw-mr-4">{{ctx.Locale.Tr "actions.tests.total" .TestSummary.Total}}</span>
+				<a class="tw-mr-4 tw-text-red" href="?status=failed">{{ctx.Locale.Tr "actions.tests.failed_count" .TestSummary.Failed}}</a>
+				<a class="tw-mr-4 tw-text-green" href="?status=passed">{{ctx.Locale.Tr "actions.tests.passed_count" .TestSummary.Passed}}</a>
+				<a class="tw-mr-4" href="?status=skipped">{{ctx.Locale.Tr "actions.tests.skipped_count" .TestSummary.Skipped}}</a>
+			</div>
+			<form class="ui form" id="test-filters" method="get">
+				<div class="tw-flex tw-flex-wrap tw-gap-3 tw-items-end tw-mb-4">
+					<div class="field tw-mb-0">
+						<label for="test-status">{{ctx.Locale.Tr "actions.tests.filter.status"}}</label>
+						<select id="test-status" name="status">
+							<option value="">{{ctx.Locale.Tr "actions.tests.filter.all"}}</option>
+							<option value="failed"{{if eq "failed" $.CurStatus}} selected{{end}}>{{ctx.Locale.Tr "actions.tests.status.failed"}}</option>
+							<option value="passed"{{if eq "passed" $.CurStatus}} selected{{end}}>{{ctx.Locale.Tr "actions.tests.status.passed"}}</option>
+							<option value="skipped"{{if eq "skipped" $.CurStatus}} selected{{end}}>{{ctx.Locale.Tr "actions.tests.status.skipped"}}</option>
+						</select>
+					</div>
+					<div class="field tw-mb-0 tw-flex-1 tw-min-w-[12rem]">
+						<label for="test-keyword">{{ctx.Locale.Tr "actions.tests.filter.name"}}</label>
+						<input id="test-keyword" type="search" name="q" value="{{.Keyword}}">
+					</div>
+					<button class="ui primary button">{{ctx.Locale.Tr "actions.tests.filter.apply"}}</button>
+				</div>
+			</form>
+			{{if .TestCases}}
+				<div class="ui divided list" id="test-list">
+					{{range .TestCases}}
+						<div class="item test-case" data-status="{{.Status}}">
+							<div class="tw-flex tw-flex-wrap tw-items-center tw-gap-2">
+								{{template "repo/actions/test_status" .}}
+								{{if $.Flaky.Contains .CaseKey}}<span class="ui orange label test-flaky" data-tooltip-content="{{ctx.Locale.Tr "actions.tests.flaky_tooltip"}}">{{ctx.Locale.Tr "actions.tests.flaky"}}</span>{{end}}
+								<a class="test-name tw-break-anywhere" href="{{$.Run.Link}}/tests/{{.ID}}">{{.Name}}</a>
+								<span class="tw-text-text-light tw-break-anywhere">{{.Suite}}</span>
+								<span class="tw-flex-1"></span>
+								<span class="tw-text-text-light">{{index $.JobNames .TaskID}}</span>
+								<span class="tw-text-text-light">{{.DurationOf}}</span>
+							</div>
+							{{if .Message}}<div class="test-message tw-mt-1 tw-whitespace-pre-wrap tw-break-anywhere">{{.Message}}</div>{{end}}
+							{{if .Details}}
+								<details class="tw-mt-1">
+									<summary>{{ctx.Locale.Tr "actions.tests.details"}}</summary>
+									<pre class="test-details tw-whitespace-pre-wrap tw-break-anywhere">{{.Details}}</pre>
+								</details>
+							{{end}}
+						</div>
+					{{end}}
+				</div>
+				{{template "base/paginate" .}}
+			{{else}}
+				<div class="ui info message" id="tests-empty">{{ctx.Locale.Tr "actions.tests.none_match"}}</div>
+			{{end}}
+		{{else}}
+			<div class="tw-text-center tw-py-8" id="tests-empty">
+				{{svg "octicon-beaker" 32}}
+				<p class="tw-mt-2"><strong>{{ctx.Locale.Tr "actions.tests.none"}}</strong></p>
+				<p>{{ctx.Locale.Tr "actions.tests.none.desc" (HTMLFormat "<code>%s</code>" "POST /api/v1/actions/run/test_results")}}</p>
+			</div>
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

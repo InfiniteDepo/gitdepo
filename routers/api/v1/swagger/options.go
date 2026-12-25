@@ -118,6 +118,9 @@ type swaggerParameterBodies struct {
 	EditBackupPolicyOption api.EditBackupPolicyOption
 
 	// in:body
+	RestoreProjectSnapshotOption api.RestoreProjectSnapshotOption
+
+	// in:body
 	EditRepoBranchWorkflowOption api.EditRepoBranchWorkflowOption
 
 	// in:body
