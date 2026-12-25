@@ -4,6 +4,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -89,6 +90,7 @@ var setStates struct {
 	sync.Mutex
 	at     time.Time
 	states map[string]string // by key
+	warned time.Time         // when no active set was last logged
 }
 
 func forgetSetStates() {
@@ -114,7 +116,8 @@ func statesOf(ctx context.Context, sets []indexSet) (map[string]string, error) {
 		states[s.key] = row.State
 		active = active || row.State == repo_model.CodeIndexSetActive
 	}
-	if !active && len(sets) > 0 {
+	if !active && len(sets) > 0 && time.Since(setStates.warned) >= time.Minute {
+		setStates.warned = time.Now()
 		log.Error("Code search: no configured index set is active, so nothing can be searched: configure the active set again, or switch to a complete one")
 	}
 	setStates.at, setStates.states = time.Now(), states
@@ -165,6 +168,9 @@ func ActiveSetContext(ctx context.Context) context.Context {
 func BranchIndexed(ctx context.Context, repoID int64, branch string) (bool, error) {
 	sets, err := liveSets(ctx)
 	if err != nil || len(sets) == 0 {
+		if len(configuredSets()) > 0 {
+			log.Warn("Code search: checking the deleted branch %q of repository %d in the blue set only: %v", branch, repoID, cmp.Or(err, errors.New("no set is indexed into")))
+		}
 		sets = []indexSet{{}} // this instance's index, or blue's state
 	}
 	for _, s := range sets {
@@ -564,7 +570,10 @@ func checkSetPods(ctx context.Context, s indexSet) error {
 		for _, pod := range p.pods {
 			var st podStateResponse
 			if err := p.call(ctx, pod, "state", struct{}{}, &st); err != nil {
-				return err // asked again at the next check
+				// asked again at the next check; this instance's list report is kept all the same, or another
+				// list would look settled while this one is still in use
+				reps, _ := json.Marshal(reports)
+				return errors.Join(err, repo_model.SetCodeIndexSetPods(ctx, s.key, row.Pods, row.Generations, string(reps)))
 			}
 			if st.Empty && generations[pod] != st.Generation {
 				empty[pod] = true

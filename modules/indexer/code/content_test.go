@@ -47,6 +47,7 @@ func contentServer(t *testing.T) func() []string {
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(test.MockVariableValue(&setting.Indexer.RepoContentURL, srv.URL))
+	t.Cleanup(func() { internal.RemoteMaxFileSize.Store(0) })
 	return func() []string {
 		mu.Lock()
 		defer mu.Unlock()
@@ -167,6 +168,37 @@ func TestContentAPISizeLimit(t *testing.T) {
 	assert.ErrorContains(t, err, "422", "a blob over MAX_FILE_SIZE is refused")
 }
 
+// With a lower MAX_FILE_SIZE on the instances than on the pod, the pod skips the larger files like its own oversize
+// files (it learns the instances' limit from the head answer), so no file keeps a repository from being indexed.
+func TestContentAPIInstanceSizeLimit(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	const repoID = 1
+	pushFiles(t, repoID, "", map[string]string{"small.txt": "limitmarker", "big.txt": "limitmarker " + strings.Repeat("x", 64)})
+	h := ContentHandler()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/head") {
+			h.ServeHTTP(w, r)
+			return
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var head contentHeadResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &head))
+		head.MaxFileSize = 64 // as instances with MAX_FILE_SIZE = 64 answer
+		require.NoError(t, json.NewEncoder(w).Encode(head))
+	}))
+	defer srv.Close()
+	defer test.MockVariableValue(&setting.Indexer.RepoContentURL, srv.URL)()
+	defer internal.RemoteMaxFileSize.Store(0)
+
+	pod := bleve.NewIndexer(t.TempDir())
+	_, err := pod.Init(t.Context())
+	require.NoError(t, err)
+	defer pod.Close()
+	require.NoError(t, index(git.DefaultContext, pod, repoID, false))
+	assert.Equal(t, []string{"small.txt: limitmarker"}, searchFiles(t, pod, repoID, "limitmarker"))
+}
+
 // The content API answers only signed requests for its own host, and only for blobs of the named commit's tree.
 func TestContentAPIRefusals(t *testing.T) {
 	unittest.PrepareTestEnv(t)
@@ -184,6 +216,7 @@ func TestContentAPIRefusals(t *testing.T) {
 	srv := httptest.NewServer(ContentHandler())
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "http://")
+	signedAt := time.Now
 	post := func(action, signedHost string, in contentRequest, sign bool) (int, []byte) {
 		t.Helper()
 		body, err := json.Marshal(in)
@@ -191,7 +224,7 @@ func TestContentAPIRefusals(t *testing.T) {
 		req, err := http.NewRequest(http.MethodPost, srv.URL+contentPrefix+action, bytes.NewReader(body))
 		require.NoError(t, err)
 		if sign {
-			now := time.Now().Unix()
+			now := signedAt().Unix()
 			req.Header.Set(podSignatureHeader, strconv.FormatInt(now, 10)+":"+podSignature(signedHost, contentPrefix+action, now, body))
 		}
 		resp, err := http.DefaultClient.Do(req)
@@ -209,6 +242,10 @@ func TestContentAPIRefusals(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, status, "unsigned")
 	status, _ = post("tree", "other-instance:3000", in, true)
 	assert.Equal(t, http.StatusUnauthorized, status, "signed for another host")
+	signedAt = func() time.Time { return time.Now().Add(-2 * time.Minute) }
+	status, _ = post("tree", host, in, true)
+	assert.Equal(t, http.StatusUnauthorized, status, "signed correctly, but too long ago")
+	signedAt = time.Now
 	status, _ = post("tree", host, contentRequest{RepoID: repoID, Commit: "main"}, true)
 	assert.Equal(t, http.StatusUnprocessableEntity, status, "a ref name, not a commit")
 	status, _ = post("tree", host, contentRequest{RepoID: repoID, Commit: strings.Repeat("0", 40)}, true)

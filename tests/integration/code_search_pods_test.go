@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -146,10 +147,21 @@ func TestCodeSearchContentRoute(t *testing.T) {
 
 	content := httptest.NewServer(code_indexer.ContentHandler())
 	defer content.Close()
-	resp, err := http.Post(content.URL+"/api/code_search/content/tree", "application/json", strings.NewReader(body))
-	require.NoError(t, err)
-	resp.Body.Close()
-	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, "unsigned")
+	post := func(signature string) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, content.URL+"/api/code_search/content/tree", strings.NewReader(body))
+		require.NoError(t, err)
+		if signature != "" {
+			req.Header.Set("X-Gitdepo-Search-Pod", signature)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusUnauthorized, post(""), "unsigned")
+	assert.Equal(t, http.StatusUnauthorized, post(strconv.FormatInt(time.Now().Unix(), 10)+":00"), "a bad signature")
+	assert.Equal(t, http.StatusUnauthorized, post(strconv.FormatInt(time.Now().Add(-time.Hour).Unix(), 10)+":00"), "a stale timestamp")
 }
 
 // With two index sets, an admin rebuilds the inactive one, switches to it once it is complete and empties the
@@ -219,6 +231,34 @@ func TestCodeSearchIndexSetsAdmin(t *testing.T) {
 		sets, err := code_indexer.IndexSets(db.DefaultContext)
 		return err == nil && sets[0].State == repo_model.CodeIndexSetIdle
 	}, 30*time.Second, 100*time.Millisecond)
+
+	// blue holds nothing now, so what is found comes from green
+	total, results, _, _, err := codesearch.Search(t.Context(), nil, 0, nil, &code_indexer.SearchOptions{
+		Keyword: "Description", Mode: code_indexer.SearchModeExact, Paginator: &db.ListOptions{Page: 1, PageSize: 10},
+	})
+	require.NoError(t, err)
+	require.Positive(t, total, "found through green")
+	assert.Equal(t, int64(1), results[0].RepoID)
+
+	// several admins rebuild blue at once: one of them does
+	since = auditMaxID(t)
+	var start, done sync.WaitGroup
+	start.Add(1)
+	for range 8 {
+		done.Go(func() {
+			start.Wait()
+			resp := session.MakeRequest(t, NewRequest(t, "POST", "/admin/monitor/code_search/sets/blue/rebuild"), NoExpectedStatus)
+			assert.Equal(t, http.StatusSeeOther, resp.Code)
+		})
+	}
+	start.Done()
+	done.Wait()
+	assert.Len(t, auditActions(t, since, "admin.code_search.set_rebuild_started"), 1, "exactly one rebuild")
+	require.Eventually(t, func() bool {
+		_ = queue.GetManager().FlushAll(db.DefaultContext, 10*time.Second)
+		sets, err := code_indexer.IndexSets(db.DefaultContext)
+		return err == nil && sets[0].Ready()
+	}, 60*time.Second, 100*time.Millisecond)
 
 	user2 := loginUser(t, "user2")
 	user2.MakeRequest(t, NewRequest(t, "POST", "/admin/monitor/code_search/sets/blue/rebuild"), http.StatusForbidden)

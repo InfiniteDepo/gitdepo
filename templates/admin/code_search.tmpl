@@ -66,8 +66,8 @@
 							<button class="ui small primary button">{{ctx.Locale.Tr "admin.code_search.sets.switch"}}</button>
 						</form>
 						{{end}}
-						<form class="tw-inline" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/empty">
-							<button class="ui small red button">{{ctx.Locale.Tr "admin.code_search.sets.empty"}}</button>
+						<form class="tw-inline" id="code-search-empty-{{.Name}}" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/empty">
+							<button type="button" class="ui small red button delete-button" data-type="form" data-form="#code-search-empty-{{.Name}}" data-modal-id="code-search-empty" data-name="{{.Name}}">{{ctx.Locale.Tr "admin.code_search.sets.empty"}}</button>
 						</form>
 						{{end}}
 					</td>
@@ -75,6 +75,11 @@
 				{{end}}
 			</tbody>
 		</table>
+	</div>
+	<div class="ui g-modal-confirm delete modal" id="code-search-empty">
+		<div class="header">{{svg "octicon-trash"}} {{ctx.Locale.Tr "admin.code_search.sets.empty_title"}}</div>
+		<div class="content"><p>{{ctx.Locale.Tr "admin.code_search.sets.empty_desc" (`<strong class="name"></strong>`|TrustHTML)}}</p></div>
+		{{template "base/modal_actions_confirm" .}}
 	</div>
 	{{end}}
 	{{if .Status}}

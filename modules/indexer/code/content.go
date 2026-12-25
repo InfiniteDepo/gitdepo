@@ -52,7 +52,8 @@ type contentRequest struct {
 }
 
 type contentHeadResponse struct {
-	Commit string
+	Commit      string
+	MaxFileSize int64 // the instances' MAX_FILE_SIZE: they serve no larger blob
 }
 
 func init() {
@@ -89,6 +90,9 @@ func remoteDefaultBranchSha(ctx context.Context, repo *repo_model.Repository) (s
 	var resp contentHeadResponse
 	if err := json.NewDecoder(io.LimitReader(body, 4096)).Decode(&resp); err != nil {
 		return "", err
+	}
+	if old := internal.RemoteMaxFileSize.Swap(resp.MaxFileSize); old != resp.MaxFileSize && resp.MaxFileSize > 0 && resp.MaxFileSize < setting.Indexer.MaxIndexerFileSize {
+		log.Warn("Code search: the instances' MAX_FILE_SIZE (%d) is below this pod's (%d): larger files are not indexed; set the same value on both", resp.MaxFileSize, setting.Indexer.MaxIndexerFileSize)
 	}
 	return resp.Commit, nil
 }
@@ -285,7 +289,7 @@ func serveContent(ctx context.Context, w http.ResponseWriter, action string, req
 			return errContentNotFound
 		}
 		w.Header().Set("Content-Type", "application/json")
-		return json.NewEncoder(w).Encode(contentHeadResponse{Commit: sha})
+		return json.NewEncoder(w).Encode(contentHeadResponse{Commit: sha, MaxFileSize: setting.Indexer.MaxIndexerFileSize})
 	}
 	if action != "tree" && action != "blobs" {
 		return fmt.Errorf("%w: unknown action", internal.ErrInvalidQuery)

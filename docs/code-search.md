@@ -109,8 +109,9 @@ take down one pod at a time. An instance or pod with an empty or the built-in de
   routes to, and with `ha.indexer.searchPods.networkPolicy.enabled` a NetworkPolicy that lets only the search pods
   reach it. A request is signed like the pod requests (bound to its host and path), names one repository and a full
   commit ID, and gets only regular files of that commit up to `MAX_FILE_SIZE`, at most 10,000 blobs per request (a
-  pod asks for more one request after another); anything else is refused. Set the same `MAX_FILE_SIZE` on the pods
-  and the instances: a pod that asks for a larger file is refused.
+  pod asks for more one request after another); anything else is refused. The instances tell a pod their `MAX_FILE_SIZE`,
+  and a pod skips larger files like those over its own limit (logged once, when the limits differ), so set the same
+  value on both.
 - **Searching.** An instance decides which repositories the searcher may read, exactly as without pods, and sends
   each pod only its own of them. A pod with none of them isn't asked (an empty list never means "every
   repository"). The answers are merged: totals and language counts add up, results are ordered by score (equal scores by
@@ -142,7 +143,7 @@ lacks, and offers:
   the active set; pushes meanwhile are indexed into both sets.
 - **Switch**, once the rebuild has no repository left: search answers from this set from then on. The old set
   stays on standby and is still indexed into, so a switch back is possible at once.
-- **Empty** (not the active set): deletes its index; it is no longer indexed into.
+- **Empty** (not the active set, after a confirmation): deletes its index; it is no longer indexed into.
 
 Each action that happens is recorded in the audit log, in the transaction that changes the set's state. While a
 set is being emptied or a rebuild is still queueing repositories, every action on it is refused ("busy"); the
@@ -171,4 +172,4 @@ names it.
 ### Not done yet
 
 - A load test at the target size.
-- An API for the index sets (they are on the admin page only), and a confirmation step for **Empty**.
+- An API for the index sets (they are on the admin page only).

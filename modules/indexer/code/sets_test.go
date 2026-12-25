@@ -18,6 +18,7 @@ import (
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/indexer/code/bleve"
 	"forgejo.org/modules/indexer/code/internal"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -400,4 +401,43 @@ func TestIndexSetsRetryOneSet(t *testing.T) {
 	retry, err = indexOnSets(t.Context(), &internal.IndexerData{RepoID: 1, Set: SetBlue})
 	require.NoError(t, err)
 	assert.Nil(t, retry)
+}
+
+// An instance whose pod check fails (a pod is down, e.g. while the search pods roll) still reports its pod list, so
+// another list doesn't look settled while this one is in use.
+func TestIndexSetsReportWhenPodDown(t *testing.T) {
+	unittest.PrepareTestEnv(t)
+	runIndexQueue(t, "code_indexer_report_test", func(*internal.IndexerData) error { return nil })
+	up, _ := newSetPods(t, 1)
+	down := httptest.NewServer(nil)
+	down.Close()
+	old := []string{up[0], down.URL}
+	useSets(t, old, nil)
+	now := time.Unix(1_800_000_000, 0)
+	defer timeutil.MockUnset()
+	minute := func(list []string) error {
+		now = now.Add(time.Minute)
+		timeutil.MockSet(now)
+		defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, list)()
+		return checkPods(t.Context())
+	}
+	stored := func() []string {
+		row, err := repo_model.GetCodeIndexSet(t.Context(), "")
+		require.NoError(t, err)
+		var pods []string
+		require.NoError(t, json.Unmarshal([]byte(row.Pods), &pods))
+		return pods
+	}
+	for range 4 {
+		_ = minute(old) // settles (no pod is asked while the list settles), then the pod check fails
+	}
+	require.Equal(t, old, stored())
+	require.Error(t, minute(old), "a pod is down")
+
+	newer := []string{up[0]}
+	for range 10 {
+		require.Error(t, minute(old))
+		require.NoError(t, minute(newer))
+		assert.Equal(t, old, stored(), "the old list is still reported, so the new one isn't settled")
+	}
 }

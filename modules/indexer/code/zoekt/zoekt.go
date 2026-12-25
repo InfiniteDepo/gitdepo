@@ -114,7 +114,7 @@ func (b *Indexer) addUpdate(ctx context.Context, builder *index.Builder, batchWr
 			return fmt.Errorf("misformatted git cat-file output: %w", err)
 		}
 	}
-	if size > setting.Indexer.MaxIndexerFileSize {
+	if size > internal.MaxFileSize() {
 		b.addDelete(builder, update.Filename)
 		return nil
 	}

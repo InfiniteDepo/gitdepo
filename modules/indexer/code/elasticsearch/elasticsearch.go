@@ -151,7 +151,7 @@ func (b *Indexer) addUpdate(ctx context.Context, batchWriter io.Writer, batchRea
 		}
 	}
 
-	if size > setting.Indexer.MaxIndexerFileSize {
+	if size > internal.MaxFileSize() {
 		return []elastic.BulkableRequest{b.addDelete(branch, update.Filename, repo)}, nil
 	}
 
