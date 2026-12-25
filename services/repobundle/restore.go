@@ -96,11 +96,6 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 			return nil, nil, err
 		}
 	}
-	chain, err := repo_model.GetRepoBundleChain(ctx, b)
-	if err != nil {
-		return nil, nil, err
-	}
-
 	tmp, err := repo_module.CreateTemporaryPath("bundle-restore")
 	if err != nil {
 		return nil, nil, err
@@ -110,26 +105,47 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 			log.Error("RemoveTemporaryPath: %v", err)
 		}
 	}()
-	staging := filepath.Join(tmp, "repo.git")
-	if err := prepare(ctx, tmp, staging, chain, b); err != nil {
+	staging, err := stage(ctx, tmp, b)
+	if err != nil {
 		return nil, nil, err
 	}
-
-	created := repo == nil
-	if created {
-		owner, err := user_model.GetUserByName(ctx, opts.OwnerName)
-		if err != nil {
+	var owner *user_model.User
+	if repo == nil {
+		if owner, err = user_model.GetUserByName(ctx, opts.OwnerName); err != nil {
 			return nil, nil, err
 		}
+	}
+	if repo, err = apply(ctx, doer, repo, owner, 0, opts.RepoName, staging, b, opts.Force); err != nil {
+		return nil, nil, err
+	}
+	return repo, b, nil
+}
+
+// stage checks every bundle of b's chain and applies it to a new repository below tmp, whose path it returns.
+func stage(ctx context.Context, tmp string, b *repo_model.RepoBundle) (string, error) {
+	chain, err := repo_model.GetRepoBundleChain(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	staging := filepath.Join(tmp, fmt.Sprintf("repo-%d.git", b.ID))
+	return staging, prepare(ctx, tmp, staging, chain, b)
+}
+
+// apply fills repo with the branches and tags at staging (b's point) under its write lock. With a nil repo it creates
+// one (private) named name in groupID (0 for the root) of owner first, and deletes it again when the fill fails.
+func apply(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, owner *user_model.User, groupID int64, name, staging string, b *repo_model.RepoBundle, force bool) (*repo_model.Repository, error) {
+	created := repo == nil
+	if created {
+		var err error
 		if repo, err = repo_service.CreateRepositoryDirectly(ctx, doer, owner, repo_service.CreateRepoOptions{
-			Name: opts.RepoName, IsPrivate: true, DefaultBranch: b.DefaultBranch, ObjectFormatName: b.ObjectFormat,
+			Name: name, GroupID: groupID, IsPrivate: true, DefaultBranch: b.DefaultBranch, ObjectFormatName: b.ObjectFormat,
 		}); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 
 	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
-		return Fill(ctx, doer, repo, staging, b.DefaultBranch, opts.Force, "repo.repository.restored_from_bundle", map[string]any{
+		return Fill(ctx, doer, repo, staging, b.DefaultBranch, force, "repo.repository.restored_from_bundle", map[string]any{
 			"bundle_id": b.ID, "source_repo_id": b.RepoID,
 		})
 	}); err != nil {
@@ -140,9 +156,9 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 				log.Error("Delete repository %d after a failed restore: %v", repo.ID, err)
 			}
 		}
-		return nil, nil, err
+		return nil, err
 	}
-	return repo, b, nil
+	return repo, nil
 }
 
 // checkTarget refuses an existing target a restore must not write into: a mirror (its next sync would undo the

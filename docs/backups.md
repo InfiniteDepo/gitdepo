@@ -68,7 +68,19 @@ Retention: a snapshot older than `PROJECT_SNAPSHOT_RETENTION_DAYS` is deleted in
 
 `gitdepo admin project-snapshot list --project-id N` lists a project's snapshots; `take --project-id N --doer <admin>` takes one now and `delete --id N --doer <admin>` deletes one (audited, reason `manual`). Read-only maintenance mode refuses both and the schedule skips its runs.
 
-**Other providers (a local volume, EFS):** gitdepo takes no snapshots there: AWS Backup and volume snapshots cover the whole file system, not a project. The project's repositories are backed up by their [bundles](#what-is-written) and restored one by one with `gitdepo admin repo-bundle restore`; `project-snapshot take` and `restore` say so and change nothing.
+**Other providers (a local volume, EFS):** gitdepo takes no snapshots there: AWS Backup and volume snapshots cover the whole file system, not a project. The project's repositories are backed up by their [bundles](#what-is-written); `project-snapshot take` and `restore` say so and change nothing. Restore them one by one with `gitdepo admin repo-bundle restore`, or the whole project at once:
+
+```
+gitdepo admin repo-bundle restore-project --project-id <id> --doer <admin> [--at 2026-03-04] [--target-project <id>] [--force] [--dry-run]
+```
+
+(or `POST /api/v1/admin/repo-bundles/restore-project`, site admins). Every bundle records the repository's organization and project when it was written, so the restore finds every repository that had a bundle in the project, deleted ones too. For each it takes the newest bundle written at or before `--at` (else the newest one) and restores it into its current project:
+
+- A repository that still exists is restored in place only if it is still in the project; one that moved to another project or organization since is skipped (`lives at <path> now: not moved`), and so is one in the trash, a mirror, an archived repository or one that isn't ready. One with branches or tags is skipped unless `--force`, which replaces them as `restore --force` does.
+- A deleted repository is created again (private) under its name in the project, or, when the project is gone, in `--target-project`; one whose name is taken there now is skipped. A repository is never moved between projects, and nothing is created outside the project or the target.
+- A repository whose chosen bundle was written while it was in another project is skipped (`not in the project at that point`), and one whose bundle predates the recorded project needs `--target-project` like a gone project.
+
+Without a target, a restore that has a deleted repository needing one is refused and changes nothing. `--dry-run` changes nothing and lists, per repository, the bundle chosen, the target project and name, and the action: `replace refs`, `create` or `skip` with the reason. A real run checks every chosen chain first (checksum, then `git bundle verify`, in a temporary repository each, so it needs disk space for the whole project), then restores the repositories one after another like `restore` does (write lock, audit entry `repo.repository.restored_from_bundle`); read-only maintenance mode refuses it. If one fails, the error lists what was done so far; run it again (a repository it created already is then skipped as `name taken`).
 
 ### Restore a project from a snapshot
 
