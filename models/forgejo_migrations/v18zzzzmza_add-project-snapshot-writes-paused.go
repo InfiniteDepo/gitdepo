@@ -14,14 +14,14 @@ func init() {
 	})
 }
 
-type v18zzzzjdProjectSnapshot struct {
+type v18zzzzmzaProjectSnapshot struct {
 	WritesPaused bool `xorm:"NOT NULL DEFAULT false"`
 }
 
-func (v18zzzzjdProjectSnapshot) TableName() string {
+func (v18zzzzmzaProjectSnapshot) TableName() string {
 	return "project_snapshot"
 }
 
 func addProjectSnapshotWritesPaused(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzjdProjectSnapshot))
+	return x.Sync(new(v18zzzzmzaProjectSnapshot))
 }
