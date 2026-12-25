@@ -5,6 +5,7 @@ package code
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -270,4 +271,35 @@ func TestMergePodAnswers(t *testing.T) {
 
 	_, results, _, _ = mergePodAnswers([]podSearchResponse{{Results: []*internal.SearchResult{r(1, 1)}}}, 5, 10)
 	assert.Empty(t, results, "past the end")
+}
+
+type modeIndexer struct {
+	internal.Indexer
+	symbols bool
+}
+
+func (m modeIndexer) SupportsSymbols() bool { return m.symbols }
+
+func (modeIndexer) Search(context.Context, *internal.SearchOptions) (int64, []*internal.SearchResult, []*internal.SearchResultLanguages, error) {
+	return 0, nil, nil, nil
+}
+
+// A pod refuses a mode it doesn't know, and the symbol mode unless its own indexer searches symbols: it would
+// otherwise answer a text search, uses taken for definitions.
+func TestPodSearchModes(t *testing.T) {
+	search := func(idx internal.Indexer, mode internal.CodeSearchMode) error {
+		_, err := podSearch(t.Context(), idx, &podSearchRequest{RepoIDs: []int64{1}, Keyword: "Store", Mode: mode, Take: 10})
+		return err
+	}
+	plain := internal.NewDummyIndexer()
+	for _, idx := range []internal.Indexer{modeIndexer{Indexer: plain}, modeIndexer{Indexer: plain, symbols: true}} {
+		for _, mode := range []internal.CodeSearchMode{internal.CodeSearchModeExact, internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy, internal.CodeSearchModeRegex} {
+			require.NoError(t, search(idx, mode), mode)
+		}
+		require.ErrorIs(t, search(idx, internal.CodeSearchModeSymbol+1), internal.ErrInvalidQuery)
+		require.ErrorIs(t, search(idx, -1), internal.ErrInvalidQuery)
+	}
+	require.ErrorIs(t, search(plain, internal.CodeSearchModeSymbol), ErrSymbolsNotSupported)
+	require.ErrorIs(t, search(modeIndexer{Indexer: plain}, internal.CodeSearchModeSymbol), ErrSymbolsNotSupported)
+	require.NoError(t, search(modeIndexer{Indexer: plain, symbols: true}, internal.CodeSearchModeSymbol))
 }
