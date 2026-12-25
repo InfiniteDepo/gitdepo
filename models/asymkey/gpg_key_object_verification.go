@@ -33,6 +33,7 @@ type ObjectVerification struct {
 	SigningEmail   string
 	SigningKey     *GPGKey
 	SigningSSHKey  *PublicKey
+	SigningX509    *X509Signer
 	TrustStatus    string
 }
 
@@ -113,6 +114,9 @@ func ParseObjectWithSignature(ctx context.Context, c *GitObject) *ObjectVerifica
 	// If this a SSH signature handle it differently
 	if strings.HasPrefix(c.Signature.Signature, "-----BEGIN SSH SIGNATURE-----") {
 		return ParseObjectWithSSHSignature(ctx, c, committer)
+	}
+	if strings.HasPrefix(c.Signature.Signature, x509SignatureBegin) && committer != nil {
+		return ParseObjectWithX509Signature(ctx, c, committer)
 	}
 
 	// Parsing signature

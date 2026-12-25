@@ -198,6 +198,7 @@ var Fields = map[string][]string{
 	"project_deploy_key": {"expires", "name", "fingerprint", "mode", "all_repos", "repo_ids", "repos_added", "repos_removed"},
 	"refusal":            {"reason", "class", "method"},
 	"runner":             {"name", "labels", "level", "ephemeral", "token_reset"},
+	"x509_trust_anchor":  {"subject", "fingerprint", "serial", "expires"},
 	"runner_token":       {"level"},
 	"signin":             {"method", "reason"},
 	"ssh_key":            {"expires", "name", "fingerprint", "key_type", "login_source_id"},

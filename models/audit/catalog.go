@@ -162,6 +162,8 @@ var Actions = map[string]string{
 	"admin.user_group.team_linked":                  CategoryAdmin,
 	"admin.user_group.team_unlinked":                CategoryAdmin,
 	"admin.user_group.updated":                      CategoryAdmin,
+	"admin.x509_trust_anchor.added":                 CategoryAdmin,
+	"admin.x509_trust_anchor.deleted":               CategoryAdmin,
 
 	"activity.api.sudo":                    CategoryActivity,
 	"activity.api.sudo.aggregated":         CategoryActivity,
