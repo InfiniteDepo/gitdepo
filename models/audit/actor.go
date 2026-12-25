@@ -56,6 +56,8 @@ type Credential struct {
 	// Restricted is an access token limited to public data or to some repositories: it is never an own act (IsOwnAct).
 	// It is not stored.
 	Restricted bool
+	// Agent is an access token marked as an agent: entries get data.actor_agent. It is not stored as a column.
+	Agent bool
 }
 
 var credentialNamers = map[string]func(context.Context, Credential) (string, error){}

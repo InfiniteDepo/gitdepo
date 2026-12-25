@@ -1123,7 +1123,7 @@ func Routes() *web.Route {
 				m.Group("/tokens", func() {
 					m.Combo("").Get(repo.ListAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), repo.CreateAccessToken)
-					m.Delete("/{id}", repo.DeleteAccessToken)
+					m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), repo.EditAccessToken).Delete(repo.DeleteAccessToken)
 					m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), repo.RotateAccessToken)
 				}, reqToken(), reqAdmin())
 				m.Group("/times", func() {
@@ -1596,7 +1596,7 @@ func Routes() *web.Route {
 			m.Group("/tokens", func() {
 				m.Combo("").Get(org.ListAccessTokens).
 					Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateAccessToken)
-				m.Delete("/{id}", org.DeleteAccessToken)
+				m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditAccessToken).Delete(org.DeleteAccessToken)
 				m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateAccessToken)
 			}, reqToken(), org.HideInvisibleOrg, reqOrgOwnership())
 			m.Group("/projects", func() {
@@ -1614,7 +1614,7 @@ func Routes() *web.Route {
 						Delete(org.DeleteProjectDeployKey)
 					m.Combo("/{id}/tokens").Get(org.ListProjectAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateProjectAccessToken)
-					m.Delete("/{id}/tokens/{token_id}", org.DeleteProjectAccessToken)
+					m.Combo("/{id}/tokens/{token_id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditProjectAccessToken).Delete(org.DeleteProjectAccessToken)
 					m.Post("/{id}/tokens/{token_id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateProjectAccessToken)
 					m.Group("/{id}/branch_protections", func() {
 						m.Combo("").Get(org.ListProjectBranchProtections).

@@ -9443,6 +9443,66 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a project (an agent's too)",
+        "operationId": "orgProjectEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "token_id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
       }
     },
     "/orgs/{org}/projects/{id}/tokens/{token_id}/rotate": {
@@ -10317,6 +10377,58 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of an organization (an agent's too)",
+        "operationId": "orgEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
           }
         }
       }
@@ -27802,6 +27914,65 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a repository",
+        "operationId": "repoEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
       }
     },
     "/repos/{owner}/{repo}/tokens/{id}/rotate": {
@@ -33349,6 +33520,16 @@
       "description": "AccessAccessToken is an access token of a repository, a project or an organization in an access report",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "whether the token is an agent (an automated agent's own identity)",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "disabled": {
+          "description": "whether the token is disabled; a disabled token's access is not applied",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
         "expires_at": {
           "type": "string",
           "format": "date-time",
@@ -33651,6 +33832,19 @@
       "description": "AccessToken represents an API access token",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time",
@@ -33665,6 +33859,22 @@
           "description": "What a token of an organization, a project or a repository is for, if its creator said",
           "type": "string",
           "x-go-name": "Description"
+        },
+        "disabled": {
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
+        "disabled_at": {
+          "description": "When it was disabled, omitted unless disabled",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "DisabledAt"
+        },
+        "disabled_by": {
+          "description": "The login of who disabled it, omitted unless disabled",
+          "type": "string",
+          "x-go-name": "DisabledBy"
         },
         "expires_at": {
           "description": "When the token expires, omitted if never",
@@ -37751,6 +37961,19 @@
         "permission"
       ],
       "properties": {
+        "agent": {
+          "description": "Organization and project tokens only: mark the token as an agent (an automated agent's own identity). An agent\ntoken needs an expiry of at most 365 days from today.",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "Client addresses or prefixes (e.g. \"203.0.113.7\", \"10.0.0.0/8\", \"2001:db8::/32\") the token may be used from,\nat most 64; omitted or empty allows any address. A request whose client address is unknown or ambiguous is\nrefused when a list is set.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "description": {
           "description": "What the token is for, at most 255 characters",
           "type": "string",
@@ -39968,6 +40191,26 @@
         "website": {
           "type": "string",
           "x-go-name": "Website"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditOwnedAccessTokenOption": {
+      "description": "EditOwnedAccessTokenOption options to change an access token of an organization, a project or a repository",
+      "type": "object",
+      "properties": {
+        "allowed_ips": {
+          "description": "Replace the client addresses or prefixes the token may be used from; an empty list allows any address, omitted\nleaves the list as it is",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
+        "disabled": {
+          "description": "Disable (true) or enable again (false) the token; omitted leaves it as it is",
+          "type": "boolean",
+          "x-go-name": "Disabled"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48268,6 +48511,17 @@
     "AccessToken": {
       "description": "AccessToken represents an API access token",
       "headers": {
+        "agent": {
+          "type": "boolean",
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days"
+        },
+        "allowed_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time"
@@ -48279,6 +48533,19 @@
         "description": {
           "type": "string",
           "description": "What a token of an organization, a project or a repository is for, if its creator said"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again"
+        },
+        "disabled_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When it was disabled, omitted unless disabled"
+        },
+        "disabled_by": {
+          "type": "string",
+          "description": "The login of who disabled it, omitted unless disabled"
         },
         "expires_at": {
           "type": "string",

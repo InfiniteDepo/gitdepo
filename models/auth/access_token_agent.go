@@ -1,0 +1,183 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+
+	"forgejo.org/models/db"
+	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
+)
+
+// An agent is a token of an organization or a project that marks an automated agent (#482): its own identity (see
+// user_model.NewAccessTokenBot), shown as an agent in the UI, the API and the audit log, with a required expiry of at
+// most 365 days. Every token that isn't a personal one can be disabled and enabled again, and limited to client
+// addresses (AllowedIPs); for agents that is what one-click disable and the IP allow-list are.
+
+// MaxAllowedIPs caps the entries of a token's IP allow-list.
+const MaxAllowedIPs = 64
+
+// AgentMaxLifetimeDays is the longest an agent token may live, whatever the instance's expiry policy allows.
+const AgentMaxLifetimeDays = 365
+
+var (
+	// ErrAgentOwner refuses the agent mark on a token other than an organization's or a project's.
+	ErrAgentOwner = errors.New("only an organization or project token can be an agent")
+	// ErrAllowedIPs refuses an IP allow-list that can't be read or is too long.
+	ErrAllowedIPs = errors.New("invalid IP allow-list")
+)
+
+// ErrAccessTokenDisabled is the refusal of a disabled token.
+type ErrAccessTokenDisabled struct {
+	ID   int64
+	Name string
+}
+
+func (err ErrAccessTokenDisabled) Error() string {
+	return fmt.Sprintf("access token %q is disabled", err.Name)
+}
+
+func (err ErrAccessTokenDisabled) Unwrap() error {
+	return util.ErrPermissionDenied
+}
+
+// IsErrAccessTokenDisabled checks if an error is a ErrAccessTokenDisabled.
+func IsErrAccessTokenDisabled(err error) bool {
+	_, ok := err.(ErrAccessTokenDisabled)
+	return ok
+}
+
+// IsDisabled reports whether the token was disabled; it grants nothing until it is enabled again.
+func (t *AccessToken) IsDisabled() bool {
+	return t.DisabledUnix != 0
+}
+
+// ParseAllowedIPs returns the stored form of an IP allow-list: each entry an address or a prefix ("10.0.0.0/8",
+// "2001:db8::/32"), masked and deduplicated, joined by commas; "" for an empty list (any address).
+func ParseAllowedIPs(entries []string) (string, error) {
+	if len(entries) > MaxAllowedIPs {
+		return "", fmt.Errorf("%w: at most %d entries", ErrAllowedIPs, MaxAllowedIPs)
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		var p netip.Prefix
+		if strings.Contains(e, "/") {
+			var err error
+			if p, err = netip.ParsePrefix(e); err != nil {
+				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, util.StripControl(e))
+			}
+		} else {
+			a, err := netip.ParseAddr(e)
+			if err != nil || a.Zone() != "" {
+				return "", fmt.Errorf("%w: %q is not an address or a prefix", ErrAllowedIPs, util.StripControl(e))
+			}
+			p = netip.PrefixFrom(a, a.BitLen())
+		}
+		if p.Addr().Is4In6() {
+			p = netip.PrefixFrom(p.Addr().Unmap(), max(p.Bits()-96, 0))
+		}
+		if s := p.Masked().String(); !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, ","), nil
+}
+
+// AllowedIPList returns the entries of the token's IP allow-list, none when every address is allowed.
+func (t *AccessToken) AllowedIPList() []string {
+	if t.AllowedIPs == "" {
+		return nil
+	}
+	return strings.Split(t.AllowedIPs, ",")
+}
+
+// AllowsIP reports whether the token may be used from the client address: always without an allow-list, never from
+// an address that isn't valid (unknown, or ambiguous behind a proxy) or a stored entry that can't be read.
+func (t *AccessToken) AllowsIP(addr netip.Addr) bool {
+	if t.AllowedIPs == "" {
+		return true
+	}
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.Unmap().WithZone("")
+	for _, e := range t.AllowedIPList() {
+		if p, err := netip.ParsePrefix(e); err == nil && p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateAgent refuses the agent mark on a token that is neither an organization's nor a project's.
+func ValidateAgent(t *AccessToken) error {
+	if t.IsAgent && t.OwnerType != AccessTokenOwnerOrg && t.OwnerType != AccessTokenOwnerProject {
+		return ErrAgentOwner
+	}
+	return nil
+}
+
+// SetOwnedAccessTokenDisabled disables (or enables again) the token with the ID of the owner opts names, and records
+// it; a token already in that state is left as it is and nothing is recorded. doerID is who did it.
+func SetOwnedAccessTokenDisabled(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, disabled bool, doerID int64) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		t := &AccessToken{}
+		if has, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).Get(t); err != nil {
+			return err
+		} else if !has {
+			return ErrAccessTokenNotExist{}
+		}
+		if t.IsDisabled() == disabled {
+			return nil
+		}
+		action, state := "credential.access_token.enabled", &AccessToken{}
+		if disabled {
+			action, state.DisabledUnix, state.DisabledByID = "credential.access_token.disabled", timeutil.TimeStampNow(), doerID
+		}
+		cnt, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ? AND disabled_unix = ?", id, t.DisabledUnix).
+			Cols("disabled_unix", "disabled_by_id").NoAutoTime().Update(state)
+		if err != nil {
+			return err
+		} else if cnt != 1 {
+			return ErrAccessTokenNotExist{} // revoked or changed meanwhile
+		}
+		return recordAccessToken(ctx, strings.TrimPrefix(action, "credential.access_token."), t, map[string]any{"name": t.Name, "agent": t.IsAgent})
+	})
+}
+
+// SetOwnedAccessTokenAllowedIPs replaces the IP allow-list (stored form, see ParseAllowedIPs) of the token with the ID
+// of the owner opts names, and records the change; an unchanged list records nothing.
+func SetOwnedAccessTokenAllowedIPs(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, allowedIPs string) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		t := &AccessToken{}
+		if has, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).Get(t); err != nil {
+			return err
+		} else if !has {
+			return ErrAccessTokenNotExist{}
+		}
+		if t.AllowedIPs == allowedIPs {
+			return nil
+		}
+		if _, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).
+			Cols("allowed_ips").NoAutoTime().Update(&AccessToken{AllowedIPs: allowedIPs}); err != nil {
+			return err
+		}
+		before := t.AllowedIPList()
+		t.AllowedIPs = allowedIPs
+		return recordAccessToken(ctx, strings.TrimPrefix("credential.access_token.updated", "credential.access_token."), t, map[string]any{
+			"name": t.Name, "agent": t.IsAgent,
+			"before": map[string]any{"allowed_ips": before}, "after": map[string]any{"allowed_ips": t.AllowedIPList()},
+		})
+	})
+}

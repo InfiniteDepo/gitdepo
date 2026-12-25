@@ -19,7 +19,7 @@
 					{{else if .DeployKey}}
 						{{svg "octicon-key"}} {{.DeployKey.Name}} <span class="text grey">{{.DeployKey.Fingerprint}}</span>
 					{{else if .AccessToken}}
-						{{svg "fontawesome-send"}} {{.AccessToken.Name}} <span class="ui label">{{ctx.Locale.Tr "access_report.type.bot"}}</span>
+						{{svg "fontawesome-send"}} {{.AccessToken.Name}} <span class="ui label">{{ctx.Locale.Tr "access_report.type.bot"}}</span>{{if .AccessToken.Agent}} <span class="ui blue label">{{ctx.Locale.Tr "owned_token.agent_label"}}</span>{{end}}{{if .AccessToken.Disabled}} <span class="ui red label">{{ctx.Locale.Tr "owned_token.disabled_label"}}</span>{{end}}
 						<div class="text grey">{{ctx.Locale.Tr "owned_token.scopes"}}: {{StringUtils.Join .AccessToken.Scopes ", "}}</div>
 					{{else if .Team}}
 						{{ctx.Locale.Tr "access_report.who.team" .Team.Name .Team.NumMembers}}

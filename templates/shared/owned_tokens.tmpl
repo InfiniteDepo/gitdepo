@@ -82,6 +82,20 @@
 				<input id="access-token-expires-at" name="token_expires_at" type="date" value="{{.token_expires_at}}"{{if .TokenExpiryMaxDate}} max="{{.TokenExpiryMaxDate}}"{{end}}{{if .TokenExpiryRequired}} required{{end}}>
 				{{if .TokenExpiryMaxDate}}<span class="help">{{ctx.Locale.Tr "credential.expires_at.max_help" .TokenExpiryMaxDays}}</span>{{else if not .TokenExpiryRequired}}<span class="help">{{ctx.Locale.Tr "credential.expires_at.help"}}</span>{{end}}
 			</div>
+			{{if .OwnedTokenAgentLevel}}
+			<div class="field">
+				<div class="ui checkbox">
+					<input id="access-token-agent" name="token_agent" type="checkbox" {{if .token_agent}}checked{{end}}>
+					<label for="access-token-agent">{{ctx.Locale.Tr "owned_token.agent"}}</label>
+					<small class="tw-pl-[26px]">{{ctx.Locale.Tr "owned_token.agent_help" .AgentMaxLifetimeDays}}</small>
+				</div>
+			</div>
+			{{end}}
+			<div class="field {{if .Err_TokenAllowedIPs}}error{{end}}">
+				<label for="access-token-allowed-ips">{{ctx.Locale.Tr "owned_token.allowed_ips"}}</label>
+				<textarea id="access-token-allowed-ips" name="token_allowed_ips" rows="2" placeholder="203.0.113.7&#10;10.0.0.0/8">{{.token_allowed_ips}}</textarea>
+				<span class="help">{{ctx.Locale.Tr "owned_token.allowed_ips_help"}}</span>
+			</div>
 			<div class="field">
 				<div class="ui checkbox">
 					<input id="access-token-self-rotate" name="token_self_rotate" type="checkbox" {{if .token_self_rotate}}checked{{end}}>
@@ -112,8 +126,10 @@
 					</div>
 					<div class="flex-item-main">
 						<div class="flex-item-title">
-							<span {{if $t.IsExpired}}class="tw-text-text-light-3"{{end}}>{{$t.Name}}</span>
+							<span {{if not $t.IsUsable}}class="tw-text-text-light-3"{{end}}>{{$t.Name}}</span>
 							<span class="ui tiny basic label">{{if eq $t.Mode 1}}{{ctx.Locale.Tr "owned_token.permission.read_short"}}{{else if eq $t.Mode 2}}{{ctx.Locale.Tr "owned_token.permission.write_short"}}{{else}}{{ctx.Locale.Tr "owned_token.permission.admin_short"}}{{end}}</span>
+							{{if $t.IsAgent}}<span class="ui tiny blue label">{{ctx.Locale.Tr "owned_token.agent_label"}}</span>{{end}}
+							{{if $t.IsDisabled}}<span class="ui tiny red label">{{ctx.Locale.Tr "owned_token.disabled_label"}}</span>{{end}}
 							{{if $t.IsExpired}}<span class="ui tiny red label">{{ctx.Locale.Tr "owned_token.expired"}}</span>{{else if .ExpiresSoon}}<span class="ui tiny yellow label">{{ctx.Locale.TrPluralString .ExpiresInDays "owned_token.expires_in_days" .ExpiresInDays}}</span>{{end}}
 						</div>
 						{{if $t.Description}}<div class="flex-item-body">{{$t.Description}}</div>{{end}}
@@ -125,6 +141,8 @@
 						<div class="flex-item-body">
 							<p>{{ctx.Locale.Tr "owned_token.created_by" .CreatedBy.GetDisplayName (DateUtils.AbsoluteShort $t.CreatedUnix)}} — {{if $t.HasUsed}}{{ctx.Locale.Tr "settings.last_used"}} <span {{if $t.HasRecentActivity}}class="text green"{{end}}>{{DateUtils.AbsoluteShort $t.UpdatedUnix}}</span>{{if $t.LastUsedIP}} ({{$t.LastUsedIP}}){{end}}{{else}}{{ctx.Locale.Tr "owned_token.never_used"}}{{end}}{{template "shared/expiry_label" $t}}</p>
 						</div>
+						{{if $t.AllowedIPs}}<div class="flex-item-body allowed-ips">{{ctx.Locale.Tr "owned_token.allowed_ips"}}: {{StringUtils.Join $t.AllowedIPList ", "}}</div>{{end}}
+						{{if $t.IsDisabled}}<div class="flex-item-body disabled-by">{{ctx.Locale.Tr "owned_token.disabled_by" .DisabledBy.GetDisplayName (DateUtils.AbsoluteShort $t.DisabledUnix)}}</div>{{end}}
 						{{if $t.RotatedUnix}}
 							<div class="flex-item-body last-rotated">{{if .RotatedSelf}}{{ctx.Locale.Tr "owned_token.rotated_self" (DateUtils.AbsoluteShort $t.RotatedUnix)}}{{else}}{{ctx.Locale.Tr "owned_token.rotated_by" .RotatedBy.GetDisplayName (DateUtils.AbsoluteShort $t.RotatedUnix)}}{{end}}</div>
 						{{end}}
@@ -135,6 +153,17 @@
 							data-modal-rotate-expiry="{{if .RotateExpires}}{{ctx.Locale.TrString "owned_token.rotate_expiry" .RotateExpires}}{{else}}{{ctx.Locale.TrString "owned_token.rotate_no_expiry"}}{{end}}">
 							{{svg "octicon-sync" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.rotate"}}
 						</button>
+						{{end}}
+						{{if not $readOnly}}
+						<form class="tw-inline" action="{{$.OwnedTokensLink}}/disable" method="post">
+							<input type="hidden" name="id" value="{{$t.ID}}">
+							{{if $t.IsDisabled}}
+								<input type="hidden" name="enable" value="true">
+								<button class="ui tiny button access-token-enable">{{svg "octicon-play" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.enable"}}</button>
+							{{else}}
+								<button class="ui tiny button access-token-disable">{{svg "octicon-stop" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.disable"}}</button>
+							{{end}}
+						</form>
 						{{end}}
 						<button class="ui red tiny button delete-button" data-modal-id="revoke-access-token" data-url="{{$.OwnedTokensLink}}/delete" data-id="{{$t.ID}}" data-name="{{$t.Name}}">
 							{{svg "octicon-trash" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.revoke"}}

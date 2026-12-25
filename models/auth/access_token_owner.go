@@ -54,9 +54,9 @@ func (t *AccessToken) IsRevoked() bool {
 	return t.RevokedUnix != 0
 }
 
-// IsUsable reports whether the token still grants anything: neither expired nor revoked.
+// IsUsable reports whether the token still grants anything: neither expired, revoked nor disabled.
 func (t *AccessToken) IsUsable() bool {
-	return !t.IsExpired() && !t.IsRevoked()
+	return !t.IsExpired() && !t.IsRevoked() && !t.IsDisabled()
 }
 
 // ReachesAllRepos reports whether the token reaches every repository its owner can: a personal or organization token
