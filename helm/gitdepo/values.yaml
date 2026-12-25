@@ -87,7 +87,11 @@ gitPods:
   enabled: false
   # Secret with TOKEN_KEY (openssl rand -hex 32): signs the tokens between the instances and the Git pods.
   existingSecret: ""
-  # StorageClass of the project volumes, named <release namespace>-... (the admission policy allows no other). Each
+  # The shares that get Git pods: project (p-...), org_direct (an organization's repositories outside projects,
+  # o-<id>-direct) and personal (u-<id>, one per user with repositories: many, so they scale to zero after
+  # personalIdleTimeout).
+  shareKinds: [project]
+  # StorageClass of the share volumes, named <release namespace>-... (the admission policy allows no other). Each
   # PVC is named after its share and must reach the directory the instances have at STORAGE_SHARES_ROOT/<share>; see
   # examples/storage-git-pods-azurefile-nfs.yaml.
   storageClassName: ""
@@ -103,6 +107,7 @@ gitPods:
   # A share's Git pods scale to zero after this long without git traffic ("0": never, else at least 10m), and the next
   # git request waits up to wakeTimeout for them to start again.
   idleTimeout: 2h
+  personalIdleTimeout: 15m
   wakeTimeout: 60s
   # maxReplicas >= 2 adds a HorizontalPodAutoscaler per share (1 to maxReplicas pods at cpuPercent of the CPU
   # request) and, while it runs more than one pod, a PodDisruptionBudget (maxUnavailable 1). Needs the metrics API.

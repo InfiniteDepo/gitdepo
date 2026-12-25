@@ -59,3 +59,24 @@ func TestLoadGitPodsScale(t *testing.T) {
 	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 1"), "AUTOSCALE_MAX_REPLICAS")
 	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 4\nAUTOSCALE_CPU_PERCENT = 0"), "AUTOSCALE_CPU_PERCENT")
 }
+
+func TestLoadGitPodsShareKinds(t *testing.T) {
+	defer test.MockVariableValue(&GitPods, GitPods)()
+	load := func(extra string) error {
+		cfg, err := NewConfigProviderFromData("[git_pods]\nENABLED = true\nIMAGE = img\nMAIN_URL = http://gitdepo/\nSTORAGE_CLASS = c\nTOKEN_KEY = " +
+			strings.Repeat("k", 32) + "\n" + extra)
+		require.NoError(t, err)
+		return loadGitPodsFrom(cfg)
+	}
+	require.NoError(t, load(""))
+	assert.Equal(t, map[string]bool{GitPodShareProject: true}, GitPods.ShareKinds, "project shares only by default")
+	assert.Equal(t, 15*time.Minute, GitPods.PersonalIdleTimeout)
+	require.NoError(t, load("SHARE_KINDS = project, org_direct,personal\nPERSONAL_IDLE_TIMEOUT = 0"))
+	assert.Equal(t, map[string]bool{GitPodShareProject: true, GitPodShareOrgDirect: true, GitPodSharePersonal: true}, GitPods.ShareKinds)
+	assert.Zero(t, GitPods.PersonalIdleTimeout)
+	require.NoError(t, load("SHARE_KINDS = personal"))
+	assert.Equal(t, map[string]bool{GitPodSharePersonal: true}, GitPods.ShareKinds)
+	require.ErrorContains(t, load("SHARE_KINDS = projects"), "unknown kind")
+	require.ErrorContains(t, load("SHARE_KINDS ="), "at least one kind")
+	require.ErrorContains(t, load("PERSONAL_IDLE_TIMEOUT = 5m"), "PERSONAL_IDLE_TIMEOUT")
+}

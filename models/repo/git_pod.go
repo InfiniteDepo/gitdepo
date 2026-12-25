@@ -158,6 +158,22 @@ func ShareProjectID(share string) int64 {
 	return id
 }
 
+// ShareOwnerID is the owner of an organization's direct share (o-<id>-direct) or a personal share (u-<id>), 0 for
+// any other share.
+func ShareOwnerID(share string) int64 {
+	rest, ok := strings.CutPrefix(share, "u-")
+	if !ok {
+		if rest, ok = strings.CutPrefix(share, "o-"); !ok {
+			return 0
+		}
+		if rest, ok = strings.CutSuffix(rest, "-direct"); !ok {
+			return 0
+		}
+	}
+	id, _ := strconv.ParseInt(rest, 10, 64)
+	return id
+}
+
 // GitPodWarmProjects returns the IDs of the projects whose Git pods are kept running when idle.
 func GitPodWarmProjects(ctx context.Context) (map[int64]bool, error) {
 	var ids []int64

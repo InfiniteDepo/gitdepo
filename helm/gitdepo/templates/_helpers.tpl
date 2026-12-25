@@ -170,6 +170,8 @@ whose ID modulo the number of pods is its ordinal). */}}
 {{- define "gitdepo.validateGitPods" -}}
 {{- if .Values.gitPods.enabled }}
 {{- $_ := required "gitPods.existingSecret (TOKEN_KEY) is required with gitPods.enabled" .Values.gitPods.existingSecret }}
+{{- if not .Values.gitPods.shareKinds }}{{ fail "gitPods.shareKinds must name at least one of project, org_direct, personal" }}{{ end }}
+{{- range .Values.gitPods.shareKinds }}{{ if not (has . (list "project" "org_direct" "personal")) }}{{ fail (printf "gitPods.shareKinds: unknown kind %q (project, org_direct, personal)" .) }}{{ end }}{{ end }}
 {{- if not (regexMatch "^[a-z]([-a-z0-9]{0,14}[a-z0-9])?$" .Release.Name) }}{{ fail "gitPods.enabled needs a release name of at most 16 characters starting with a letter: it starts the names of the Git pod objects" }}{{ end }}
 {{- if .Values.gitPods.persistentVolumes }}
 {{- if .Values.gitPods.storageClassName }}{{ fail "gitPods.storageClassName must be empty with gitPods.persistentVolumes" }}{{ end }}
@@ -193,7 +195,9 @@ whose ID modulo the number of pods is its ordinal). */}}
 {{- end }}
 - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: {{ .Values.gitPods.storageSize | quote }}}
 - {name: GITEA__GIT_PODS__RESOURCES, value: {{ .Values.gitPods.resources | toJson | quote }}}
+- {name: GITEA__GIT_PODS__SHARE_KINDS, value: {{ join "," .Values.gitPods.shareKinds | quote }}}
 - {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: {{ .Values.gitPods.idleTimeout | quote }}}
+- {name: GITEA__GIT_PODS__PERSONAL_IDLE_TIMEOUT, value: {{ .Values.gitPods.personalIdleTimeout | quote }}}
 - {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: {{ .Values.gitPods.wakeTimeout | quote }}}
 - {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: {{ .Values.gitPods.autoscale.maxReplicas | quote }}}
 - {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: {{ .Values.gitPods.autoscale.cpuPercent | quote }}}

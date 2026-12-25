@@ -158,6 +158,7 @@ func mockGitPodSettings(t *testing.T) {
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.StorageClass, "gitdepo-shares"))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.StorageSize, "100Gi"))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32)))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true}))
 	t.Cleanup(test.MockVariableValue(&gcGrace, 0))
 	t.Cleanup(test.MockVariableValue(&gcRounds, 1))
 	unwanted.Lock()
@@ -233,6 +234,68 @@ func TestReconcile(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, Reconcile(ctx, kube))
 		assert.Equal(t, []string{"gitdepo-git-p-1-o3"}, kube.names(PVCs))
+	})
+}
+
+// With SHARE_KINDS naming them, an organization's direct share and personal shares get Git pods like project shares,
+// a repository moving between a project and the organization's direct share switches pods, and a deleted owner's
+// share loses its objects.
+func TestReconcileShareKinds(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	mockGitPodSettings(t)
+	kube := newFakeKube()
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "o-3-direct")
+	setShare(t, 4, "u-2")
+	setShare(t, 5, "o-3") // not a share of any kind
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Deployments), "project shares only by default")
+
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{
+		setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true,
+	}))
+	require.NoError(t, Reconcile(ctx, kube))
+	all := []string{"gitdepo-git-o-3-direct", "gitdepo-git-p-1", "gitdepo-git-u-2"}
+	for _, kind := range []Kind{PVCs, Secrets, Deployments, Services} {
+		assert.Equal(t, all, kube.names(kind), kind.Resource)
+	}
+	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "o-3-direct": repo_model.GitPodReady, "u-2": repo_model.GitPodReady}, gitPodStates(t))
+	dep := kube.objs[Deployments]["gitdepo-git-u-2"]
+	assert.Equal(t, "u-2", dep["metadata"].(map[string]any)["labels"].(map[string]any)[labelShare])
+	assert.Contains(t, fmt.Sprint(dep["spec"]), "--share u-2")
+
+	t.Run("move between a project and the direct share", func(t *testing.T) {
+		move := &repo_model.RepoMove{RepoID: 1, Active: 1, State: "copying", SourceShare: "p-1", SourceFolder: "x.git", TargetShare: "o-3-direct", TargetFolder: "1.git"}
+		require.NoError(t, db.Insert(ctx, move))
+		setShare(t, 3, "")
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Contains(t, kube.names(Deployments), "gitdepo-git-o-3-direct", "the target keeps its pods during the move")
+
+		setShare(t, 1, "o-3-direct")
+		_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET active = ?, state = 'done', retain_until = ? WHERE id = ?", -move.ID, timeutil.TimeStampNow()+3600, move.ID)
+		require.NoError(t, err)
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, []string{"gitdepo-git-o-3-direct", "gitdepo-git-u-2"}, kube.names(Deployments), "p-1 has no repository left")
+		assert.Equal(t, all, kube.names(PVCs), "p-1 keeps its volume while it holds the old copy")
+		_, err = db.GetEngine(ctx).Exec("UPDATE repo_move SET retain_until = 0 WHERE id = ?", move.ID)
+		require.NoError(t, err)
+	})
+
+	t.Run("deleted owner", func(t *testing.T) {
+		setShare(t, 4, "")
+		require.NoError(t, Reconcile(ctx, kube))
+		for _, kind := range []Kind{PVCs, Secrets, Deployments, Services} {
+			assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(kind), kind.Resource)
+		}
+		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodReady}, gitPodStates(t))
+	})
+
+	t.Run("kind turned off", func(t *testing.T) {
+		t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true}))
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Empty(t, kube.names(Deployments))
+		assert.Empty(t, gitPodStates(t))
 	})
 }
 

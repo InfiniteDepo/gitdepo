@@ -78,7 +78,8 @@
 		{{if .GitPods}}
 		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.storage.git_pods"}}</h4>
 		<div class="ui attached segment">
-			<p>{{if .GitPodsIdleTimeout}}{{ctx.Locale.Tr "admin.storage.git_pods.help" .GitPodsIdleTimeout}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.help_no_idle"}}{{end}}</p>
+			<p>{{if .GitPodsIdleTimeout}}{{ctx.Locale.Tr "admin.storage.git_pods.help" .GitPodsIdleTimeout}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.help_no_idle"}}{{end}}
+			{{if .GitPodsPersonal}}{{if .GitPodsPersonalIdleTimeout}}{{ctx.Locale.Tr "admin.storage.git_pods.help_personal" .GitPodsPersonalIdleTimeout}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.help_personal_no_idle"}}{{end}}{{end}}</p>
 			<table class="ui very basic table git-pods">
 				<thead>
 					<tr>
@@ -93,7 +94,7 @@
 					{{range .GitPods}}
 						<tr data-share="{{.Share}}">
 							<td>{{.Share}}</td>
-							<td>{{if .Project}}{{.Project.Name}}{{end}}</td>
+							<td>{{if .Project}}{{.Project.Name}}{{else if .Owner}}<a href="{{.Owner.HomeLink}}">{{.Owner.Name}}</a>{{end}}</td>
 							<td class="git-pod-state">
 								{{if eq .State "ready"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.ready"}}
 								{{else if eq .State "scaled_to_zero"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.scaled_to_zero"}}

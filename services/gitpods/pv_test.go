@@ -39,7 +39,7 @@ func TestPVManifests(t *testing.T) {
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.PersistentVolumes, true))
 	setShare(t, 1, "p-1")
 	setShare(t, 3, "p-2")
-	setShare(t, 4, "o-3-direct") // no Git pods
+	setShare(t, 4, "o-3-direct") // no Git pods unless SHARE_KINDS names org_direct
 	ctx := t.Context()
 
 	t.Run("local", func(t *testing.T) {
@@ -56,6 +56,17 @@ func TestPVManifests(t *testing.T) {
 		assert.Equal(t, map[string]any{"server": "nfs.example", "share": "/export/shares", "subDir": "p-1"},
 			spec["csi"].(map[string]any)["volumeAttributes"])
 		assert.Contains(t, pvs, "gitdepo-gitdepo-git-p-2")
+	})
+
+	t.Run("organization direct share", func(t *testing.T) {
+		t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true}))
+		var out strings.Builder
+		require.NoError(t, PVManifests(ctx, &out, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))
+		pvs := decodePVs(t, out.String())
+		require.Len(t, pvs, 3)
+		spec := pvs["gitdepo-gitdepo-git-o-3-direct"]["spec"].(map[string]any)
+		assert.Equal(t, map[string]any{"namespace": "gitdepo", "name": "gitdepo-git-o-3-direct"}, spec["claimRef"])
+		assert.Equal(t, "o-3-direct", spec["csi"].(map[string]any)["volumeAttributes"].(map[string]any)["subDir"])
 	})
 
 	t.Run("azure", func(t *testing.T) {

@@ -1,9 +1,9 @@
 // Copyright 2026 The gitdepo contributors. All rights reserved.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package gitpods keeps the project Git pods of an installation on Kubernetes (docs/git-pods.md): one instance, the
-// leader, makes a PVC, a Deployment of Git pods and a Service for each project share repositories are on, and removes
-// those of shares that no repository uses any more.
+// Package gitpods keeps the Git pods of an installation on Kubernetes (docs/git-pods.md): one instance, the leader,
+// makes a PVC, a Deployment of Git pods and a Service for each share of a routed kind ([git_pods] SHARE_KINDS)
+// repositories are on, and removes those of shares that no repository uses any more.
 package gitpods
 
 import (
@@ -94,30 +94,52 @@ func lead(ctx context.Context, c Client) {
 	}
 }
 
+// shareLike are the LIKE patterns of each kind of share (gitpod.ShareKind checks the exact form).
+var shareLike = map[string]string{
+	setting.GitPodShareProject:   "p-%",
+	setting.GitPodShareOrgDirect: "o-%-direct",
+	setting.GitPodSharePersonal:  "u-%",
+}
+
+// routedCond matches the shares of col whose kind is in [git_pods] SHARE_KINDS.
+func routedCond(col string) builder.Cond {
+	cond := builder.NewCond()
+	for _, kind := range slices.Sorted(maps.Keys(setting.GitPods.ShareKinds)) {
+		cond = cond.Or(builder.Like{col, shareLike[kind]})
+	}
+	return cond
+}
+
+// routed keeps the shares of a kind routed to Git pods, sorted and once each.
+func routed(shares []string) []string {
+	shares = slices.DeleteFunc(shares, func(s string) bool { return !setting.GitPods.ShareKinds[gitpod.ShareKind(s)] })
+	return slices.Compact(slices.Sorted(slices.Values(shares)))
+}
+
 // afterMovesRead runs between the reads of wantedShares, for tests of the order.
 var afterMovesRead = func() {}
 
-// wantedShares returns the project shares that need Git pods: every share a repository is on (trashed repositories
-// too, they can come back) and the target of every running move, so its pods are ready at the switch. volumes adds
-// the shares that only keep old copies of moved repositories: their PVC stays until the copies are removed. The moves
-// are read before the repositories: a switch between the reads then shows its target in one or the other.
+// wantedShares returns the shares of the kinds in [git_pods] SHARE_KINDS that need Git pods: every share a
+// repository is on (trashed repositories too, they can come back) and the target of every running move, so its pods
+// are ready at the switch. volumes adds the shares that only keep old copies of moved repositories: their PVC stays
+// until the copies are removed. The moves are read before the repositories: a switch between the reads then shows
+// its target in one or the other. A deleted owner's or project's share has no repository left, so its objects go.
 func wantedShares(ctx context.Context) (pods, volumes []string, err error) {
 	var moving, kept []string
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(builder.Like{"target_share", "p-%"})).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(routedCond("target_share"))).
 		Distinct("target_share").Find(&moving); err != nil {
 		return nil, nil, err
 	}
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(builder.Like{"source_share", "p-%"})).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(routedCond("source_share"))).
 		Distinct("source_share").Find(&kept); err != nil {
 		return nil, nil, err
 	}
 	afterMovesRead()
-	project := builder.Like{"storage_share", "p-%"}
-	if err := db.GetEngine(ctx).Table("repository").Where(project).Distinct("storage_share").Find(&pods); err != nil {
+	if err := db.GetEngine(ctx).Table("repository").Where(routedCond("storage_share")).Distinct("storage_share").Find(&pods); err != nil {
 		return nil, nil, err
 	}
-	pods = slices.Compact(slices.Sorted(slices.Values(append(pods, moving...))))
-	volumes = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(pods), kept...))))
+	pods = routed(append(pods, moving...))
+	volumes = routed(append(slices.Clone(pods), kept...))
 	return pods, volumes, nil
 }
 

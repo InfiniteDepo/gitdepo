@@ -131,6 +131,8 @@ func TestUsedTokens(t *testing.T) {
 
 func TestRelayToken(t *testing.T) {
 	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+	defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
 	now := time.Unix(1_800_000_000, 0)
 	relay, err := NewRelayToken("p-1", now)
 	require.NoError(t, err)
@@ -149,13 +151,28 @@ func TestRelayToken(t *testing.T) {
 	_, err = VerifyRelayToken(gitToken, now)
 	require.Error(t, err)
 
-	// only project shares have Git pods
-	for _, other := range []string{"o-1-direct", "u-1", ""} {
+	// only shares of the kinds routed to Git pods
+	for _, other := range []string{"o-1-direct", "u-1", "", "x-1"} {
 		token, err := NewRelayToken(other, now)
 		require.NoError(t, err)
 		_, err = VerifyRelayToken(token, now)
 		require.Error(t, err, other)
 	}
+	defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true})()
+	for _, share := range []string{"o-1-direct", "u-1"} {
+		token, err := NewRelayToken(share, now)
+		require.NoError(t, err)
+		got, err := VerifyRelayToken(token, now)
+		require.NoError(t, err, share)
+		assert.Equal(t, share, got)
+	}
+	_, err = VerifyRelayToken(relay, now)
+	require.Error(t, err, "project shares are no longer routed")
+	defer test.MockVariableValue(&setting.GitPods.Enabled, false)()
+	token, err := NewRelayToken("u-1", now)
+	require.NoError(t, err)
+	_, err = VerifyRelayToken(token, now)
+	require.Error(t, err, "Git pods off")
 }
 
 func TestForwardedEnvOnly(t *testing.T) {
@@ -170,12 +187,34 @@ func TestForwardedEnvOnly(t *testing.T) {
 }
 
 func TestRouted(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
 	assert.False(t, Routed("p-1"))
 	defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
 	assert.True(t, Routed("p-1"))
 	assert.True(t, Routed("p-1-o2"))
 	for _, share := range []string{"", "o-1-direct", "u-2"} {
 		assert.False(t, Routed(share), share)
+	}
+	defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true})()
+	assert.False(t, Routed("p-1"))
+	assert.True(t, Routed("o-1-direct"))
+	assert.True(t, Routed("u-2"))
+}
+
+func TestShareKind(t *testing.T) {
+	for share, kind := range map[string]string{
+		"p-1": setting.GitPodShareProject, "p-12-o3": setting.GitPodShareProject,
+		"o-4-direct": setting.GitPodShareOrgDirect, "u-5": setting.GitPodSharePersonal,
+		"": "", "p-0": "", "p-1-x": "", "o-4": "", "o-4-direct-x": "", "u-": "", "u-05": "", "u-5-o1": "", "x-1": "",
+	} {
+		assert.Equal(t, kind, ShareKind(share), share)
+	}
+	// the longest share of every kind still gives a Service name of at most 63 characters
+	defer test.MockVariableValue(&setting.GitPods.Instance, strings.Repeat("a", 16))()
+	big := "9223372036854775807"
+	for _, share := range []string{"p-" + big + "-o" + big, "o-" + big + "-direct", "u-" + big} {
+		require.NotEmpty(t, ShareKind(share), share)
+		assert.LessOrEqual(t, len(ServiceName(share)), 63, share)
 	}
 }
 
