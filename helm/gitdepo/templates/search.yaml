@@ -88,11 +88,21 @@ spec:
             - {name: index, mountPath: /var/lib/gitdepo-index}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+            - {name: pgbouncer-ca, mountPath: {{ include "gitdepo.pgbouncerCaDir" . }}, readOnly: true}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
         - name: run
           emptyDir: {}
+        {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: {{ .Values.pgbouncer.tlsSecret }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -159,7 +169,8 @@ spec:
       ports:
         - {port: http, protocol: TCP}
 ---
-# The instances' web and SSH ports stay open; their content port (what the search pods index) only to the search pods.
+# The instances' content port (what the search pods index) only to the search pods. Their web and SSH ports stay open,
+# unless networkPolicy.enabled restricts them (policies add up: an open rule here would undo that one).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -172,9 +183,11 @@ spec:
       {{- include "gitdepo.selector" . | nindent 6 }}
   policyTypes: [Ingress]
   ingress:
+    {{- if not .Values.networkPolicy.enabled }}
     - ports:
         - {port: http, protocol: TCP}
         - {port: ssh, protocol: TCP}
+    {{- end }}
     - from:
         - podSelector:
             matchLabels:

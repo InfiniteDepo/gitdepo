@@ -5,6 +5,28 @@ gitdepo indexes the code of repositories with one of three indexers, chosen with
 several branches). Search is on the explore page, a user's or organization's profile, each repository, the API
 (`GET /repos/{owner}/{repo}/search/code`) and the MCP server.
 
+## Symbols (zoekt)
+
+With zoekt, indexing also records the definitions of each file: functions, methods, types, structs, classes,
+interfaces, enums and constants (variables at the top level) for Go, TypeScript, JavaScript (with JSX/TSX), Python and Java.
+They are what "Go to definition" will look up; for now the lookup is a service function
+(`codesearch.FindDefinitions`), not yet a query keyword or a page. bleve and Elasticsearch store no symbols, and a
+lookup with them is refused.
+
+- **How symbols are found.** A pure-Go extractor (`modules/indexer/code/symbols`) reads the indexed file: Go with
+  the standard Go parser, the other languages line by line with regular expressions, taking the enclosing class from
+  the indentation. It needs no external program, and zoekt never runs a `universal-ctags` it finds on the `PATH`.
+  The line-based extractors find definitions in conventionally formatted code and can miss or mistake one in unusual
+  code (for example a `/*` that opens a comment mid-line, or a definition-like line inside a multi-line template
+  literal), so lookups are marked **search-based**, as opposed to precise answers from an uploaded code index (later).
+- **Limits.** Files over 1 MiB, files with a NUL byte and lines over 1,000 bytes (minified code) get no symbols, a
+  file keeps at most 5,000, and one repository index run extracts from at most 256 MiB or for 5 minutes of extraction
+  time; past that, files are still searchable but without symbols.
+- **Lookup.** A name is an identifier and is matched whole and case-sensitively, on the default branch. It goes through
+  the same readable set and live permission check as code search, in one repository or across every repository the
+  viewer may read the code of; a name shorter than 3 characters is refused over more than 100 repositories, as a
+  regular expression without a literal is.
+
 ## Deleted, trashed and moved repositories
 
 Index entries belong to a repository ID, never to its name.
@@ -58,8 +80,15 @@ The API has the same actions (`admin` token scope, site administrators only):
 | `POST /api/v1/admin/code_search/reindex?repo=owner/name` | reindexes one repository (404 if there is no such repository) |
 | `POST /api/v1/admin/code_search/reindex` | reindexes every repository that isn't empty or in the trash |
 | `POST /api/v1/admin/code_search/purge` | queues the deleted and trashed repositories that are still in the index |
+| `GET /api/v1/admin/code_search/sets` | the [index sets](#index-sets-bluegreen): `name`, `state` (`idle`, `active`, `clearing`, `rebuilding`, `standby`), `pods`, `queueing`, `pending`, `ready`, `busy`, and `no_active_set`; `sets` is empty unless two are configured |
+| `POST /api/v1/admin/code_search/sets/{set}/rebuild` | **Rebuild** of the admin page; answers `202` with the set |
+| `POST /api/v1/admin/code_search/sets/{set}/switch` | **Switch**; answers `200` with the set |
+| `POST /api/v1/admin/code_search/sets/{set}/empty` | **Empty**; answers `202` with the set |
 
-The POST requests answer `202` with `{"queued": n}`; all of them answer `404` while code search is off.
+The reindex and purge requests answer `202` with `{"queued": n}`; all of them answer `404` while code search is off.
+The set actions follow the page's rules and record the same audit entries: `404` for a set that isn't configured,
+`409` when the set's state refuses the action (switching to a set that isn't complete, rebuilding or emptying the
+active set, any action on a busy set). Like the page's, they are refused in read-only maintenance mode.
 
 Every reindex and purge started by an administrator is in the audit log: `admin.code_search.reindexed` (target:
 the repository, or "all repositories") and `admin.code_search.orphans_purged` (with the number of repositories
@@ -245,4 +274,3 @@ installation's PostgreSQL or MySQL.
 
 - The load test has run only at the reduced size above: a run at the target size, and a mode that searches a
   running instance with search pods over the HTTP API, are still to do.
-- An API for the index sets (they are on the admin page only).
