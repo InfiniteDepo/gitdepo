@@ -87,6 +87,7 @@ func setCompareContext(ctx *context.Context, before, head *git.Commit, headRepo 
 	setPathsCompareContext(ctx, before, head, headRepo)
 	setImageCompareContext(ctx)
 	setCsvCompareContext(ctx)
+	ctx.Data["IsDrawioName"] = drawio.IsDiagram
 	ctx.Data["IsDrawioFile"] = func(diffFile *gitdiff.DiffFile) bool {
 		return drawio.IsDiagram(diffFile.Name) || drawio.IsDiagram(diffFile.OldName)
 	}

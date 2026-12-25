@@ -100,9 +100,8 @@ func createDefaultPolicy() *bluemonday.Policy {
 	// Allow classes for anchors
 	policy.AllowAttrs("class").Matching(regexp.MustCompile(`^(ref-issue( ref-external-issue)?|mention)$`)).OnElements("a")
 
-	// Allow draw.io diagram links, shown in a sandboxed iframe by the frontend
+	// Allow draw.io diagram links; the frontend checks them against the page's repository
 	policy.AllowAttrs("class").Matching(regexp.MustCompile(`^drawio-embed$`)).OnElements("a")
-	policy.AllowAttrs("data-repo-link").Matching(regexp.MustCompile(`^(/[^/\s?#]+)+$`)).OnElements("a")
 
 	// Allow classes for task lists
 	policy.AllowAttrs("class").Matching(regexp.MustCompile(`^task-list-item$`)).OnElements("li")

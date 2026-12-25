@@ -84,3 +84,32 @@ test('draw.io diagram diff shows both versions side by side', async ({page}) => 
   await expect(page.locator('.drawio-diff')).toBeHidden();
   await expect(page.locator('.code-diff').getByText('Old box').first()).toBeVisible();
 });
+
+test('draw.io diagram diff in a folded file gets its height when unfolded', async ({page}) => {
+  // hold the diagrams back until the file is folded, so that they load while hidden
+  let release: () => void;
+  const folded = new Promise<void>((resolve) => release = resolve);
+  await page.route('**/render/commit/**', async (route) => {
+    await folded;
+    await route.continue();
+  });
+  await page.goto('/user2/drawio-test/commits/branch/main/docs/flow.drawio');
+  await page.getByRole('link', {name: 'Patch: docs/flow.drawio-2'}).click();
+
+  const box = page.locator('.diff-file-box[data-new-filename="docs/flow.drawio"]');
+  await box.locator('.fold-file').click();
+  await expect(box.locator('.drawio-diff')).toBeHidden();
+  release();
+  // both hidden frames finished loading, so they posted their height already
+  await expect.poll(async () => {
+    const frames = page.frames().filter((f) => f.url().includes('/render/commit/'));
+    const states = await Promise.all(frames.map((f) => f.evaluate(() => document.readyState)));
+    return states.length === 2 && states.every((state) => state === 'complete');
+  }).toBe(true);
+
+  await box.locator('.fold-file').click();
+  const after = box.locator('.drawio-diff-after iframe.external-render');
+  await expect(page.frameLocator('.drawio-diff-after iframe.external-render').getByText('New box')).toBeVisible();
+  await expect.poll(async () => (await after.boundingBox())?.height).toBeGreaterThan(100);
+  await expect.poll(async () => (await after.boundingBox())?.height).not.toBe(300);
+});

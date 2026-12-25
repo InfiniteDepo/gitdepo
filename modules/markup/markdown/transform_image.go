@@ -38,13 +38,13 @@ func (g *ASTTransformer) transformImage(ctx *markup.RenderContext, v *ast.Image)
 		next := v.NextSibling()
 
 		// A draw.io diagram of this repository becomes a link that the frontend shows in the
-		// sandboxed iframe of the "/render" route (web_src/js/markup/drawio.js).
-		if repoLink := drawio.EmbedRepoLink(ctx.Links.Base, string(v.Destination)); repoLink != "" && !ctx.IsWiki {
+		// sandboxed iframe of the "/render" route (web_src/js/markup/drawio.js). The frontend
+		// trusts neither the class nor the link: it embeds only diagrams of the page's repository.
+		if drawio.IsEmbeddable(ctx.Links.Base, string(v.Destination)) && !ctx.IsWiki {
 			link := ast.NewLink()
 			link.Destination = v.Destination
 			link.Title = v.Title
 			link.SetAttributeString("class", []byte("drawio-embed"))
-			link.SetAttributeString("data-repo-link", []byte(repoLink))
 			for child := v.FirstChild(); child != nil; {
 				next := child.NextSibling()
 				link.AppendChild(link, child)

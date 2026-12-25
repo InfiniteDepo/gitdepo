@@ -13,9 +13,11 @@ import (
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	unit_model "forgejo.org/models/unit"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
 
@@ -134,6 +136,28 @@ func TestRenderDrawio(t *testing.T) {
 				assert.Contains(t, resp.Body.String(), `<div class="mxgraph" data-mxgraph=`)
 				assert.Equal(t, content == changed, strings.Contains(resp.Body.String(), "changed"), side)
 			}
+
+			t.Run("Rename", func(t *testing.T) {
+				defer tests.PrintCurrentTest(t)()
+				resp, err := files_service.ChangeRepoFiles(git.DefaultContext, repo, user, &files_service.ChangeRepoFilesOptions{
+					Files: []*files_service.ChangeRepoFile{{
+						Operation:     "update",
+						FromTreePath:  "docs/a b.drawio",
+						TreePath:      "notes.txt",
+						ContentReader: strings.NewReader("plain text"),
+					}},
+					OldBranch:    repo.DefaultBranch,
+					LastCommitID: after,
+					Message:      "rename",
+				})
+				require.NoError(t, err)
+
+				// only the old side is a diagram
+				doc := NewHTMLParser(t, MakeRequest(t, NewRequest(t, "GET", repo.Link()+"/commit/"+resp.Commit.SHA), http.StatusOK).Body)
+				assert.Equal(t, 1, doc.Find(".drawio-diff .drawio-diff-before iframe.external-render").Length())
+				assert.Equal(t, 0, doc.Find(".drawio-diff .drawio-diff-after iframe").Length())
+				assert.Equal(t, "No diagram", strings.TrimSpace(doc.Find(".drawio-diff .drawio-diff-after .text.grey").Text()))
+			})
 		})
 
 		t.Run("Markdown", func(t *testing.T) {
@@ -147,8 +171,9 @@ func TestRenderDrawio(t *testing.T) {
 			})
 			embed := func(t *testing.T, session *TestSession) string {
 				resp := session.MakeRequest(t, NewRequest(t, "GET", private.Link()), http.StatusOK)
+				// the only repository the frontend embeds diagrams of
+				assert.Contains(t, resp.Body.String(), `"repoLink":"`+private.Link()+`"`)
 				link := NewHTMLParser(t, resp.Body).Find(".markup a.drawio-embed")
-				assert.Equal(t, private.Link(), link.AttrOr("data-repo-link", ""))
 				assert.Equal(t, "Arch", link.Text())
 				href := link.AttrOr("href", "")
 				assert.Equal(t, private.Link()+"/media/branch/"+private.DefaultBranch+"/docs/a.drawio", href)

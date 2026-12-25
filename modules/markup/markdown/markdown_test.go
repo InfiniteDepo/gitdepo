@@ -1615,13 +1615,13 @@ func TestRender_DrawioImages(t *testing.T) {
 	}
 
 	assert.Equal(t,
-		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="/gogits/gogs/media/branch/main/docs/arch.drawio" rel="nofollow">Arch &amp; co</a></p>`,
+		`<p><a class="drawio-embed" href="/gogits/gogs/media/branch/main/docs/arch.drawio" rel="nofollow">Arch &amp; co</a></p>`,
 		render("![Arch & co](arch.drawio)", false))
 	assert.Equal(t,
-		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="/gogits/gogs/media/branch/main/arch.drawio.xml" title="T" rel="nofollow">arch.drawio.xml</a></p>`,
+		`<p><a class="drawio-embed" href="/gogits/gogs/media/branch/main/arch.drawio.xml" title="T" rel="nofollow">arch.drawio.xml</a></p>`,
 		render("![][d]\n\n[d]: /arch.drawio.xml \"T\"", false))
 	assert.Equal(t,
-		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="`+AppURL+`gogits/gogs/src/branch/main/a.drawio" rel="nofollow">x</a></p>`,
+		`<p><a class="drawio-embed" href="`+AppURL+`gogits/gogs/src/branch/main/a.drawio" rel="nofollow">x</a></p>`,
 		render("![x]("+AppURL+"gogits/gogs/src/branch/main/a.drawio)", false))
 
 	// images of other repositories, the wiki, inside links and other formats stay images
@@ -1634,9 +1634,17 @@ func TestRender_DrawioImages(t *testing.T) {
 	}
 	assert.NotContains(t, render("![x](a.drawio)", true), "drawio-embed")
 
-	// raw HTML can't smuggle anything but a path into the attribute
-	out := render(`<a class="drawio-embed" data-repo-link="javascript:alert(1)" href="/x">y</a>`, false)
-	assert.NotContains(t, out, "data-repo-link")
+	// Raw HTML may set the class, but nothing else that the frontend reads: it embeds only
+	// diagrams of the page's repository (window.config.pageData.repoLink), see drawio.test.js.
+	for _, input := range []string{
+		`<a class="drawio-embed" data-repo-link="/other/repo" href="/other/repo/media/branch/main/a.drawio">y</a>`,
+		`<a class="drawio-embed" data-repo-link="/gogits/gogs/wiki/raw" href="/gogits/gogs/wiki/raw/a.drawio">y</a>`,
+		`<a class="drawio-embed" data-repo-link="/gogits/gogs/src/branch/main/x" href="/gogits/gogs/src/branch/main/x/a.drawio">y</a>`,
+	} {
+		out := render(input, false)
+		assert.NotContains(t, out, "data-repo-link", input)
+		assert.NotContains(t, out, "<iframe", input)
+	}
 
 	setting.DrawioEnabled = false
 	assert.Contains(t, render("![x](a.drawio)", false), "<img ")

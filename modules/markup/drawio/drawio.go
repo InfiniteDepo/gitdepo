@@ -29,10 +29,9 @@ func IsDiagram(name string) bool {
 	return setting.DrawioEnabled && (strings.HasSuffix(name, ".drawio") || strings.HasSuffix(name, ".drawio.xml"))
 }
 
-// EmbedRepoLink returns the link (a path) of the repository at base if dest is
-// a file, media or raw link to a draw.io diagram of that repository, else "".
-// base and dest may be absolute URLs of this instance.
-func EmbedRepoLink(base, dest string) string {
+// IsEmbeddable reports whether dest is a file, media or raw link to a draw.io
+// diagram of the repository at base. base and dest may be absolute URLs of this instance.
+func IsEmbeddable(base, dest string) bool {
 	toPath := func(s string) string {
 		if rest, ok := strings.CutPrefix(s, setting.AppURL); ok {
 			return setting.AppSubURL + "/" + rest
@@ -43,16 +42,18 @@ func EmbedRepoLink(base, dest string) string {
 	dest, _, _ = strings.Cut(dest, "?")
 	base = strings.TrimSuffix(toPath(base), "/")
 	rest, ok := strings.CutPrefix(toPath(dest), base+"/")
-	if !ok || !strings.HasPrefix(base, "/") || !IsDiagram(rest) || path.Clean("/"+rest) != "/"+rest {
-		return ""
+	lower := strings.ToLower(rest)
+	if !ok || !strings.HasPrefix(base, "/") || !IsDiagram(rest) || path.Clean("/"+rest) != "/"+rest ||
+		strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(rest, "\\") {
+		return false
 	}
 	kind, rest, _ := strings.Cut(rest, "/")
 	refType, rest, _ := strings.Cut(rest, "/")
 	if (kind != "src" && kind != "media" && kind != "raw") ||
 		(refType != "branch" && refType != "tag" && refType != "commit") || rest == "" {
-		return ""
+		return false
 	}
-	return base
+	return true
 }
 
 // Renderer implements markup.Renderer for draw.io diagrams. Its output only

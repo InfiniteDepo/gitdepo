@@ -58,31 +58,37 @@ func TestExtensions(t *testing.T) {
 	assert.Empty(t, Renderer{}.Extensions())
 }
 
-func TestEmbedRepoLink(t *testing.T) {
+func TestIsEmbeddable(t *testing.T) {
 	defer test.MockVariableValue(&setting.DrawioEnabled, true)()
 	defer test.MockVariableValue(&setting.AppURL, "https://example.com/sub/")()
 	defer test.MockVariableValue(&setting.AppSubURL, "/sub")()
 
-	for _, c := range []struct{ base, dest, want string }{
-		{"/sub/o/r", "/sub/o/r/media/branch/main/docs/a.drawio", "/sub/o/r"},
-		{"/sub/o/r/", "/sub/o/r/src/tag/v1/a.DRAWIO", "/sub/o/r"},
-		{"/sub/o/p/r", "/sub/o/p/r/raw/commit/abc/a.drawio.xml?x=1#y", "/sub/o/p/r"},
-		{"https://example.com/sub/o/r/", "https://example.com/sub/o/r/media/branch/main/a.drawio", "/sub/o/r"},
-		{"/sub/o/r", "https://example.com/sub/o/r/src/branch/main/a.drawio", "/sub/o/r"},
+	for _, c := range []struct {
+		base, dest string
+		want       bool
+	}{
+		{"/sub/o/r", "/sub/o/r/media/branch/main/docs/a.drawio", true},
+		{"/sub/o/r/", "/sub/o/r/src/tag/v1/a.DRAWIO", true},
+		{"/sub/o/p/r", "/sub/o/p/r/raw/commit/abc/a.drawio.xml?x=1#y", true},
+		{"https://example.com/sub/o/r/", "https://example.com/sub/o/r/media/branch/main/a.drawio", true},
+		{"/sub/o/r", "https://example.com/sub/o/r/src/branch/main/a.drawio", true},
 		// not a diagram, not this repository or not a file link
-		{"/sub/o/r", "/sub/o/r/media/branch/main/a.drawio.svg", ""},
-		{"/sub/o/r", "/sub/o/r2/media/branch/main/a.drawio", ""},
-		{"/sub/o/r", "/sub/o/other/media/branch/main/a.drawio", ""},
-		{"/sub/o/r", "https://evil.example/sub/o/r/media/branch/main/a.drawio", ""},
-		{"/sub/o/r", "/sub/o/r/wiki/raw/a.drawio", ""},
-		{"/sub/o/r", "/sub/o/r/a.drawio", ""},
-		{"/sub/o/r", "/sub/o/r/media/blob/a.drawio", ""},
-		{"/sub/o/r", "/sub/o/r/src/branch/main/../../../x/y/src/branch/main/a.drawio", ""},
-		{"", "/sub/o/r/media/branch/main/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/r/media/branch/main/a.drawio.svg", false},
+		{"/sub/o/r", "/sub/o/r2/media/branch/main/a.drawio", false},
+		{"/sub/o/r", "/sub/o/other/media/branch/main/a.drawio", false},
+		{"/sub/o/r", "https://evil.example/sub/o/r/media/branch/main/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/wiki/raw/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/media/blob/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/src/branch/main/../../../x/y/src/branch/main/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/media/branch/main%2F..%2F..%2F..%2Fx/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/media/branch/main%5c..%5Cx/a.drawio", false},
+		{"/sub/o/r", "/sub/o/r/media/branch/main\\x/a.drawio", false},
+		{"", "/sub/o/r/media/branch/main/a.drawio", false},
 	} {
-		assert.Equal(t, c.want, EmbedRepoLink(c.base, c.dest), "%s %s", c.base, c.dest)
+		assert.Equal(t, c.want, IsEmbeddable(c.base, c.dest), "%s %s", c.base, c.dest)
 	}
 
 	setting.DrawioEnabled = false
-	assert.Empty(t, EmbedRepoLink("/sub/o/r", "/sub/o/r/media/branch/main/a.drawio"))
+	assert.False(t, IsEmbeddable("/sub/o/r", "/sub/o/r/media/branch/main/a.drawio"))
 }
