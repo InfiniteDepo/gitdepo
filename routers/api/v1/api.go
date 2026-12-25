@@ -1727,6 +1727,12 @@ func Routes() *web.Route {
 				m.Get("", admin.GetCodeSearchStatus)
 				m.Post("/reindex", admin.PostCodeSearchReindex)
 				m.Post("/purge", admin.PostCodeSearchPurge)
+				m.Group("/sets", func() {
+					m.Get("", admin.ListCodeSearchIndexSets)
+					m.Post("/{set}/rebuild", admin.PostCodeSearchIndexSetRebuild)
+					m.Post("/{set}/switch", admin.PostCodeSearchIndexSetSwitch)
+					m.Post("/{set}/empty", admin.PostCodeSearchIndexSetEmpty)
+				})
 			})
 			m.Get("/orgs", admin.GetAllOrgs)
 			m.Group("/repos/{id}", func() {

@@ -585,6 +585,7 @@ func Download(ctx *context.Context) {
 		}
 		return
 	}
+	aReq.Wake = ctx.IsSigned
 
 	if !chargeArchiveBuild(ctx, aReq) {
 		return
@@ -679,6 +680,7 @@ func InitiateDownload(ctx *context.Context) {
 		ctx.Error(http.StatusNotFound)
 		return
 	}
+	aReq.Wake = ctx.IsSigned
 
 	archiver, err := repo_model.GetRepoArchiver(ctx, aReq.RepoID, aReq.Type, aReq.CommitID)
 	if err != nil {

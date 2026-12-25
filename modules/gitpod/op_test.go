@@ -1,0 +1,302 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package gitpod
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestOpValid(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for _, op := range []Op{
+		{Name: OpArchive, Commit: sha, Format: "zip"},
+		{Name: OpArchive, Commit: sha, Format: "tar.gz", Prefix: true},
+		{Name: OpBundle, Commit: sha},
+		{Name: OpRawDiff, Commit: "abcd", Type: "diff"},
+		{Name: OpRawDiff, Commit: sha, Type: "patch"},
+		{Name: OpPullDiff, Base: sha, Pull: 3, Type: "binary"},
+	} {
+		assert.True(t, op.Valid(), "%+v", op)
+		got, err := decodeOp(op.encode())
+		require.NoError(t, err)
+		assert.Equal(t, op, got)
+	}
+	for _, op := range []Op{
+		{},
+		{Name: "run", Commit: sha},
+		{Name: OpArchive, Commit: "--output=/tmp/x", Format: "zip"},
+		{Name: OpArchive, Commit: "main", Format: "zip"},
+		{Name: OpArchive, Commit: "ABCD", Format: "zip"},
+		{Name: OpArchive, Commit: sha, Format: "tar"},
+		{Name: OpArchive, Commit: sha, Format: "zip", Type: "diff"},
+		{Name: OpBundle, Commit: sha, Prefix: true},
+		{Name: OpRawDiff, Commit: "abc", Type: "diff"},
+		{Name: OpRawDiff, Commit: sha, Type: "stat"},
+		{Name: OpPullDiff, Base: sha, Type: "diff"},
+		{Name: OpPullDiff, Base: sha, Pull: -1, Type: "diff"},
+		{Name: OpPullDiff, Base: sha, Pull: 1, Type: "diff", Commit: sha},
+	} {
+		assert.False(t, op.Valid(), "%+v", op)
+		_, err := decodeOp(op.encode())
+		require.Error(t, err, "%+v", op)
+	}
+	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff"} {
+		_, err := decodeOp(encoded)
+		require.Error(t, err, encoded)
+	}
+}
+
+func TestOpToken(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	now := time.Unix(1_800_000_000, 0)
+	op := Op{Name: OpBundle, Commit: strings.Repeat("a", 40)}
+	token, err := NewOpToken("p-1", "10.git", op, now)
+	require.NoError(t, err)
+	_, _, err = verifyOpToken(token, "p-1", "10.git", op.encode(), op, now)
+	require.NoError(t, err)
+
+	other := Op{Name: OpBundle, Commit: strings.Repeat("b", 40)}
+	for name, check := range map[string]func() error{
+		"another share":  func() error { _, _, err := verifyOpToken(token, "p-2", "10.git", op.encode(), op, now); return err },
+		"another folder": func() error { _, _, err := verifyOpToken(token, "p-1", "11.git", op.encode(), op, now); return err },
+		"another argument": func() error {
+			_, _, err := verifyOpToken(token, "p-1", "10.git", other.encode(), other, now)
+			return err
+		},
+		"expired": func() error {
+			_, _, err := verifyOpToken(token, "p-1", "10.git", op.encode(), op, now.Add(time.Hour))
+			return err
+		},
+		"used for git": func() error { return verify(token, "p-1", "10.git", OpBundle, op.encode(), now) },
+	} {
+		require.Error(t, check(), name)
+	}
+	gitToken, err := NewToken("p-1", "10.git", OpBundle, op.encode(), now)
+	require.NoError(t, err)
+	_, _, err = verifyOpToken(gitToken, "p-1", "10.git", op.encode(), op, now)
+	require.Error(t, err, "a git token is no operation token")
+}
+
+// newOpRepo makes a repository with two commits in folder 10.git of share p-1 under a shares root.
+func newOpRepo(t *testing.T) (dir, first, second string) {
+	root := t.TempDir()
+	t.Cleanup(test.MockVariableValue(&setting.RepoStorage.SharesRoot, root))
+	dir = filepath.Join(root, "p-1", "10.git")
+	work := t.TempDir()
+	run := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a",
+			"GIT_COMMITTER_EMAIL=a@example.com", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(work, "a.txt"), []byte("one\n"), 0o644))
+	run("add", ".")
+	run("commit", "-m", "first")
+	first = run("rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(work, "a.txt"), []byte("two\n"), 0o644))
+	run("commit", "-am", "second")
+	second = run("rev-parse", "HEAD")
+	run("update-ref", "refs/pull/1/head", second)
+	run("clone", "--bare", "--mirror", work, dir)
+	return dir, first, second
+}
+
+// Every operation gives the same bytes through a pod as the same function of modules/git run directly, and the pod
+// takes a token only once.
+func TestOpenSameOutput(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	dir, first, second := newOpRepo(t)
+	calls := 0
+	handler := Handler("p-1")
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; handler.ServeHTTP(w, r) }))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+
+	gitRepo, err := git.OpenRepository(t.Context(), dir)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+	for _, op := range []Op{
+		{Name: OpArchive, Commit: second, Format: "zip"},
+		{Name: OpArchive, Commit: second, Format: "tar.gz", Prefix: true},
+		{Name: OpBundle, Commit: second},
+		{Name: OpRawDiff, Commit: second, Type: "diff"},
+		{Name: OpRawDiff, Commit: first[:7], Type: "patch"},
+		{Name: OpPullDiff, Base: first, Pull: 1, Type: "patch"},
+		{Name: OpPullDiff, Base: first, Pull: 1, Type: "binary"},
+	} {
+		var want bytes.Buffer
+		require.NoError(t, runOp(t.Context(), gitRepo, op, &want))
+		require.NotZero(t, want.Len(), op.Name)
+		rc, err := Open(t.Context(), "p-1", "10.git", op)
+		require.NoError(t, err, "%+v", op)
+		got, err := io.ReadAll(rc)
+		rc.Close()
+		require.NoError(t, err)
+		assert.Equal(t, want.Bytes(), got, "%+v", op)
+		if op.Name == OpBundle { // streamed to stdout, still a whole bundle
+			file := filepath.Join(t.TempDir(), "b.bundle")
+			require.NoError(t, os.WriteFile(file, got, 0o644))
+			out, err := exec.Command("git", "bundle", "list-heads", file).CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), second)
+		}
+	}
+
+	t.Run("unknown commit", func(t *testing.T) {
+		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpRawDiff, Commit: strings.Repeat("f", 40), Type: "diff"})
+		assert.True(t, git.IsErrNotExist(err), "%v", err)
+		_, err = Open(t.Context(), "p-1", "11.git", Op{Name: OpBundle, Commit: second})
+		require.ErrorIs(t, err, ErrUnavailable, "a repository the pod lacks runs in the main instance")
+		assert.False(t, git.IsErrNotExist(err))
+	})
+	t.Run("invalid operation makes no call", func(t *testing.T) {
+		before := calls
+		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpRawDiff, Commit: "-p", Type: "diff"})
+		require.Error(t, err)
+		assert.Equal(t, before, calls)
+	})
+	t.Run("replay and forged header", func(t *testing.T) {
+		op := Op{Name: OpBundle, Commit: second}
+		token, err := NewOpToken("p-1", "10.git", op, time.Now())
+		require.NoError(t, err)
+		post := func(encoded string) int {
+			req, err := http.NewRequest(http.MethodPost, pod.URL+"/op?"+url.Values{"folder": {"10.git"}}.Encode(), nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set(opHeader, encoded)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			return resp.StatusCode
+		}
+		assert.Equal(t, http.StatusUnauthorized, post(Op{Name: OpBundle, Commit: first}.encode()), "another commit")
+		assert.Equal(t, http.StatusBadRequest, post("op=run&cmd=gc"))
+		assert.Equal(t, http.StatusOK, post(op.encode()))
+		assert.Equal(t, http.StatusUnauthorized, post(op.encode()), "used before")
+	})
+	t.Run("pod down", func(t *testing.T) {
+		defer test.MockVariableValue(&Address, func(string) string { return "http://127.0.0.1:1" })()
+		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpBundle, Commit: second})
+		require.ErrorIs(t, err, ErrUnavailable)
+	})
+}
+
+// A failure after the output started is the reader's error, never a short output taken for a whole one.
+func TestOpenTruncated(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Trailer", errorTrailer)
+		_, _ = w.Write([]byte("partial"))
+		w.Header().Set(errorTrailer, "git failed")
+	}))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	rc, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpBundle, Commit: strings.Repeat("a", 40)})
+	require.NoError(t, err)
+	defer rc.Close()
+	got, err := io.ReadAll(rc)
+	require.ErrorContains(t, err, "git failed")
+	assert.Equal(t, "partial", string(got))
+}
+
+// Before any output, only a 404 is the operation's own answer (a missing commit); a refused token, a busy pod and a
+// failure are the pod's trouble, so the main instance runs the operation itself.
+func TestOpenFallbackStatuses(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	status := 0
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", status) }))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	op := Op{Name: OpBundle, Commit: strings.Repeat("a", 40)}
+	for _, status = range []int{
+		http.StatusUnauthorized, http.StatusMisdirectedRequest, http.StatusInternalServerError,
+		http.StatusBadGateway, http.StatusServiceUnavailable,
+	} {
+		_, err := Open(t.Context(), "p-1", "10.git", op)
+		require.ErrorIs(t, err, ErrUnavailable, "%d", status)
+	}
+	status = http.StatusNotFound
+	_, err := Open(t.Context(), "p-1", "10.git", op)
+	assert.True(t, git.IsErrNotExist(err), "%v", err)
+	status = http.StatusBadRequest
+	_, err = Open(t.Context(), "p-1", "10.git", op)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrUnavailable)
+}
+
+// A pod runs at most MAX_OPERATIONS operations at once and answers any more 503 without using their tokens.
+func TestServeOpBusy(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	_, _, second := newOpRepo(t)
+	slots := make(chan struct{}, 1)
+	used := &usedTokens{ids: map[string]time.Time{}}
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveOp(w, r, "p-1", used, slots) }))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	op := Op{Name: OpRawDiff, Commit: second, Type: "diff"}
+
+	slots <- struct{}{} // one operation running
+	_, err := Open(t.Context(), "p-1", "10.git", op)
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Empty(t, used.ids, "a busy pod takes no token")
+	<-slots
+	rc, err := Open(t.Context(), "p-1", "10.git", op)
+	require.NoError(t, err)
+	_, err = io.ReadAll(rc)
+	rc.Close()
+	require.NoError(t, err)
+	assert.Empty(t, slots, "the slot is free again")
+}
+
+// A caller that goes away mid-stream gets an error, and the pod's request is cancelled with it.
+func TestOpenClientGone(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	cancelled := make(chan struct{})
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(cancelled)
+	}))
+	defer pod.Close()
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	ctx, cancel := context.WithCancel(t.Context())
+	rc, err := Open(ctx, "p-1", "10.git", Op{Name: OpBundle, Commit: strings.Repeat("a", 40)})
+	require.NoError(t, err)
+	defer rc.Close()
+	buf := make([]byte, 7)
+	_, err = io.ReadFull(rc, buf)
+	require.NoError(t, err)
+	cancel()
+	_, err = io.ReadAll(rc)
+	require.Error(t, err)
+	select {
+	case <-cancelled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pod's request wasn't cancelled")
+	}
+}

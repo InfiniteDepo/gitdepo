@@ -135,6 +135,7 @@ var Actions = map[string]string{
 	"admin.secret_pattern.disabled":                 CategoryAdmin,
 	"admin.secret_pattern.deleted":                  CategoryAdmin,
 	"admin.dependency_graph.settings_changed":       CategoryAdmin,
+	"admin.ai.settings_changed":                     CategoryAdmin,
 	"admin.log_shipping.created":                    CategoryAdmin,
 	"admin.log_shipping.deleted":                    CategoryAdmin,
 	"admin.log_shipping.updated":                    CategoryAdmin,

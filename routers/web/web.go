@@ -982,6 +982,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/ai").Get(admin.AI).Post(admin.AIPost)
+		m.Post("/ai/test/{role}", admin.AITest)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
 			m.Post("/destinations", admin.LogShippingPost)
