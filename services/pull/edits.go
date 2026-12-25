@@ -69,6 +69,16 @@ func CanEditHeadBranch(ctx context.Context, doer *user_model.User, pr *issues_mo
 
 // SetAllowEdits allow edits from maintainers to PRs
 func SetAllowEdits(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, allow bool) error {
+	if err := CheckSetAllowEdits(ctx, doer, pr, allow); err != nil {
+		return err
+	}
+	pr.AllowMaintainerEdit = allow
+	return issues_model.UpdateAllowEdits(ctx, pr)
+}
+
+// CheckSetAllowEdits refuses SetAllowEdits without changing anything (ErrUserHasNoPermissionForAction), so a caller
+// that makes other changes too can refuse before the first one. pr's issue is loaded.
+func CheckSetAllowEdits(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, allow bool) error {
 	if doer == nil || !pr.Issue.IsPoster(doer.ID) {
 		return ErrUserHasNoPermissionForAction
 	}
@@ -98,7 +108,5 @@ func SetAllowEdits(ctx context.Context, doer *user_model.User, pr *issues_model.
 			return ErrUserHasNoPermissionForAction
 		}
 	}
-
-	pr.AllowMaintainerEdit = allow
-	return issues_model.UpdateAllowEdits(ctx, pr)
+	return nil
 }

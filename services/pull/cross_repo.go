@@ -26,6 +26,14 @@ const OrgAllowCrossRepoPullsKey = "repository.cross_repo_pull_requests"
 // ancestor.
 var ErrNoSharedHistory = errors.New("these repositories share no history")
 
+// ErrCrossRepoNotAllowed refuses a pull request from a repository outside the base's fork family that no setting
+// allows; ErrCrossRepoExposes one that the settings allow but that would show the head's code to people who can't
+// read it (crossRepoExposes).
+var (
+	ErrCrossRepoNotAllowed = errors.New("pull requests from this repository are not allowed: it is not a fork, and its organization doesn't allow pull requests between related repositories")
+	ErrCrossRepoExposes    = errors.New("pull requests from this repository are not allowed: it is less visible than the base repository, which needs write access to its code, or its organization's private fork policy forbids it")
+)
+
 // OrgAllowsCrossRepoPulls reports whether the organization's own setting allows pull requests between its unrelated
 // repositories (the site may still forbid them, see AllowsPullBetween).
 func OrgAllowsCrossRepoPulls(ctx context.Context, orgID int64) (bool, error) {
@@ -53,32 +61,46 @@ func SetOrgAllowCrossRepoPulls(ctx context.Context, org *user_model.User, allow 
 	})
 }
 
-// AllowsPullBetween reports whether a pull request from head into base may be opened by someone with headPerm on
-// head: always within a fork family; otherwise only between repositories of an organization that allows it
-// ([repository.pull-request] ALLOW_CROSS_REPO_IN_ORG), or of two organizations that both allow it
-// (ALLOW_CROSS_REPO_ACROSS_ORGS), and never when it would carry code into a more visible base (crossRepoExposes).
-// Read permission on head is checked by the caller; whether the branches share history is checked when the pull
-// request is created (ErrNoSharedHistory).
+// AllowsPullBetween reports whether CheckPullBetween allows a pull request from head into base.
 func AllowsPullBetween(ctx context.Context, head, base *repo_model.Repository, headPerm access_model.Permission) (bool, error) {
+	err := CheckPullBetween(ctx, head, base, headPerm)
+	if errors.Is(err, ErrCrossRepoNotAllowed) || errors.Is(err, ErrCrossRepoExposes) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CheckPullBetween refuses a pull request from head into base opened by someone with headPerm on head
+// (ErrCrossRepoNotAllowed, ErrCrossRepoExposes): it is always allowed within a fork family; otherwise only between
+// repositories of an organization that allows it ([repository.pull-request] ALLOW_CROSS_REPO_IN_ORG), or of two
+// organizations that both allow it (ALLOW_CROSS_REPO_ACROSS_ORGS), and never when it would carry code into a more
+// visible base (crossRepoExposes). Read permission on head is checked by the caller; whether the branches share
+// history is checked when the pull request is created (ErrNoSharedHistory).
+func CheckPullBetween(ctx context.Context, head, base *repo_model.Repository, headPerm access_model.Permission) error {
 	if family, err := repo_model.IsForkFamily(ctx, head, base); err != nil || family {
-		return family, err
+		return err
 	}
 	cfg := setting.Repository.PullRequest
 	if !cfg.AllowCrossRepoInOrg || head.OwnerID != base.OwnerID && !cfg.AllowCrossRepoAcrossOrgs {
-		return false, nil
+		return ErrCrossRepoNotAllowed
 	}
 	for _, repo := range []*repo_model.Repository{base, head} {
 		if err := repo.LoadOwner(ctx); err != nil {
-			return false, err
+			return err
 		}
 		if !repo.Owner.IsOrganization() {
-			return false, nil
+			return ErrCrossRepoNotAllowed
 		}
-		if ok, err := OrgAllowsCrossRepoPulls(ctx, repo.OwnerID); err != nil || !ok {
-			return false, err
+		if ok, err := OrgAllowsCrossRepoPulls(ctx, repo.OwnerID); err != nil {
+			return err
+		} else if !ok {
+			return ErrCrossRepoNotAllowed
 		}
 	}
-	return !crossRepoExposes(head, base, headPerm), nil
+	if crossRepoExposes(head, base, headPerm) {
+		return ErrCrossRepoExposes
+	}
+	return nil
 }
 
 // crossRepoExposes reports whether a pull request from head into base would show head's code to people who can't

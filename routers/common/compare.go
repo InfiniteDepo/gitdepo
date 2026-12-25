@@ -18,7 +18,7 @@ type CompareInfo struct {
 	BaseBranch       string
 	HeadBranch       string
 	DirectComparison bool
-	// PullNotAllowed: HeadRepo is outside the base repository's fork family and no organization setting allows a
-	// pull request from it (pull_service.AllowsPullBetween); the comparison can still be shown.
-	PullNotAllowed bool
+	// PullRefusal: why no pull request may be opened from HeadRepo (pull_service.CheckPullBetween), nil if one may;
+	// the comparison can still be shown.
+	PullRefusal error
 }

@@ -195,6 +195,9 @@ func TestPullCrossRepo(t *testing.T) {
 
 		// an organization owner turns it on, recorded in the audit log
 		since := auditMaxID(t)
+		t.Cleanup(func() {
+			require.NoError(t, user_model.DeleteUserSetting(db.DefaultContext, org.ID, pull_service.OrgAllowCrossRepoPullsKey))
+		})
 		session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/branches/cross_repo_pulls", map[string]string{"allow": "on"}), http.StatusSeeOther)
 		allowed, err := pull_service.OrgAllowsCrossRepoPulls(t.Context(), org.ID)
 		require.NoError(t, err)
@@ -234,8 +237,9 @@ func TestPullCrossRepo(t *testing.T) {
 			require.NoError(t, repo_module.AddCollaborator(t.Context(), hidden, reader, perm.AccessModeRead))
 			readerSession := loginUser(t, reader.Name)
 			readerToken := getTokenForLoggedInUser(t, readerSession, auth_model.AccessTokenScopeWriteRepository)
-			assert.Equal(t, string(locale.Tr("repo.pulls.cross_repo_not_allowed")), webCreate(t, readerSession, hidden, "feature", http.StatusBadRequest))
-			apiCreate(t, readerToken, hidden, "feature", http.StatusUnprocessableEntity)
+			assert.Equal(t, string(locale.Tr("repo.pulls.cross_repo_exposes")), webCreate(t, readerSession, hidden, "feature", http.StatusBadRequest))
+			_, body := apiCreateHead(t, readerToken, hidden.FullName()+":feature", http.StatusUnprocessableEntity)
+			assert.Contains(t, body, "less visible than the base repository")
 			resp := readerSession.MakeRequest(t, NewRequest(t, "GET", "/"+base.FullName()+"/compare/main...main"), http.StatusOK)
 			assert.NotContains(t, resp.Body.String(), hidden.FullName()+":main", "not offered in the picker")
 		})
@@ -314,6 +318,9 @@ func TestPullCrossRepo(t *testing.T) {
 			defer func() {
 				require.NoError(t, branchworkflow.SetOrg(t.Context(), org, repo_model.DeleteBranchInherit, false))
 			}()
+			page := session.MakeRequest(t, NewRequest(t, "GET", "/"+base.FullName()+"/pulls/"+merged), http.StatusOK).Body.String()
+			assert.Regexp(t, `'deleteBranchForced':\s*false\s*,`, page, "the merge box doesn't force it either")
+			assert.Regexp(t, `'defaultDeleteBranchAfterMerge':\s*false\s*,`, page)
 			testPullMerge(t, session, org.Name, base.Name, merged, repo_model.MergeStyleMerge, false)
 			branch, err := git_model.GetBranch(t.Context(), head.ID, "feature")
 			require.NoError(t, err)
@@ -347,8 +354,9 @@ func TestPullCrossRepo(t *testing.T) {
 			// outside a fork family they can't be turned on, by the service or the API
 			require.ErrorIs(t, pull_service.SetAllowEdits(t.Context(), owner, pr, true), pull_service.ErrUserHasNoPermissionForAction)
 			allow := true
-			MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/%s/pulls/%d", base.FullName(), apiPR.Index), &api.EditPullRequestOption{AllowMaintainerEdit: &allow}).AddTokenAuth(token), http.StatusForbidden)
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/%s/pulls/%d", base.FullName(), apiPR.Index), &api.EditPullRequestOption{Title: "renamed", AllowMaintainerEdit: &allow}).AddTokenAuth(token), http.StatusForbidden)
 			assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: apiPR.ID}).AllowMaintainerEdit)
+			assert.Equal(t, apiPR.Title, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: pr.IssueID}).Title, "refused before any write")
 
 			maintainer := forgery.CreateUser(t, nil)
 			require.NoError(t, repo_module.AddCollaborator(t.Context(), base, maintainer, perm.AccessModeWrite))

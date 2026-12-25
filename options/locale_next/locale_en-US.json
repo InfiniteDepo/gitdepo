@@ -88,6 +88,7 @@
 	"org.settings.cross_repo_pulls.saved": "The pull request setting has been saved.",
 	"repo.pulls.no_shared_history": "These repositories share no history.",
 	"repo.pulls.cross_repo_not_allowed": "Pull requests from this repository are not allowed: it is not a fork, and its organization doesn't allow pull requests between related repositories.",
+	"repo.pulls.cross_repo_exposes": "Pull requests from this repository are not allowed here: it is less visible than this repository, which needs write access to its code, or its organization's private fork policy forbids it.",
 	"org.settings.default_branch_protection": "Default branch protection of new repositories",
 	"org.settings.default_branch_protection.desc": "New repositories of the organization get a rule that protects their default branch: no direct pushes (changes only through pull requests), no force pushes and no deletion. Existing repositories are not changed.",
 	"org.settings.default_branch_protection.site_on": "Use the site setting (currently on)",

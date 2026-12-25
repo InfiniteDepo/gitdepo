@@ -660,21 +660,33 @@ func IsBranchKept(err error) bool {
 	return ok
 }
 
-// AlwaysDeletesHeadBranch reports whether the "always delete the branch after merge" mode of pr's base repository
-// applies to its head branch: not in a head repository outside the base's fork family (#55), which the base's
-// settings don't govern. A head branch the merger chose to delete is deleted whatever this says.
-func AlwaysDeletesHeadBranch(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+// BaseGovernsHeadBranch reports whether the branch settings of pr's base repository apply to its head branch: only
+// within the base's fork family (#55), not in a head repository outside it or one that is gone.
+func BaseGovernsHeadBranch(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+	if pr.HeadRepoID == pr.BaseRepoID {
+		return true, nil
+	}
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return false, err
-	}
-	always, err := branchworkflow.IsAlways(ctx, pr.BaseRepo)
-	if err != nil || !always || pr.HeadRepoID == pr.BaseRepoID {
-		return always, err
 	}
 	if err := pr.LoadHeadRepo(ctx); err != nil || pr.HeadRepo == nil {
 		return false, err
 	}
 	return repo_model.IsForkFamily(ctx, pr.HeadRepo, pr.BaseRepo)
+}
+
+// AlwaysDeletesHeadBranch reports whether the "always delete the branch after merge" mode of pr's base repository
+// applies to its head branch (see BaseGovernsHeadBranch). A head branch the merger chose to delete is deleted
+// whatever this says.
+func AlwaysDeletesHeadBranch(ctx context.Context, pr *issues_model.PullRequest) (bool, error) {
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return false, err
+	}
+	always, err := branchworkflow.IsAlways(ctx, pr.BaseRepo)
+	if err != nil || !always {
+		return false, err
+	}
+	return BaseGovernsHeadBranch(ctx, pr)
 }
 
 // DeleteBranchAfterMerge deletes the head branch after a PR was merged associated with the head branch.
@@ -701,10 +713,7 @@ func DeleteBranchAfterMerge(ctx context.Context, doer *user_model.User, pr *issu
 	}
 	if reason != "" {
 		// under "Always" the merger didn't choose the deletion, so reviewers are told why it didn't happen
-		if err := pr.LoadBaseRepo(ctx); err != nil {
-			return err
-		}
-		if always, err := branchworkflow.IsAlways(ctx, pr.BaseRepo); err == nil && always && reason != branchworkflow.KeptDefault {
+		if always, err := AlwaysDeletesHeadBranch(ctx, pr); err == nil && always && reason != branchworkflow.KeptDefault {
 			if _, err := issues_model.CreateAutoMergeComment(ctx, issues_model.CommentTypePRBranchKept, pr, doer, issues_model.AutoMergeInfo{Reason: reason}); err != nil {
 				log.Error("DeleteBranchAfterMerge: %v", err)
 			}

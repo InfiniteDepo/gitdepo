@@ -488,9 +488,12 @@ func ParseCompareInfo(ctx *context.Context) *common.CompareInfo {
 			ctx.NotFound("ParseCompareInfo", nil)
 			return nil
 		}
-		allowed, err := pull_service.AllowsPullBetween(ctx, ci.HeadRepo, baseRepo, permHead)
-		if err != nil {
-			ctx.ServerError("AllowsPullBetween", err)
+		err = pull_service.CheckPullBetween(ctx, ci.HeadRepo, baseRepo, permHead)
+		if errors.Is(err, pull_service.ErrCrossRepoNotAllowed) || errors.Is(err, pull_service.ErrCrossRepoExposes) {
+			ci.PullRefusal = err
+			ctx.Data["PageIsComparePull"] = false
+		} else if err != nil {
+			ctx.ServerError("CheckPullBetween", err)
 			return nil
 		}
 		// the maintainer edits checkbox: outside a fork family there are none to allow (#55)
@@ -500,10 +503,6 @@ func ParseCompareInfo(ctx *context.Context) *common.CompareInfo {
 			return nil
 		}
 		ctx.Data["CanWriteToHeadRepo"] = family && permHead.CanWrite(unit.TypeCode)
-		if !allowed {
-			ci.PullNotAllowed = true
-			ctx.Data["PageIsComparePull"] = false
-		}
 	}
 
 	if !fileOnly && !ci.DirectComparison {
@@ -613,33 +612,43 @@ func crossRepoHeads(ctx *context.Context, baseRepo, headRepo *repo_model.Reposit
 	if ok, err := pull_service.OrgAllowsCrossRepoPulls(ctx, baseRepo.OwnerID); err != nil || !ok {
 		return nil, err
 	}
-	repos, _, err := repo_model.SearchRepository(ctx, &repo_model.SearchRepoOptions{
-		ListOptions: db.ListOptions{PageSize: 50, Page: 1},
-		Actor:       ctx.Doer,
-		OwnerID:     baseRepo.OwnerID,
-		Private:     true,
-		OrderBy:     db.SearchOrderByAlphabetically,
-	})
-	if err != nil {
-		return nil, err
-	}
-	heads := make([]*repo_model.Repository, 0, len(repos))
-	for _, r := range repos {
-		if r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty {
-			continue
-		}
-		// the search finds repositories the doer can see, not necessarily their code
-		perm, err := access_model.GetUserRepoPermission(ctx, r, ctx.Doer)
+	// the search finds repositories the doer can see, not necessarily their code: read pages until the list is full
+	const limit, maxPages = 50, 10
+	heads := make([]*repo_model.Repository, 0, limit)
+	for page := 1; page <= maxPages && len(heads) < limit; page++ {
+		repos, _, err := repo_model.SearchRepository(ctx, &repo_model.SearchRepoOptions{
+			ListOptions: db.ListOptions{PageSize: limit, Page: page},
+			Actor:       ctx.Doer,
+			OwnerID:     baseRepo.OwnerID,
+			Collaborate: optional.Some(false),
+			Private:     true,
+			OrderBy:     db.SearchOrderByAlphabetically,
+		})
 		if err != nil {
 			return nil, err
 		}
-		if !perm.CanRead(unit.TypeCode) {
-			continue
+		for _, r := range repos {
+			if len(heads) == limit {
+				break
+			}
+			if r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty {
+				continue
+			}
+			perm, err := access_model.GetUserRepoPermission(ctx, r, ctx.Doer)
+			if err != nil {
+				return nil, err
+			}
+			if !perm.CanRead(unit.TypeCode) {
+				continue
+			}
+			if ok, err := pull_service.AllowsPullBetween(ctx, r, baseRepo, perm); err != nil {
+				return nil, err
+			} else if ok {
+				heads = append(heads, r)
+			}
 		}
-		if ok, err := pull_service.AllowsPullBetween(ctx, r, baseRepo, perm); err != nil {
-			return nil, err
-		} else if ok {
-			heads = append(heads, r)
+		if len(repos) < limit {
+			break
 		}
 	}
 	return heads, nil

@@ -768,6 +768,15 @@ func ApplyPullEdit(ctx *context.APIContext, pr *issues_model.PullRequest, form *
 			return false
 		}
 	}
+	if form.AllowMaintainerEdit != nil {
+		if err := pull_service.CheckSetAllowEdits(ctx, ctx.Doer(), pr, *form.AllowMaintainerEdit); errors.Is(err, pull_service.ErrUserHasNoPermissionForAction) {
+			ctx.Error(http.StatusForbidden, "SetAllowEdits", fmt.Sprintf("SetAllowEdits: %s", err))
+			return false
+		} else if err != nil {
+			ctx.ServerError("CheckSetAllowEdits", err)
+			return false
+		}
+	}
 
 	release, ok := claimPullVersion(ctx, pr, form.Version)
 	if !ok {
@@ -1423,12 +1432,12 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		ctx.NotFound("Can't read headRepo UnitTypeCode")
 		return nil, nil, nil, "", ""
 	}
-	if allowed, err := pull_service.AllowsPullBetween(ctx, headRepo, baseRepo, permHead); err != nil || !allowed {
+	if err := pull_service.CheckPullBetween(ctx, headRepo, baseRepo, permHead); err != nil {
 		headGitRepo.Close()
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "AllowsPullBetween", err)
+		if errors.Is(err, pull_service.ErrCrossRepoNotAllowed) || errors.Is(err, pull_service.ErrCrossRepoExposes) {
+			ctx.Error(http.StatusUnprocessableEntity, "CheckPullBetween", err.Error())
 		} else {
-			ctx.Error(http.StatusUnprocessableEntity, "AllowsPullBetween", "pull requests from this repository are not allowed: it is not a fork, and its organization doesn't allow pull requests between related repositories")
+			ctx.Error(http.StatusInternalServerError, "CheckPullBetween", err)
 		}
 		return nil, nil, nil, "", ""
 	}

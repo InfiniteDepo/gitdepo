@@ -25,41 +25,43 @@ func GetRepositoriesByForkID(ctx context.Context, forkID int64) ([]*Repository, 
 // maxForkDepth bounds the walk up a fork chain.
 const maxForkDepth = 64
 
-// forkRootID returns the ID of the repository at the root of repo's fork chain: the first one, walking up ForkID,
-// that is no fork or whose parent is gone.
-func forkRootID(ctx context.Context, repo *Repository) (int64, error) {
-	id, forkID := repo.ID, repo.ForkID
+// forkRootID returns the ID of the repository at the root of the fork chain of the repository with repoID, read
+// from the stored rows: the first one, walking up fork_id, that is no fork or whose parent is gone. The in-memory
+// ForkID is not used, since RetrieveBaseRepo clears it for a parent in the trash.
+func forkRootID(ctx context.Context, repoID int64) (int64, error) {
+	id := repoID
 	for range maxForkDepth {
-		if forkID == 0 {
-			break
-		}
-		parent := new(Repository)
-		has, err := db.GetEngine(ctx).ID(forkID).Cols("id", "fork_id").NoAutoCondition().Get(parent)
+		row := new(Repository)
+		has, err := db.GetEngine(ctx).ID(id).Cols("id", "fork_id").NoAutoCondition().Get(row)
 		if err != nil {
 			return 0, err
 		}
-		if !has {
+		if !has || row.ForkID == 0 {
 			break
 		}
-		id, forkID = parent.ID, parent.ForkID
+		parent, err := db.GetEngine(ctx).ID(row.ForkID).Cols("id").NoAutoCondition().Exist(new(Repository))
+		if err != nil {
+			return 0, err
+		}
+		if !parent {
+			break
+		}
+		id = row.ForkID
 	}
 	return id, nil
 }
 
 // IsForkFamily reports whether a and b are the same repository or have the same root in their fork chains (a fork
-// of a fork of b, two forks of one repository, ...).
+// of a fork of b, two forks of one repository, ...), as stored.
 func IsForkFamily(ctx context.Context, a, b *Repository) (bool, error) {
-	if a.ID == b.ID || a.ForkID == b.ID || b.ForkID == a.ID || a.ForkID != 0 && a.ForkID == b.ForkID {
+	if a.ID == b.ID {
 		return true, nil
 	}
-	if a.ForkID == 0 && b.ForkID == 0 {
-		return false, nil
-	}
-	rootA, err := forkRootID(ctx, a)
+	rootA, err := forkRootID(ctx, a.ID)
 	if err != nil {
 		return false, err
 	}
-	rootB, err := forkRootID(ctx, b)
+	rootB, err := forkRootID(ctx, b.ID)
 	return err == nil && rootA == rootB, err
 }
 

@@ -48,6 +48,10 @@ func TestIsForkFamily(t *testing.T) {
 	assert.True(t, family(forkOfFork, sibling))
 	assert.False(t, family(other, root))
 	assert.False(t, family(otherFork, forkOfFork))
+	// decided from the stored rows: RetrieveBaseRepo clears ForkID in memory for a parent in the trash
+	cleared := *fork
+	cleared.ForkID = 0
+	assert.True(t, family(&cleared, sibling))
 
 	// a cycle (which nothing should create) ends at the walk's bound
 	_, err := db.GetEngine(t.Context()).ID(root.ID).Cols("fork_id").Update(&repo_model.Repository{ForkID: forkOfFork.ID})

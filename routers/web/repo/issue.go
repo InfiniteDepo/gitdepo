@@ -2270,8 +2270,14 @@ func ViewIssue(ctx *context.Context) {
 			ctx.ServerError("GetEffective", err)
 			return
 		}
-		ctx.Data["DefaultDeleteBranchAfterMerge"] = deleteBranch.Mode >= repo_model.DeleteBranchDefaultOn
-		ctx.Data["DeleteBranchForced"] = deleteBranch.Mode == repo_model.DeleteBranchAlways
+		// outside the fork family the base's mode doesn't govern the head branch (#55): not forced, off by default
+		governs, err := repo_service.BaseGovernsHeadBranch(ctx, pull)
+		if err != nil {
+			ctx.ServerError("BaseGovernsHeadBranch", err)
+			return
+		}
+		ctx.Data["DefaultDeleteBranchAfterMerge"] = governs && deleteBranch.Mode >= repo_model.DeleteBranchDefaultOn
+		ctx.Data["DeleteBranchForced"] = governs && deleteBranch.Mode == repo_model.DeleteBranchAlways
 		ctx.Data["DeleteBranchSetBy"] = branchworkflow.SetByText(ctx.Locale, deleteBranch)
 
 		prepareStack(ctx, pull, allowMerge)

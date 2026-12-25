@@ -2092,7 +2092,10 @@ func CompareAndPullRequestPost(ctx *context.Context) {
 	if ctx.Written() {
 		return
 	}
-	if ci.PullNotAllowed {
+	if errors.Is(ci.PullRefusal, pull_service.ErrCrossRepoExposes) {
+		ctx.JSONError(ctx.Tr("repo.pulls.cross_repo_exposes"))
+		return
+	} else if ci.PullRefusal != nil {
 		ctx.JSONError(ctx.Tr("repo.pulls.cross_repo_not_allowed"))
 		return
 	}
