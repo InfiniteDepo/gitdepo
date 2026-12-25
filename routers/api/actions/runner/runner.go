@@ -160,6 +160,7 @@ func (s *Service) FetchTask(
 	req *connect.Request[runnerv1.FetchTaskRequest],
 ) (*connect.Response[runnerv1.FetchTaskResponse], error) {
 	runner := GetRunner(ctx)
+	ctx = actions_service.WithResolveDeadline(ctx) // one budget for the secret references of every task it hands out
 
 	requestKey := getRequestKey(ctx)
 	if requestKey != nil {
@@ -253,6 +254,7 @@ func (*Service) FetchSingleTask(
 	req *connect.Request[runnerv1.FetchSingleTaskRequest],
 ) (*connect.Response[runnerv1.FetchSingleTaskResponse], error) {
 	runner := GetRunner(ctx)
+	ctx = actions_service.WithResolveDeadline(ctx) // one budget for the secret references of every task it hands out
 
 	requestKey := getRequestKey(ctx)
 	if requestKey != nil {

@@ -36,8 +36,25 @@ func init() {
 	}
 }
 
-// ResolveBudget bounds the time the references of one task take to resolve, together.
+// ResolveBudget bounds the time the secret references of one fetch request take to resolve, together: the runner
+// gives up on a fetch after 30 s. Past it, the remaining references fail as timed out.
 var ResolveBudget = 20 * time.Second
+
+type resolveDeadlineKey struct{}
+
+// WithResolveDeadline starts the ResolveBudget of a fetch request: every task it picks or recovers shares it.
+func WithResolveDeadline(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(resolveDeadlineKey{}).(time.Time); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, resolveDeadlineKey{}, time.Now().Add(ResolveBudget))
+}
+
+// resolveDeadlinePassed tells whether the budget WithResolveDeadline started is used up.
+func resolveDeadlinePassed(ctx context.Context) bool {
+	d, ok := ctx.Value(resolveDeadlineKey{}).(time.Time)
+	return ok && !time.Now().Before(d)
+}
 
 // resolveSecretReferences returns the secrets of task with the values of their references. It runs after the
 // transaction that picked the task (which only noted that it has references, secret_model.WithPendingReferences), so
@@ -47,14 +64,14 @@ var ResolveBudget = 20 * time.Second
 // failure it returns the text for the job log.
 func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask) (map[string]string, string) {
 	session := externalsecret.NewSession()
-	session.Deadline = time.Now().Add(ResolveBudget)
+	session.Deadline, _ = WithResolveDeadline(ctx).Value(resolveDeadlineKey{}).(time.Time)
 	var msg string
 	rctx := secret_model.WithResolver(ctx, func(_ context.Context, sec *secret_model.Secret) (string, error) {
 		if msg != "" {
 			return "", errSecretReference
 		}
 		r, err := session.Resolve(ctx, sec)
-		recordResolution(ctx, task, sec, r.Version, err)
+		recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 		if err != nil {
 			msg = fmt.Sprintf("The secret %s could not be read from Azure Key Vault: %v.", sec.Name, err)
 			return "", err
@@ -88,8 +105,10 @@ func recordResolution(ctx context.Context, task *actions_model.ActionTask, sec *
 	})
 }
 
-// failTaskForSecret writes msg to the log of the task, which no runner got, and stops it as failed.
+// failTaskForSecret writes msg to the log of the task, which no runner got, and stops it as failed. It runs even when
+// the runner gave up on the request, or the task would stay running with no runner.
 func failTaskForSecret(ctx context.Context, task *actions_model.ActionTask, msg string) error {
+	ctx = context.WithoutCancel(ctx)
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		ns, err := actions_module.WriteLogs(ctx, task.LogFilename, task.LogSize, []*runnerv1.LogRow{{Time: timestamppb.Now(), Content: msg}})
 		if err != nil {

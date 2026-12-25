@@ -16,6 +16,7 @@ import (
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
@@ -215,6 +216,10 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 			return err
 		}
 		if err := repo_model.NewRedirect(ctx, repo.OwnerID, oldGroupID, repo.ID, repo.Name); err != nil {
+			return err
+		}
+		// a grant to reference a vault was made for the repository in its old project
+		if _, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID}); err != nil {
 			return err
 		}
 		if err := syncRepoGroupTeams(ctx, repo); err != nil {

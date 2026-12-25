@@ -28,7 +28,15 @@ func getSecretsOfTask(ctx context.Context, task *actions_model.ActionTask) (map[
 	return secrets, nil
 }
 
+// getSecretsOfJob returns the secrets of job. Secret references are resolved only for the secrets its payload names,
+// unless it can read them another way; the outer job of a workflow call names those its secrets: mapping reads.
 func getSecretsOfJob(ctx context.Context, job *actions_model.ActionRunJob) (map[string]string, error) {
+	names, dynamic, err := actions_module.ReferencedSecrets(job.WorkflowPayload)
+	return getSecretsOfJobNamed(secret_model.WithReferencedNames(ctx, names, err != nil || dynamic), job)
+}
+
+// getSecretsOfJobNamed is getSecretsOfJob with the references filtered as ctx says (secret_model.WithReferencedNames).
+func getSecretsOfJobNamed(ctx context.Context, job *actions_model.ActionRunJob) (map[string]string, error) {
 	isInnerWorkflowCall, err := job.IsWorkflowCallInnerJob()
 	if err != nil {
 		return nil, err
@@ -38,11 +46,6 @@ func getSecretsOfJob(ctx context.Context, job *actions_model.ActionRunJob) (map[
 	if err != nil {
 		return nil, fmt.Errorf("failure to load job run: %w", err)
 	}
-
-	// secret references are resolved only for the secrets this job's payload names, unless it can read them another
-	// way; the outer job of a workflow call names those its secrets: mapping reads
-	names, dynamic, err := actions_module.ReferencedSecrets(job.WorkflowPayload)
-	ctx = secret_model.WithReferencedNames(ctx, names, err != nil || dynamic)
 
 	if isInnerWorkflowCall {
 		secrets, err := getSecretsOfInnerWorkflowCall(ctx, job)
