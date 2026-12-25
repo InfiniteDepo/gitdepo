@@ -16,7 +16,6 @@ import (
 	"forgejo.org/modules/analyze"
 	"forgejo.org/modules/charset"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	tokenizer_hierarchy "forgejo.org/modules/indexer/code/bleve/tokenizer/hierarchy"
 	"forgejo.org/modules/indexer/code/internal"
 	indexer_internal "forgejo.org/modules/indexer/internal"
@@ -192,7 +191,7 @@ func (b *Indexer) addUpdate(ctx context.Context, batchWriter io.Writer, batchRea
 		}
 	}
 
-	if size > setting.Indexer.MaxIndexerFileSize {
+	if size > internal.MaxFileSize() {
 		return b.addDelete(branch, update.Filename, repo, batch)
 	}
 
@@ -240,13 +239,7 @@ func (b *Indexer) addDelete(branch, filename string, repo *repo_model.Repository
 func (b *Indexer) Index(ctx context.Context, repo *repo_model.Repository, branch, sha string, isDefault bool, changes *internal.RepoChanges) error {
 	batch := inner_bleve.NewFlushingBatch(b.inner.Indexer, maxBatchSize)
 	if len(changes.Updates) > 0 {
-		r, err := gitrepo.OpenRepository(ctx, repo)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-
-		if err := r.WithCatFileBatch(ctx, func(w io.Writer, r *bufio.Reader) error {
+		if err := internal.WithBlobBatch(ctx, repo, sha, changes.Updates, func(w io.Writer, r *bufio.Reader) error {
 			for _, update := range changes.Updates {
 				if err := b.addUpdate(ctx, w, r, branch, sha, isDefault, update, repo, batch); err != nil {
 					return err
