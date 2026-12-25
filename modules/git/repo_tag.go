@@ -186,13 +186,10 @@ func parseTagRef(ref map[string]string) (tag *Tag, err error) {
 	tag.Tagger = parseSignatureFromCommitLine(ref["creator"])
 	tag.Message = ref["contents"]
 	// strip the signature if present in contents field
-	pgpStart := strings.Index(tag.Message, beginpgp)
-	if pgpStart >= 0 {
-		tag.Message = tag.Message[0:pgpStart]
-	} else {
-		sshStart := strings.Index(tag.Message, beginssh)
-		if sshStart >= 0 {
-			tag.Message = tag.Message[0:sshStart]
+	for _, begin := range []string{beginpgp, beginssh, beginx509} {
+		if start := strings.Index(tag.Message, begin); start >= 0 {
+			tag.Message = tag.Message[0:start]
+			break
 		}
 	}
 

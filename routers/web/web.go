@@ -982,6 +982,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/signing/x509").Get(admin.X509TrustAnchors).Post(admin.X509TrustAnchorAdd)
+		m.Post("/signing/x509/{id}/delete", admin.X509TrustAnchorDelete)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
 			m.Post("/destinations", admin.LogShippingPost)

@@ -10,6 +10,7 @@
 - [`audit-log.md`](audit-log.md): the site audit log page, its filters, the API and the exports.
 - [`rules-file.md`](rules-file.md): the in-repository rules file `.gitdepo/rules.yaml`, which file applies, its format, and the schema and validate endpoints.
 - [`mcp.md`](mcp.md): the MCP server for AI assistants at `/api/mcp`, its authentication, tools and audit entries.
+- [`x509-signatures.md`](x509-signatures.md): verifying X.509 (S/MIME) commit and tag signatures, the trust store and revocation checks.
 - [`merge-queue.md`](merge-queue.md): the merge queue for protected branches, its settings, the `merge_group` event and the API.
 - [`personal-repositories.md`](personal-repositories.md): the site policy for repositories in users' own namespaces.
 - [`default-branch-protection.md`](default-branch-protection.md): the protection of the default branch of new repositories, its site and organization settings, and who can relax it.

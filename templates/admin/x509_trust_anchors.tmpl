@@ -1,0 +1,45 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin x509")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.x509"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.x509.desc"}}</p>
+			<table class="ui very basic table" id="x509-anchors">
+				<thead>
+					<tr>
+						<th>{{ctx.Locale.Tr "admin.x509.subject"}}</th>
+						<th>{{ctx.Locale.Tr "admin.x509.fingerprint"}}</th>
+						<th>{{ctx.Locale.Tr "admin.x509.not_after"}}</th>
+						<th></th>
+					</tr>
+				</thead>
+				<tbody>
+					{{range .Anchors}}
+						<tr>
+							<td>{{.Subject}}</td>
+							<td><code>{{.Fingerprint}}</code></td>
+							<td>{{DateUtils.AbsoluteShort .NotAfter}}</td>
+							<td>
+								<form method="post" action="{{AppSubUrl}}/admin/signing/x509/{{.ID}}/delete">
+									<button class="ui red tiny button">{{ctx.Locale.Tr "remove"}}</button>
+								</form>
+							</td>
+						</tr>
+					{{else}}
+						<tr><td colspan="4">{{ctx.Locale.Tr "admin.x509.none"}}</td></tr>
+					{{end}}
+				</tbody>
+			</table>
+		</div>
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.x509.add"}}</h4>
+		<div class="ui attached segment">
+			<form class="ui form" id="x509-add" method="post" action="{{AppSubUrl}}/admin/signing/x509">
+				<div class="field">
+					<label for="certificate">{{ctx.Locale.Tr "admin.x509.certificate"}}</label>
+					<textarea id="certificate" name="certificate" rows="10" required placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+					<span class="help">{{ctx.Locale.Tr "admin.x509.certificate_helper"}}</span>
+				</div>
+				<button class="ui primary button">{{ctx.Locale.Tr "admin.x509.add"}}</button>
+			</form>
+		</div>
+	</div>
+{{template "admin/layout_footer" .}}
