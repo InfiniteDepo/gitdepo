@@ -152,22 +152,32 @@ func apply(ctx context.Context, doer *user_model.User, repo *repo_model.Reposito
 		}
 	}
 
-	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
-		if group != nil {
-			now, err := repo_model.GetRepositoryByID(ctx, repo.ID)
-			if repo_model.IsErrRepoNotExist(err) || err == nil && (now.OwnerID != group.OwnerID || now.GroupID != group.ID) {
-				return errMoved // also gone to the trash
-			} else if err != nil {
-				return err
-			}
-		}
-		if err := AfterMoveCheck(ctx, repo); err != nil {
+	// the working lock first (transfers, renames and project moves wait), then the write lock, as a storage move does
+	if err := func() error {
+		held, unlock, err := repo_service.LockRepoWorking(ctx, repo)
+		if errors.Is(err, repo_service.ErrRepoMoved) && group != nil {
+			return errMoved
+		} else if err != nil {
 			return err
 		}
-		return Fill(ctx, doer, repo, staging, b.DefaultBranch, force, "repo.repository.restored_from_bundle", map[string]any{
-			"bundle_id": b.ID, "source_repo_id": b.RepoID,
+		defer unlock()
+		return repo_module.WithWrite(held, repo, func(ctx context.Context) error {
+			if group != nil {
+				now, err := repo_model.GetRepositoryByID(ctx, repo.ID)
+				if repo_model.IsErrRepoNotExist(err) || err == nil && (now.OwnerID != group.OwnerID || now.GroupID != group.ID) {
+					return errMoved // also gone to the trash
+				} else if err != nil {
+					return err
+				}
+			}
+			if err := AfterMoveCheck(ctx, repo); err != nil {
+				return err
+			}
+			return Fill(ctx, doer, repo, staging, b.DefaultBranch, force, "repo.repository.restored_from_bundle", map[string]any{
+				"bundle_id": b.ID, "source_repo_id": b.RepoID,
+			})
 		})
-	}); err != nil {
+	}(); err != nil {
 		if created { // the request may be gone: the cleanup must not stop with it
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 			defer cancel()

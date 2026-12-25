@@ -53,6 +53,8 @@ type ProjectRestoreEntry struct {
 	Reason        string `json:"reason,omitempty"` // why a repository is skipped
 	NewRepoID     int64  `json:"new_repo_id,omitempty"`
 	Done          bool   `json:"done"` // the restore applied the action
+	// RefusesRun marks a deleted repository the restore can't place as asked: a real run with one is refused whole
+	RefusesRun bool `json:"refuses_run,omitempty"`
 }
 
 // ProjectRestoreReport is the result of RestoreProject, one entry per repository by ascending ID.
@@ -79,6 +81,9 @@ func (r *ProjectRestoreReport) Lines() []string {
 		if e.Reason != "" {
 			line += ", " + e.Reason
 		}
+		if e.RefusesRun {
+			line += " (refuses the run)"
+		}
 		if !r.DryRun && e.Action != ActionSkip && !e.Done {
 			line += ", not done"
 		}
@@ -98,9 +103,6 @@ type planned struct {
 	group *repo_model.RepoGroup  // or the project to create it in, named name
 	owner *user_model.User
 	name  string
-	// refused marks a deleted repository the restore can't place as asked (no usable project or target): a real
-	// run with one is refused whole
-	refused bool
 }
 
 // RestoreProject restores the repositories of a project from their bundles. Each goes back into its current project:
@@ -121,17 +123,9 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 	} else if len(ids) == 0 {
 		return nil, util.NewNotExistErrorf("project %d has no bundles", opts.GroupID)
 	}
-	project, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, opts.GroupID)
-	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
-		project = nil
-	} else if err != nil {
+	project, target, err := loadProjects(ctx, opts)
+	if err != nil {
 		return nil, err
-	}
-	var target *repo_model.RepoGroup
-	if opts.TargetGroupID != 0 {
-		if target, err = repo_model.GetRepoGroupByIDAnyOwner(ctx, opts.TargetGroupID); err != nil {
-			return nil, fmt.Errorf("target project %d: %w", opts.TargetGroupID, err)
-		}
 	}
 
 	report := &ProjectRestoreReport{DryRun: opts.DryRun}
@@ -175,7 +169,10 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 			continue
 		}
 		// decided again on the rows as they are now: the checks took a while
-		if p, err = decide(ctx, opts, project, target, p.out.RepoID); err != nil {
+		if project, target, err = loadProjects(ctx, opts); err == nil {
+			p, err = decide(ctx, opts, project, target, p.out.RepoID)
+		}
+		if err != nil {
 			return report, fmt.Errorf("repository %d: %w; so far:\n%s", plans[i].out.RepoID, err, strings.Join(report.Lines(), "\n"))
 		}
 		report.Repos[i] = p.out
@@ -205,12 +202,28 @@ func RestoreProject(ctx context.Context, doer *user_model.User, opts ProjectRest
 	return report, nil
 }
 
+// loadProjects loads the restored project (nil if it is gone) and the target project (nil if none was given).
+func loadProjects(ctx context.Context, opts ProjectRestoreOptions) (project, target *repo_model.RepoGroup, err error) {
+	project, err = repo_model.GetRepoGroupByIDAnyOwner(ctx, opts.GroupID)
+	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
+		project = nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if opts.TargetGroupID != 0 {
+		if target, err = repo_model.GetRepoGroupByIDAnyOwner(ctx, opts.TargetGroupID); err != nil {
+			return nil, nil, fmt.Errorf("target project %d: %w", opts.TargetGroupID, err)
+		}
+	}
+	return project, target, nil
+}
+
 // refusal returns the error that refuses a restore when any of plans is refused, listing them and then the report
 // under head.
 func refusal(report *ProjectRestoreReport, plans []*planned, head string) error {
 	var refused []string
 	for _, p := range plans {
-		if p.refused {
+		if p.out.RefusesRun {
 			refused = append(refused, fmt.Sprintf("repository %d: %s", p.out.RepoID, p.out.Reason))
 		}
 	}
@@ -277,7 +290,7 @@ func decide(ctx context.Context, opts ProjectRestoreOptions, project, target *re
 	}
 
 	refuse := func(reason string) *planned {
-		p.refused = true
+		p.out.RefusesRun = true
 		return skip(reason)
 	}
 	dest := home

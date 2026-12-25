@@ -92,6 +92,8 @@ type ProjectRepoBundleRestore struct {
 	NewRepoID int64 `json:"new_repo_id,omitempty"`
 	// whether the restore applied the action
 	Done bool `json:"done"`
+	// a deleted repository the restore can't place as asked: a real run with one is refused whole
+	RefusesRun bool `json:"refuses_run,omitempty"`
 }
 
 // ProjectRepoBundleRestoreReport is the result of a project restore from backup bundles

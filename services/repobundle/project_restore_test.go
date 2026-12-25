@@ -17,6 +17,7 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/test"
@@ -155,6 +156,9 @@ func TestRestoreProject(t *testing.T) {
 		assert.Equal(t, "lives at org3/other/moved now: not moved", got[moved.ID].Reason)
 		assert.Equal(t, ActionSkip, got[legacy.ID].Action)
 		assert.Contains(t, got[legacy.ID].Reason, "doesn't record its project")
+		assert.True(t, got[legacy.ID].RefusesRun)
+		assert.False(t, got[api.ID].RefusesRun) // a plain skip
+		assert.Contains(t, strings.Join(report.Lines(), "\n"), "give a target project (refuses the run)")
 
 		report, err = RestoreProject(ctx, admin, ProjectRestoreOptions{GroupID: pay.ID, At: timeutil.TimeStamp(first.Unix()), Force: true, DryRun: true})
 		require.NoError(t, err)
@@ -346,5 +350,34 @@ func TestRestoreProjectEdges(t *testing.T) {
 		assert.Equal(t, fmt.Sprintf("the organization of project %d is gone or in the trash", group.ID), dryRun(ProjectRestoreOptions{GroupID: group.ID})[deleted.ID].Reason)
 		_, err = RestoreProject(ctx, admin, ProjectRestoreOptions{GroupID: group.ID})
 		require.ErrorIs(t, err, util.ErrInvalidArgument)
+	})
+
+	t.Run("the project moves to another organization during the chain checks", func(t *testing.T) {
+		group := e.project("edge7")
+		first, second := e.create("first", group), e.create("second", group)
+		e.delete(second)
+		defer func() {
+			_, err := db.GetEngine(ctx).Exec("UPDATE repo_group SET owner_id = ? WHERE id = ?", org3.ID, group.ID)
+			require.NoError(t, err)
+		}()
+		defer test.MockVariableValue(&AfterMoveCheck, func(ctx context.Context, repo *repo_model.Repository) error {
+			// transfers, renames and project moves wait for the restore
+			ok, _, release, err := globallock.TryLock(ctx, fmt.Sprintf("repo_working_%d", repo.ID))
+			require.NoError(t, err)
+			if ok {
+				release()
+				return errors.New("the working lock isn't held")
+			}
+			_, err = db.GetEngine(ctx).Exec("UPDATE repo_group SET owner_id = ? WHERE id = ?", org6.ID, group.ID)
+			return err
+		})()
+		report, err := RestoreProject(ctx, admin, ProjectRestoreOptions{GroupID: group.ID, Force: true})
+		require.ErrorIs(t, err, util.ErrInvalidArgument)
+		assert.Contains(t, err.Error(), fmt.Sprintf("repository %d: the project now belongs to another organization", second.ID))
+		assert.Contains(t, err.Error(), "so far:")
+		got := byID(report)
+		assert.True(t, got[first.ID].Done)
+		assert.True(t, got[second.ID].RefusesRun)
+		unittest.AssertNotExistsBean(t, &repo_model.Repository{LowerName: "second", GroupID: group.ID})
 	})
 }

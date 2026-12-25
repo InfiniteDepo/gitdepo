@@ -165,6 +165,7 @@ func RestoreProjectRepoBundles(ctx *context.APIContext) {
 		res.Repos[i] = &api.ProjectRepoBundleRestore{
 			RepoID: e.RepoID, RepoName: e.RepoName, BundleID: e.BundleID, TargetProjectID: e.TargetGroupID,
 			Target: e.Target, Action: e.Action, Reason: e.Reason, NewRepoID: e.NewRepoID, Done: e.Done,
+			RefusesRun: e.RefusesRun,
 		}
 		if e.BundleID != 0 {
 			created := e.BundleCreated.AsTime()
