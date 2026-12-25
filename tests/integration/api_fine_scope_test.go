@@ -291,6 +291,16 @@ func TestPackageFineScopes(t *testing.T) {
 		request("PUT", unyank, write, http.StatusUnauthorized)
 		request("PUT", unyank, manage, http.StatusNotFound)
 
+		// conan's package delete (POST) deletes binaries, all of them for an empty list, and needs manage
+		conanDelete := func(token string, status int) {
+			t.Helper()
+			req := NewRequestWithBody(t, "POST", "/api/packages/user2/conan/v1/conans/fine/1.0/forgejo/test/packages/delete", strings.NewReader(`{"package_ids":[]}`))
+			req.Request.SetBasicAuth("user2", token)
+			MakeRequest(t, req, status)
+		}
+		conanDelete(write, http.StatusUnauthorized)
+		conanDelete(manage, http.StatusOK)
+
 		// cancelling a container blob upload (DELETE) needs only write
 		req := NewRequest(t, "GET", "/v2/token")
 		req.Request.SetBasicAuth("user2", write)
@@ -302,6 +312,20 @@ func TestPackageFineScopes(t *testing.T) {
 		location := resp.Header().Get("Location")
 		require.NotEmpty(t, location)
 		MakeRequest(t, NewRequest(t, "DELETE", location).AddTokenAuth(jwt.Token), http.StatusNoContent)
+	})
+
+	t.Run("NuGet API key", func(t *testing.T) {
+		// a token sent as X-NuGet-ApiKey is held to its fine scopes too
+		nuget := func(method, path, token string, status int) {
+			t.Helper()
+			req := NewRequest(t, method, "/api/packages/user2/nuget"+path)
+			addNuGetAPIKeyHeader(req, token)
+			MakeRequest(t, req, status)
+		}
+		nuget("PUT", "/", code, http.StatusUnauthorized)
+		nuget("DELETE", "/fine/1.0.0", code, http.StatusUnauthorized)
+		nuget("DELETE", "/fine/1.0.0", write, http.StatusUnauthorized)
+		nuget("DELETE", "/fine/1.0.0", manage, http.StatusNotFound)
 	})
 }
 

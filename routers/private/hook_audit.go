@@ -123,6 +123,16 @@ func pushTokenScope(ctx context.Context, c audit_model.Credential) (bool, auth_m
 	return false, "", nil
 }
 
+// isTokenCredential reports whether value, the credential the server set for a push, names a token type.
+func isTokenCredential(value string) bool {
+	typ, _, _ := strings.Cut(value, ":")
+	switch typ {
+	case audit_model.CredentialAccessToken, audit_model.CredentialOAuth2Grant, audit_model.CredentialAuthorizedIntegration:
+		return true
+	}
+	return false
+}
+
 // recordPushRefused records a push to the hook's repository that the hook refused.
 func recordPushRefused(ctx *app_context.PrivateContext, opts *private.HookOptions, reason, ref string) {
 	repo := ctx.Repo.Repository

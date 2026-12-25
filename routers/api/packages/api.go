@@ -53,8 +53,8 @@ func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
 
 // reqPackageAccessScope is reqPackageAccess with the fine-grained package scope a write needs named, "" for the
 // method rule: manage for a DELETE, write otherwise. A route whose method says otherwise names it: cargo's unyank
-// (PUT) undoes a yank and needs manage, cancelling a container blob upload (DELETE) removes nothing stored and needs
-// write.
+// (PUT) undoes a yank and conan's package delete (POST) deletes binaries, so both need manage; cancelling a container
+// blob upload (DELETE) removes nothing stored and needs write.
 func reqPackageAccessScope(accessMode perm.AccessMode, writeScope auth_model.AccessTokenScope) func(ctx *context.Context) {
 	return func(ctx *context.Context) {
 		if s := setting.GetMaintenance(ctx); accessMode >= perm.AccessModeWrite && s.ReadOnly() {
@@ -343,7 +343,7 @@ func CommonRoutes() *web.Route {
 						r.Post("/upload_urls", reqPackageAccess(perm.AccessModeWrite), enforcePackagesQuota(), conan.RecipeUploadURLs)
 						r.Get("/download_urls", conan.RecipeDownloadURLs)
 						r.Group("/packages", func() {
-							r.Post("/delete", reqPackageAccess(perm.AccessModeWrite), conan.DeletePackageV1)
+							r.Post("/delete", reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageManage), conan.DeletePackageV1)
 							r.Group("/{package_reference}", func() {
 								r.Get("", conan.PackageSnapshot)
 								r.Get("/digest", conan.PackageDownloadURLs)

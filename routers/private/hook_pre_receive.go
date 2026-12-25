@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models"
 	actions_model "forgejo.org/models/actions"
 	asymkey_model "forgejo.org/models/asymkey"
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -124,17 +125,22 @@ func (ctx *preReceiveContext) assertCanWriteCode() bool {
 	return true
 }
 
-// CanCreatePullRequest returns true if pusher can create pull requests
 // pushTokenAllows reports whether the token the pusher authenticated with, if any, holds scope. A push with another
-// credential (a password, a session, an SSH key, the server itself) has no token scope to check.
+// credential (a password, a session, an SSH key, the server itself) has no token scope to check. A token that can't be
+// confirmed as the pusher's has no scope to go by, so it holds none.
 func (ctx *preReceiveContext) pushTokenAllows(scope auth_model.AccessTokenScope) (bool, error) {
-	has, tokenScope, err := pushTokenScope(ctx, hookActor(ctx, ctx.Repo.Repository, ctx.opts).Credential)
+	c := hookActor(ctx, ctx.Repo.Repository, ctx.opts).Credential
+	if c.Type == audit_model.CredentialUnknown && isTokenCredential(ctx.opts.AuditCredential) {
+		return false, nil
+	}
+	has, tokenScope, err := pushTokenScope(ctx, c)
 	if err != nil || !has {
 		return !has, err
 	}
 	return tokenScope.HasScope(scope)
 }
 
+// CanCreatePullRequest returns true if pusher can create pull requests
 func (ctx *preReceiveContext) CanCreatePullRequest() bool {
 	if !ctx.loadPusherAndPermission() {
 		return false

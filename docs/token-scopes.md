@@ -39,7 +39,8 @@ A token can never do more than its owner's permissions allow: the scopes only na
   fine-grained or not, need an organization token covering every repository.
 - Site admins keep the admin category scopes for automation.
 - OAuth2 applications may request fine-grained scopes like any other API scope (`openid code:read`); a grant's
-  tokens then hold just those.
+  tokens then hold just those. A grant that names API scopes (`resource:level`) none of which is valid, e.g. a
+  misspelled `code:admin`, grants nothing; a grant of OpenID scopes only (`openid profile`) still grants every scope.
 
 ## Where it is enforced
 
@@ -54,10 +55,12 @@ A token can never do more than its owner's permissions allow: the scopes only na
   - Settings push options (`-o repo.private=…`, `-o repo.template=…`) need `write:repository`.
   - An AGit pull request (`refs/for/…`) needs `pull_request:write`.
   - The pre-receive hook reads the token's scope from the credential the server recorded for the push. A push with
-    another credential (password, session, SSH key, the server itself) has no token scope to check.
+    another credential (password, session, SSH key, the server itself) has no token scope to check. A token the hook
+    can't confirm as the pusher's holds no scope there, so it can't open an AGit pull request or change settings.
 - **LFS:** needs `code:read` / `code:write`.
 - **Package registries (`/api/packages`, `/v2`):** need `package:read` / `package:write`, and `package:manage` to
-  delete (any DELETE). Two routes don't follow the method: cargo's unyank (PUT) needs manage like the yank, and
+  delete (any DELETE). Three routes don't follow the method: cargo's unyank (PUT) needs manage like the yank,
+  conan's package delete (`POST …/packages/delete`, which deletes every binary for an empty list) needs manage, and
   cancelling a container blob upload (DELETE) needs only write.
 - **Raw file downloads with a token:** need `code:read`.
 

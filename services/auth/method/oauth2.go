@@ -32,10 +32,13 @@ func GrantAPIScopes(grantScopes string) string {
 	return grantAdditionalScopes(grantScopes)
 }
 
-// GrantScope is the access token scope of a grant's tokens.
+// GrantScope is the access token scope of a grant's tokens. A grant that names API scopes (resource:level) of which
+// none is valid, e.g. a misspelled one, grants nothing.
 func GrantScope(grant *auth_model.OAuth2Grant) auth_model.AccessTokenScope {
 	if grantScopes := grantAdditionalScopes(grant.Scope); grantScopes != "" {
 		return auth_model.AccessTokenScope(grantScopes)
+	} else if strings.Contains(grant.Scope, ":") {
+		return ""
 	} else if grant.Resource != "" {
 		// an MCP grant never means every scope
 		return auth_model.AccessTokenScope(strings.Join(auth.MCPDefaultScopes, ","))
