@@ -5,6 +5,7 @@ package actions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -53,15 +54,14 @@ func ParseRequiredWorkflowTarget(name string) (RequiredWorkflowTarget, bool) {
 // MaxRequiredWorkflows bounds the required workflows of one owner: each adds a run to every pull request event.
 const MaxRequiredWorkflows = 20
 
-// RequiredWorkflow is a workflow file of a repository of an organization (OwnerID; 0 is instance-wide, any repository)
-// that runs on the pull requests of the repositories it targets, in their context, and must pass before they merge.
+// RequiredWorkflow is a workflow file of a repository of an organization (OwnerID) that runs on the pull requests of the repositories it targets, in their context, and must pass before they merge.
 type RequiredWorkflow struct {
 	ID             int64                  `xorm:"pk autoincr"`
 	OwnerID        int64                  `xorm:"index unique(owner_name) NOT NULL DEFAULT 0"`
 	Name           string                 `xorm:"unique(owner_name) NOT NULL"` // the stable check name
 	RepoID         int64                  `xorm:"index NOT NULL"`              // the repository the file is read from
 	Path           string                 `xorm:"NOT NULL"`                    // e.g. .forgejo/workflows/licence.yml
-	Ref            string                 `xorm:"NOT NULL"`                    // a branch, a tag or a full commit ID
+	Ref            string                 `xorm:"NOT NULL"`                    // refs/heads/<branch>, refs/tags/<tag> or a full commit ID
 	TargetType     RequiredWorkflowTarget `xorm:"NOT NULL DEFAULT 0"`
 	TargetRepoIDs  []int64                `xorm:"JSON TEXT"`
 	TargetPattern  string
@@ -98,8 +98,14 @@ func (rw *RequiredWorkflow) Validate() error {
 		!(strings.HasSuffix(p, ".yml") || strings.HasSuffix(p, ".yaml")) {
 		return util.NewInvalidArgumentErrorf("the path must be a relative path to a .yml or .yaml file")
 	}
-	if rw.Ref == "" || strings.ContainsAny(rw.Ref, " \t\r\n~^:?*[\\") || strings.HasPrefix(rw.Ref, "-") || strings.HasPrefix(rw.Ref, "refs/") {
-		return util.NewInvalidArgumentErrorf("the ref must be a branch name, a tag name or a full commit ID")
+	if !IsFullCommitID(rw.Ref) {
+		name, ok := strings.CutPrefix(rw.Ref, "refs/heads/")
+		if !ok {
+			name, ok = strings.CutPrefix(rw.Ref, "refs/tags/")
+		}
+		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n~^:?*[\\") || strings.HasPrefix(name, "-") {
+			return util.NewInvalidArgumentErrorf("the ref must be refs/heads/<branch>, refs/tags/<tag> or a full commit ID")
+		}
 	}
 	switch rw.TargetType {
 	case RequiredWorkflowTargetAll:
@@ -124,23 +130,26 @@ func (rw *RequiredWorkflow) Validate() error {
 
 // AppliesTo reports whether the required workflow applies to pull requests into branch of repo.
 func (rw *RequiredWorkflow) AppliesTo(repo *repo_model.Repository, branch string) bool {
-	if rw.OwnerID != 0 && rw.OwnerID != repo.OwnerID {
+	return rw.appliesToRepo(repo.OwnerID, repo.ID, repo.LowerName) && rw.appliesToBranch(branch)
+}
+
+func (rw *RequiredWorkflow) appliesToRepo(ownerID, repoID int64, lowerName string) bool {
+	if rw.OwnerID == 0 || rw.OwnerID != ownerID {
 		return false
 	}
 	switch rw.TargetType {
 	case RequiredWorkflowTargetAll:
+		return true
 	case RequiredWorkflowTargetSelected:
-		if !slices.Contains(rw.TargetRepoIDs, repo.ID) {
-			return false
-		}
+		return slices.Contains(rw.TargetRepoIDs, repoID)
 	case RequiredWorkflowTargetPattern:
 		gp, err := linearglob.CompileExact(strings.ToLower(rw.TargetPattern))
-		if err != nil || !gp.MatchString(repo.LowerName) {
-			return false
-		}
-	default:
-		return false
+		return err == nil && gp.MatchString(lowerName)
 	}
+	return false
+}
+
+func (rw *RequiredWorkflow) appliesToBranch(branch string) bool {
 	if len(rw.BranchPatterns) == 0 {
 		return true
 	}
@@ -152,17 +161,45 @@ func (rw *RequiredWorkflow) AppliesTo(repo *repo_model.Repository, branch string
 	return false
 }
 
-// FindRequiredWorkflows lists the required workflows of ownerID (0: the instance-wide ones).
+// ErrRequiredWorkflowRename refuses a rename that would stop the required workflow Name from applying.
+type ErrRequiredWorkflowRename struct{ Name string }
+
+func (e ErrRequiredWorkflowRename) Error() string {
+	return fmt.Sprintf("the rename would stop the required workflow %q from applying", e.Name)
+}
+
+func (e ErrRequiredWorkflowRename) Unwrap() error { return util.ErrPermissionDenied }
+
+// CheckRequiredWorkflowRename returns ErrRequiredWorkflowRename when renaming repo to newName ("" keeps the name) or
+// its branch from to to ("" for no branch rename) would stop a required workflow of its owner from applying.
+func CheckRequiredWorkflowRename(ctx context.Context, repo *repo_model.Repository, newName, from, to string) error {
+	var rws []*RequiredWorkflow
+	if err := db.GetEngine(ctx).Where(builder.Eq{"owner_id": repo.OwnerID}).OrderBy("id").Find(&rws); err != nil {
+		return err
+	}
+	for _, rw := range rws {
+		if !rw.appliesToRepo(repo.OwnerID, repo.ID, repo.LowerName) {
+			continue
+		}
+		if newName != "" && !rw.appliesToRepo(repo.OwnerID, repo.ID, strings.ToLower(newName)) ||
+			from != "" && rw.appliesToBranch(from) && !rw.appliesToBranch(to) {
+			return ErrRequiredWorkflowRename{Name: rw.Name}
+		}
+	}
+	return nil
+}
+
+// FindRequiredWorkflows lists the required workflows of the organization ownerID.
 func FindRequiredWorkflows(ctx context.Context, ownerID int64) ([]*RequiredWorkflow, error) {
 	rws := make([]*RequiredWorkflow, 0, 4)
 	return rws, db.GetEngine(ctx).Where(builder.Eq{"owner_id": ownerID}).OrderBy("name, id").Find(&rws)
 }
 
-// MatchRequiredWorkflows returns the required workflows, instance-wide and of the repository's owner, that apply to
-// pull requests into branch of repo.
+// MatchRequiredWorkflows returns the required workflows of the repository's owner that apply to pull requests into
+// branch of repo.
 func MatchRequiredWorkflows(ctx context.Context, repo *repo_model.Repository, branch string) ([]*RequiredWorkflow, error) {
 	var all []*RequiredWorkflow
-	if err := db.GetEngine(ctx).Where(builder.In("owner_id", 0, repo.OwnerID)).OrderBy("id").Find(&all); err != nil {
+	if err := db.GetEngine(ctx).Where(builder.Eq{"owner_id": repo.OwnerID}).OrderBy("id").Find(&all); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(all, func(rw *RequiredWorkflow) bool { return !rw.AppliesTo(repo, branch) }), nil
@@ -204,10 +241,13 @@ func recordRequiredWorkflow(ctx context.Context, actions audit_model.LevelAction
 
 // InsertRequiredWorkflow stores a validated required workflow; its source and targets are checked by the caller.
 func InsertRequiredWorkflow(ctx context.Context, rw *RequiredWorkflow) error {
+	if rw.OwnerID == 0 {
+		return util.NewInvalidArgumentErrorf("a required workflow belongs to an organization")
+	}
 	if err := rw.Validate(); err != nil {
 		return err
 	}
-	return db.WithTx(ctx, func(ctx context.Context) error {
+	err := db.WithTx(ctx, func(ctx context.Context) error {
 		e := db.GetEngine(ctx)
 		if n, err := e.Where(builder.Eq{"owner_id": rw.OwnerID}).Count(new(RequiredWorkflow)); err != nil {
 			return err
@@ -222,8 +262,15 @@ func InsertRequiredWorkflow(ctx context.Context, rw *RequiredWorkflow) error {
 		if _, err := e.Insert(rw); err != nil {
 			return err
 		}
-		return recordRequiredWorkflow(ctx, audit_model.LevelActions{Org: "org.actions_required_workflow.created", Admin: "admin.actions_required_workflow.created"}, rw)
+		return recordRequiredWorkflow(ctx, audit_model.LevelActions{Org: "org.actions_required_workflow.created"}, rw)
 	})
+	if err != nil && !errors.Is(err, util.ErrInvalidArgument) && !errors.Is(err, util.ErrAlreadyExist) {
+		// a concurrent insert of the same name loses on the unique key
+		if has, _ := db.GetEngine(ctx).Where(builder.Eq{"owner_id": rw.OwnerID, "name": rw.Name}).Exist(new(RequiredWorkflow)); has {
+			return util.NewAlreadyExistErrorf("a required workflow named %q already exists", rw.Name)
+		}
+	}
+	return err
 }
 
 // DeleteRequiredWorkflow deletes the required workflow id of ownerID.
@@ -238,16 +285,18 @@ func DeleteRequiredWorkflow(ctx context.Context, ownerID, id int64) error {
 		} else if n == 0 {
 			return util.NewNotExistErrorf("required workflow does not exist")
 		}
-		return recordRequiredWorkflow(ctx, audit_model.LevelActions{Org: "org.actions_required_workflow.deleted", Admin: "admin.actions_required_workflow.deleted"}, rw)
+		return recordRequiredWorkflow(ctx, audit_model.LevelActions{Org: "org.actions_required_workflow.deleted"}, rw)
 	})
 }
 
-// GetLatestRequiredWorkflowRun returns the latest run of the required workflow rwID in repoID for the commit sha, nil
-// if there is none.
-func GetLatestRequiredWorkflowRun(ctx context.Context, repoID, rwID int64, sha string) (*ActionRun, error) {
+// GetLatestRequiredWorkflowRun returns the latest run of the required workflow rwID for the pull request prID at its
+// head commit sha, with the file read at sourceCommit, nil if there is none: a run of another pull request with the
+// same head, or of an older version of the file, doesn't count.
+func GetLatestRequiredWorkflowRun(ctx context.Context, prID, rwID int64, sha, sourceCommit string) (*ActionRun, error) {
 	run := &ActionRun{}
-	has, err := db.GetEngine(ctx).Where(builder.Eq{"repo_id": repoID, "required_workflow_id": rwID, "commit_sha": sha}).
-		Desc("id").Get(run)
+	has, err := db.GetEngine(ctx).Where(builder.Eq{
+		"pull_request_id": prID, "required_workflow_id": rwID, "commit_sha": sha, "workflow_source_commit": sourceCommit,
+	}).Desc("id").Get(run)
 	if err != nil {
 		return nil, fmt.Errorf("GetLatestRequiredWorkflowRun: %w", err)
 	} else if !has {

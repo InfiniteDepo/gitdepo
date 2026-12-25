@@ -414,6 +414,10 @@ func RenameBranch(ctx context.Context, repo *repo_model.Repository, doer *user_m
 		}
 	}
 
+	if err := checkRequiredWorkflowRename(ctx, doer, repo, "", from, to); err != nil {
+		return "", err
+	}
+
 	// a rename makes a new name, which the model's required branch type applies to (the default branch is exempt, as above)
 	exempt := false
 	if from != repo.DefaultBranch {

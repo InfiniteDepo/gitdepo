@@ -59,7 +59,11 @@ func getSecretsOfJob(ctx context.Context, job *actions_model.ActionRunJob) (map[
 		return nil, err
 	}
 
-	jobSecrets, err := secret_model.FetchActionSecrets(ctx, job.Run.Repo.OwnerID, job.Run.Repo.GroupID, job.Run.RepoID)
+	groupID, repoID := job.Run.Repo.GroupID, job.Run.RepoID
+	if job.Run.RequiredWorkflowID != 0 {
+		groupID, repoID = 0, 0 // a required run gets the secrets of the organization only, never the repository's own
+	}
+	jobSecrets, err := secret_model.FetchActionSecrets(ctx, job.Run.Repo.OwnerID, groupID, repoID)
 	if err != nil {
 		// Don't return error details, just in case they contain confidential details and error reaches a user;
 		// FetchActionSecrets logs all errors to the server log.
@@ -72,7 +76,7 @@ func getSecretsOfJob(ctx context.Context, job *actions_model.ActionRunJob) (map[
 // over the others; a job of a fork pull request gets none (the early return above), a job of a reusable workflow gets
 // those of its own payload.
 func withEnvironmentSecrets(ctx context.Context, job *actions_model.ActionRunJob, secrets map[string]string) (map[string]string, error) {
-	if job.EnvironmentName == "" || isForkRun(job.Run) {
+	if job.EnvironmentName == "" || isForkRun(job.Run) || job.Run.RequiredWorkflowID != 0 {
 		return secrets, nil
 	}
 	// Only the environment secrets the job's own payload reads by name: a job that can read secrets another way

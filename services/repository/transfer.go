@@ -530,6 +530,9 @@ func ChangeRepositoryName(ctx context.Context, doer *user_model.User, repo *repo
 	log.Trace("ChangeRepositoryName: %s/%s -> %s", doer.Name, repo.Name, newRepoName)
 
 	oldRepoName := repo.Name
+	if err := checkRequiredWorkflowRename(ctx, doer, repo, newRepoName, "", ""); err != nil {
+		return err
+	}
 
 	// Change repository directory name. We must lock the local copy of the
 	// repo so that we can atomically rename the repo path and updates the

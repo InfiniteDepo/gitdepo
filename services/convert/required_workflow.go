@@ -23,13 +23,9 @@ func ToRequiredWorkflows(ctx context.Context, rws []*actions_model.RequiredWorkf
 	if err != nil {
 		return nil, err
 	}
-	// within the organization by name, instance-wide by full name
+	// by name within the organization
 	name := func(rw *actions_model.RequiredWorkflow, id int64) string {
-		if r, ok := repos[id]; !ok {
-			return ""
-		} else if rw.OwnerID == 0 {
-			return r.FullName()
-		} else if r.OwnerID == rw.OwnerID {
+		if r, ok := repos[id]; ok && r.OwnerID == rw.OwnerID {
 			return r.Name
 		}
 		return ""

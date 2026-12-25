@@ -18,8 +18,6 @@ var Actions = map[string]string{
 	"admin.actions.artifacts_expired":          CategoryAdmin,
 	"admin.actions.id_token_key_rotated":       CategoryAdmin,
 	"admin.actions.logs_expired":               CategoryAdmin,
-	"admin.actions_required_workflow.created":  CategoryAdmin,
-	"admin.actions_required_workflow.deleted":  CategoryAdmin,
 	"admin.actions_variable.created":           CategoryAdmin,
 	"admin.actions_variable.deleted":           CategoryAdmin,
 	"admin.actions_variable.updated":           CategoryAdmin,

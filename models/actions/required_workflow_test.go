@@ -17,9 +17,14 @@ import (
 
 func TestRequiredWorkflowValidate(t *testing.T) {
 	ok := func() *RequiredWorkflow {
-		return &RequiredWorkflow{Name: "Licence check", Path: ".forgejo/workflows/licence.yml", Ref: "main"}
+		return &RequiredWorkflow{Name: "Licence check", Path: ".forgejo/workflows/licence.yml", Ref: "refs/heads/main"}
 	}
 	require.NoError(t, ok().Validate())
+	for _, ref := range []string{"refs/tags/v1", "0123456789abcdef0123456789abcdef01234567"} {
+		rw := ok()
+		rw.Ref = ref
+		require.NoError(t, rw.Validate(), ref)
+	}
 	for name, change := range map[string]func(*RequiredWorkflow){
 		"glob in name":        func(rw *RequiredWorkflow) { rw.Name = "lic*" },
 		"slash in name":       func(rw *RequiredWorkflow) { rw.Name = "a / b" },
@@ -28,9 +33,11 @@ func TestRequiredWorkflowValidate(t *testing.T) {
 		"parent path":         func(rw *RequiredWorkflow) { rw.Path = "../a.yml" },
 		"unclean path":        func(rw *RequiredWorkflow) { rw.Path = ".forgejo//workflows/a.yml" },
 		"not yaml":            func(rw *RequiredWorkflow) { rw.Path = ".forgejo/workflows/a.txt" },
-		"option ref":          func(rw *RequiredWorkflow) { rw.Ref = "--all" },
-		"full ref name":       func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/main" },
-		"revision expression": func(rw *RequiredWorkflow) { rw.Ref = "main~1" },
+		"option ref":          func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/--all" },
+		"short ref name":      func(rw *RequiredWorkflow) { rw.Ref = "main" },
+		"other ref kind":      func(rw *RequiredWorkflow) { rw.Ref = "refs/pull/1/head" },
+		"empty branch":        func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/" },
+		"revision expression": func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/main~1" },
 		"no selected repo":    func(rw *RequiredWorkflow) { rw.TargetType = RequiredWorkflowTargetSelected },
 		"no pattern":          func(rw *RequiredWorkflow) { rw.TargetType = RequiredWorkflowTargetPattern },
 		"bad pattern":         func(rw *RequiredWorkflow) { rw.TargetType, rw.TargetPattern = RequiredWorkflowTargetPattern, "[" },
@@ -71,8 +78,28 @@ func TestRequiredWorkflowAppliesTo(t *testing.T) {
 	assert.False(t, branches.AppliesTo(api, "mainline"), "patterns match the whole name")
 
 	instance := &RequiredWorkflow{OwnerID: 0, TargetType: RequiredWorkflowTargetPattern, TargetPattern: "api-*"}
-	assert.True(t, instance.AppliesTo(api, "main"))
-	assert.True(t, instance.AppliesTo(foreign, "main"), "instance-wide ones apply to every owner")
+	assert.False(t, instance.AppliesTo(api, "main"), "no instance-wide rows yet")
+}
+
+func TestCheckRequiredWorkflowRename(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3}) // org3/repo3
+	require.NoError(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{
+		OwnerID: 3, Name: "Pattern", RepoID: 3, Path: "a.yml", Ref: "refs/heads/main",
+		TargetType: RequiredWorkflowTargetPattern, TargetPattern: "repo3*", BranchPatterns: []string{"main", "release/*"},
+	}))
+
+	var refused ErrRequiredWorkflowRename
+	require.ErrorAs(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "other", "", ""), &refused)
+	assert.Equal(t, "Pattern", refused.Name)
+	require.ErrorIs(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "other", "", ""), util.ErrPermissionDenied)
+	require.NoError(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "repo3-renamed", "", ""), "still matches")
+	require.ErrorAs(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "", "main", "trunk"), &refused)
+	require.NoError(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "", "main", "release/2"), "still matches")
+	require.NoError(t, CheckRequiredWorkflowRename(db.DefaultContext, repo3, "", "feature", "other"), "didn't apply before")
+	repo5 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}) // org3/repo5
+	require.NoError(t, CheckRequiredWorkflowRename(db.DefaultContext, repo5, "x", "", ""), "doesn't match the pattern")
 }
 
 func TestRequiredWorkflowCRUD(t *testing.T) {
@@ -81,25 +108,23 @@ func TestRequiredWorkflowCRUD(t *testing.T) {
 	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
 
 	since := auditMax(t)
-	rw := &RequiredWorkflow{OwnerID: 3, Name: "Licence", RepoID: 3, Path: ".forgejo/workflows/licence.yml", Ref: "main", BranchPatterns: []string{"main"}}
+	rw := &RequiredWorkflow{OwnerID: 3, Name: "Licence", RepoID: 3, Path: ".forgejo/workflows/licence.yml", Ref: "refs/heads/main", BranchPatterns: []string{"main"}}
 	require.NoError(t, InsertRequiredWorkflow(ctx, rw))
-	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "Licence", RepoID: 3, Path: "a.yml", Ref: "main"}), util.ErrAlreadyExist)
-	instance := &RequiredWorkflow{OwnerID: 0, Name: "Licence", RepoID: 3, Path: "a.yml", Ref: "main"}
-	require.NoError(t, InsertRequiredWorkflow(ctx, instance), "names are unique per owner")
+	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "Licence", RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}), util.ErrAlreadyExist)
+	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 0, Name: "Instance", RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}), util.ErrInvalidArgument, "no instance-wide rows yet")
 
 	entries := auditEntries(t, since)
-	require.Len(t, entries, 2)
+	require.Len(t, entries, 1)
 	assert.Equal(t, "org.actions_required_workflow.created", entries[0].Action)
 	assert.Equal(t, ".forgejo/workflows/licence.yml", entryData(t, entries[0])["path"])
-	assert.Equal(t, "admin.actions_required_workflow.created", entries[1].Action)
 
 	matched, err := MatchRequiredWorkflows(db.DefaultContext, repo3, "main")
 	require.NoError(t, err)
-	assert.Len(t, matched, 2, "the organization's and the instance-wide one")
+	require.Len(t, matched, 1)
+	assert.Equal(t, rw.ID, matched[0].ID)
 	matched, err = MatchRequiredWorkflows(db.DefaultContext, repo3, "feature")
 	require.NoError(t, err)
-	require.Len(t, matched, 1)
-	assert.Equal(t, instance.ID, matched[0].ID)
+	assert.Empty(t, matched)
 
 	list, err := FindRequiredWorkflows(db.DefaultContext, 3)
 	require.NoError(t, err)
@@ -108,15 +133,13 @@ func TestRequiredWorkflowCRUD(t *testing.T) {
 	require.ErrorIs(t, DeleteRequiredWorkflow(ctx, 2, rw.ID), util.ErrNotExist, "another owner's id")
 	since = auditMax(t)
 	require.NoError(t, DeleteRequiredWorkflow(ctx, 3, rw.ID))
-	require.NoError(t, DeleteRequiredWorkflow(ctx, 0, instance.ID))
 	entries = auditEntries(t, since)
-	require.Len(t, entries, 2)
+	require.Len(t, entries, 1)
 	assert.Equal(t, "org.actions_required_workflow.deleted", entries[0].Action)
-	assert.Equal(t, "admin.actions_required_workflow.deleted", entries[1].Action)
 	require.ErrorIs(t, DeleteRequiredWorkflow(ctx, 3, rw.ID), util.ErrNotExist)
 
 	for i := range MaxRequiredWorkflows {
-		require.NoError(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "w" + string(rune('a'+i)), RepoID: 3, Path: "a.yml", Ref: "main"}))
+		require.NoError(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "w" + string(rune('a'+i)), RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}))
 	}
-	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "one more", RepoID: 3, Path: "a.yml", Ref: "main"}), util.ErrInvalidArgument)
+	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "one more", RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}), util.ErrInvalidArgument)
 }

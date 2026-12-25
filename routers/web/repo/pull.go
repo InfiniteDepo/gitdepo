@@ -793,11 +793,12 @@ func PrepareViewPullInfo(ctx *context.Context, issue *issues_model.Issue) *git.C
 		}
 	}
 	// the required workflows' checks, whose state comes from their runs
-	if contexts, state, err := pull_service.RequiredWorkflowChecks(ctx, pull); err != nil {
+	// listed apart: a commit status posted under a required workflow's name is no required check
+	if checks, state, err := pull_service.RequiredWorkflowChecks(ctx, pull); err != nil {
 		ctx.ServerError("RequiredWorkflowChecks", err)
 		return nil
 	} else if state != "" {
-		requiredContexts = append(requiredContexts, contexts...)
+		ctx.Data["RequiredWorkflowChecks"] = checks
 		if requiredState == "" || state.NoBetterThan(requiredState) {
 			requiredState = state
 		}

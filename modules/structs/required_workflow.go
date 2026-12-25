@@ -13,7 +13,7 @@ type RequiredWorkflow struct {
 	// the repository of the organization the file is read from
 	Repository string `json:"repository"`
 	Path       string `json:"path"`
-	// a branch, a tag or a full commit ID
+	// refs/heads/<branch>, refs/tags/<tag> or a full commit ID
 	Ref string `json:"ref"`
 	// enum: all,selected,pattern
 	Target             string   `json:"target"`
@@ -35,7 +35,8 @@ type CreateRequiredWorkflowOption struct {
 	Repository string `json:"repository" binding:"Required"`
 	// required: true
 	Path string `json:"path" binding:"Required;MaxSize(255)"`
-	// a branch, a tag or a full commit ID
+	// a branch, a tag (stored as refs/heads/… or refs/tags/…; a name that is both must be written that way) or a
+	// full commit ID; a branch needs a protection rule that restricts pushes
 	// required: true
 	Ref string `json:"ref" binding:"Required;MaxSize(255)"`
 	// enum: all,selected,pattern

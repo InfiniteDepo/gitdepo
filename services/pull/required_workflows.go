@@ -10,14 +10,40 @@ import (
 	actions_model "forgejo.org/models/actions"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
+	unit_model "forgejo.org/models/unit"
+	"forgejo.org/modules/cache"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/structs"
+	actions_service "forgejo.org/services/actions"
 )
 
-// RequiredWorkflowChecks returns the check contexts of the required workflows that apply to pr and their worst state,
-// "" when none applies. The state comes from the runs of each workflow for the head commit, never from commit
-// statuses, which a repository writer or a job token can post under any name; a workflow without a run is pending.
-func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) ([]string, structs.CommitStatusState, error) {
+// RequiredWorkflowCheck is the state of one required workflow of a pull request.
+type RequiredWorkflowCheck struct {
+	Context string // the check name its jobs report under
+	State   structs.CommitStatusState
+	Reason  string // why no run can exist (actions_service.RequiredReason*), "" otherwise
+	RunLink string // the run that decided State, "" without one
+}
+
+// RequiredWorkflowChecks returns the required workflows that apply to pr and their worst state, "" when none applies.
+// The state comes from the run of each workflow for this pull request at its head commit, with the file read at the
+// commit the workflow's ref names now, never from commit statuses, which a repository writer or a job token can post
+// under any name; a workflow without such a run is pending, or failed with a reason when no run can exist. The result
+// is cached for the request.
+func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) ([]*RequiredWorkflowCheck, structs.CommitStatusState, error) {
+	type result struct {
+		checks []*RequiredWorkflowCheck
+		state  structs.CommitStatusState
+	}
+	r, err := cache.GetWithContextCache(ctx, "required_workflow_checks", pr.ID, func() (result, error) {
+		checks, state, err := requiredWorkflowChecks(ctx, pr)
+		return result{checks, state}, err
+	})
+	return r.checks, r.state, err
+}
+
+func requiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) ([]*RequiredWorkflowCheck, structs.CommitStatusState, error) {
 	if err := pr.LoadBaseRepo(ctx); err != nil {
 		return nil, "", err
 	}
@@ -25,30 +51,46 @@ func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) (
 	if err != nil || len(rws) == 0 {
 		return nil, "", err
 	}
-	contexts := make([]string, 0, len(rws))
-	for _, rw := range rws {
-		contexts = append(contexts, rw.CheckContext())
-	}
+	actionsOff := unit_model.TypeActions.UnitGlobalDisabled() || !pr.BaseRepo.UnitEnabled(ctx, unit_model.TypeActions)
 	sha, err := issues_model.PullHeadCommitID(ctx, pr)
 	if err != nil {
 		log.Warn("RequiredWorkflowChecks: head of %-v: %v", pr, err)
-		return contexts, structs.CommitStatusPending, nil
+		sha = ""
 	}
+
+	repos := map[int64]*git.Repository{}
+	defer func() {
+		for _, r := range repos {
+			r.Close()
+		}
+	}()
+	checks := make([]*RequiredWorkflowCheck, 0, len(rws))
 	state := structs.CommitStatusSuccess
 	for _, rw := range rws {
-		run, err := actions_model.GetLatestRequiredWorkflowRun(ctx, pr.BaseRepoID, rw.ID, sha)
-		if err != nil {
-			return nil, "", err
+		c := &RequiredWorkflowCheck{Context: rw.CheckContext(), State: structs.CommitStatusPending}
+		checks = append(checks, c)
+		if actionsOff {
+			c.State, c.Reason = structs.CommitStatusFailure, actions_service.RequiredReasonActionsDisabled
+		} else if commit, _, err := actions_service.ResolveRequiredWorkflow(ctx, rw, repos); err != nil {
+			log.Warn("RequiredWorkflowChecks: required workflow %d: %v", rw.ID, err)
+			c.State, c.Reason = structs.CommitStatusFailure, actions_service.RequiredWorkflowReason(err)
+		} else if sha != "" {
+			run, err := actions_model.GetLatestRequiredWorkflowRun(ctx, pr.ID, rw.ID, sha, commit.ID.String())
+			if err != nil {
+				return nil, "", err
+			}
+			if run != nil {
+				c.State = requiredRunState(run.Status)
+				if err := run.LoadRepo(ctx); err == nil {
+					c.RunLink = run.Link()
+				}
+			}
 		}
-		s := structs.CommitStatusPending
-		if run != nil {
-			s = requiredRunState(run.Status)
-		}
-		if s.NoBetterThan(state) {
-			state = s
+		if c.State.NoBetterThan(state) {
+			state = c.State
 		}
 	}
-	return contexts, state, nil
+	return checks, state, nil
 }
 
 func requiredRunState(status actions_model.Status) structs.CommitStatusState {
@@ -64,7 +106,7 @@ func requiredRunState(status actions_model.Status) structs.CommitStatusState {
 }
 
 // requiredWorkflowsVeto passes a merge of pr that a required workflow blocks to veto. It has no admin exemption:
-// the workflows belong to the organization or the instance, not to the repository.
+// the workflows belong to the organization, not to the repository.
 func requiredWorkflowsVeto(ctx context.Context, pr *issues_model.PullRequest, veto func(*git_model.ProtectedBranch, error) bool) (bool, error) {
 	_, state, err := RequiredWorkflowChecks(ctx, pr)
 	if err != nil || state == "" || state.IsSuccess() {

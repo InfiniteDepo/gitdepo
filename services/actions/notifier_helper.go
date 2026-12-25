@@ -147,7 +147,10 @@ var Notify = func(ctx context.Context, input *NotifyInput) error {
 			return DetectAndHandleSchedules(ctx, input.Repo)
 		}
 
-		return nil
+		// the required workflows still run, or a pull request the Actions user opened or pushed to could never merge
+		if !isRequiredWorkflowEvent(input) {
+			return nil
+		}
 	}
 	if input.Repo.IsEmpty || input.Repo.IsArchived {
 		return nil
@@ -186,7 +189,7 @@ var Notify = func(ctx context.Context, input *NotifyInput) error {
 	if err != nil {
 		return err
 	}
-	if skipWorkflows(input, commit) {
+	if skipWorkflows(input, commit) || input.Doer.IsActions() {
 		return handleWorkflows(ctx, requiredWorkflows, commit, input, ref.String())
 	}
 

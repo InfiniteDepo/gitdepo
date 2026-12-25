@@ -12,7 +12,7 @@
 					<div class="flex-item-main">
 						<div class="flex-item-title">{{.Name}}</div>
 						<div class="flex-item-body">
-							{{if .Repository}}{{.Repository}}/{{.Path}}@{{.Ref}}{{else}}{{ctx.Locale.Tr "actions.required_workflows.source_missing"}}{{end}}
+							{{if .Repository}}{{.Repository}}/{{.Path}} @ <code>{{.Ref}}</code>{{else}}{{ctx.Locale.Tr "actions.required_workflows.source_missing"}}{{end}}
 						</div>
 						<div class="flex-item-body">
 							{{if eq .Target "selected"}}{{ctx.Locale.Tr "actions.required_workflows.target.selected"}}: {{StringUtils.Join .TargetRepositories ", "}}
@@ -24,9 +24,7 @@
 						<div class="flex-item-body">{{ctx.Locale.Tr "actions.required_workflows.check"}}: <code>{{.CheckContext}}</code></div>
 					</div>
 					<div class="flex-item-trailing">
-						<form method="post" action="{{$.Link}}/{{.ID}}/delete">
-							<button class="ui red tiny button">{{ctx.Locale.Tr "remove"}}</button>
-						</form>
+						<button class="ui red tiny button link-action" data-url="{{$.Link}}/{{.ID}}/delete" data-modal-id="delete-required-workflow">{{ctx.Locale.Tr "remove"}}</button>
 					</div>
 				</div>
 				{{end}}
@@ -49,6 +47,7 @@
 				<div class="required field">
 					<label for="required-workflow-ref">{{ctx.Locale.Tr "actions.required_workflows.ref"}}</label>
 					<input id="required-workflow-ref" name="ref" required>
+					<p class="help">{{ctx.Locale.Tr "actions.required_workflows.ref_desc"}}</p>
 				</div>
 				<div class="field">
 					<label for="required-workflow-target">{{ctx.Locale.Tr "actions.required_workflows.target"}}</label>
@@ -75,4 +74,13 @@
 			</form>
 		</div>
 	</div>
+<dialog class="modal" id="delete-required-workflow">
+	<article>
+		<div class="content">{{ctx.Locale.Tr "actions.required_workflows.delete_confirm"}}</div>
+		<div class="actions">
+			<button type="button" class="ui cancel button">{{ctx.Locale.Tr "settings.cancel"}}</button>
+			<button class="ui primary button ok">{{ctx.Locale.Tr "modal.confirm"}}</button>
+		</div>
+	</article>
+</dialog>
 {{template "org/settings/layout_footer" .}}

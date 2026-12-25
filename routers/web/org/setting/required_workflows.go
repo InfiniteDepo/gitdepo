@@ -88,5 +88,5 @@ func RequiredWorkflowsDeletePost(ctx *context.Context) {
 		return
 	}
 	ctx.Flash.Success(ctx.Tr("actions.required_workflows.deleted"))
-	ctx.Redirect(requiredWorkflowsLink(ctx))
+	ctx.JSONRedirect(requiredWorkflowsLink(ctx))
 }
