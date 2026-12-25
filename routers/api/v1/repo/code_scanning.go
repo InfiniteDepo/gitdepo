@@ -4,18 +4,19 @@
 package repo
 
 import (
+	"cmp"
 	stdctx "context"
 	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 
+	actions_model "forgejo.org/models/actions"
 	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
-	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
@@ -47,10 +48,11 @@ func UploadCodeScanningSarif(ctx *context.APIContext) {
 	// ---
 	// summary: Upload the results of a code scanning tool (SARIF 2.1.0)
 	// description: As GitHub's API. Needs write access to the code, so an Actions job token needs the contents write
-	//   permission (a job of a pull request from a fork can't upload). Each run of the file is an analysis of its
+	//   permission (a job of a pull request from a fork can't upload) and uploads only for the ref of its run. The
+	//   commit must be the tip of the ref or an ancestor of it. Each run of the file is an analysis of its
 	//   tool, ref and category (`runAutomationDetails.id`); an analysis fixes the open alerts of the same tool, ref
 	//   and category that it no longer reports. The file is processed before the answer is sent. An upload over the
-	//   limits (10 MiB compressed, 32 MiB uncompressed, 20 runs, 25,000 results) is refused whole.
+	//   limits (10 MiB compressed, 16 MiB uncompressed, 20 runs, 25,000 results) is refused whole.
 	// consumes:
 	// - application/json
 	// produces:
@@ -86,9 +88,23 @@ func UploadCodeScanningSarif(ctx *context.APIContext) {
 
 	form := web.GetForm(ctx).(*api.UploadCodeScanningSarifOption)
 	repo := ctx.Repo().Repository
-	analyses, err := codescan_service.Upload(ctx, repo, ctx.Doer(), codescan_service.UploadOptions{
-		CommitSHA: form.CommitSHA, Ref: form.Ref, SARIF: form.Sarif, CheckoutURI: form.CheckoutURI,
-	})
+	opts := codescan_service.UploadOptions{CommitSHA: form.CommitSHA, Ref: form.Ref, SARIF: form.Sarif, CheckoutURI: form.CheckoutURI}
+	if has, taskID := ctx.Authentication().ActionsTaskID().Get(); has {
+		// a job uploads only the results of its own run's ref
+		task, err := actions_model.GetTaskByID(ctx, taskID)
+		if err == nil {
+			err = task.LoadJob(ctx)
+		}
+		if err == nil {
+			err = task.Job.LoadRun(ctx)
+		}
+		if err != nil {
+			ctx.Error(http.StatusInternalServerError, "GetTaskByID", err)
+			return
+		}
+		opts.RunRef = task.Job.Run.Ref
+	}
+	analyses, err := codescan_service.Upload(ctx, repo, ctx.Doer(), opts)
 	switch {
 	case errors.Is(err, util.ErrInvalidArgument):
 		ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
@@ -108,7 +124,7 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 	// swagger:operation GET /repos/{owner}/{repo}/code-scanning/alerts repository repoListCodeScanningAlerts
 	// ---
 	// summary: List the code scanning alerts of a repository
-	// description: Newest first. Only people who can write to the code, and auditors, see them; everyone else gets 404.
+	// description: Newest first, of the default branch unless ref names another. Only people who can write to the code, and auditors, see them; everyone else gets 404.
 	// produces:
 	// - application/json
 	// parameters:
@@ -133,7 +149,7 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 	//   type: string
 	// - name: ref
 	//   in: query
-	//   description: only alerts an analysis of this ref reported
+	//   description: only alerts an analysis of this ref reported (default the default branch)
 	//   type: string
 	// - name: severity
 	//   in: query
@@ -161,7 +177,7 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 		RepoID:      ctx.Repo().Repository.ID,
 		State:       ctx.FormString("state"),
 		ToolName:    ctx.FormString("tool_name"),
-		Ref:         ctx.FormString("ref"),
+		Ref:         cmp.Or(ctx.FormString("ref"), git.BranchPrefix+ctx.Repo().Repository.DefaultBranch),
 		Severity:    ctx.FormString("severity"),
 	}
 	switch {
@@ -181,9 +197,9 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 		ctx.Error(http.StatusInternalServerError, "FindAndCount", err)
 		return
 	}
-	list, err := toAPICodeScanningAlerts(ctx, alerts)
+	list, err := convert.ToCodeScanningAlerts(ctx, ctx.Doer(), ctx.Repo().Repository, alerts)
 	if err != nil {
-		ctx.Error(http.StatusInternalServerError, "toAPICodeScanningAlerts", err)
+		ctx.Error(http.StatusInternalServerError, "ToCodeScanningAlerts", err)
 		return
 	}
 	ctx.SetLinkHeader(int(total), opts.PageSize)
@@ -285,7 +301,7 @@ func EditCodeScanningAlert(ctx *context.APIContext) {
 		}
 		alert, err = codescan_service.Reopen(ctx, ctx.Repo().Repository, alert.Index)
 	case codescan_model.StateDismissed:
-		reason, ok := dismissReasonCodes[form.DismissedReason]
+		reason, ok := convert.DismissReasonCodes[form.DismissedReason]
 		if !ok {
 			ctx.Error(http.StatusUnprocessableEntity, "", `dismissed_reason must be "false positive", "won't fix" or "used in tests"`)
 			return
@@ -309,9 +325,6 @@ func EditCodeScanningAlert(ctx *context.APIContext) {
 	}
 }
 
-// dismissReasonCodes maps GitHub's dismissal reasons to the stored codes.
-var dismissReasonCodes = map[string]string{"false positive": "false_positive", "won't fix": "wont_fix", "used in tests": "used_in_tests"}
-
 func loadCodeScanningAlert(ctx *context.APIContext) *codescan_model.Alert {
 	index := ctx.ParamsInt64("alert_number")
 	if index <= 0 {
@@ -331,61 +344,10 @@ func loadCodeScanningAlert(ctx *context.APIContext) *codescan_model.Alert {
 }
 
 func respondCodeScanningAlert(ctx *context.APIContext, alert *codescan_model.Alert) {
-	list, err := toAPICodeScanningAlerts(ctx, []*codescan_model.Alert{alert})
+	list, err := convert.ToCodeScanningAlerts(ctx, ctx.Doer(), ctx.Repo().Repository, []*codescan_model.Alert{alert})
 	if err != nil {
-		ctx.Error(http.StatusInternalServerError, "toAPICodeScanningAlerts", err)
+		ctx.Error(http.StatusInternalServerError, "ToCodeScanningAlerts", err)
 		return
 	}
 	ctx.JSON(http.StatusOK, list[0])
-}
-
-func toAPICodeScanningAlerts(ctx *context.APIContext, alerts []*codescan_model.Alert) ([]*api.CodeScanningAlert, error) {
-	var userIDs []int64
-	for _, a := range alerts {
-		if a.DismissedByID != 0 {
-			userIDs = append(userIDs, a.DismissedByID)
-		}
-	}
-	users, err := user_model.GetUsersByIDsWithBots(ctx, userIDs)
-	if err != nil {
-		return nil, err
-	}
-	repo := ctx.Repo().Repository
-	reasonNames := make(map[string]string, len(dismissReasonCodes))
-	for name, code := range dismissReasonCodes {
-		reasonNames[code] = name
-	}
-	list := make([]*api.CodeScanningAlert, 0, len(alerts))
-	for _, a := range alerts {
-		n := strconv.FormatInt(a.Index, 10)
-		r := &api.CodeScanningAlert{
-			Number: a.Index, CreatedAt: a.CreatedUnix.AsTime(), UpdatedAt: a.UpdatedUnix.AsTime(),
-			URL: repo.APIURL() + "/code-scanning/alerts/" + n, HTMLURL: repo.HTMLURL() + "/security/code-scanning/" + n,
-			State: a.State, FirstSeenCommitSHA: a.FirstSeenCommit,
-			Rule: api.CodeScanningAlertRule{ID: a.RuleID, Name: a.RuleName, Description: a.RuleDescription, Severity: a.Level},
-			Tool: api.CodeScanningAnalysisTool{Name: a.ToolName, Version: a.ToolVersion},
-			MostRecentInstance: api.CodeScanningAlertInstance{
-				Ref: a.Ref, CommitSHA: a.CommitSHA, Message: api.CodeScanningAlertMessage{Text: a.Message},
-				Location: api.CodeScanningAlertLocation{Path: a.Path, StartLine: a.StartLine, EndLine: a.EndLine, StartColumn: a.StartColumn, EndColumn: a.EndColumn},
-			},
-		}
-		if a.SecuritySeverity != "" {
-			r.Rule.SecuritySeverityLevel = &a.SecuritySeverity
-		}
-		if a.State == codescan_model.StateFixed {
-			r.FixedCommitSHA = &a.FixedCommit
-			t := a.FixedUnix.AsTime()
-			r.FixedAt = &t
-		}
-		if a.State == codescan_model.StateDismissed {
-			reason, comment, t := reasonNames[a.DismissedReason], a.DismissedComment, a.DismissedUnix.AsTime()
-			r.DismissedReason, r.DismissedComment, r.DismissedAt = &reason, &comment, &t
-			if a.DismissedByID != 0 {
-				_, u := user_model.GetUserFromMap(a.DismissedByID, users)
-				r.DismissedBy = convert.ToUser(ctx, u, ctx.Doer())
-			}
-		}
-		list = append(list, r)
-	}
-	return list, nil
 }

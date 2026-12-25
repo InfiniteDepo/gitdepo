@@ -5,6 +5,7 @@ package codescan_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	codescan_model "forgejo.org/models/codescan"
@@ -92,7 +93,7 @@ func TestAlertLifecycle(t *testing.T) {
 	assert.Empty(t, a2.FixedCommit)
 	assert.Equal(t, commit1, a2.FirstSeenCommit)
 
-	counts, err := codescan_model.CountAlertsByState(t.Context(), 1)
+	counts, err := codescan_model.CountAlertsByState(t.Context(), 1, "")
 	require.NoError(t, err)
 	assert.Equal(t, map[string]int64{"open": 2, "fixed": 1}, counts)
 	tools, err := codescan_model.Tools(t.Context(), 1)
@@ -166,4 +167,25 @@ func TestAlertSearch(t *testing.T) {
 	assert.Equal(t, []string{"r1"}, find(&codescan_model.AlertSearchOptions{Ref: "refs/heads/dev"}))
 	assert.Empty(t, find(&codescan_model.AlertSearchOptions{ToolName: "semgrep"}))
 	assert.Empty(t, find(&codescan_model.AlertSearchOptions{State: codescan_model.StateFixed}))
+}
+
+// Many findings take numbers in order with batched inserts, and only the latest analysis of a key is kept.
+func TestApplyBatches(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	const main = "refs/heads/main"
+	var findings []*codescan_model.Finding
+	for i := range 250 {
+		findings = append(findings, finding("r", fmt.Sprintf("fp-%d", i), i+1))
+	}
+	assert.Equal(t, &codescan_model.ApplyResult{New: 250}, upload(t, "batch", main, "", commit1, findings...))
+	for _, i := range []int{0, 99, 100, 249} {
+		a := alertOf(t, int64(i+1))
+		assert.Equal(t, fmt.Sprintf("fp-%d", i), a.Fingerprint)
+		assert.Equal(t, 1, unittest.GetCount(t, &codescan_model.Instance{AlertID: a.ID}))
+	}
+	assert.Equal(t, &codescan_model.ApplyResult{Fixed: 250}, upload(t, "batch", main, "", commit2))
+	assert.Equal(t, &codescan_model.ApplyResult{Reopened: 250}, upload(t, "batch", main, "", commit3, findings...))
+	assert.Equal(t, 1, unittest.GetCount(t, &codescan_model.Analysis{RepoID: 1, AnalysisKey: codescan_model.AnalysisKey("batch", main, "")}))
+	upload(t, "batch", main, "", commit3, finding("r", "fp-new", 1))
+	assert.Equal(t, "fp-new", alertOf(t, 251).Fingerprint)
 }

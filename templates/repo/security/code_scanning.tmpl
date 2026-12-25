@@ -9,9 +9,9 @@
 		<h2 class="ui header repo-security-heading">{{ctx.Locale.Tr "repo.code_scanning.title"}}</h2>
 		<div class="repo-security-header">
 			<nav class="repo-security-tabs" aria-label="{{ctx.Locale.Tr "repo.code_scanning.title"}}">
-				<a class="item{{if eq .State "open"}} active{{end}}"{{if eq .State "open"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning">{{ctx.Locale.TrPluralString .Counts.open "repo.security.tab.open" (ctx.Locale.PrettyNumber .Counts.open)}}</a>
-				<a class="item{{if eq .State "fixed"}} active{{end}}"{{if eq .State "fixed"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning?state=fixed">{{ctx.Locale.TrPluralString .Counts.fixed "repo.security.tab.fixed" (ctx.Locale.PrettyNumber .Counts.fixed)}}</a>
-				<a class="item{{if eq .State "dismissed"}} active{{end}}"{{if eq .State "dismissed"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning?state=dismissed">{{ctx.Locale.TrPluralString .Counts.dismissed "repo.security.tab.dismissed" (ctx.Locale.PrettyNumber .Counts.dismissed)}}</a>
+				<a class="item{{if eq .State "open"}} active{{end}}"{{if eq .State "open"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning{{if .RefQuery}}?{{.RefQuery}}{{end}}">{{ctx.Locale.TrPluralString .Counts.open "repo.security.tab.open" (ctx.Locale.PrettyNumber .Counts.open)}}</a>
+				<a class="item{{if eq .State "fixed"}} active{{end}}"{{if eq .State "fixed"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning?state=fixed{{if .RefQuery}}&{{.RefQuery}}{{end}}">{{ctx.Locale.TrPluralString .Counts.fixed "repo.security.tab.fixed" (ctx.Locale.PrettyNumber .Counts.fixed)}}</a>
+				<a class="item{{if eq .State "dismissed"}} active{{end}}"{{if eq .State "dismissed"}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning?state=dismissed{{if .RefQuery}}&{{.RefQuery}}{{end}}">{{ctx.Locale.TrPluralString .Counts.dismissed "repo.security.tab.dismissed" (ctx.Locale.PrettyNumber .Counts.dismissed)}}</a>
 			</nav>
 		</div>
 
@@ -20,6 +20,11 @@
 		<summary class="repo-security-filter-toggle">{{svg "octicon-filter"}} {{ctx.Locale.Tr "repo.security.filters_toggle"}}</summary>
 		<form class="ui form repo-security-filters" method="get" action="{{.RepoLink}}/security/code-scanning">
 			<input type="hidden" name="state" value="{{.State}}">
+			<label>{{ctx.Locale.Tr "repo.code_scanning.ref"}}
+				<select name="ref">
+					{{range .Refs}}<option value="{{.}}"{{if eq . $.Ref}} selected{{end}}>{{.}}</option>{{end}}
+				</select>
+			</label>
 			<label>{{ctx.Locale.Tr "repo.code_scanning.tool"}}
 				<select name="tool">
 					<option value="">{{ctx.Locale.Tr "repo.security.all"}}</option>
@@ -36,6 +41,7 @@
 					<option value="error"{{if eq .Severity "error"}} selected{{end}}>{{ctx.Locale.Tr "repo.code_scanning.level.error"}}</option>
 					<option value="warning"{{if eq .Severity "warning"}} selected{{end}}>{{ctx.Locale.Tr "repo.code_scanning.level.warning"}}</option>
 					<option value="note"{{if eq .Severity "note"}} selected{{end}}>{{ctx.Locale.Tr "repo.code_scanning.level.note"}}</option>
+					<option value="none"{{if eq .Severity "none"}} selected{{end}}>{{ctx.Locale.Tr "repo.code_scanning.level.none"}}</option>
 				</select>
 			</label>
 			<button class="ui basic button" type="submit">{{ctx.Locale.Tr "repo.dependencies.filter"}}</button>

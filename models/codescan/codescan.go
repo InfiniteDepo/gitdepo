@@ -162,13 +162,14 @@ func GetAlert(ctx context.Context, repoID, index int64) (*Alert, error) {
 	return a, nil
 }
 
-// CountAlertsByState counts the alerts of a repository by state (one GROUP BY query).
-func CountAlertsByState(ctx context.Context, repoID int64) (map[string]int64, error) {
+// CountAlertsByState counts the alerts of a repository by state (one GROUP BY query); with a ref, only the alerts an
+// analysis of that ref reported.
+func CountAlertsByState(ctx context.Context, repoID int64, ref string) (map[string]int64, error) {
 	var rows []struct {
 		State string
 		N     int64
 	}
-	if err := db.GetEngine(ctx).Table("code_scanning_alert").Select("state, COUNT(*) AS n").Where("repo_id = ?", repoID).GroupBy("state").Find(&rows); err != nil {
+	if err := db.GetEngine(ctx).Table("code_scanning_alert").Select("state, COUNT(*) AS n").Where((&AlertSearchOptions{RepoID: repoID, Ref: ref}).ToConds()).GroupBy("state").Find(&rows); err != nil {
 		return nil, err
 	}
 	counts := make(map[string]int64, len(States))
@@ -182,6 +183,12 @@ func CountAlertsByState(ctx context.Context, repoID int64) (map[string]int64, er
 func Tools(ctx context.Context, repoID int64) ([]string, error) {
 	var tools []string
 	return tools, db.GetEngine(ctx).Table("code_scanning_alert").Where("repo_id = ?", repoID).Distinct("tool_name").OrderBy("tool_name").Find(&tools)
+}
+
+// Refs are the refs analyses reported the repository's alerts on, for the filter (at most 100).
+func Refs(ctx context.Context, repoID int64) ([]string, error) {
+	var refs []string
+	return refs, db.GetEngine(ctx).Table("code_scanning_alert_instance").Where("repo_id = ?", repoID).Distinct("ref").OrderBy("ref").Limit(100).Find(&refs)
 }
 
 // AlertSearchOptions selects the alerts of one repository, newest first.

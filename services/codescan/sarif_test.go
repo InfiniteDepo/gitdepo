@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -109,16 +110,18 @@ func TestParseSARIFCategories(t *testing.T) {
 func TestParseSARIFRefused(t *testing.T) {
 	result := `{"ruleId":"r","message":{"text":"m"}}`
 	for name, log := range map[string]string{
-		"not JSON":         `{`,
-		"version":          `{"version":"2.0.0","runs":[{"tool":{"driver":{"name":"t"}}}]}`,
-		"no runs":          `{"version":"2.1.0","runs":[]}`,
-		"too many runs":    `{"version":"2.1.0","runs":[` + strings.TrimSuffix(strings.Repeat(`{"tool":{"driver":{"name":"t"}}},`, MaxRuns+1), ",") + `]}`,
-		"no tool name":     `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":" "}}}]}`,
-		"same category":    `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}}},{"tool":{"driver":{"name":"t"}}}]}`,
-		"no rule":          `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"message":{"text":"m"}}]}]}`,
-		"rule ID too long": `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"ruleId":"` + strings.Repeat("r", 256) + `"}]}]}`,
-		"too many results": `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[` + strings.TrimSuffix(strings.Repeat(result+",", MaxResults+1), ",") + `]}]}`,
-		"too many rules":   `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[` + strings.TrimSuffix(strings.Repeat(`{"id":"r"},`, MaxRules+1), ",") + `]}}}]}`,
+		"not JSON":           `{`,
+		"version":            `{"version":"2.0.0","runs":[{"tool":{"driver":{"name":"t"}}}]}`,
+		"no runs":            `{"version":"2.1.0","runs":[]}`,
+		"too many runs":      `{"version":"2.1.0","runs":[` + strings.TrimSuffix(strings.Repeat(`{"tool":{"driver":{"name":"t"}}},`, MaxRuns+1), ",") + `]}`,
+		"no tool name":       `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":" "}}}]}`,
+		"same category":      `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}}},{"tool":{"driver":{"name":"t"}}}]}`,
+		"no rule":            `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"message":{"text":"m"}}]}]}`,
+		"rule ID too long":   `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"ruleId":"` + strings.Repeat("r", 256) + `"}]}]}`,
+		"too many results":   `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[` + strings.TrimSuffix(strings.Repeat(result+",", MaxResults+1), ",") + `]}]}`,
+		"too many locations": `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"ruleId":"r","locations":[` + strings.TrimSuffix(strings.Repeat(`{},`, MaxLocations+1), ",") + `]}]}]}`,
+		"fingerprints":       `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[{"ruleId":"r","partialFingerprints":{` + strings.TrimSuffix(strings.Repeat(`"k":"v",`, maxFingerprints+1), ",") + `}}]}]}`,
+		"too many rules":     `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[` + strings.TrimSuffix(strings.Repeat(`{"id":"r"},`, MaxRules+1), ",") + `]}}}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseSARIF([]byte(log), "")
@@ -132,8 +135,6 @@ func TestDecodeSARIFLimits(t *testing.T) {
 	require.ErrorIs(t, err, util.ErrInvalidArgument)
 	_, err = DecodeSARIF(base64.StdEncoding.EncodeToString([]byte("not gzip")))
 	require.ErrorIs(t, err, util.ErrInvalidArgument)
-	_, err = DecodeSARIF(strings.Repeat("A", base64.StdEncoding.EncodedLen(MaxCompressedBytes)+4))
-	require.ErrorIs(t, err, util.ErrInvalidArgument, "too large before decoding")
 
 	// a small file that inflates past the limit is refused without being read whole
 	bomb := encode(t, make([]byte, MaxUncompressedBytes+1))
@@ -172,4 +173,28 @@ func TestText(t *testing.T) {
 	assert.Equal(t, []string{"critical", "high", "medium", "low", "", ""}, []string{
 		securitySeverity("9.0"), securitySeverity(7.0), securitySeverity("4"), securitySeverity("0.1"), securitySeverity("0"), securitySeverity(true),
 	})
+}
+
+// Arrays of empty objects at the size limit (a few kB of gzip) are refused, or decoded, in bounded memory.
+func TestParseSARIFBoundedMemory(t *testing.T) {
+	fill := func(prefix, suffix string) []byte {
+		n := (MaxUncompressedBytes - len(prefix) - len(suffix)) / 3
+		return []byte(prefix + strings.TrimSuffix(strings.Repeat("{},", n), ",") + suffix)
+	}
+	head := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[`
+	for name, data := range map[string][]byte{
+		"results":   fill(head, `]}]}`),
+		"locations": fill(head+`{"ruleId":"r","locations":[`, `]}]}]}`),
+		"rules":     fill(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[`, `]}}}]}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			_, err := ParseSARIF(data, "")
+			runtime.ReadMemStats(&after)
+			require.ErrorIs(t, err, util.ErrInvalidArgument)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "allocated bytes")
+		})
+	}
 }

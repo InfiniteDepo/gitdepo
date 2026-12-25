@@ -1285,9 +1285,10 @@ func (ctx *Context) IsAlertAuditorView() bool {
 
 // setSecurityTab decides whether the repository header shows the Security tab and its count of open alerts: only for
 // someone who may see the alerts (a writer of the code, an admin, or an auditor reading). The count adds the open
-// vulnerability alerts (while the dependency graph is on) and the open secret alerts the viewer can see (while secret
-// scanning is on, or alerts are left from before it was turned off). Everyone else costs no query; the others one
-// count query for each kind, once per page view.
+// vulnerability alerts (while the dependency graph is on), the open secret alerts the viewer can see (while secret
+// scanning is on, or alerts are left from before it was turned off) and the open code scanning alerts of the default
+// branch (once something was uploaded). Everyone else costs no query; the others one count query for each kind, once
+// per page view, and code scanning one more query when something was uploaded.
 func (ctx *Context) setSecurityTab() {
 	if ctx.Repo.Repository == nil || !vulnerability_service.CanSeeAlerts(&ctx.Repo.Permission, ctx.IsAlertAuditorView()) {
 		return
@@ -1324,21 +1325,22 @@ func (ctx *Context) setSecurityTab() {
 	ctx.Data["NumOpenSecurityAlerts"] = open
 }
 
-// codeScanningCounts counts the code scanning alerts by state; ok is false while nothing was ever uploaded.
+// codeScanningCounts counts the code scanning alerts of the default branch by state; ok is false while nothing was
+// ever uploaded, which costs one query.
 func (ctx *Context) codeScanningCounts() (map[string]int64, bool) {
-	counts, err := codescan_model.CountAlertsByState(ctx, ctx.Repo.Repository.ID)
-	if err != nil {
-		log.Error("count the code scanning alerts of repository %d: %v", ctx.Repo.Repository.ID, err)
-		return nil, false
-	}
-	if len(counts) > 0 {
-		return counts, true
-	}
 	has, err := codescan_model.HasAnalyses(ctx, ctx.Repo.Repository.ID)
 	if err != nil {
 		log.Error("look for code scanning analyses of repository %d: %v", ctx.Repo.Repository.ID, err)
 	}
-	return counts, has
+	if !has {
+		return nil, false
+	}
+	counts, err := codescan_model.CountAlertsByState(ctx, ctx.Repo.Repository.ID, git.BranchPrefix+ctx.Repo.Repository.DefaultBranch)
+	if err != nil {
+		log.Error("count the code scanning alerts of repository %d: %v", ctx.Repo.Repository.ID, err)
+		return nil, false
+	}
+	return counts, true
 }
 
 // SecretScanningEnabled tells whether secret scanning is on for a repository. routers/init.go sets it: this package

@@ -10,20 +10,25 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	"forgejo.org/models/perm"
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -122,7 +127,10 @@ func TestCodeScanning(t *testing.T) {
 		do(t, "PATCH", api1+"/alerts/1", writer, map[string]string{"state": "dismissed", "dismissed_reason": "used in tests"}, http.StatusForbidden)
 	})
 
+	since := auditSinceID(t)
 	upload(t, owner, body(semgrep), http.StatusAccepted)
+	e := auditOne(t, since, "repo.code_scanning.uploaded")
+	assert.Contains(t, e.Data, `"new":2`)
 
 	t.Run("alerts API", func(t *testing.T) {
 		var list []*api.CodeScanningAlert
@@ -224,5 +232,131 @@ func TestCodeScanning(t *testing.T) {
 		assert.Contains(t, NewHTMLParser(t, resp.Body).Find("#alert-dismissed-note").Text(), "base image")
 		session.MakeRequest(t, NewRequest(t, "POST", page+"/reopen"), http.StatusSeeOther)
 		assert.Equal(t, "open", state())
+	})
+}
+
+// Who reaches the code scanning alerts of a private repository and of a repository in a project, on every mount, and
+// what a repository delete leaves behind.
+func TestCodeScanningAccess(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
+		sys := audit_model.WithSystem(db.DefaultContext, "test")
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		priv := depNewRepo(t, user2, user2, "scanned", true, 0)
+		owner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		semgrep := sarifFixture(t, "semgrep.sarif")
+		apiPriv := "/api/v1/repos/user2/scanned/code-scanning"
+		do := func(t *testing.T, method, path, token string, v any, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			req := NewRequest(t, method, path)
+			if v != nil {
+				req = NewRequestWithJSON(t, method, path, v)
+			}
+			return MakeRequest(t, req.AddTokenAuth(token), status)
+		}
+		upload := func(t *testing.T, base, token, commit, ref string, status int) {
+			t.Helper()
+			do(t, "POST", base+"/sarifs", token, map[string]string{"commit_sha": commit, "ref": ref, "sarif": sarifUpload(t, semgrep)}, status)
+		}
+		head := headOf(t, priv)
+		upload(t, apiPriv, owner, head, "refs/heads/main", http.StatusAccepted)
+
+		t.Run("refs and commits", func(t *testing.T) {
+			upload(t, apiPriv, owner, head, "refs/heads/missing", http.StatusUnprocessableEntity)
+			upload(t, apiPriv, owner, head, "refs/pull/1/merge", http.StatusUnprocessableEntity)
+			// a commit of the repository that the ref doesn't hold
+			upload(t, "/api/v1/repos/user2/repo1/code-scanning", owner, "985f0301dba5e7b34be866819cd15ad3d8f508ee", "refs/heads/master", http.StatusUnprocessableEntity)
+		})
+
+		t.Run("tokens", func(t *testing.T) {
+			session := loginUser(t, "user2")
+			publicOnly := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopePublicOnly, auth_model.AccessTokenScopeWriteRepository)
+			do(t, "GET", apiPriv+"/alerts", publicOnly, nil, http.StatusNotFound)
+			upload(t, apiPriv, publicOnly, head, "refs/heads/main", http.StatusNotFound)
+
+			scope, err := auth_model.AccessTokenScope("write:repository").Normalize()
+			require.NoError(t, err)
+			other := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+			specific := &auth_model.AccessToken{Name: "codescan-specific", UID: user2.ID, Scope: scope}
+			resourceRepos := []*auth_model.AccessTokenResourceRepo{{RepoID: other.ID}}
+			require.NoError(t, auth_model.NewAccessToken(sys, specific, resourceRepos))
+			do(t, "GET", apiPriv+"/alerts", specific.Token, nil, http.StatusNotFound)
+			upload(t, apiPriv, specific.Token, head, "refs/heads/main", http.StatusNotFound)
+
+			readOnly := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeReadRepository)
+			do(t, "GET", apiPriv+"/alerts", readOnly, nil, http.StatusOK)
+			upload(t, apiPriv, readOnly, head, "refs/heads/main", http.StatusForbidden)
+		})
+
+		t.Run("job token of another ref", func(t *testing.T) {
+			original := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+			t.Cleanup(func() {
+				require.NoError(t, actions_model.UpdateTask(db.DefaultContext, original, "repo_id", "owner_id", "is_fork_pull_request", "token_permissions", "token_salt", "token_hash", "token_last_eight"))
+			})
+			task := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+			task.RepoID, task.OwnerID, task.IsForkPullRequest = priv.ID, priv.OwnerID, false
+			task.TokenPermissions = actions_model.TokenPermissions{unit.TypeCode: perm.AccessModeWrite}.Encode()
+			task.GenerateToken()
+			require.NoError(t, actions_model.UpdateTask(t.Context(), task, "repo_id", "owner_id", "is_fork_pull_request", "token_permissions", "token", "token_salt", "token_hash", "token_last_eight"))
+			// the run of task 47 is of refs/heads/master
+			resp := do(t, "POST", apiPriv+"/sarifs", task.Token, map[string]string{"commit_sha": head, "ref": "refs/heads/main", "sarif": sarifUpload(t, semgrep)}, http.StatusUnprocessableEntity)
+			assert.Contains(t, resp.Body.String(), "ref of its run")
+		})
+
+		t.Run("auditor", func(t *testing.T) {
+			_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET is_auditor = ? WHERE id = 8", true)
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET is_auditor = ? WHERE id = 8", false)
+				require.NoError(t, err)
+			}()
+			auditor := getUserToken(t, "user8", auth_model.AccessTokenScopeWriteRepository)
+			do(t, "GET", apiPriv+"/alerts/1", auditor, nil, http.StatusOK)
+			do(t, "PATCH", apiPriv+"/alerts/1", auditor, map[string]string{"state": "dismissed", "dismissed_reason": "used in tests"}, http.StatusNotFound)
+			upload(t, apiPriv, auditor, head, "refs/heads/main", http.StatusNotFound)
+			removeCodeUnit(t, priv.ID)
+			do(t, "GET", apiPriv+"/alerts", auditor, nil, http.StatusNotFound)
+		})
+
+		t.Run("code unit off", func(t *testing.T) {
+			removeCodeUnit(t, priv.ID)
+			do(t, "GET", apiPriv+"/alerts", owner, nil, http.StatusNotFound)
+			upload(t, apiPriv, owner, head, "refs/heads/main", http.StatusNotFound)
+		})
+
+		t.Run("archived", func(t *testing.T) {
+			require.NoError(t, repo_service.SetArchiveRepoState(sys, priv, true))
+			defer func() { require.NoError(t, repo_service.SetArchiveRepoState(sys, priv, false)) }()
+			upload(t, apiPriv, owner, head, "refs/heads/main", http.StatusLocked)
+			do(t, "PATCH", apiPriv+"/alerts/1", owner, map[string]string{"state": "dismissed", "dismissed_reason": "used in tests"}, http.StatusLocked)
+			do(t, "GET", apiPriv+"/alerts/1", owner, nil, http.StatusOK)
+		})
+
+		t.Run("project and ID mounts", func(t *testing.T) {
+			group, err := repo_model.CreateRepoGroup(sys, org3, "scan-proj", "")
+			require.NoError(t, err)
+			leaf := depNewRepo(t, org3, user2, "leaf", true, group.ID)
+			for i, base := range []string{"/api/v1/repos/org3/scan-proj/leaf/-/code-scanning", fmt.Sprintf("/api/v1/repositories/%d/code-scanning", leaf.ID)} {
+				if i == 0 {
+					upload(t, base, owner, headOf(t, leaf), "refs/heads/main", http.StatusAccepted)
+				}
+				var list []*api.CodeScanningAlert
+				DecodeJSON(t, do(t, "GET", base+"/alerts", owner, nil, http.StatusOK), &list)
+				require.Len(t, list, 2)
+				assert.Contains(t, list[0].HTMLURL, "/org3/scan-proj/leaf/security/code-scanning/2")
+			}
+			// the root path of the leaf's name is another repository
+			do(t, "GET", "/api/v1/repos/org3/leaf/code-scanning/alerts", owner, nil, http.StatusNotFound)
+		})
+
+		t.Run("delete", func(t *testing.T) {
+			require.NoError(t, repo_service.DeleteRepositoryDirectly(sys, priv.ID, repo_service.DeleteRepositoryOpts{}))
+			for _, bean := range []any{&codescan_model.Analysis{RepoID: priv.ID}, &codescan_model.Alert{RepoID: priv.ID}, &codescan_model.Instance{RepoID: priv.ID}} {
+				unittest.AssertNotExistsBean(t, bean)
+			}
+			has, err := db.GetEngine(t.Context()).Table("code_scanning_alert_index").Where("group_id = ?", priv.ID).Exist()
+			require.NoError(t, err)
+			assert.False(t, has)
+		})
 	})
 }

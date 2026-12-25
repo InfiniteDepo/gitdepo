@@ -2667,6 +2667,7 @@
 	"admin.audit.action.repo.secret_alert.closed": "Closed the secret alert for %s",
 	"admin.audit.action.repo.secret_alert.reopened": "Reopened the secret alert for %s",
 	"admin.audit.action.repo.secret_scanning.rescanned": "Started a new secret scan of %s",
+	"admin.audit.action.repo.code_scanning.uploaded": "Uploaded code scanning results of %s",
 	"admin.audit.action.repo.code_scanning_alert.dismissed": "Dismissed the code scanning alert for rule %s",
 	"admin.audit.action.repo.code_scanning_alert.reopened": "Reopened the code scanning alert for rule %s",
 	"admin.audit.action.repo.vulnerability_alert.dismissed": "Dismissed the vulnerability alert for %s",

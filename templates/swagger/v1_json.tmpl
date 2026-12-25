@@ -15373,7 +15373,7 @@
     },
     "/repos/{owner}/{repo}/code-scanning/alerts": {
       "get": {
-        "description": "Newest first. Only people who can write to the code, and auditors, see them; everyone else gets 404.",
+        "description": "Newest first, of the default branch unless ref names another. Only people who can write to the code, and auditors, see them; everyone else gets 404.",
         "produces": [
           "application/json"
         ],
@@ -15416,7 +15416,7 @@
           },
           {
             "type": "string",
-            "description": "only alerts an analysis of this ref reported",
+            "description": "only alerts an analysis of this ref reported (default the default branch)",
             "name": "ref",
             "in": "query"
           },
@@ -15570,7 +15570,7 @@
     },
     "/repos/{owner}/{repo}/code-scanning/sarifs": {
       "post": {
-        "description": "As GitHub's API. Needs write access to the code, so an Actions job token needs the contents write permission (a job of a pull request from a fork can't upload). Each run of the file is an analysis of its tool, ref and category (`runAutomationDetails.id`); an analysis fixes the open alerts of the same tool, ref and category that it no longer reports. The file is processed before the answer is sent. An upload over the limits (10 MiB compressed, 32 MiB uncompressed, 20 runs, 25,000 results) is refused whole.",
+        "description": "As GitHub's API. Needs write access to the code, so an Actions job token needs the contents write permission (a job of a pull request from a fork can't upload) and uploads only for the ref of its run. The commit must be the tip of the ref or an ancestor of it. Each run of the file is an analysis of its tool, ref and category (`runAutomationDetails.id`); an analysis fixes the open alerts of the same tool, ref and category that it no longer reports. The file is processed before the answer is sent. An upload over the limits (10 MiB compressed, 16 MiB uncompressed, 20 runs, 25,000 results) is refused whole.",
         "consumes": [
           "application/json"
         ],

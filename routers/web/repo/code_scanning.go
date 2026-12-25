@@ -4,8 +4,10 @@
 package repo
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"forgejo.org/models/db"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/util"
 	codescan_service "forgejo.org/services/codescan"
 	"forgejo.org/services/context"
@@ -83,6 +86,14 @@ func CodeScanningAlerts(ctx *context.Context) {
 		ctx.ServerError("Tools", err)
 		return
 	}
+	refs, err := codescan_model.Refs(ctx, repo.ID)
+	if err != nil {
+		ctx.ServerError("Refs", err)
+		return
+	}
+	// the default branch's alerts unless another ref is chosen, as the counts of the Security tab
+	defaultRef := git.BranchPrefix + repo.DefaultBranch
+	ref := cmp.Or(formChoice(ctx, "ref", refs), defaultRef)
 	state := formChoice(ctx, "state", codescan_model.States)
 	if state == "" {
 		state = codescan_model.StateOpen
@@ -90,6 +101,7 @@ func CodeScanningAlerts(ctx *context.Context) {
 	opts := &codescan_model.AlertSearchOptions{
 		ListOptions: db.ListOptions{Page: max(ctx.FormInt("page"), 1), PageSize: alertPageSize},
 		RepoID:      repo.ID,
+		Ref:         ref,
 		State:       state,
 		ToolName:    formChoice(ctx, "tool", tools),
 		Severity:    formChoice(ctx, "severity", append(slices.Clone(codescan_model.SecuritySeverities), codescan_model.Levels...)),
@@ -106,17 +118,24 @@ func CodeScanningAlerts(ctx *context.Context) {
 	}
 	ctx.Data["Alerts"] = rows
 	ctx.Data["State"], ctx.Data["Tool"], ctx.Data["Severity"] = state, opts.ToolName, opts.Severity
-	ctx.Data["Tools"] = tools
-	ctx.Data["HasFilter"] = opts.ToolName != "" || opts.Severity != ""
-	counts, _ := ctx.Data["CodeScanningCounts"].(map[string]int64)
+	ctx.Data["Tools"], ctx.Data["Refs"], ctx.Data["Ref"] = tools, refs, ref
+	if ref != defaultRef {
+		ctx.Data["RefQuery"] = "ref=" + url.QueryEscape(ref)
+	}
+	ctx.Data["HasFilter"] = opts.ToolName != "" || opts.Severity != "" || ref != defaultRef
+	counts, err := codescan_model.CountAlertsByState(ctx, repo.ID, ref)
+	if err != nil {
+		ctx.ServerError("CountAlertsByState", err)
+		return
+	}
 	tabCounts := make(map[string]int64, len(codescan_model.States))
 	for _, s := range codescan_model.States {
 		tabCounts[s] = counts[s]
 	}
 	ctx.Data["Counts"] = tabCounts
 	pager := context.NewPagination(int(total), alertPageSize, opts.Page, 5)
-	for k, v := range map[string]string{"state": state, "tool": opts.ToolName, "severity": opts.Severity} {
-		if v != "" {
+	for k, v := range map[string]string{"state": state, "tool": opts.ToolName, "severity": opts.Severity, "ref": ref} {
+		if v != "" && (k != "ref" || v != defaultRef) {
 			pager.AddParamString(k, v)
 		}
 	}

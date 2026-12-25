@@ -29,7 +29,10 @@ type ApplyResult struct {
 	Fixed    int // alerts no longer reported by any analysis key
 }
 
-const chunk = 500
+const (
+	chunk       = 500 // IDs in one IN list
+	insertChunk = 100 // rows in one insert, under every database's limit of bound values
+)
 
 // ApplyAnalysis stores an analysis and updates the alerts of its tool: every finding opens its alert and its
 // instance of the analysis key; every open instance of the key that the analysis doesn't report is fixed in its
@@ -38,6 +41,10 @@ const chunk = 500
 func ApplyAnalysis(ctx context.Context, a *Analysis, findings []*Finding) (*ApplyResult, error) {
 	e := db.GetEngine(ctx)
 	if _, err := e.Insert(a); err != nil {
+		return nil, err
+	}
+	// only the latest analysis of a key is kept
+	if _, err := e.Where("repo_id = ? AND analysis_key = ? AND id < ?", a.RepoID, a.AnalysisKey, a.ID).Delete(new(Analysis)); err != nil {
 		return nil, err
 	}
 	type key struct{ rule, fp string }
@@ -77,51 +84,96 @@ func ApplyAnalysis(ctx context.Context, a *Analysis, findings []*Finding) (*Appl
 
 	res := &ApplyResult{}
 	seen := make(container.Set[int64], len(order))
+	var created []*Alert
+	var reopen, toOpen []int64 // fixed alerts reported again; instances of the key reported again
+	newInstances := make([]*Instance, 0, len(order))
 	for _, k := range order {
 		f := byKey[k]
 		alert := alerts[k]
 		if alert == nil {
-			idx, err := db.GetNextResourceIndex(ctx, "code_scanning_alert_index", a.RepoID)
-			if err != nil {
-				return nil, err
-			}
-			alert = &Alert{RepoID: a.RepoID, Index: idx, ToolName: a.ToolName, RuleID: f.RuleID, Fingerprint: f.Fingerprint, State: StateOpen, FirstSeenCommit: a.CommitSHA}
+			alert = &Alert{RepoID: a.RepoID, ToolName: a.ToolName, RuleID: f.RuleID, Fingerprint: f.Fingerprint, State: StateOpen, FirstSeenCommit: a.CommitSHA}
 			setPlace(alert, a, f)
 			alert.Ref, alert.CommitSHA = a.Ref, a.CommitSHA
-			if _, err := e.Insert(alert); err != nil {
+			created = append(created, alert)
+			continue
+		}
+		if setPlace(alert, a, f) {
+			if _, err := e.ID(alert.ID).Cols("rule_name", "rule_description", "level", "security_severity", "tool_version", "message", "path", "start_line", "end_line", "start_column", "end_column", "ref", "commit_sha").
+				Update(alert); err != nil {
 				return nil, err
 			}
-			res.New++
-		} else {
-			cols := []string{}
-			if setPlace(alert, a, f) {
-				cols = append(cols, "rule_name", "rule_description", "level", "security_severity", "tool_version", "message", "path", "start_line", "end_line", "start_column", "end_column", "ref", "commit_sha")
-			}
-			if alert.State == StateFixed {
-				alert.State = StateOpen
-				res.Reopened++
-				cols = append(cols, "state")
-			}
-			if alert.FixedCommit != "" {
-				alert.FixedCommit, alert.FixedUnix = "", 0
-				cols = append(cols, "fixed_commit", "fixed_unix")
-			}
-			if len(cols) > 0 {
-				if _, err := e.ID(alert.ID).Cols(cols...).Update(alert); err != nil {
-					return nil, err
-				}
-			}
+		}
+		if alert.State == StateFixed {
+			reopen = append(reopen, alert.ID)
 		}
 		seen.Add(alert.ID)
 		switch in := instances[alert.ID]; {
 		case in == nil:
-			if _, err := e.Insert(&Instance{AlertID: alert.ID, RepoID: a.RepoID, AnalysisKey: a.AnalysisKey, Ref: a.Ref, Category: a.Category, State: StateOpen}); err != nil {
-				return nil, err
-			}
+			newInstances = append(newInstances, &Instance{AlertID: alert.ID, RepoID: a.RepoID, AnalysisKey: a.AnalysisKey, Ref: a.Ref, Category: a.Category, State: StateOpen})
 		case in.State != StateOpen:
-			if _, err := e.ID(in.ID).Cols("state", "fixed_commit").Update(&Instance{State: StateOpen}); err != nil {
+			toOpen = append(toOpen, in.ID)
+		}
+	}
+
+	if len(created) > 0 {
+		// numbers are reserved at once: the first through the index row, the rest with one update of it
+		first, err := db.GetNextResourceIndex(ctx, "code_scanning_alert_index", a.RepoID)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := e.Exec("UPDATE code_scanning_alert_index SET max_index = max_index + ? WHERE group_id = ?", len(created)-1, a.RepoID); err != nil {
+			return nil, err
+		}
+		for i, alert := range created {
+			alert.Index = first + int64(i)
+		}
+		for i := 0; i < len(created); i += insertChunk {
+			if _, err := e.Insert(created[i:min(i+insertChunk, len(created))]); err != nil {
 				return nil, err
 			}
+		}
+		// the IDs, by number (a multi-row insert doesn't set them on every database)
+		var ids []struct {
+			ID    int64
+			Index int64
+		}
+		if err := e.Table("code_scanning_alert").Cols("id", "`index`").Where("repo_id = ? AND `index` >= ? AND `index` < ?", a.RepoID, first, first+int64(len(created))).Find(&ids); err != nil {
+			return nil, err
+		}
+		for _, r := range ids {
+			created[r.Index-first].ID = r.ID
+		}
+		for _, alert := range created {
+			seen.Add(alert.ID)
+			newInstances = append(newInstances, &Instance{AlertID: alert.ID, RepoID: a.RepoID, AnalysisKey: a.AnalysisKey, Ref: a.Ref, Category: a.Category, State: StateOpen})
+		}
+		res.New = len(created)
+	}
+	for i := 0; i < len(newInstances); i += insertChunk {
+		if _, err := e.Insert(newInstances[i:min(i+insertChunk, len(newInstances))]); err != nil {
+			return nil, err
+		}
+	}
+	for i := 0; i < len(toOpen); i += chunk {
+		if _, err := e.In("id", toOpen[i:min(i+chunk, len(toOpen))]).Cols("state", "fixed_commit").Update(&Instance{State: StateOpen}); err != nil {
+			return nil, err
+		}
+	}
+	for i := 0; i < len(reopen); i += chunk {
+		// only alerts still fixed: a dismissal made meanwhile stays
+		n, err := e.In("id", reopen[i:min(i+chunk, len(reopen))]).And("state = ?", StateFixed).Cols("state", "fixed_commit", "fixed_unix").
+			Update(&Alert{State: StateOpen})
+		if err != nil {
+			return nil, err
+		}
+		res.Reopened += int(n)
+	}
+	// a dismissed alert reported again is no longer fixed anywhere
+	seenIDs := seen.Values()
+	for i := 0; i < len(seenIDs); i += chunk {
+		if _, err := e.In("id", seenIDs[i:min(i+chunk, len(seenIDs))]).And("state = ? AND fixed_commit <> ''", StateDismissed).Cols("fixed_commit", "fixed_unix").
+			NoAutoTime().Update(&Alert{}); err != nil {
+			return nil, err
 		}
 	}
 

@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	stdjson "encoding/json" //nolint:depguard // the token stream, which modules/json has not
 	"io"
 	"net/url"
 	"path"
@@ -27,11 +28,13 @@ import (
 
 // The limits of an upload. A larger upload is refused whole (never cut short: a result left out would fix its alert).
 const (
-	MaxCompressedBytes   = 10 << 20 // the gzip file, as GitHub
-	MaxUncompressedBytes = 32 << 20
+	MaxCompressedBytes   = 10 << 20 // the gzip file, as GitHub; the API's body limit enforces it
+	MaxUncompressedBytes = 16 << 20
 	MaxRuns              = 20
-	MaxResults           = 25000 // over all runs
-	MaxRules             = 25000 // per run, over the driver and its extensions
+	MaxResults           = 25000          // over all runs
+	MaxRules             = 25000          // over all runs
+	MaxLocations         = 4 * MaxResults // over all results; only the first of a result is used
+	maxFingerprints      = 32             // per result, of each kind
 
 	maxToolName    = 128
 	maxRuleID      = 255
@@ -65,13 +68,6 @@ type sarifRule struct {
 	} `json:"properties"`
 }
 
-type sarifComponent struct {
-	Name            string      `json:"name"`
-	Version         string      `json:"version"`
-	SemanticVersion string      `json:"semanticVersion"`
-	Rules           []sarifRule `json:"rules"`
-}
-
 type sarifResult struct {
 	RuleID    string `json:"ruleId"`
 	RuleIndex *int   `json:"ruleIndex"`
@@ -102,8 +98,12 @@ type sarifLog struct {
 	Version string `json:"version"`
 	Runs    []struct {
 		Tool struct {
-			Driver     sarifComponent   `json:"driver"`
-			Extensions []sarifComponent `json:"extensions"`
+			Driver struct {
+				Name            string      `json:"name"`
+				Version         string      `json:"version"`
+				SemanticVersion string      `json:"semanticVersion"`
+				Rules           []sarifRule `json:"rules"`
+			} `json:"driver"`
 		} `json:"tool"`
 		AutomationDetails *struct {
 			ID string `json:"id"`
@@ -116,12 +116,9 @@ func invalid(format string, args ...any) error {
 	return util.NewInvalidArgumentErrorf("SARIF: "+format, args...)
 }
 
-// DecodeSARIF decodes the sarif field of an upload: a gzip file in base64 (as GitHub's API), at most
-// MaxCompressedBytes, that inflates to at most MaxUncompressedBytes.
+// DecodeSARIF decodes the sarif field of an upload: a gzip file in base64 (as GitHub's API) that inflates to at most
+// MaxUncompressedBytes. The size of the gzip file is limited by the API's request body limit.
 func DecodeSARIF(encoded string) ([]byte, error) {
-	if len(encoded) > base64.StdEncoding.EncodedLen(MaxCompressedBytes) {
-		return nil, invalid("the file is larger than %d bytes", MaxCompressedBytes)
-	}
 	compressed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
 		return nil, invalid("not base64")
@@ -143,6 +140,10 @@ func DecodeSARIF(encoded string) ([]byte, error) {
 // ParseSARIF reads a SARIF 2.1.0 log into one Run per tool run. checkoutURI, if set, is the directory the tool ran in:
 // absolute file URIs below it become repository paths.
 func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
+	// counted first, in one pass that keeps nothing: a few bytes of "{}," per element would decode to large structs
+	if err := checkShape(data); err != nil {
+		return nil, err
+	}
 	var log sarifLog
 	if err := json.Unmarshal(data, &log); err != nil {
 		return nil, invalid("not valid JSON")
@@ -150,15 +151,8 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 	if log.Version != "2.1.0" {
 		return nil, invalid("only version 2.1.0 is supported")
 	}
-	if len(log.Runs) == 0 || len(log.Runs) > MaxRuns {
+	if len(log.Runs) == 0 {
 		return nil, invalid("an upload holds 1 to %d runs", MaxRuns)
-	}
-	results := 0
-	for _, r := range log.Runs {
-		results += len(r.Results)
-	}
-	if results > MaxResults {
-		return nil, invalid("more than %d results", MaxResults)
 	}
 	base := strings.TrimSuffix(strings.TrimPrefix(checkoutURI, "file://"), "/")
 
@@ -184,20 +178,10 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 		}
 		seen[k] = true
 
-		comps := append([]sarifComponent{*driver}, r.Tool.Extensions...)
-		nRules := 0
-		for _, c := range comps {
-			nRules += len(c.Rules)
-		}
-		if nRules > MaxRules {
-			return nil, invalid("run %d has more than %d rules", i, MaxRules)
-		}
-		rules := make(map[string]*sarifRule, nRules)
-		for _, c := range comps {
-			for j := range c.Rules {
-				if _, ok := rules[c.Rules[j].ID]; !ok {
-					rules[c.Rules[j].ID] = &c.Rules[j]
-				}
+		rules := make(map[string]*sarifRule, len(driver.Rules))
+		for j := range driver.Rules {
+			if _, ok := rules[driver.Rules[j].ID]; !ok {
+				rules[driver.Rules[j].ID] = &driver.Rules[j]
 			}
 		}
 		for j := range r.Results {
@@ -210,6 +194,66 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 		runs = append(runs, run)
 	}
 	return runs, nil
+}
+
+// shapeLimits are the most elements of the arrays (and members of the objects) that ParseSARIF decodes, by key,
+// over the whole log.
+var shapeLimits = map[string]int{"runs": MaxRuns, "results": MaxResults, "rules": MaxRules, "locations": MaxLocations}
+
+// checkShape counts the elements of the arrays and objects ParseSARIF decodes, refusing the log at the first one
+// over its limit, so memory never depends on how many elements a log holds.
+func checkShape(data []byte) error {
+	type frame struct {
+		array bool
+		key   string // the key of this array or object in its parent object
+		n     int    // members so far, of an object
+	}
+	dec := stdjson.NewDecoder(bytes.NewReader(data))
+	var stack []frame
+	counts := map[string]int{}
+	key, wantKey := "", false
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return invalid("not valid JSON")
+		}
+		if d, ok := tok.(stdjson.Delim); ok && (d == '}' || d == ']') {
+			stack = stack[:len(stack)-1]
+			wantKey = len(stack) > 0 && !stack[len(stack)-1].array
+			continue
+		}
+		if wantKey { // a member name
+			key, wantKey = tok.(string), false
+			top := &stack[len(stack)-1]
+			if top.n++; (top.key == "partialFingerprints" || top.key == "fingerprints") && top.n > maxFingerprints {
+				return invalid("a result has more than %d fingerprints", maxFingerprints)
+			}
+			continue
+		}
+		// a value: count it as an element of its array
+		var own string
+		if len(stack) > 0 {
+			if top := stack[len(stack)-1]; top.array {
+				if limit, ok := shapeLimits[top.key]; ok {
+					if counts[top.key]++; counts[top.key] > limit {
+						return invalid("more than %d %s", limit, top.key)
+					}
+				}
+			} else {
+				own = key
+			}
+		}
+		if d, ok := tok.(stdjson.Delim); ok {
+			stack = append(stack, frame{array: d == '[', key: own})
+			wantKey = d == '{'
+		} else {
+			wantKey = len(stack) > 0 && !stack[len(stack)-1].array
+		}
+	}
+	return nil
 }
 
 func finding(res *sarifResult, driverRules []sarifRule, rules map[string]*sarifRule, base string) (*codescan_model.Finding, error) {
