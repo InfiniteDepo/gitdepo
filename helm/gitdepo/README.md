@@ -56,7 +56,7 @@ Use `sslMode: require` (the default) or `verify-full` for managed PostgreSQL. A 
 With `ha.enabled: true` the chart runs `replicaCount` (at least 2) active instances behind the Services ([docs/high-availability.md](../../docs/high-availability.md)). It renders:
 
 - `[global_lock]`, queues and cache on Redis (databases 0, 1 and 2) and sessions too (database 3);
-- the issue indexer on the database, and the code indexer on Elasticsearch when `ha.indexer.elasticsearchSecret` names a Secret with its `url`, on search pods (zoekt, a StatefulSet with a volume per pod, see docs/code-search.md) with `ha.indexer.searchPods.enabled`, else off;
+- the issue indexer on the database, and the code indexer on Elasticsearch when `ha.indexer.elasticsearchSecret` names a Secret with its `url`, on search pods (zoekt, a StatefulSet with an index volume per pod and no repository volume, two of them for blue/green rebuilds with `ha.indexer.searchPods.sets: 2`; they read the repositories through the instances' content port, Service `<release>-content`, which no Ingress routes to; see docs/code-search.md) with `ha.indexer.searchPods.enabled`, else off;
 - storage on Azure Blob Storage (`ha.storage.type: azureblob`) or on the shared volume (`shared`, `[storage] SHARED = true`); the repositories are always on the volume, so it must be `ReadWriteMany` (`persistence.accessModes`, or an `existingClaim` that is);
 - a PodDisruptionBudget (`minAvailable: 1`), rolling updates with `maxUnavailable: 0` and preferred pod anti-affinity across nodes (unless `affinity` is set);
 - readiness on `/api/healthz` (database and cache), liveness on the HTTP port only, so a database or Redis outage takes the instances out of the Service without restarting them all.

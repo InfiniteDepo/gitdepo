@@ -260,8 +260,8 @@ func TestQuerySearchPods(t *testing.T) {
 	p, ok := currentIndexer().(*searchPods)
 	require.True(t, ok)
 	queryFiles(t)
-	require.NoError(t, p.indexOnPod(t.Context(), 1, false))
-	require.NoError(t, p.indexOnPod(t.Context(), 2, false))
+	require.NoError(t, p.indexOnPod(t.Context(), "", 1, false))
+	require.NoError(t, p.indexOnPod(t.Context(), "", 2, false))
 
 	var a queryAnswer
 	require.Eventually(t, func() bool {
