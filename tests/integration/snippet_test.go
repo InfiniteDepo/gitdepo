@@ -112,6 +112,16 @@ func TestSnippetWeb(t *testing.T) {
 		other.MakeRequest(t, NewRequestWithValues(t, "POST", link+"/edit", map[string]string{"title": "x"}), http.StatusNotFound)
 	})
 
+	t.Run("profile tab only with visible snippets", func(t *testing.T) {
+		tab := `href="/user2/-/snippets"`
+		assert.Contains(t, owner.MakeRequest(t, NewRequest(t, "GET", "/user2"), http.StatusOK).Body.String(), tab)
+		assert.NotContains(t, other.MakeRequest(t, NewRequest(t, "GET", "/user2"), http.StatusOK).Body.String(), tab)
+		assert.NotContains(t, MakeRequest(t, NewRequest(t, "GET", "/user2"), http.StatusOK).Body.String(), tab)
+		assert.NotContains(t, owner.MakeRequest(t, NewRequest(t, "GET", "/user4"), http.StatusOK).Body.String(), `href="/user4/-/snippets"`)
+		// the list page itself keeps its tab
+		assert.Contains(t, other.MakeRequest(t, NewRequest(t, "GET", "/user2/-/snippets"), http.StatusOK).Body.String(), tab)
+	})
+
 	t.Run("owner and id must match", func(t *testing.T) {
 		wrong := "/user4/-/snippets/" + strconv.FormatInt(s.ID, 10)
 		for _, path := range []string{"", "/raw/main/run.sh", "/revisions", "/revisions/" + snippetHead(t, s), "/edit"} {

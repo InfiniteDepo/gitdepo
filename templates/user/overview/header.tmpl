@@ -30,7 +30,7 @@
 				<span hidden test-name="package-count">{{.PackageCount}}</span>
 			</a>
 		{{end}}
-		{{if SnippetsEnabled}}
+		{{if and SnippetsEnabled (or .IsSnippetsPage .SnippetCount)}}
 			<a href="{{.ContextUser.HomeLink}}/-/snippets" class="{{if .IsSnippetsPage}}active {{end}}item">
 				{{svg "octicon-file-code"}} {{ctx.Locale.Tr "snippets.title"}}
 			</a>

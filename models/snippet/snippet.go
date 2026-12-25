@@ -343,14 +343,23 @@ func visibleCond(doer *user_model.User) builder.Cond {
 	return cond
 }
 
-// Search lists the snippets of opts that opts.Doer can see, newest change first, with their owners.
-func Search(ctx context.Context, opts SearchOptions) ([]*Snippet, int64, error) {
+func (opts SearchOptions) cond() builder.Cond {
 	// an owner in the trash (or a purged user's tombstone) shows nothing
 	cond := visibleCond(opts.Doer).And(builder.In("snippet.owner_id", builder.Select("id").From("`user`").Where(builder.Eq{"trashed_unix": 0})))
 	if opts.OwnerID != 0 {
 		cond = builder.Eq{"snippet.owner_id": opts.OwnerID}.And(cond)
 	}
-	sess := db.GetEngine(ctx).Where(cond).OrderBy("snippet.updated_unix DESC, snippet.id DESC")
+	return cond
+}
+
+// CountVisible counts the snippets of opts that opts.Doer can see.
+func CountVisible(ctx context.Context, opts SearchOptions) (int64, error) {
+	return db.GetEngine(ctx).Where(opts.cond()).Count(new(Snippet))
+}
+
+// Search lists the snippets of opts that opts.Doer can see, newest change first, with their owners.
+func Search(ctx context.Context, opts SearchOptions) ([]*Snippet, int64, error) {
+	sess := db.GetEngine(ctx).Where(opts.cond()).OrderBy("snippet.updated_unix DESC, snippet.id DESC")
 	if opts.Page > 0 {
 		sess = db.SetSessionPagination(sess, &opts)
 	}

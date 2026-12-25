@@ -13,6 +13,7 @@ import (
 	access_model "forgejo.org/models/perm/access"
 	project_model "forgejo.org/models/project"
 	repo_model "forgejo.org/models/repo"
+	snippet_model "forgejo.org/models/snippet"
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -185,6 +186,12 @@ func LoadHeaderCount(ctx *context.Context) error {
 	ctx.Data["PackageCount"], err = packages_model.CountOwnerPackages(ctx, ctx.ContextUser.ID)
 	if err != nil {
 		return err
+	}
+	if setting.Snippets.Enabled { // the tab shows only with snippets: new ones are made from the "+" menu
+		ctx.Data["SnippetCount"], err = snippet_model.CountVisible(ctx, snippet_model.SearchOptions{OwnerID: ctx.ContextUser.ID, Doer: ctx.Doer})
+		if err != nil {
+			return err
+		}
 	}
 	if ctx.ContextUser.IsOrganization() {
 		ctx.Data["RepoGroupCount"], err = repo_model.CountVisibleRepoGroups(ctx, ctx.Doer, ctx.ContextUser.ID)
