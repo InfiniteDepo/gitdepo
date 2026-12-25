@@ -24,8 +24,16 @@ func NewNotifier() notify_service.Notifier {
 }
 
 func (n *automergeNotifier) PullRequestReview(ctx context.Context, pr *issues_model.PullRequest, review *issues_model.Review, comment *issues_model.Comment, mentions []*user_model.User) {
-	// as a missing / blocking reviews could have blocked a pending automerge let's recheck
-	if review.Type == issues_model.ReviewTypeApprove {
+	// as a missing / blocking reviews could have blocked a pending automerge let's recheck, also after review label votes
+	recheck := review.Type == issues_model.ReviewTypeApprove
+	if !recheck && review.Type != issues_model.ReviewTypePending {
+		var err error
+		if recheck, err = issues_model.HasReviewLabelVotes(ctx, review.ID); err != nil {
+			log.Error("HasReviewLabelVotes: %v", err)
+			return
+		}
+	}
+	if recheck {
 		if err := StartPRCheckAndAutoMergeBySHA(ctx, review.CommitID, pr.BaseRepo); err != nil {
 			log.Error("StartPullRequestAutoMergeCheckBySHA: %v", err)
 		}

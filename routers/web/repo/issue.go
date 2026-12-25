@@ -2073,8 +2073,9 @@ func ViewIssue(ctx *context.Context) {
 				approvalRules = append(approvalRules, rules...)
 				labelStatuses, err := pull_service.EvaluateReviewLabelRequirements(ctx, pb, pull)
 				if err != nil {
-					ctx.ServerError("EvaluateReviewLabelRequirements", err)
-					return
+					// the merge fails closed in CheckPullBranchProtections, the page still has to render
+					log.Error("EvaluateReviewLabelRequirements for %-v: %v", pull, err)
+					ctx.Data["ReviewLabelsError"] = true
 				}
 				for _, s := range labelStatuses {
 					if !s.Satisfied {

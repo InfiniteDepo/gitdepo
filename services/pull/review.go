@@ -437,7 +437,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	var votes []*issues_model.ReviewLabelVote
 	if len(labelVotes) > 0 && len(labelVotes[0]) > 0 {
 		if reviewType == issues_model.ReviewTypePending {
-			return nil, nil, util.NewInvalidArgumentErrorf("a pending review can't vote on review labels: vote when you submit it")
+			return nil, nil, issues_model.ReviewLabelVoteError{Err: util.NewInvalidArgumentErrorf("a pending review can't vote on review labels: vote when you submit it")}
 		}
 		var err error
 		if votes, err = issues_model.CheckReviewLabelVotes(ctx, doer, issue, labelVotes[0]); err != nil {
@@ -584,7 +584,12 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 	}
 
 	if review.Type != issues_model.ReviewTypeApprove && review.Type != issues_model.ReviewTypeReject {
-		return nil, errors.New("not need to dismiss this review because it's type is not Approve or change request")
+		// a review that only votes on review labels is dismissed to clear its votes (e.g. the veto of an absent voter)
+		if hasVotes, err := issues_model.HasReviewLabelVotes(ctx, review.ID); err != nil {
+			return nil, err
+		} else if !hasVotes || review.Type != issues_model.ReviewTypeComment {
+			return nil, errors.New("not need to dismiss this review because it's type is not Approve or change request")
+		}
 	}
 
 	// load data for notify
@@ -615,6 +620,10 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 	if err := issues_model.DismissReview(ctx, review, isDismiss); err != nil {
 		return nil, err
 	}
+	// a dismissed review's label votes count for nothing (an automatic dismissal on push leaves them alone)
+	if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{review.ID}, isDismiss); err != nil {
+		return nil, err
+	}
 
 	if dismissPriors {
 		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{
@@ -627,6 +636,9 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 		}
 		for _, oldReview := range reviews {
 			if err = issues_model.DismissReview(ctx, oldReview, true); err != nil {
+				return nil, err
+			}
+			if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{oldReview.ID}, true); err != nil {
 				return nil, err
 			}
 		}

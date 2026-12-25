@@ -49,6 +49,7 @@ type v18zzzzobReviewLabelVote struct {
 	VoterID     int64              `xorm:"NOT NULL"`
 	Value       int                `xorm:"NOT NULL"`
 	CommitID    string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
+	Dismissed   bool               `xorm:"NOT NULL DEFAULT false"`
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 

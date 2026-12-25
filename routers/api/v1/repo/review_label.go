@@ -4,7 +4,10 @@
 package repo
 
 import (
+	"slices"
+
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/organization"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
 )
@@ -14,6 +17,7 @@ func ListReviewLabels(ctx *context.APIContext) {
 	// swagger:operation GET /repos/{owner}/{repo}/review_labels repository repoListReviewLabels
 	// ---
 	// summary: List the review labels of a repository, with those of its organization
+	// description: The voters of a label are shown only to those who manage it (repository admins, organization owners).
 	// produces:
 	// - application/json
 	// parameters:
@@ -34,7 +38,28 @@ func ListReviewLabels(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 
 	labels, err := issues_model.GetReviewLabels(ctx, ctx.Repo().Repository)
+	if err == nil {
+		err = hideReviewLabelVoters(ctx, labels)
+	}
 	utils.WriteReviewLabels(ctx, labels, err)
+}
+
+// hideReviewLabelVoters clears the voters of the labels the doer doesn't manage: repository labels for those who
+// aren't repository admins, organization labels for those who aren't organization owners.
+func hideReviewLabelVoters(ctx *context.APIContext, labels []*issues_model.ReviewLabel) error {
+	orgOwner := false
+	if ctx.Doer() != nil && ctx.Repo().Owner.IsOrganization() && slices.ContainsFunc(labels, func(l *issues_model.ReviewLabel) bool { return l.RepoID == 0 }) {
+		var err error
+		if orgOwner, err = organization.OrgFromUser(ctx.Repo().Owner).IsActingOwner(ctx, ctx.Doer()); err != nil {
+			return err
+		}
+	}
+	for _, l := range labels {
+		if (l.RepoID != 0 && !ctx.Repo().IsAdmin()) || (l.RepoID == 0 && !orgOwner) {
+			l.Voters = nil
+		}
+	}
+	return nil
 }
 
 // CreateReviewLabel creates a review label of a repository

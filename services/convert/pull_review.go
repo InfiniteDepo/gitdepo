@@ -14,6 +14,14 @@ import (
 
 // ToPullReview convert a review to api format
 func ToPullReview(ctx context.Context, r *issues_model.Review, doer *user_model.User) (*api.PullReview, error) {
+	votes, err := reviewLabelVotes(ctx, []int64{r.ID})
+	if err != nil {
+		return nil, err
+	}
+	return toPullReview(ctx, r, doer, votes[r.ID])
+}
+
+func toPullReview(ctx context.Context, r *issues_model.Review, doer *user_model.User, votes []*api.ReviewLabelVote) (*api.PullReview, error) {
 	if err := r.LoadAttributes(ctx); err != nil {
 		if !user_model.IsErrUserNotExist(err) {
 			return nil, err
@@ -35,12 +43,10 @@ func ToPullReview(ctx context.Context, r *issues_model.Review, doer *user_model.
 		Updated:           r.UpdatedUnix.AsTime(),
 		HTMLURL:           r.HTMLURL(ctx),
 		HTMLPullURL:       r.Issue.HTMLURL(),
+		Labels:            votes,
 	}
 
 	var err error
-	if result.Labels, err = toReviewLabelVotes(ctx, r.ID); err != nil {
-		return nil, err
-	}
 
 	if r.ReviewerTeam != nil {
 		result.ReviewerTeam, err = ToTeam(ctx, r.ReviewerTeam)
@@ -68,12 +74,20 @@ func ToPullReview(ctx context.Context, r *issues_model.Review, doer *user_model.
 // ToPullReviewList convert a list of review to it's api format
 func ToPullReviewList(ctx context.Context, rl []*issues_model.Review, doer *user_model.User) ([]*api.PullReview, error) {
 	result := make([]*api.PullReview, 0, len(rl))
+	ids := make([]int64, 0, len(rl))
+	for _, r := range rl {
+		ids = append(ids, r.ID)
+	}
+	votes, err := reviewLabelVotes(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range rl {
 		// show pending reviews only for the user who created them
 		if rl[i].Type == issues_model.ReviewTypePending && (doer == nil || (!doer.IsAdmin && doer.ID != rl[i].ReviewerID)) {
 			continue
 		}
-		r, err := ToPullReview(ctx, rl[i], doer)
+		r, err := toPullReview(ctx, rl[i], doer, votes[rl[i].ID])
 		if err != nil {
 			return nil, err
 		}

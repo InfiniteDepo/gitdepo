@@ -19,6 +19,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	access_model "forgejo.org/models/perm/access"
 	quota_model "forgejo.org/models/quota"
@@ -40,6 +41,7 @@ const (
 	GroupConflictNameTaken    = "name_taken"    // the new organization holds the project's name (or a redirect, or a directory)
 	GroupConflictRepoBusy     = "repo_busy"     // a repository is being transferred, migrated or moved to other storage
 	GroupConflictApprovalRule = "approval_rule" // an approval rule of a project or repository branch rule would be left without approvers
+	GroupConflictReviewLabel  = "review_label"  // a value of a repository's review label would be left without voters
 	GroupConflictQuota        = "quota"         // the new organization is over its repository size quota
 	GroupConflictStorageTaken = "storage_taken" // a repository's folder on the project's new share exists (e.g. a kept old copy)
 )
@@ -195,6 +197,13 @@ func planGroupTransfer(ctx context.Context, group *repo_model.RepoGroup, oldOrg,
 		}
 		for _, lost := range drop.LostApprovers {
 			p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictApprovalRule, Name: repo.FullName() + ": " + lost})
+		}
+		labelDrop, err := issues_model.PlanDropForeignReviewLabelTeams(ctx, repo.ID, newOrg.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, lost := range labelDrop.LostVoters {
+			p.Conflicts = append(p.Conflicts, GroupTransferConflict{Kind: GroupConflictReviewLabel, Name: repo.FullName() + ": " + lost})
 		}
 		for _, r := range drop.Rules {
 			change := GroupTransferRule{RuleName: repo.FullName() + ": " + r.RuleName}

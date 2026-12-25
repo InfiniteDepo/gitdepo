@@ -1248,6 +1248,10 @@ func DeleteReview(ctx context.Context, r *Review) error {
 	if _, err := db.DeleteByID[Review](ctx, r.ID); err != nil {
 		return err
 	}
+	// the voter's earlier votes count again
+	if _, err := db.GetEngine(ctx).Where("review_id = ?", r.ID).Delete(new(ReviewLabelVote)); err != nil {
+		return err
+	}
 
 	if r.Official {
 		if err := restoreLatestOfficialReview(ctx, r.IssueID, r.ReviewerID); err != nil {

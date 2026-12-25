@@ -1207,8 +1207,16 @@ func dismissReview(ctx *context.APIContext, msg string, isDismiss, dismissPriors
 	}
 
 	if review.Type != issues_model.ReviewTypeApprove && review.Type != issues_model.ReviewTypeReject {
-		ctx.Error(http.StatusForbidden, "", "not need to dismiss this review because it's type is not Approve or change request")
-		return
+		// a comment review with review label votes is dismissed to clear them
+		hasVotes, err := issues_model.HasReviewLabelVotes(ctx, review.ID)
+		if err != nil {
+			ctx.Error(http.StatusInternalServerError, "HasReviewLabelVotes", err)
+			return
+		}
+		if !hasVotes || review.Type != issues_model.ReviewTypeComment {
+			ctx.Error(http.StatusForbidden, "", "not need to dismiss this review because it's type is not Approve or change request")
+			return
+		}
 	}
 
 	_, err := pull_service.DismissReview(ctx, review.ID, ctx.Repo().Repository.ID, msg, ctx.Doer(), isDismiss, dismissPriors)

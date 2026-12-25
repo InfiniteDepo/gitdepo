@@ -464,7 +464,7 @@ func SubmitReview(ctx *context.Context) {
 
 	_, comm, err := pull_service.SubmitReview(ctx, ctx.Doer, ctx.Repo.GitRepo, issue, reviewType, form.Content, form.CommitID, attachments, votes)
 	if err != nil {
-		if errors.Is(err, util.ErrPermissionDenied) || errors.Is(err, util.ErrInvalidArgument) {
+		if errors.As(err, &issues_model.ReviewLabelVoteError{}) {
 			ctx.Flash.Error(ctx.Tr("repo.diff.review.labels.refused"))
 			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
 		} else if issues_model.IsContentEmptyErr(err) {

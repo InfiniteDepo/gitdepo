@@ -17,7 +17,7 @@
 	{{- else if or .RulesFileErrors .RulesFileChangeErrors}}red
 	{{- else if .IsBlockedByApprovals}}red
 	{{- else if .IsBlockedByApprovalRules}}red
-	{{- else if .ReviewLabelRequirements}}red
+	{{- else if or .ReviewLabelRequirements .ReviewLabelsError}}red
 	{{- else if .IsBlockedByRejection}}red
 	{{- else if .IsBlockedByOfficialReviewRequests}}red
 	{{- else if .IsBlockedByOutdatedBranch}}red
@@ -253,7 +253,7 @@
 					</div>
 				{{end}}
 
-				{{$notAllOverridableChecksOk := or .RulesFileErrors .RulesFileChangeErrors .IsBlockedByApprovals .IsBlockedByApprovalRules .ReviewLabelRequirements .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
+				{{$notAllOverridableChecksOk := or .RulesFileErrors .RulesFileChangeErrors .IsBlockedByApprovals .IsBlockedByApprovalRules .ReviewLabelRequirements .ReviewLabelsError .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
 
 				{{/* admin can merge without checks, writer can merge when checks succeed */}}
 				{{$canMergeNow := and (or .AdminCanOverride (not $notAllOverridableChecksOk)) (or (not .AllowMerge) (not $signingBlocksAllMergeStyles))}}

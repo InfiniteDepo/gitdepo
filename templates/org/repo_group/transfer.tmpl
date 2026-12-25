@@ -19,6 +19,7 @@
 						{{else if eq .Kind "repo_busy"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.repo_busy" .Name}}
 						{{else if eq .Kind "storage_taken"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.storage_taken" .Name $.Preview.NewShare}}
 						{{else if eq .Kind "quota"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.quota" .Name}}
+						{{else if eq .Kind "review_label"}}{{ctx.Locale.Tr "repo_group.transfer.conflict.review_label" .Name}}
 						{{else}}{{ctx.Locale.Tr "repo_group.transfer.conflict.approval_rule" .Name}}{{end}}
 					</li>
 					{{end}}

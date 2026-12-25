@@ -1,7 +1,13 @@
+{{if .ReviewLabelsError}}
+	<div class="item review-label-requirement">
+		{{svg "octicon-x"}}
+		{{ctx.Locale.Tr "repo.pulls.review_labels.error"}}
+	</div>
+{{end}}
 {{range .ReviewLabelRequirements}}
 	<div class="item review-label-requirement">
 		{{svg "octicon-x"}}
-		{{if .Missing}}{{ctx.Locale.Tr "repo.pulls.review_labels.missing" .Label}}{{else if .Vetoed}}{{ctx.Locale.Tr "repo.pulls.review_labels.vetoed" .Label}}{{else}}{{ctx.Locale.Tr "repo.pulls.review_labels.needs" .Label .MinValueText}}{{end}}
+		{{if .NoHead}}{{ctx.Locale.Tr "repo.pulls.review_labels.no_head" .Label}}{{else if .Missing}}{{ctx.Locale.Tr "repo.pulls.review_labels.missing" .Label}}{{else if .Vetoed}}{{ctx.Locale.Tr "repo.pulls.review_labels.vetoed" .Label}}{{else}}{{ctx.Locale.Tr "repo.pulls.review_labels.needs" .Label .MinValueText}}{{end}}
 	</div>
 {{end}}
 {{if .ReviewLabelVotes}}

@@ -56,13 +56,15 @@ type ReviewLabelVoters struct {
 // ReviewLabelVote is a vote given with a review; the latest one of a voter on a label of a pull request is the
 // current one, and value 0 takes the vote back.
 type ReviewLabelVote struct {
-	ID          int64              `xorm:"pk autoincr"`
-	IssueID     int64              `xorm:"INDEX NOT NULL"`
-	ReviewID    int64              `xorm:"INDEX NOT NULL"`
-	LabelID     int64              `xorm:"INDEX NOT NULL"`
-	VoterID     int64              `xorm:"NOT NULL"`
-	Value       int                `xorm:"NOT NULL"`
-	CommitID    string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"` // the commit the review was given for
+	ID       int64  `xorm:"pk autoincr"`
+	IssueID  int64  `xorm:"INDEX NOT NULL"`
+	ReviewID int64  `xorm:"INDEX NOT NULL"`
+	LabelID  int64  `xorm:"INDEX NOT NULL"`
+	VoterID  int64  `xorm:"NOT NULL"`
+	Value    int    `xorm:"NOT NULL"`
+	CommitID string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"` // the commit the review was given for
+	// Dismissed is set while a maintainer has dismissed the review (DismissReview): the vote counts for nothing.
+	Dismissed   bool               `xorm:"NOT NULL DEFAULT false"`
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 
@@ -272,35 +274,93 @@ func (l *ReviewLabel) record(ctx context.Context, action string, data map[string
 	return audit_model.Record(ctx, ev)
 }
 
-// MayVote returns whether user may vote value on label in repo now: 0 always, a value with voters if the user is
-// listed (or in a listed team) and can read the code, any other one with write access to the code. Organization,
-// project and repository tokens and the Actions user never vote.
+// ErrReviewLabelLosesVoters refuses to give a repository to a new owner while a value of one of its review labels lists
+// only teams of the old owner: dropping them would let every code writer vote it. It is an
+// ErrApprovalRuleLosesApprovers, so every place that refuses that one refuses this one too.
+var ErrReviewLabelLosesVoters = fmt.Errorf("a review label of the repository lists only teams of the old owner as voters of a value: %w", git_model.ErrApprovalRuleLosesApprovers)
+
+// ReviewLabelVoteError is a refused review label vote; it unwraps to a util.ErrPermissionDenied or
+// util.ErrInvalidArgument.
+type ReviewLabelVoteError struct{ Err error }
+
+func (e ReviewLabelVoteError) Error() string { return e.Err.Error() }
+func (e ReviewLabelVoteError) Unwrap() error { return e.Err }
+
+// VoterRights decide which values a user may vote on the labels of a repository.
+type VoterRights struct {
+	Code    perm.AccessMode // the user's access to the code of the repository
+	TeamIDs []int64         // the user's teams of the repository's owner that a label lists
+}
+
+// Allows returns whether a user with rights may vote value on the label: 0 always, a value with voters if the user is
+// listed (or in a listed team) and can read the code, any other one with write access to the code.
+func (l *ReviewLabel) Allows(userID int64, rights VoterRights, value int) bool {
+	if value == 0 {
+		return true
+	}
+	voters := l.VotersOf(value)
+	if voters == nil {
+		return rights.Code >= perm.AccessModeWrite
+	}
+	listed := slices.Contains(voters.UserIDs, userID) ||
+		slices.ContainsFunc(voters.TeamIDs, func(id int64) bool { return slices.Contains(rights.TeamIDs, id) })
+	return listed && rights.Code >= perm.AccessModeRead
+}
+
+// LoadVoterRights returns the rights of the users in repo for the labels: one permission check per user and one query
+// for the teams. Only teams of the repository's owner count. Organization, project and repository tokens and the
+// Actions user get none.
+func LoadVoterRights(ctx context.Context, labels []*ReviewLabel, repo *repo_model.Repository, users []*user_model.User) (map[int64]VoterRights, error) {
+	rights := make(map[int64]VoterRights, len(users))
+	var userIDs []int64
+	for _, u := range users {
+		if u.ID <= 0 || u.IsAccessTokenBot() {
+			continue
+		}
+		p, err := access_model.GetUserRepoPermission(ctx, repo, u)
+		if err != nil {
+			return nil, err
+		}
+		rights[u.ID] = VoterRights{Code: p.UnitAccessMode(unit.TypeCode)}
+		userIDs = append(userIDs, u.ID)
+	}
+	var teamIDs []int64
+	for _, l := range labels {
+		for _, v := range l.Voters {
+			teamIDs = append(teamIDs, v.TeamIDs...)
+		}
+	}
+	if len(teamIDs) == 0 || len(userIDs) == 0 {
+		return rights, nil
+	}
+	var members []*organization.TeamUser
+	if err := db.GetEngine(ctx).Table("team_user").Join("INNER", "team", "team.id = team_user.team_id").
+		Where(builder.Eq{"team.org_id": repo.OwnerID}.And(builder.In("team_user.team_id", teamIDs)).And(builder.In("team_user.uid", userIDs))).
+		Select("team_user.uid, team_user.team_id").Find(&members); err != nil {
+		return nil, err
+	}
+	for _, m := range members {
+		r := rights[m.UID]
+		r.TeamIDs = append(r.TeamIDs, m.TeamID)
+		rights[m.UID] = r
+	}
+	return rights, nil
+}
+
+// MayVote returns whether user may vote value on label in repo now (ReviewLabel.Allows).
 func MayVote(ctx context.Context, label *ReviewLabel, repo *repo_model.Repository, user *user_model.User, value int) (bool, error) {
 	if value == 0 {
 		return true, nil
 	}
-	if user.ID <= 0 || user.IsAccessTokenBot() {
-		return false, nil
+	rights, err := LoadVoterRights(ctx, []*ReviewLabel{label}, repo, []*user_model.User{user})
+	if err != nil {
+		return false, err
 	}
-	voters := label.VotersOf(value)
-	if voters == nil {
-		return access_model.HasAccessUnit(ctx, user, repo, unit.TypeCode, perm.AccessModeWrite)
-	}
-	listed := slices.Contains(voters.UserIDs, user.ID)
-	if !listed {
-		var err error
-		if listed, err = organization.IsUserInTeams(ctx, user.ID, voters.TeamIDs); err != nil {
-			return false, err
-		}
-	}
-	if !listed {
-		return false, nil
-	}
-	return access_model.HasAccessUnit(ctx, user, repo, unit.TypeCode, perm.AccessModeRead)
+	return label.Allows(user.ID, rights[user.ID], value), nil
 }
 
 // CheckReviewLabelVotes checks that doer may give the votes on the pull request issue (labels by ID), and returns
-// them ready to be stored with the review.
+// them ready to be stored with the review. A refused vote is a ReviewLabelVoteError.
 func CheckReviewLabelVotes(ctx context.Context, doer *user_model.User, issue *Issue, votes map[int64]int) ([]*ReviewLabelVote, error) {
 	if len(votes) == 0 {
 		return nil, nil
@@ -312,27 +372,28 @@ func CheckReviewLabelVotes(ctx context.Context, doer *user_model.User, issue *Is
 	if err != nil {
 		return nil, err
 	}
+	rights, err := LoadVoterRights(ctx, labels, issue.Repo, []*user_model.User{doer})
+	if err != nil {
+		return nil, err
+	}
 	checked := make([]*ReviewLabelVote, 0, len(votes))
 	for _, l := range labels {
 		value, ok := votes[l.ID]
 		if !ok {
 			continue
 		}
-		if value < l.MinValue || value > l.MaxValue {
-			return nil, util.NewInvalidArgumentErrorf("review label %q has values from %s to %s", l.Name, FormatValue(l.MinValue), FormatValue(l.MaxValue))
-		}
-		if value != 0 && issue.IsPoster(doer.ID) {
-			return nil, util.NewPermissionDeniedErrorf("you can't vote on review labels of your own pull request")
-		}
-		if ok, err := MayVote(ctx, l, issue.Repo, doer, value); err != nil {
-			return nil, err
-		} else if !ok {
-			return nil, util.NewPermissionDeniedErrorf("you may not vote %s on review label %q", FormatValue(value), l.Name)
+		switch {
+		case value < l.MinValue || value > l.MaxValue:
+			return nil, ReviewLabelVoteError{util.NewInvalidArgumentErrorf("review label %q has values from %s to %s", l.Name, FormatValue(l.MinValue), FormatValue(l.MaxValue))}
+		case value != 0 && issue.IsPoster(doer.ID):
+			return nil, ReviewLabelVoteError{util.NewPermissionDeniedErrorf("you can't vote on review labels of your own pull request")}
+		case !l.Allows(doer.ID, rights[doer.ID], value):
+			return nil, ReviewLabelVoteError{util.NewPermissionDeniedErrorf("you may not vote %s on review label %q", FormatValue(value), l.Name)}
 		}
 		checked = append(checked, &ReviewLabelVote{IssueID: issue.ID, LabelID: l.ID, VoterID: doer.ID, Value: value})
 	}
 	if len(checked) != len(votes) {
-		return nil, util.NewInvalidArgumentErrorf("unknown review label")
+		return nil, ReviewLabelVoteError{util.NewInvalidArgumentErrorf("unknown review label")}
 	}
 	return checked, nil
 }
@@ -349,7 +410,7 @@ func insertReviewLabelVotes(ctx context.Context, review *Review, votes []*Review
 }
 
 // GetCurrentReviewLabelVotes returns the current vote of every voter on every label of the pull request issue, without
-// those taken back (value 0), oldest first.
+// those taken back (value 0) or of a dismissed review, oldest first.
 func GetCurrentReviewLabelVotes(ctx context.Context, issueID int64) ([]*ReviewLabelVote, error) {
 	var votes []*ReviewLabelVote
 	if err := db.GetEngine(ctx).Where("issue_id = ?", issueID).OrderBy("id DESC").Find(&votes); err != nil {
@@ -361,19 +422,115 @@ func GetCurrentReviewLabelVotes(ctx context.Context, issueID int64) ([]*ReviewLa
 		k := key{v.LabelID, v.VoterID}
 		dup := seen[k]
 		seen[k] = true
-		return dup || v.Value == 0
+		return dup || v.Value == 0 || v.Dismissed
 	})
 	slices.Reverse(votes)
 	return votes, nil
 }
 
-// GetReviewLabelVotesOfReview returns the votes given with the review.
-func GetReviewLabelVotesOfReview(ctx context.Context, reviewID int64) ([]*ReviewLabelVote, error) {
+// SetReviewLabelVotesDismissed marks the votes of the reviews as dismissed by a maintainer, or no longer.
+func SetReviewLabelVotesDismissed(ctx context.Context, reviewIDs []int64, dismissed bool) error {
+	if len(reviewIDs) == 0 {
+		return nil
+	}
+	_, err := db.GetEngine(ctx).In("review_id", reviewIDs).Cols("dismissed").Update(&ReviewLabelVote{Dismissed: dismissed})
+	return err
+}
+
+// HasReviewLabelVotes returns whether votes were given with the review.
+func HasReviewLabelVotes(ctx context.Context, reviewID int64) (bool, error) {
+	return db.GetEngine(ctx).Where("review_id = ?", reviewID).Exist(new(ReviewLabelVote))
+}
+
+// GetReviewLabelVotesOfReviews returns the votes given with the reviews, by review ID.
+func GetReviewLabelVotesOfReviews(ctx context.Context, reviewIDs []int64) (map[int64][]*ReviewLabelVote, error) {
+	result := map[int64][]*ReviewLabelVote{}
+	if len(reviewIDs) == 0 {
+		return result, nil
+	}
 	var votes []*ReviewLabelVote
-	return votes, db.GetEngine(ctx).Where("review_id = ?", reviewID).OrderBy("id").Find(&votes)
+	if err := db.GetEngine(ctx).In("review_id", reviewIDs).OrderBy("id").Find(&votes); err != nil {
+		return nil, err
+	}
+	for _, v := range votes {
+		result[v.ReviewID] = append(result[v.ReviewID], v)
+	}
+	return result, nil
 }
 
 // GetReviewLabelsByIDs returns the labels by ID.
 func GetReviewLabelsByIDs(ctx context.Context, ids []int64) (map[int64]*ReviewLabel, error) {
 	return db.GetByIDs(ctx, "id", ids, &ReviewLabel{})
+}
+
+// ReviewLabelTeamDrop is what dropping the teams of other owners from the voters of a repository's own review labels
+// changes; Apply writes it.
+type ReviewLabelTeamDrop struct {
+	// LostVoters are the values ("label +1") left without voters: they refuse the move.
+	LostVoters []string
+	labels     []*ReviewLabel
+}
+
+// PlanDropForeignReviewLabelTeams filters the voter teams of repoID's own review labels to the teams of ownerID (no
+// team for a user), as git_model.PlanDropForeignTeams does for its rules. Organization labels of the new owner are not
+// the repository's own.
+func PlanDropForeignReviewLabelTeams(ctx context.Context, repoID, ownerID int64) (*ReviewLabelTeamDrop, error) {
+	labels, err := FindOwnReviewLabels(ctx, 0, repoID)
+	if err != nil {
+		return nil, err
+	}
+	var all []int64
+	for _, l := range labels {
+		for _, v := range l.Voters {
+			all = append(all, v.TeamIDs...)
+		}
+	}
+	d := &ReviewLabelTeamDrop{}
+	if len(all) == 0 {
+		return d, nil
+	}
+	var kept []int64
+	if err := db.GetEngine(ctx).Table("team").Where(builder.Eq{"org_id": ownerID}.And(builder.In("id", all))).Cols("id").Find(&kept); err != nil {
+		return nil, err
+	}
+	for _, l := range labels {
+		changed := false
+		for i := range l.Voters {
+			v := &l.Voters[i]
+			n := len(v.TeamIDs)
+			v.TeamIDs = slices.DeleteFunc(v.TeamIDs, func(id int64) bool { return !slices.Contains(kept, id) })
+			if len(v.TeamIDs) == n {
+				continue
+			}
+			changed = true
+			if len(v.UserIDs)+len(v.TeamIDs) == 0 {
+				d.LostVoters = append(d.LostVoters, l.Name+" "+FormatValue(v.Value))
+			}
+		}
+		if changed {
+			d.labels = append(d.labels, l)
+		}
+	}
+	return d, nil
+}
+
+// Err is ErrReviewLabelLosesVoters if a value would be left without voters.
+func (d *ReviewLabelTeamDrop) Err() error {
+	if len(d.LostVoters) > 0 {
+		return ErrReviewLabelLosesVoters
+	}
+	return nil
+}
+
+// Apply writes the planned voters, in the transaction of ctx, and returns how many labels changed.
+func (d *ReviewLabelTeamDrop) Apply(ctx context.Context) (int64, error) {
+	if err := d.Err(); err != nil {
+		return 0, err
+	}
+	for _, l := range d.labels {
+		if _, err := db.GetEngine(ctx).ID(l.ID).Cols("voters").Update(l); err != nil {
+			return 0, err
+		}
+	}
+	return int64(len(d.labels)), nil
 }

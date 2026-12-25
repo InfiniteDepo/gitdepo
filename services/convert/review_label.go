@@ -65,24 +65,32 @@ func ToReviewLabels(ctx context.Context, labels []*issues_model.ReviewLabel) ([]
 	return result, nil
 }
 
-// toReviewLabelVotes returns the votes given with the review
-func toReviewLabelVotes(ctx context.Context, reviewID int64) ([]*api.ReviewLabelVote, error) {
-	votes, err := issues_model.GetReviewLabelVotesOfReview(ctx, reviewID)
-	if err != nil || len(votes) == 0 {
-		return []*api.ReviewLabelVote{}, err
-	}
-	ids := make([]int64, 0, len(votes))
-	for _, v := range votes {
-		ids = append(ids, v.LabelID)
-	}
-	labels, err := issues_model.GetReviewLabelsByIDs(ctx, ids)
+// reviewLabelVotes returns the votes given with the reviews, by review ID, with one query for the votes and one for
+// their labels.
+func reviewLabelVotes(ctx context.Context, reviewIDs []int64) (map[int64][]*api.ReviewLabelVote, error) {
+	votes, err := issues_model.GetReviewLabelVotesOfReviews(ctx, reviewIDs)
 	if err != nil {
 		return nil, err
 	}
-	result := make([]*api.ReviewLabelVote, 0, len(votes))
-	for _, v := range votes {
-		if l := labels[v.LabelID]; l != nil {
-			result = append(result, &api.ReviewLabelVote{Label: l.Name, Value: v.Value})
+	var ids []int64
+	for _, vs := range votes {
+		for _, v := range vs {
+			ids = append(ids, v.LabelID)
+		}
+	}
+	labels := map[int64]*issues_model.ReviewLabel{}
+	if len(ids) > 0 {
+		if labels, err = issues_model.GetReviewLabelsByIDs(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
+	result := make(map[int64][]*api.ReviewLabelVote, len(reviewIDs))
+	for _, id := range reviewIDs {
+		result[id] = []*api.ReviewLabelVote{}
+		for _, v := range votes[id] {
+			if l := labels[v.LabelID]; l != nil {
+				result[id] = append(result[id], &api.ReviewLabelVote{Label: l.Name, Value: v.Value})
+			}
 		}
 	}
 	return result, nil
