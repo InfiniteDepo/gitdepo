@@ -14,10 +14,13 @@ import (
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	api_repo "forgejo.org/routers/api/v1/repo"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +34,8 @@ const historyBlameLines = 1500
 //   - every commit changes counter.txt;
 //   - old.txt is created by commit 1, changed by 100, … 900 and renamed to new.txt by 1000, which is changed by
 //     1100, … 3000;
-//   - blame.txt (1500 lines) and dir/{a,b}.txt come from commit 1, line 1200 of blame.txt is changed by 2500;
+//   - blame.txt (1500 lines), dir/{a,b}.txt, ä.txt and -dash.txt come from commit 1, line 1200 of blame.txt is
+//     changed by 2500;
 //   - side branches off commit 1000 (mark 3001), lonely is an unrelated root (mark 3002).
 func pushSyntheticHistory(t *testing.T, dst *url.URL) map[int]string {
 	var s strings.Builder
@@ -58,6 +62,8 @@ func pushSyntheticHistory(t *testing.T, dst *url.URL) map[int]string {
 			file("blame.txt", strings.Join(blame, "\n")+"\n")
 			file("dir/a.txt", "a\n")
 			file("dir/b.txt", "b\n")
+			file("ä.txt", "ä\n")
+			file("-dash.txt", "dash\n")
 		case k == 1000:
 			s.WriteString("D old.txt\n")
 			file("new.txt", "v900\n")
@@ -135,9 +141,11 @@ func TestAPIRepoHistory(t *testing.T) {
 			}
 			other := getUserToken(t, "user4", auth_model.AccessTokenScopeReadRepository)
 			userOnly := getUserToken(t, "user2", auth_model.AccessTokenScopeReadUser)
+			publicOnly := getUserToken(t, "user2", auth_model.AccessTokenScopePublicOnly, auth_model.AccessTokenScopeReadRepository)
 			for _, p := range paths {
 				MakeRequest(t, NewRequest(t, "GET", base+p), http.StatusNotFound)
 				MakeRequest(t, NewRequest(t, "GET", base+p).AddTokenAuth(other), http.StatusNotFound)
+				MakeRequest(t, NewRequest(t, "GET", base+p).AddTokenAuth(publicOnly), http.StatusNotFound)
 				MakeRequest(t, NewRequest(t, "GET", base+p).AddTokenAuth(userOnly), http.StatusForbidden)
 				MakeRequest(t, NewRequest(t, "GET", base+p).AddTokenAuth(token), http.StatusOK)
 			}
@@ -171,6 +179,19 @@ func TestAPIRepoHistory(t *testing.T) {
 			assert.Equal(t, "2023-11-14T22:55:00Z", blame.Commits[1].Author.Date)
 			assert.Equal(t, ids[2499], blame.Commits[1].PreviousSHA)
 
+			// an explicit to is capped at 1000 lines too
+			blame = api.Blame{}
+			get(t, "/blame/blame.txt?from=1&to=5000", http.StatusOK, &blame)
+			assert.Equal(t, 1000, blame.To)
+			assert.Len(t, blame.Ranges[0].Lines, 1000)
+
+			// a path git would quote comes back as it is
+			blame = api.Blame{}
+			get(t, "/blame/"+url.PathEscape("ä.txt"), http.StatusOK, &blame)
+			assert.Equal(t, "ä.txt", blame.Path)
+			require.Len(t, blame.Commits, 1)
+			assert.Equal(t, "ä.txt", blame.Commits[0].Path)
+
 			// at an older ref
 			blame = api.Blame{}
 			get(t, "/blame/blame.txt?from=1200&to=1200&ref="+ids[2499], http.StatusOK, &blame)
@@ -182,6 +203,7 @@ func TestAPIRepoHistory(t *testing.T) {
 			get(t, "/blame/dir", http.StatusUnprocessableEntity, nil)
 			get(t, "/blame/missing.txt", http.StatusNotFound, nil)
 			get(t, "/blame/blame.txt?ref=nope", http.StatusNotFound, nil)
+			get(t, "/blame/blame.txt?ref="+url.QueryEscape("main\n"+ids[1]), http.StatusUnprocessableEntity, nil)
 
 			defer test.MockVariableValue(&setting.UI.MaxDisplayFileSize, int64(100))()
 			get(t, "/blame/blame.txt", http.StatusUnprocessableEntity, nil)
@@ -232,6 +254,22 @@ func TestAPIRepoHistory(t *testing.T) {
 
 			get(t, "/commits?path=new.txt&follow=true&not=side", http.StatusUnprocessableEntity, nil)
 			get(t, "/commits?path=missing.txt&follow=true", http.StatusNotFound, nil)
+
+			// the path is a file name, never a pathspec
+			for _, p := range []string{"*.txt", ":/", ":(icase)NEW.TXT", ":(exclude)new.txt", "new.tx?"} {
+				get(t, "/commits?follow=true&path="+url.QueryEscape(p), http.StatusNotFound, nil)
+			}
+			for _, p := range []string{".", "/", ".git/config"} {
+				get(t, "/commits?follow=true&path="+url.QueryEscape(p), http.StatusUnprocessableEntity, nil)
+			}
+			commits = nil
+			get(t, "/commits?follow=true&path=-dash.txt"+noDetails, http.StatusOK, &commits)
+			assert.Equal(t, []string{ids[1]}, shas(commits))
+			get(t, "/commits?follow=true&path=new.txt&sha="+url.QueryEscape("main\n"+ids[1]), http.StatusUnprocessableEntity, nil)
+
+			// a page may skip at most MaxFollowSkip commits
+			get(t, fmt.Sprintf("/commits?path=new.txt&follow=true&limit=10&page=%d", api_repo.MaxFollowSkip/10+1)+noDetails, http.StatusOK, nil)
+			get(t, fmt.Sprintf("/commits?path=new.txt&follow=true&limit=10&page=%d", api_repo.MaxFollowSkip/10+2), http.StatusUnprocessableEntity, nil)
 		})
 
 		t.Run("commits between two refs", func(t *testing.T) {
@@ -300,11 +338,25 @@ func TestAPIRepoHistory(t *testing.T) {
 			t.Run("size budget", func(t *testing.T) {
 				defer test.MockVariableValue(&setting.API.DefaultMaxBlobSize, int64(100))()
 				batch := api.FileContentsBatch{}
-				get(t, "/file-contents?path=counter.txt&path=blame.txt", http.StatusOK, &batch)
+				get(t, "/file-contents?path=counter.txt&path=blame.txt&path=dir/a.txt", http.StatusOK, &batch)
+				require.Len(t, batch.Files, 3)
 				assert.NotNil(t, batch.Files[0].Contents.Content)
 				assert.True(t, batch.Files[1].ContentOmitted)
 				assert.Nil(t, batch.Files[1].Contents.Content)
+				// a smaller later file still fits
+				assert.False(t, batch.Files[2].ContentOmitted)
+				assert.Equal(t, "YQo=", *batch.Files[2].Contents.Content)
 			})
+
+			t.Run("repeated paths", func(t *testing.T) {
+				batch := api.FileContentsBatch{}
+				get(t, "/file-contents?path=counter.txt&path=dir&path=counter.txt", http.StatusOK, &batch)
+				require.Len(t, batch.Files, 2)
+				assert.Equal(t, "counter.txt", batch.Files[0].Path)
+				assert.Equal(t, "dir", batch.Files[1].Path)
+			})
+
+			get(t, "/file-contents?path=counter.txt&ref="+url.QueryEscape("main\n"+ids[1]), http.StatusUnprocessableEntity, nil)
 
 			t.Run("entries cap", func(t *testing.T) {
 				defer test.MockVariableValue(&setting.API.DefaultGitTreesPerPage, 1)()
@@ -319,6 +371,15 @@ func TestAPIRepoHistory(t *testing.T) {
 				defer test.MockVariableValue(&setting.API.MaxResponseItems, 2)()
 				get(t, "/file-contents?path=a&path=b&path=c", http.StatusUnprocessableEntity, nil)
 			})
+		})
+
+		t.Run("repository by ID", func(t *testing.T) {
+			r := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 2, LowerName: "history"})
+			var blame api.Blame
+			resp := MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/repositories/%d/blame/blame.txt?from=1200&to=1200", r.ID)).AddTokenAuth(token), http.StatusOK)
+			DecodeJSON(t, resp, &blame)
+			assert.Equal(t, ids[2500], blame.Ranges[0].SHA)
+			MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/repositories/%d/git/merge-base?base=main&head=side", r.ID)), http.StatusNotFound)
 		})
 	})
 }

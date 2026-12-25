@@ -43,10 +43,6 @@ func GetSingleCommit(ctx *context.APIContext) {
 	//   description: a git ref or commit sha
 	//   type: string
 	//   required: true
-	// - name: follow
-	//   in: query
-	//   description: with path, follow the file across renames (git log --follow); the answer then has X-HasMore but no total, and `not` can't be used
-	//   type: boolean
 	// - name: stat
 	//   in: query
 	//   description: include diff stats for every commit (disable for speedup, default 'true')
@@ -121,6 +117,10 @@ func GetAllCommits(ctx *context.APIContext) {
 	//   in: query
 	//   description: filepath of a file/dir
 	//   type: string
+	// - name: follow
+	//   in: query
+	//   description: with path, follow the file across renames (git log --follow). The answer then has X-HasMore but no X-Total or Link header, `not` can't be used, and a page may skip at most 5000 commits (422 past that)
+	//   type: boolean
 	// - name: stat
 	//   in: query
 	//   description: include diff stats for every commit (disable for speedup, default 'true')

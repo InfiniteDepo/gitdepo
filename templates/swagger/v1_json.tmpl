@@ -15717,6 +15717,12 @@
           },
           {
             "type": "boolean",
+            "description": "with path, follow the file across renames (git log --follow). The answer then has X-HasMore but no X-Total or Link header, `not` can't be used, and a page may skip at most 5000 commits (422 past that)",
+            "name": "follow",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
             "description": "include diff stats for every commit (disable for speedup, default 'true')",
             "name": "stat",
             "in": "query"
@@ -16584,7 +16590,7 @@
     },
     "/repos/{owner}/{repo}/file-contents": {
       "get": {
-        "description": "All paths are read at the commit the ref points to when the request starts. File contents are returned until their total size reaches the API's maximum blob size; later files come without content (`content_omitted`). A directory lists its entries, at most the API's tree page size.",
+        "description": "All paths are read at the commit the ref points to when the request starts, and a repeated path is answered once. File contents count against the API's maximum blob size in the order asked; a file that doesn't fit in what is left comes without content (`content_omitted`), while smaller later files still get theirs. An LFS file is returned as its pointer text. A directory lists its entries, at most the API's tree page size.",
         "produces": [
           "application/json"
         ],
@@ -17117,12 +17123,6 @@
             "name": "sha",
             "in": "path",
             "required": true
-          },
-          {
-            "type": "boolean",
-            "description": "with path, follow the file across renames (git log --follow); the answer then has X-HasMore but no total, and `not` can't be used",
-            "name": "follow",
-            "in": "query"
           },
           {
             "type": "boolean",

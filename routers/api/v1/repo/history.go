@@ -4,16 +4,21 @@
 package repo
 
 import (
+	stdctx "context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"forgejo.org/models"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -26,6 +31,10 @@ import (
 // MaxBlameLines is the most lines one blame request returns.
 const MaxBlameLines = 1000
 
+// MaxFollowSkip is the most commits a page of a followed path history may skip: git can't skip them by itself, so
+// every page reads all the commits before it.
+const MaxFollowSkip = 5000
+
 // historyRepoReady answers 409 for an empty repository, which has no commits to read.
 func historyRepoReady(ctx *context.APIContext) bool {
 	if ctx.Repo().Repository.IsEmpty {
@@ -35,17 +44,36 @@ func historyRepoReady(ctx *context.APIContext) bool {
 	return true
 }
 
-// historyCommit resolves a ref (branch, tag or commit; empty = the default branch) to its commit, or answers 404.
-func historyCommit(ctx *context.APIContext, ref string) *git.Commit {
+// historyCommit resolves a ref (branch, tag or commit; empty = the default branch) to its commit, or answers 404
+// (422 for a ref with control characters, which no ref name has).
+func historyCommit(ctx *context.APIContext, gitRepo *git.Repository, ref string) *git.Commit {
 	if ref == "" {
 		ref = ctx.Repo().Repository.DefaultBranch
 	}
-	commit, err := ctx.Repo().GitRepo.GetCommit(ref)
+	if strings.ContainsFunc(ref, unicode.IsControl) {
+		ctx.Error(http.StatusUnprocessableEntity, "", "invalid ref")
+		return nil
+	}
+	commit, err := gitRepo.GetCommit(ref)
 	if err != nil {
-		ctx.NotFoundOrServerError("GetCommit", git.IsErrNotExist, err)
+		if !git.IsErrNotExist(err) {
+			historyError(ctx, "GetCommit", err)
+			return nil
+		}
+		ctx.NotFound()
 		return nil
 	}
 	return commit
+}
+
+// historyError answers 503 with Retry-After when a git command ran out of time, else 500.
+func historyError(ctx *context.APIContext, name string, err error) {
+	if errors.Is(err, stdctx.DeadlineExceeded) {
+		ctx.RespHeader().Set("Retry-After", "60")
+		ctx.Error(http.StatusServiceUnavailable, "", "the query took too long")
+		return
+	}
+	ctx.ServerError(name, err)
 }
 
 // GetBlame blames a range of lines of a file
@@ -97,7 +125,7 @@ func GetBlame(ctx *context.APIContext) {
 	if !historyRepoReady(ctx) {
 		return
 	}
-	commit := historyCommit(ctx, ctx.FormTrim("ref"))
+	commit := historyCommit(ctx, ctx.Repo().GitRepo, ctx.FormTrim("ref"))
 	if commit == nil {
 		return
 	}
@@ -137,7 +165,7 @@ func GetBlame(ctx *context.APIContext) {
 
 	lines, commits, err := git.BlameLines(ctx, ctx.Repo().GitRepo.Path, commit.ID.String(), treePath, from, to)
 	if err != nil {
-		ctx.ServerError("BlameLines", err)
+		historyError(ctx, "BlameLines", err)
 		return
 	}
 	for _, l := range lines {
@@ -276,7 +304,7 @@ func GetCommitAncestry(ctx *context.APIContext) {
 	}
 	is, err := ctx.Repo().GitRepo.IsAncestor(a, b)
 	if err != nil {
-		ctx.ServerError("IsAncestor", err)
+		historyError(ctx, "IsAncestor", err)
 		return
 	}
 	ctx.JSON(http.StatusOK, &api.CommitAncestry{Ancestor: a, Descendant: b, IsAncestor: is})
@@ -326,7 +354,7 @@ func GetMergeBase(ctx *context.APIContext) {
 	}
 	base, err := ctx.Repo().GitRepo.MergeBaseOf(a, b)
 	if err != nil {
-		ctx.ServerError("MergeBaseOf", err)
+		historyError(ctx, "MergeBaseOf", err)
 		return
 	}
 	ctx.JSON(http.StatusOK, &api.MergeBase{Base: a, Head: b, MergeBase: base})
@@ -344,7 +372,7 @@ func historyCommitPair(ctx *context.APIContext, first, second string) (string, s
 	}
 	var ids [2]string
 	for i, ref := range refs {
-		commit := historyCommit(ctx, ref)
+		commit := historyCommit(ctx, ctx.Repo().GitRepo, ref)
 		if commit == nil {
 			return "", "", false
 		}
@@ -358,9 +386,11 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	// swagger:operation GET /repos/{owner}/{repo}/file-contents repository repoGetFileContentsBatch
 	// ---
 	// summary: Read many files and directories at one commit
-	// description: All paths are read at the commit the ref points to when the request starts. File contents are
-	//   returned until their total size reaches the API's maximum blob size; later files come without content
-	//   (`content_omitted`). A directory lists its entries, at most the API's tree page size.
+	// description: All paths are read at the commit the ref points to when the request starts, and a repeated path
+	//   is answered once. File contents count against the API's maximum blob size in the order asked; a file that
+	//   doesn't fit in what is left comes without content (`content_omitted`), while smaller later files still get
+	//   theirs. An LFS file is returned as its pointer text. A directory lists its entries, at most the API's tree
+	//   page size.
 	// produces:
 	// - application/json
 	// parameters:
@@ -404,16 +434,34 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	if !historyRepoReady(ctx) {
 		return
 	}
-	commit := historyCommit(ctx, ctx.FormTrim("ref"))
+	repo := ctx.Repo().Repository
+
+	// one deadline for the whole read: a repository of its own, so that every git command of it (cat-file, the
+	// last commit of each path) runs under it
+	gitCtx, cancel := stdctx.WithTimeout(ctx, git.HistoryTimeout)
+	defer cancel()
+	gitRepo, err := gitrepo.OpenRepository(gitCtx, repo)
+	if err != nil {
+		ctx.ServerError("OpenRepository", err)
+		return
+	}
+	defer gitRepo.Close()
+	gitCtx = stdctx.WithValue(gitCtx, gitrepo.RepositoryContextKey, gitRepo)
+
+	commit := historyCommit(ctx, gitRepo, ctx.FormTrim("ref"))
 	if commit == nil {
 		return
 	}
 	sha := commit.ID.String()
-	repo := ctx.Repo().Repository
 
 	result := &api.FileContentsBatch{SHA: sha, Files: make([]*api.FileContentsItem, 0, len(paths))}
 	budget := setting.API.DefaultMaxBlobSize
+	seen := make(map[string]bool, len(paths))
 	for _, p := range paths {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
 		item := &api.FileContentsItem{Path: p}
 		result.Files = append(result.Files, item)
 
@@ -427,7 +475,7 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 			item.Error = "not_found"
 			continue
 		} else if err != nil {
-			ctx.ServerError("GetTreeEntryByPath", err)
+			historyError(ctx, "GetTreeEntryByPath", err)
 			return
 		}
 		omit := false
@@ -438,19 +486,19 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 				budget -= entry.Size()
 			}
 		}
-		contents, err := files_service.GetContents(ctx, repo, treePath, sha, omit)
+		contents, err := files_service.GetContents(gitCtx, repo, treePath, sha, omit)
 		if err != nil {
 			if models.IsErrFilenameInvalid(err) {
 				item.Error = "invalid_path"
 				continue
 			}
-			ctx.ServerError("GetContents", err)
+			historyError(ctx, "GetContents", err)
 			return
 		}
 		item.Contents, item.ContentOmitted = contents, omit
 		if entry.IsDir() {
 			if item.Entries, item.EntriesTruncated, err = treeEntries(commit, repo.APIURL(), treePath); err != nil {
-				ctx.ServerError("treeEntries", err)
+				historyError(ctx, "treeEntries", err)
 				return
 			}
 		}
@@ -499,16 +547,25 @@ func getFollowedCommits(ctx *context.APIContext, sha, treePath, not string, page
 		ctx.Error(http.StatusUnprocessableEntity, "", "follow can't be combined with not")
 		return
 	}
+	if treePath = files_service.CleanUploadFileName(treePath); treePath == "" || treePath == "." {
+		ctx.Error(http.StatusUnprocessableEntity, "", "invalid path")
+		return
+	}
+	skip := (page - 1) * pageSize
+	if skip > MaxFollowSkip {
+		ctx.Error(http.StatusUnprocessableEntity, "", fmt.Sprintf("with follow, a page can skip at most %d commits", MaxFollowSkip))
+		return
+	}
 	if !common.ChargeHeavyAPI(ctx) {
 		return
 	}
-	commit := historyCommit(ctx, sha)
+	commit := historyCommit(ctx, ctx.Repo().GitRepo, sha)
 	if commit == nil {
 		return
 	}
-	commits, hasMore, err := ctx.Repo().GitRepo.CommitsByFileFollow(commit.ID.String(), treePath, (page-1)*pageSize, pageSize)
+	commits, hasMore, err := ctx.Repo().GitRepo.CommitsByFileFollow(commit.ID.String(), treePath, skip, pageSize)
 	if err != nil {
-		ctx.ServerError("CommitsByFileFollow", err)
+		historyError(ctx, "CommitsByFileFollow", err)
 		return
 	}
 	if page == 1 && len(commits) == 0 {

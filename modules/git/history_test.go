@@ -132,6 +132,22 @@ func TestHistoryQueries(t *testing.T) {
 
 		_, _, err = repo.CommitsByFileFollow("0000000000000000000000000000000000000001", "new.txt", 0, 5)
 		require.Error(t, err)
+
+		// the path is literal: pathspec magic and globs match no file of that name
+		for _, p := range []string{"*.txt", ":/", ":(icase)NEW.TXT", ":(exclude)new.txt", "new.tx?", "-new.txt"} {
+			commits, more, err := repo.CommitsByFileFollow(main, p, 0, 5)
+			require.NoError(t, err, p)
+			assert.Empty(t, commits, p)
+			assert.False(t, more, p)
+		}
+	})
+
+	t.Run("control characters in a ref", func(t *testing.T) {
+		_, err := repo.GetCommit("main\n" + main)
+		assert.True(t, IsErrNotExist(err), "%v", err)
+		commit, err := repo.GetCommit("main")
+		require.NoError(t, err, "the batch is still in step")
+		assert.Equal(t, main, commit.ID.String())
 	})
 
 	t.Run("ancestry", func(t *testing.T) {
@@ -195,6 +211,12 @@ func TestParseBlamePorcelain(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []BlameLine{{SHA: sha, Line: 7, Content: "x"}, {SHA: sha, Line: 8, Content: ""}}, lines)
 	assert.Equal(t, []*BlameCommitInfo{{SHA: sha, Author: "A B", Summary: "s", Filename: "f t.txt"}}, commits)
+
+	// git C-quotes paths with special or non-ASCII characters
+	_, commits, err = parseBlamePorcelain([]byte(sha + " 1 1 1\nfilename \"\\303\\244.txt\"\nprevious " + sha + " \"a\\tb\"\n\tx\n"))
+	require.NoError(t, err)
+	assert.Equal(t, "ä.txt", commits[0].Filename)
+	assert.Equal(t, "a\tb", commits[0].PreviousPath)
 
 	_, _, err = parseBlamePorcelain([]byte("\tno header\n"))
 	require.Error(t, err)

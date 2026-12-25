@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 var HistoryTimeout = time.Minute
 
 // CommitsByFileFollow returns at most limit commits of the history of file from revision on, following renames
-// (git log --follow), after skipping skip commits. git ignores --skip with --follow, so the skip is done here and
+// (git log --follow), after skipping skip commits. file is a literal path, never a pathspec. git ignores --skip with --follow, so the skip is done here and
 // git is stopped as soon as one commit more than the page has been read; hasMore tells whether there is one.
 func (repo *Repository) CommitsByFileFollow(revision, file string, skip, limit int) (commits []*Commit, hasMore bool, err error) {
 	ctx, cancel := context.WithCancel(repo.Ctx)
@@ -28,7 +29,7 @@ func (repo *Repository) CommitsByFileFollow(revision, file string, skip, limit i
 	go func() {
 		stderr := strings.Builder{}
 		err := NewCommand(ctx, "log", "--follow", "--format=%H").AddDynamicArguments(revision).AddDashesAndList(file).
-			Run(&RunOpts{Dir: repo.Path, Stdout: stdoutWriter, Stderr: &stderr, Timeout: HistoryTimeout})
+			Run(&RunOpts{Dir: repo.Path, Env: append(os.Environ(), "GIT_LITERAL_PATHSPECS=1"), Stdout: stdoutWriter, Stderr: &stderr, Timeout: HistoryTimeout})
 		if err != nil {
 			err = ConcatenateError(err, stderr.String())
 		}
@@ -202,14 +203,25 @@ func parseBlamePorcelain(out []byte) ([]BlameLine, []*BlameCommitInfo, error) {
 		case "summary":
 			cur.Summary = value
 		case "filename":
-			cur.Filename = value
+			cur.Filename = unquotePath(value)
 		case "boundary":
 			cur.Boundary = true
 		case "previous":
 			cur.PreviousSHA, cur.PreviousPath, _ = strings.Cut(value, " ")
+			cur.PreviousPath = unquotePath(cur.PreviousPath)
 		}
 	}
 	return lines, commits, nil
+}
+
+// unquotePath reads a path git C-quoted (one with special or non-ASCII characters, in double quotes).
+func unquotePath(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
+	}
+	return s
 }
 
 func isHex(s string) bool {

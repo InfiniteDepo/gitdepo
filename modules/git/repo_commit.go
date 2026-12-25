@@ -656,6 +656,10 @@ func (repo *Repository) getCommitFromBatchReader(rd *bufio.Reader, id ObjectID) 
 // ConvertToGitID returns a ObjectID object from a potential ID string
 // The resulting ObjectID is guaranteed to exist.
 func (repo *Repository) ConvertToGitID(commitID string) (ObjectID, error) {
+	if strings.ContainsFunc(commitID, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		// a line break would end the cat-file request early; no object name has control characters
+		return nil, ErrNotExist{commitID, ""}
+	}
 	var sha []byte
 	if err := repo.WithCatFileBatchCheck(repo.Ctx, func(wr io.Writer, rd *bufio.Reader) error {
 		_, err := wr.Write([]byte(commitID + "\n"))
