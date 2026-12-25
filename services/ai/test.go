@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"forgejo.org/modules/ai"
 	"forgejo.org/modules/setting"
 )
 
@@ -25,18 +26,18 @@ var (
 )
 
 // TestResult is the outcome of a test request: the status code (0 if the provider wasn't reached) and a class of
-// failure ("status 4xx", "status 5xx", "connection failed", "timeout", "redirect refused", "invalid configuration"),
-// never what the network or the provider said.
+// failure ("status 4xx", "status 5xx", "connection failed", "timeout", "redirect refused", "malformed answer",
+// "invalid configuration"), never what the network or the provider said.
 type TestResult struct {
 	Status int
 	Error  string
 }
 
-// Test sends one fixed request (the provider's model list, no content) to the saved provider of role, as userID,
-// with the same client and limits as every other request.
+// Test sends one fixed request (a one-word chat or embedding, no repository content) to the saved provider of role,
+// as userID, through the same provider code, client and limits as every other request.
 func Test(ctx context.Context, userID int64, role string) (TestResult, error) {
-	p := *provider(new(Load(ctx)), role)
-	if !p.Configured() {
+	s := Load(ctx)
+	if !provider(&s, role).Configured() {
 		return TestResult{}, errors.New("no provider is configured")
 	}
 	testMu.Lock()
@@ -54,20 +55,23 @@ func Test(ctx context.Context, userID int64, role string) (TestResult, error) {
 	defer release()
 	ctx, cancel := context.WithTimeout(held, 15*time.Second)
 	defer cancel()
-	code, err := probe(ctx, p)
+	err = send(ctx, s, role)
+	var pe *ProviderError
 	switch {
+	case err == nil:
+		return TestResult{Status: http.StatusOK}, nil
+	case errors.As(err, &pe):
+		return TestResult{Status: pe.Status, Error: fmt.Sprintf("status %dxx", pe.Status/100)}, nil
 	case errors.Is(err, errInvalidConfig):
 		return TestResult{Error: "invalid configuration"}, nil
 	case errors.Is(err, errRedirect):
 		return TestResult{Error: "redirect refused"}, nil
-	case isTimeout(err):
+	case isTimeout(err), errors.Is(err, errStalled):
 		return TestResult{Error: "timeout"}, nil
-	case err != nil:
-		return TestResult{Error: "connection failed"}, nil
-	case code/100 != 2:
-		return TestResult{Status: code, Error: fmt.Sprintf("status %dxx", code/100)}, nil
+	case errors.Is(err, errMalformed), errors.Is(err, errStreamEnded), errors.Is(err, errTooLong):
+		return TestResult{Error: "malformed answer"}, nil
 	}
-	return TestResult{Status: code}, nil
+	return TestResult{Error: "connection failed"}, nil
 }
 
 var errInvalidConfig = errors.New("invalid configuration")
@@ -77,41 +81,25 @@ func isTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout())
 }
 
-// probe sends the provider's model list request.
-func probe(ctx context.Context, p setting.AIProvider) (int, error) {
-	if p.Type == setting.AIProviderFake {
-		return http.StatusOK, nil
-	}
-	k, err := key(p)
-	if err != nil {
-		return 0, errInvalidConfig
-	}
-	path := "models"
-	if p.Type == setting.AIProviderAnthropic {
-		path = "v1/models"
-	}
-	u, err := joinURL(p.BaseURL, path)
-	if err != nil {
-		return 0, errInvalidConfig
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return 0, errInvalidConfig
-	}
-	switch {
-	case p.Type == setting.AIProviderAnthropic:
-		req.Header.Set("anthropic-version", "2023-06-01")
-		if k != "" {
-			req.Header.Set("x-api-key", k)
+// send sends the fixed test request of role: a one-word chat, or the embedding of one word.
+func send(ctx context.Context, s setting.AIState, role string) error {
+	if role == RoleEmbedding {
+		p, err := embeddingProvider(s)
+		if err != nil {
+			return err
 		}
-	case k != "":
-		req.Header.Set("Authorization", "Bearer "+k)
+		_, err = p.Embed(ctx, []string{"test"}, ai.EmbedQuery)
+		return err
 	}
-	resp, err := do(req)
+	p, err := chatProvider(s)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	defer resp.Body.Close()
-	_, _ = readLimited(resp.Body, 1<<20)
-	return resp.StatusCode, nil
+	req := &ai.ChatRequest{
+		System:          "Answer with the single word OK.",
+		Messages:        []ai.Message{{Role: ai.RoleUser, Text: "OK?"}},
+		MaxOutputTokens: 16,
+	}
+	_, err = p.Chat(ctx, req, func(string) error { return nil })
+	return err
 }

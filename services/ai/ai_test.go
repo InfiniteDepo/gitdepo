@@ -5,6 +5,7 @@ package ai
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,13 +162,20 @@ func TestSaveKeysAndAudit(t *testing.T) {
 	assert.Equal(t, setting.AIProvider{}, s.Chat)
 }
 
-// probeServer answers the model list and counts the requests.
+// probeServer answers the test requests (an OpenAI or Anthropic chat stream, an embedding) and counts them.
 func probeServer(t *testing.T, check func(r *http.Request)) (*httptest.Server, *atomic.Int32) {
 	var n atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
 		check(r)
-		_, _ = w.Write([]byte(`{"data":[]}`))
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/embeddings"):
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0.5,0.5]}]}`)
+		case strings.HasSuffix(r.URL.Path, "/messages"):
+			_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		default:
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"}}]}\n\ndata: [DONE]\n\n")
+		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv, &n
@@ -183,7 +191,7 @@ func TestTestRequest(t *testing.T) {
 		ctx := reset(t)
 		allowLoopback(t)
 		srv, n := probeServer(t, func(r *http.Request) {
-			assert.Equal(t, "/v1/models", r.URL.Path)
+			assert.Equal(t, "/v1/chat/completions", r.URL.Path)
 			assert.Equal(t, "Bearer "+testKey, r.Header.Get("Authorization"))
 		})
 		_, err := Save(ctx, plainHTTPLoopback(chat("openai", srv.URL+"/v1", "gpt", testKey)))
@@ -203,7 +211,7 @@ func TestTestRequest(t *testing.T) {
 		ctx := reset(t)
 		allowLoopback(t)
 		srv, _ := probeServer(t, func(r *http.Request) {
-			assert.Equal(t, "/v1/models", r.URL.Path)
+			assert.Equal(t, "/v1/messages", r.URL.Path)
 			assert.Equal(t, testKey, r.Header.Get("x-api-key"))
 			assert.NotEmpty(t, r.Header.Get("anthropic-version"))
 			assert.Empty(t, r.Header.Get("Authorization"))
@@ -213,6 +221,34 @@ func TestTestRequest(t *testing.T) {
 		res, err := Test(t.Context(), 1, RoleChat)
 		require.NoError(t, err)
 		assert.Equal(t, http.StatusOK, res.Status)
+	})
+
+	t.Run("embedding", func(t *testing.T) {
+		ctx := reset(t)
+		allowLoopback(t)
+		srv, n := probeServer(t, func(r *http.Request) { assert.Equal(t, "/v1/embeddings", r.URL.Path) })
+		in := plainHTTPLoopback(chat("openai", srv.URL+"/v1", "emb", testKey))
+		in.Embedding, in.Chat = in.Chat, ProviderInput{}
+		_, err := Save(ctx, in)
+		require.NoError(t, err)
+		res, err := Test(t.Context(), 1, RoleEmbedding)
+		require.NoError(t, err)
+		assert.Equal(t, TestResult{Status: http.StatusOK}, res)
+		assert.EqualValues(t, 1, n.Load())
+	})
+
+	t.Run("malformed answer", func(t *testing.T) {
+		ctx := reset(t)
+		allowLoopback(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, "data: {not json\n\n")
+		}))
+		t.Cleanup(srv.Close)
+		_, err := Save(ctx, chat("openai", srv.URL+"/v1", "gpt", ""))
+		require.NoError(t, err)
+		res, err := Test(t.Context(), 1, RoleChat)
+		require.NoError(t, err)
+		assert.Equal(t, TestResult{Error: "malformed answer"}, res)
 	})
 
 	t.Run("redirect not followed", func(t *testing.T) {
