@@ -70,6 +70,18 @@ refused "gitPods.storageClassName is required" "${pods[@]}" --set gitPods.storag
 refused "gitPods.storageClassName must start with gitdepo- (the release namespace)" "${pods[@]}" --set gitPods.storageClassName=azurefile-csi-nfs
 refused "gitPods.enabled needs persistence.accessModes [ReadWriteMany]" -f "$tests/values-git-pods.yaml"
 refused "gitPods.storageClassName must be empty with gitPods.persistentVolumes" "${pods[@]}" --set gitPods.persistentVolumes=true
+refused "gitPods.shareKinds must name at least one" "${pods[@]}" --set 'gitPods.shareKinds=null'
+refused 'gitPods.shareKinds: unknown kind "projects"' "${pods[@]}" --set 'gitPods.shareKinds={projects}'
+# every kind: the policy names each kind's shares, the instances get SHARE_KINDS
+out=$(render "${pods[@]}" --set 'gitPods.shareKinds={project,org_direct,personal}')
+for want in "-git-(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$')" \
+	"variables.share.matches('^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$')" \
+	'value: "project,org_direct,personal"'; do
+	if ! grep -qF -- "$want" <<<"$out"; then
+		echo "FAIL: gitPods.shareKinds with every kind renders no $want"
+		failed=1
+	fi
+done
 if out=$(helm template gitdepo-with-a-long-name "$chart" -n gitdepo -f "$tests/values-base.yaml" "${pods[@]}" 2>&1) ||
 	! grep -qF "needs a release name of at most 16 characters" <<<"$out"; then
 	echo "FAIL: a long release name with gitPods.enabled should be refused"
