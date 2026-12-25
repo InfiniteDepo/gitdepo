@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	audit_model "forgejo.org/models/audit"
@@ -18,6 +19,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -45,9 +47,127 @@ func shareRepos(ctx context.Context, groupID int64, share string) ([]*repo_model
 	return repos, db.GetEngine(ctx).Where("group_id = ? AND storage_share = ?", groupID, share).Asc("id").Find(&repos)
 }
 
-// Take takes a snapshot of the project's share and records it, with the repositories it holds. The snapshot is
-// crash-consistent: pushes go on while it is taken, and git writes objects before the refs that name them.
+// Take takes a crash-consistent snapshot of the project's share and records it, with the repositories it holds:
+// pushes go on while it is taken, and git writes objects before the refs that name them.
 func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*repo_model.ProjectSnapshot, error) {
+	return TakeWith(ctx, group, TakeOptions{Reason: reason})
+}
+
+// TakeOptions are how a snapshot is taken.
+type TakeOptions struct {
+	Reason string
+	// PauseWrites is how long to wait for the write locks of every repository on the share, taken exclusively, so the
+	// snapshot holds them at one consistent point; 0 takes a crash-consistent snapshot.
+	PauseWrites time.Duration
+	// RequirePause refuses the snapshot (ErrWritesBusy) when the writes can't be paused in time; else a
+	// crash-consistent one is taken and recorded as such.
+	RequirePause bool
+}
+
+// ManualWritePause is how long `project-snapshot take --pause-writes` waits for the writes to pause:
+// PROJECT_SNAPSHOT_WRITE_PAUSE, or 5s when the schedule doesn't pause.
+func ManualWritePause() time.Duration {
+	if setting.Backups.ProjectSnapshotWritePause > 0 {
+		return setting.Backups.ProjectSnapshotWritePause
+	}
+	return 5 * time.Second
+}
+
+// ErrWritesBusy refuses a snapshot that must pause writes when a repository kept changing past the wait.
+var ErrWritesBusy = util.NewAlreadyExistErrorf("the project's repositories are being changed: the writes couldn't be paused in time, try again later")
+
+// Take outcomes of a pause, recorded as the audit entry's pause.
+const (
+	pauseOff     = "off"
+	pausePaused  = "paused"
+	pauseBusy    = "busy"    // the writes couldn't be paused (the locks weren't all taken in time, or an error)
+	pauseExpired = "expired" // the snapshot call outlasted PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD, or a lock was lost
+)
+
+// pauseWrites holds the write locks of repos (ascending IDs) exclusively, waiting at most wait for all of them: pushes
+// and other changes wait meanwhile, and are refused with repo_model.ErrSwitchingStorage after
+// [repository] STORAGE_MOVE_LOCK_TIMEOUT like during a storage switch. The hold ends by itself maxHold after the
+// first lock was taken, so no repository is paused for longer than wait + maxHold. held is done once any lock is
+// released or lost. release, safe to call more than once, reports whether the hold was still whole: no lock released
+// by the timer before it. It returns repo_module.ErrWriteBusy, holding nothing, when the locks weren't all taken in
+// time (or not before the hold would have ended).
+func pauseWrites(ctx context.Context, repos []*repo_model.Repository, wait, maxHold time.Duration) (held context.Context, release func() bool, err error) {
+	var releases []func()
+	var once sync.Once
+	releaseAll := func() {
+		once.Do(func() {
+			for _, rel := range slices.Backward(releases) {
+				rel()
+			}
+		})
+	}
+	deadline := time.Now().Add(wait)
+	var holdEnd time.Time
+	held = ctx
+	for _, r := range repos {
+		next, rel, err := repo_module.LockWriteExclusiveWithin(held, r.ID, time.Until(deadline))
+		if err != nil {
+			releaseAll()
+			return nil, nil, err
+		}
+		if holdEnd.IsZero() {
+			holdEnd = time.Now().Add(maxHold)
+		}
+		held = next
+		releases = append(releases, rel)
+	}
+	rest := time.Until(holdEnd)
+	if rest <= 0 {
+		releaseAll()
+		return nil, nil, repo_module.ErrWriteBusy
+	}
+	timer := time.AfterFunc(rest, releaseAll)
+	return held, func() bool {
+		whole := timer.Stop()
+		releaseAll()
+		return whole
+	}, nil
+}
+
+// pause takes the write locks of every repository on the share and reads the repositories again under them: a
+// repository moved onto or off the share meanwhile means the locks are taken again, once. It returns the
+// repositories as read under the locks.
+func pause(ctx context.Context, group *repo_model.RepoGroup, share string, repos []*repo_model.Repository, wait time.Duration) ([]*repo_model.Repository, context.Context, func() bool, error) {
+	maxHold := setting.Backups.ProjectSnapshotWritePauseMaxHold
+	// a writer waits at most STORAGE_MOVE_LOCK_TIMEOUT before it is refused; a pause that long refuses pushes
+	if wait+maxHold >= setting.RepoStorage.MoveLockTimeout {
+		return nil, nil, nil, fmt.Errorf("a write pause of %v plus a hold of %v is not shorter than [repository] STORAGE_MOVE_LOCK_TIMEOUT (%v)", wait, maxHold, setting.RepoStorage.MoveLockTimeout)
+	}
+	for range 2 {
+		held, release, err := pauseWrites(ctx, repos, wait, maxHold)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		now, err := shareRepos(ctx, group.ID, share)
+		if err != nil {
+			release()
+			return nil, nil, nil, err
+		}
+		if slices.EqualFunc(now, repos, func(a, b *repo_model.Repository) bool { return a.ID == b.ID }) {
+			return now, held, release, nil
+		}
+		release()
+		repos = now
+		if len(repos) == 0 {
+			return nil, nil, nil, ErrNoRepos
+		}
+	}
+	return nil, nil, nil, errReposChanged
+}
+
+// errReposChanged is a share whose repositories changed while their write locks were taken, twice.
+var errReposChanged = errors.New("the repositories on the share changed while their writes were paused")
+
+// TakeWith takes a snapshot of the project's share and records it, with the repositories it holds. With
+// opts.PauseWrites the writes of every repository on the share are paused for the snapshot call only, and the row
+// says whether they were (WritesPaused).
+func TakeWith(ctx context.Context, group *repo_model.RepoGroup, opts TakeOptions) (*repo_model.ProjectSnapshot, error) {
+	reason := opts.Reason
 	if setting.GetMaintenance(ctx).ReadOnly() {
 		return nil, ErrReadOnly
 	}
@@ -84,14 +204,50 @@ func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*rep
 	} else if len(existing) >= setting.MaxProjectSnapshots {
 		return nil, util.NewInvalidArgumentErrorf("share %s has %d snapshots, gitdepo takes none past %d: delete some first", share, len(existing), setting.MaxProjectSnapshots)
 	}
+	// The pause is taken under the share lock: a secret purge holds a repository's write lock before it waits for the
+	// share lock, so the pause waits for it only until the timeout and the snapshot is then crash-consistent.
+	outcome := pauseOff
+	var paused context.Context
+	var releasePause func() bool
+	if opts.PauseWrites > 0 {
+		var pausedRepos []*repo_model.Repository
+		var release func() bool
+		pausedRepos, paused, release, err = pause(ctx, group, share, repos, opts.PauseWrites)
+		switch {
+		case err == nil:
+			outcome, repos, releasePause = pausePaused, pausedRepos, release
+			defer release()
+		case errors.Is(err, ErrNoRepos), ctx.Err() != nil:
+			return nil, err
+		case opts.RequirePause && errors.Is(err, repo_module.ErrWriteBusy):
+			return nil, ErrWritesBusy
+		case opts.RequirePause:
+			return nil, err
+		default:
+			// the schedule never misses a snapshot for a pause: it takes a crash-consistent one
+			outcome = pauseBusy
+			log.Warn("Snapshot of project %d: the writes of its repositories couldn't be paused (%v), taking a crash-consistent snapshot", group.ID, err)
+		}
+	}
 	// the clock retention counts with, read before the snapshot: a purge that ended later may not be in it
 	started := timeutil.TimeStampNow()
+	// the call runs on ctx, not on the pause's context: the end of the hold must not cancel it
 	snap, err := snapshotter.CreateSnapshot(ctx, share)
+	if outcome == pausePaused {
+		lost := paused.Err() != nil // read before the release, which ends it
+		if whole := releasePause(); !whole || lost {
+			outcome = pauseExpired
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
+	if outcome == pauseExpired {
+		log.Warn("Snapshot of project %d: the writes were paused for longer than %v (or a lock was lost), recorded as crash-consistent", group.ID, setting.Backups.ProjectSnapshotWritePauseMaxHold)
+	}
 	row := &repo_model.ProjectSnapshot{
 		GroupID: group.ID, OwnerID: group.OwnerID, Share: share, SnapshotID: snap.ID, CreatedUnix: started,
+		WritesPaused: outcome == pausePaused,
 	}
 	for _, r := range repos {
 		row.Repos = append(row.Repos, repo_model.ProjectSnapshotRepo{
@@ -104,6 +260,7 @@ func Take(ctx context.Context, group *repo_model.RepoGroup, reason string) (*rep
 		}
 		return repo_model.RecordProject(ctx, "org.project.snapshot_created", group, map[string]any{
 			"snapshot_id": row.ID, "snapshot": snap.ID, "share": share, "reason": reason, "counts": map[string]any{"repos": len(row.Repos)},
+			"writes_paused": row.WritesPaused, "pause": outcome,
 		})
 	}); err != nil {
 		// an unrecorded snapshot would never expire: take it back
@@ -169,7 +326,8 @@ func Run(ctx context.Context) error {
 		if latest != nil && latest.CreatedUnix > due {
 			continue
 		}
-		if _, err := Take(ctx, group, "schedule"); err != nil && !errors.Is(err, ErrNoRepos) && !errors.Is(err, util.ErrAlreadyExist) {
+		pause := setting.Backups.ProjectSnapshotWritePause
+		if _, err := TakeWith(ctx, group, TakeOptions{Reason: "schedule", PauseWrites: pause}); err != nil && !errors.Is(err, ErrNoRepos) && !errors.Is(err, util.ErrAlreadyExist) {
 			log.Error("Snapshot of project %d: %v", group.ID, err)
 			errs = append(errs, fmt.Errorf("project %d: %w", group.ID, err))
 		}

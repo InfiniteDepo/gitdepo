@@ -12,11 +12,21 @@ import (
 	"forgejo.org/modules/json"
 )
 
-// GitPods is the [git_pods] section: project Git pods on Kubernetes (docs/git-pods.md). With ENABLED, the main
-// instances run git over HTTP for repositories on a project share (p-...) in that project's Git pods, and one of them
-// (the leader) keeps a PVC, a Deployment and a Service per project share in NAMESPACE.
+// Git pod share kinds of [git_pods] SHARE_KINDS: project shares (p-...), organizations' direct shares
+// (o-<id>-direct) and personal shares (u-<id>).
+const (
+	GitPodShareProject   = "project"
+	GitPodShareOrgDirect = "org_direct"
+	GitPodSharePersonal  = "personal"
+)
+
+// GitPods is the [git_pods] section: Git pods on Kubernetes (docs/git-pods.md). With ENABLED, the main instances run
+// git over HTTP for repositories on a share of one of SHARE_KINDS (project shares by default) in that share's Git
+// pods, and one of them (the leader) keeps a PVC, a Deployment and a Service per such share in NAMESPACE.
 var GitPods = struct {
-	Enabled      bool
+	Enabled bool
+	// ShareKinds are the kinds of shares that get Git pods (GitPodShareProject, ...)
+	ShareKinds   map[string]bool
 	Namespace    string // empty: the namespace of the service account the instance runs as
 	Instance     string // value of the app.kubernetes.io/instance label of every object the controller makes
 	Image        string
@@ -33,6 +43,8 @@ var GitPods = struct {
 	ReconcileInterval time.Duration
 	// IdleTimeout scales a share's Git pods to zero after this long without git traffic (0: never)
 	IdleTimeout time.Duration
+	// PersonalIdleTimeout is IdleTimeout for personal shares (u-...), which are many and mostly idle
+	PersonalIdleTimeout time.Duration
 	// WakeTimeout is how long a git request waits for a share's Git pods scaled to zero to be ready
 	WakeTimeout time.Duration
 	// AutoscaleMaxReplicas > 1 adds a HorizontalPodAutoscaler per share, from 1 to this many pods on CPU (0: none)
@@ -53,6 +65,18 @@ var (
 func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	sec := rootCfg.Section("git_pods")
 	GitPods.Enabled = sec.Key("ENABLED").MustBool(false)
+	GitPods.ShareKinds = map[string]bool{}
+	if !sec.HasKey("SHARE_KINDS") { // before sec.Key, which adds it
+		GitPods.ShareKinds[GitPodShareProject] = true
+	}
+	for _, kind := range sec.Key("SHARE_KINDS").Strings(",") {
+		switch kind {
+		case GitPodShareProject, GitPodShareOrgDirect, GitPodSharePersonal:
+			GitPods.ShareKinds[kind] = true
+		default:
+			return fmt.Errorf("[git_pods] SHARE_KINDS: unknown kind %q (project, org_direct, personal)", kind)
+		}
+	}
 	GitPods.Namespace = sec.Key("NAMESPACE").String()
 	GitPods.Instance = sec.Key("INSTANCE").MustString("gitdepo")
 	GitPods.Image = sec.Key("IMAGE").String()
@@ -68,6 +92,9 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	}
 	if GitPods.IdleTimeout, err = sec.Key("IDLE_TIMEOUT").MustDuration(2 * time.Hour); err != nil {
 		return fmt.Errorf("[git_pods] IDLE_TIMEOUT: %w", err)
+	}
+	if GitPods.PersonalIdleTimeout, err = sec.Key("PERSONAL_IDLE_TIMEOUT").MustDuration(15 * time.Minute); err != nil {
+		return fmt.Errorf("[git_pods] PERSONAL_IDLE_TIMEOUT: %w", err)
 	}
 	if GitPods.WakeTimeout, err = sec.Key("WAKE_TIMEOUT").MustDuration(time.Minute); err != nil {
 		return fmt.Errorf("[git_pods] WAKE_TIMEOUT: %w", err)
@@ -101,9 +128,12 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[git_pods] NAMESPACE and STORAGE_CLASS must be Kubernetes names")
 	case GitPods.Port < 1 || GitPods.Port > 65535, GitPods.ReconcileInterval < time.Second:
 		return errors.New("[git_pods] PORT must be a port and RECONCILE_INTERVAL at least 1s")
-	case GitPods.IdleTimeout != 0 && GitPods.IdleTimeout < 10*time.Minute:
+	case len(GitPods.ShareKinds) == 0:
+		return errors.New("[git_pods] SHARE_KINDS must name at least one kind of share")
+	case GitPods.IdleTimeout != 0 && GitPods.IdleTimeout < 10*time.Minute,
+		GitPods.PersonalIdleTimeout != 0 && GitPods.PersonalIdleTimeout < 10*time.Minute:
 		// git requests in flight touch their share about once a minute: the idle timeout must be well above that
-		return errors.New("[git_pods] IDLE_TIMEOUT must be 0 (never) or at least 10m")
+		return errors.New("[git_pods] IDLE_TIMEOUT and PERSONAL_IDLE_TIMEOUT must be 0 (never) or at least 10m")
 	case GitPods.WakeTimeout < time.Second || GitPods.WakeTimeout > 10*time.Minute:
 		return errors.New("[git_pods] WAKE_TIMEOUT must be between 1s and 10m")
 	case GitPods.AutoscaleMaxReplicas < 0 || GitPods.AutoscaleMaxReplicas == 1 || GitPods.AutoscaleMaxReplicas > 100,

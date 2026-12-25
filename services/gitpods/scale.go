@@ -22,6 +22,15 @@ import (
 // account, so a git request can wake its share's Git pods without waiting for the leader. Tests replace it.
 var Kube Client
 
+// idleTimeout is how long the share's Git pods run without git traffic: [git_pods] PERSONAL_IDLE_TIMEOUT for a
+// personal share, IDLE_TIMEOUT for the others (0: never scaled to zero).
+func idleTimeout(share string) time.Duration {
+	if gitpod.ShareKind(share) == setting.GitPodSharePersonal {
+		return setting.GitPods.PersonalIdleTimeout
+	}
+	return setting.GitPods.IdleTimeout
+}
+
 // scaleLock serializes every change of a share's replicas and Git pod state: a wake against the controller's idle
 // scale-down and repairs, across instances.
 func scaleLock(share string) string {
@@ -300,7 +309,7 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 		if _, err := repo_model.SetGitPodActivityKnown(held, share); err != nil {
 			return false, false, err
 		}
-	} else if idle := setting.GitPods.IdleTimeout; idle > 0 && !warm && row.State != repo_model.GitPodScaledToZero {
+	} else if idle := idleTimeout(share); idle > 0 && !warm && row.State != repo_model.GitPodScaledToZero {
 		// read under the lock: a move that started during the reconcile keeps the share running too
 		moving, err := repo_model.HasActiveRepoMoveOnShare(held, share)
 		if err != nil {

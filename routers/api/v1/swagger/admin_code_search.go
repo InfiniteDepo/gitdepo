@@ -20,3 +20,17 @@ type swaggerResponseCodeSearchQueued struct {
 	// in:body
 	Body api.CodeSearchQueued `json:"body"`
 }
+
+// CodeSearchIndexSet
+// swagger:response CodeSearchIndexSet
+type swaggerResponseCodeSearchIndexSet struct {
+	// in:body
+	Body api.CodeSearchIndexSet `json:"body"`
+}
+
+// CodeSearchIndexSets
+// swagger:response CodeSearchIndexSets
+type swaggerResponseCodeSearchIndexSets struct {
+	// in:body
+	Body api.CodeSearchIndexSets `json:"body"`
+}

@@ -41,6 +41,41 @@
         }
       }
     },
+    "/actions/run/test_results": {
+      "post": {
+        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e, never \u003ccode\u003eapplication/x-www-form-urlencoded\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and 50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.\n",
+        "consumes": [
+          "application/xml"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Upload a test result file (JUnit XML) for the job of a token",
+        "operationId": "uploadActionsTestResults",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the file, shown with its results",
+            "name": "name",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ActionTestReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/activitypub/actor": {
       "get": {
         "produces": [
@@ -1065,6 +1100,134 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the index sets of the code search pods",
+        "operationId": "adminListCodeSearchIndexSets",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSets"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "description": "code search is not enabled"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/empty": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active",
+        "operationId": "adminCodeSearchIndexSetEmpty",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/rebuild": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active and index every repository into it",
+        "operationId": "adminCodeSearchIndexSetRebuild",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/switch": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Make code search answer from an index set, once it is complete",
+        "operationId": "adminCodeSearchIndexSetSwitch",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
           }
         }
       }
@@ -34873,6 +35036,48 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport is a test result file stored with a job",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "description": "sum of the test durations, in milliseconds",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Duration"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Failed"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "passed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Passed"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Skipped"
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Total"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionUsage": {
       "description": "ActionUsage is the Actions usage of the instance in a period",
       "type": "object",
@@ -36143,6 +36348,69 @@
         "status": {
           "type": "string",
           "x-go-name": "Status"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet is the state of an index set of the search pods",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "description": "whether no action is possible on the set until its background work is done",
+          "type": "boolean",
+          "x-go-name": "Busy"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "pending": {
+          "description": "repositories still to index into the set while it is rebuilding or on standby",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pending"
+        },
+        "pods": {
+          "description": "the number of search pods of the set",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pods"
+        },
+        "queueing": {
+          "description": "whether a rebuild is still queueing repositories",
+          "type": "boolean",
+          "x-go-name": "Queueing"
+        },
+        "ready": {
+          "description": "whether search can switch to the set",
+          "type": "boolean",
+          "x-go-name": "Ready"
+        },
+        "state": {
+          "description": "idle (empty), active (searched), clearing (being emptied), rebuilding or standby (complete, not searched)",
+          "type": "string",
+          "x-go-name": "State"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets are the index sets of the search pods",
+      "type": "object",
+      "properties": {
+        "no_active_set": {
+          "description": "search pods are configured but none of their sets is active, so nothing can be searched",
+          "type": "boolean",
+          "x-go-name": "NoActiveSet"
+        },
+        "sets": {
+          "description": "the sets, empty unless two are configured",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CodeSearchIndexSet"
+          },
+          "x-go-name": "Sets"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -44377,6 +44645,11 @@
           "description": "the storage provider's name of the snapshot",
           "type": "string",
           "x-go-name": "Snapshot"
+        },
+        "writes_paused": {
+          "description": "the writes of its repositories were paused, so they are at one consistent point; else it is crash-consistent",
+          "type": "boolean",
+          "x-go-name": "WritesPaused"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -49041,6 +49314,12 @@
         }
       }
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport",
+      "schema": {
+        "$ref": "#/definitions/ActionTestReport"
+      }
+    },
     "ActionUsage": {
       "description": "ActionUsage",
       "schema": {
@@ -49210,6 +49489,18 @@
           "format": "int64",
           "description": "Commits per page"
         }
+      }
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSet"
+      }
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSets"
       }
     },
     "CodeSearchIndexStatus": {

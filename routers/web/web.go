@@ -982,6 +982,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/ai").Get(admin.AI).Post(admin.AIPost)
+		m.Post("/ai/test/{role}", admin.AITest)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
 			m.Post("/destinations", admin.LogShippingPost)
@@ -2016,6 +2018,8 @@ func registerRoutes(m *web.Route) {
 					m.Post("/delete", reqRepoAdmin, actions.DeleteRun)
 					m.Post("/keep", reqRepoAdmin, actions.KeepRun)
 					m.Post("/unkeep", reqRepoAdmin, actions.UnkeepRun)
+					m.Get("/tests", actions.Tests)
+					m.Get("/tests/{test}", actions.TestHistory)
 					m.Get("/artifacts", actions.ArtifactsView)
 					m.Get("/artifacts/{artifact_name_or_id}", actions.ArtifactsDownloadView)
 					m.Delete("/artifacts/{artifact_name}", reqRepoActionsWriter, actions.ArtifactsDeleteView)

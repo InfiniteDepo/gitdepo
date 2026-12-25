@@ -738,6 +738,7 @@ func Routes() *web.Route {
 			})
 
 			m.Get("/actions/run", misc.GetActionsRun)
+			m.Post("/actions/run/test_results", misc.UploadActionsTestResults)
 		})
 
 		// A token of an organization, a project or a repository rotating itself: needs no scope, only the token's own
@@ -1723,6 +1724,12 @@ func Routes() *web.Route {
 				m.Get("", admin.GetCodeSearchStatus)
 				m.Post("/reindex", admin.PostCodeSearchReindex)
 				m.Post("/purge", admin.PostCodeSearchPurge)
+				m.Group("/sets", func() {
+					m.Get("", admin.ListCodeSearchIndexSets)
+					m.Post("/{set}/rebuild", admin.PostCodeSearchIndexSetRebuild)
+					m.Post("/{set}/switch", admin.PostCodeSearchIndexSetSwitch)
+					m.Post("/{set}/empty", admin.PostCodeSearchIndexSetEmpty)
+				})
 			})
 			m.Get("/orgs", admin.GetAllOrgs)
 			m.Group("/repos/{id}", func() {
