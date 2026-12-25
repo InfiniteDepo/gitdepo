@@ -156,11 +156,20 @@ func TestRepoSearchPods(t *testing.T) {
 	assert.Equal(t, []string{"http://search-0.search:3000", "https://search-1.search"}, Indexer.RepoSearchPods)
 	assert.False(t, Indexer.RepoSearchPod)
 
-	cfg, err = NewConfigProviderFromData("[indexer]\nREPO_INDEXER_SEARCH_POD = true\n")
+	assert.Empty(t, Indexer.RepoSearchPodsGreen)
+
+	cfg, err = NewConfigProviderFromData("[indexer]\nREPO_INDEXER_SEARCH_PODS = http://blue-0:3000\nREPO_INDEXER_SEARCH_PODS_GREEN = http://green-0:3000, http://green-1:3000\n")
+	require.NoError(t, err)
+	loadIndexerFrom(cfg)
+	assert.Equal(t, []string{"http://blue-0:3000"}, Indexer.RepoSearchPods)
+	assert.Equal(t, []string{"http://green-0:3000", "http://green-1:3000"}, Indexer.RepoSearchPodsGreen)
+
+	cfg, err = NewConfigProviderFromData("[indexer]\nREPO_INDEXER_ENABLED = true\nREPO_INDEXER_SEARCH_POD = true\nREPO_INDEXER_CONTENT_URL = http://gitdepo-http:3000/\n")
 	require.NoError(t, err)
 	loadIndexerFrom(cfg)
 	assert.Empty(t, Indexer.RepoSearchPods)
 	assert.True(t, Indexer.RepoSearchPod)
+	assert.Equal(t, "http://gitdepo-http:3000", Indexer.RepoContentURL)
 }
 
 // Search pod requests are signed with a key derived from SECRET_KEY: the public default, or none, is refused.

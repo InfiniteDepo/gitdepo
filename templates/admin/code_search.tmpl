@@ -24,6 +24,56 @@
 			</dl>
 		{{end}}
 	</div>
+	{{if and .Status .Status.Sets}}
+	<h4 class="ui top attached header">
+		{{ctx.Locale.Tr "admin.code_search.sets"}}
+	</h4>
+	<div class="ui attached segment">
+		<p>{{ctx.Locale.Tr "admin.code_search.sets.desc"}}</p>
+		<table class="ui very basic table" id="code-search-sets">
+			<thead>
+				<tr>
+					<th>{{ctx.Locale.Tr "admin.code_search.sets.name"}}</th>
+					<th>{{ctx.Locale.Tr "admin.code_search.sets.state"}}</th>
+					<th>{{ctx.Locale.Tr "admin.code_search.sets.pods"}}</th>
+					<th>{{ctx.Locale.Tr "admin.code_search.sets.pending"}}</th>
+					<th></th>
+				</tr>
+			</thead>
+			<tbody>
+				{{range .Status.Sets}}
+				<tr data-set="{{.Name}}">
+					<td>{{.Name}}</td>
+					<td class="set-state">
+						{{if eq .State "active"}}{{ctx.Locale.Tr "admin.code_search.sets.state.active"}}
+						{{else if eq .State "clearing"}}{{ctx.Locale.Tr "admin.code_search.sets.state.clearing"}}
+						{{else if eq .State "rebuilding"}}{{ctx.Locale.Tr "admin.code_search.sets.state.rebuilding"}}
+						{{else if eq .State "standby"}}{{ctx.Locale.Tr "admin.code_search.sets.state.standby"}}
+						{{else}}{{ctx.Locale.Tr "admin.code_search.sets.state.idle"}}{{end}}
+					</td>
+					<td>{{.Pods}}</td>
+					<td class="set-pending">{{if or (eq .State "rebuilding") (eq .State "standby")}}{{.Pending}}{{else}}-{{end}}</td>
+					<td>
+						{{if ne .State "active"}}
+						<form class="tw-inline" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/rebuild">
+							<button class="ui small button">{{ctx.Locale.Tr "admin.code_search.sets.rebuild"}}</button>
+						</form>
+						{{if .Ready}}
+						<form class="tw-inline" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/switch">
+							<button class="ui small primary button">{{ctx.Locale.Tr "admin.code_search.sets.switch"}}</button>
+						</form>
+						{{end}}
+						<form class="tw-inline" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/empty">
+							<button class="ui small red button">{{ctx.Locale.Tr "admin.code_search.sets.empty"}}</button>
+						</form>
+						{{end}}
+					</td>
+				</tr>
+				{{end}}
+			</tbody>
+		</table>
+	</div>
+	{{end}}
 	{{if .Status}}
 	<h4 class="ui top attached header">
 		{{ctx.Locale.Tr "admin.code_search.reindex"}}

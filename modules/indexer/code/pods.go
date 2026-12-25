@@ -20,17 +20,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/indexer/code/zoekt"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/keying"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/util"
 )
 
 // Search pods hold the code index (REPO_INDEXER_SEARCH_POD), each one the repositories whose ID modulo the number
@@ -82,6 +85,14 @@ type podRepoRequest struct {
 	RepoID  int64
 	Branch  string `json:",omitempty"` // delete: only this branch
 	Reindex bool   `json:",omitempty"` // index
+	Set     string `json:",omitempty"` // index: the index set, whose state the pod reads and writes
+}
+
+// podStateResponse tells an instance whether a pod's index was empty when it started serving (Generation: once per
+// start), so its repositories are queued once (watchPods).
+type podStateResponse struct {
+	Generation string
+	Empty      bool
 }
 
 type podListResponse struct {
@@ -135,32 +146,42 @@ var (
 
 var podsRouter struct {
 	sync.Mutex
-	pods []string
-	r    *searchPods
+	byPods map[string]*searchPods
 }
 
-// currentIndexer is the search pods while REPO_INDEXER_SEARCH_PODS is set, else this instance's index.
+// currentIndexer is the search pods of the blue set while REPO_INDEXER_SEARCH_PODS is set, else this instance's
+// index. The sets share the indexer type, so it tells the formatter and regex support of every set; searches go
+// to the active set (activeIndexer).
 func currentIndexer() internal.Indexer {
-	pods := setting.Indexer.RepoSearchPods
-	if len(pods) == 0 {
+	if len(setting.Indexer.RepoSearchPods) == 0 {
 		return *globalIndexer.Load()
 	}
+	return podsOf(setting.Indexer.RepoSearchPods)
+}
+
+// podsOf is the indexer of one set's pods, kept as long as the list is the same.
+func podsOf(pods []string) *searchPods {
 	podsRouter.Lock()
 	defer podsRouter.Unlock()
-	if podsRouter.r == nil || !slices.Equal(podsRouter.pods, pods) {
-		r := &searchPods{
-			pods:        slices.Clone(pods),
-			client:      &http.Client{Transport: newPodTransport(podSearchTimeout)},
-			indexClient: &http.Client{Transport: newPodTransport(podIndexTimeout)},
-		}
-		// the pods answer in the format of their indexer type: format and offer regex as it does
-		if setting.Indexer.RepoType == "zoekt" {
-			z := zoekt.NewIndexer("")
-			r.formatter, r.regex = z.Formatter(), z.SupportsRegex()
-		}
-		podsRouter.pods, podsRouter.r = r.pods, r
+	key := strings.Join(pods, ",")
+	if r, ok := podsRouter.byPods[key]; ok {
+		return r
 	}
-	return podsRouter.r
+	r := &searchPods{
+		pods:        slices.Clone(pods),
+		client:      &http.Client{Transport: newPodTransport(podSearchTimeout)},
+		indexClient: &http.Client{Transport: newPodTransport(podIndexTimeout)},
+	}
+	// the pods answer in the format of their indexer type: format and offer regex as it does
+	if setting.Indexer.RepoType == "zoekt" {
+		z := zoekt.NewIndexer("")
+		r.formatter, r.regex = z.Formatter(), z.SupportsRegex()
+	}
+	if podsRouter.byPods == nil {
+		podsRouter.byPods = map[string]*searchPods{}
+	}
+	podsRouter.byPods[key] = r
+	return r
 }
 
 func (p *searchPods) pod(repoID int64) string {
@@ -172,19 +193,27 @@ func (p *searchPods) call(ctx context.Context, pod, action string, in, out any) 
 	return p.callWith(ctx, p.client, pod, action, in, out)
 }
 
-func (p *searchPods) callWith(ctx context.Context, client *http.Client, pod, action string, in, out any) error {
+// newSignedRequest posts in to base+urlPath, signed for the host it is sent to.
+func newSignedRequest(ctx context.Context, base, urlPath string, in any) (*http.Request, error) {
 	body, err := json.Marshal(in)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	urlPath := "/api/code_search/" + action
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, pod+urlPath, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+urlPath, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	unix := time.Now().Unix()
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(podSignatureHeader, strconv.FormatInt(unix, 10)+":"+podSignature(req.URL.Host, urlPath, unix, body))
+	return req, nil
+}
+
+func (p *searchPods) callWith(ctx context.Context, client *http.Client, pod, action string, in, out any) error {
+	req, err := newSignedRequest(ctx, pod, "/api/code_search/"+action, in)
+	if err != nil {
+		return err
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("search pod %s: %w", pod, err)
@@ -251,11 +280,11 @@ func (p *searchPods) Index(context.Context, *repo_model.Repository, string, stri
 	return errors.New("the search pods index repositories themselves")
 }
 
-// indexOnPod has the repository's pod run the queue item.
-func (p *searchPods) indexOnPod(ctx context.Context, repoID int64, reindex bool) error {
+// indexOnPod has the repository's pod run the queue item, with the index state of set (its key in the database).
+func (p *searchPods) indexOnPod(ctx context.Context, set string, repoID int64, reindex bool) error {
 	ctx, cancel := context.WithTimeout(ctx, podIndexTimeout)
 	defer cancel()
-	return p.callWith(ctx, p.indexClient, p.pod(repoID), "index", podRepoRequest{RepoID: repoID, Reindex: reindex}, nil)
+	return p.callWith(ctx, p.indexClient, p.pod(repoID), "index", podRepoRequest{RepoID: repoID, Reindex: reindex, Set: set}, nil)
 }
 
 func (p *searchPods) Delete(ctx context.Context, repoID int64) error {
@@ -420,13 +449,33 @@ func mergePodAnswers(answers []podSearchResponse, skip, take int) (int64, []*int
 	return total, results, langs, nil
 }
 
+var servedPod atomic.Pointer[struct {
+	idx internal.Indexer
+	h   http.Handler
+}]
+
 // ServePod serves /api/code_search on a search pod, with this instance's own index.
 func ServePod(w http.ResponseWriter, r *http.Request) {
-	PodHandler(*globalIndexer.Load()).ServeHTTP(w, r)
+	idx := *globalIndexer.Load()
+	served := servedPod.Load()
+	if served == nil || served.idx != idx {
+		served = &struct {
+			idx internal.Indexer
+			h   http.Handler
+		}{idx, PodHandler(idx)}
+		servedPod.Store(served)
+	}
+	served.h.ServeHTTP(w, r)
 }
 
-// PodHandler serves the search pod requests of the instances with idx.
+// PodHandler serves the search pod requests of the instances with idx. Whether idx is empty is read once, before
+// the first request is served.
 func PodHandler(idx internal.Indexer) http.Handler {
+	state := podStateResponse{Generation: util.CryptoRandomString(util.RandomStringMedium)}
+	if lister, ok := idx.(internal.RepoLister); ok {
+		ids, err := lister.IndexedRepoIDs(graceful.GetManager().ShutdownContext())
+		state.Empty = err == nil && len(ids) == 0
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -441,7 +490,12 @@ func PodHandler(idx internal.Indexer) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		out, err := servePodAction(r.Context(), idx, path.Base(r.URL.Path), body)
+		action := path.Base(r.URL.Path)
+		if action == "state" {
+			writePodAnswer(w, state, nil)
+			return
+		}
+		out, err := servePodAction(r.Context(), idx, action, body)
 		writePodAnswer(w, out, err)
 	})
 }
@@ -481,7 +535,7 @@ func servePodAction(ctx context.Context, idx internal.Indexer, action string, bo
 			return nil, fmt.Errorf("%w: bad repository", internal.ErrInvalidQuery)
 		}
 		if action == "index" {
-			return struct{}{}, index(ctx, idx, req.RepoID, req.Reindex)
+			return struct{}{}, index(repo_model.WithCodeIndexSet(ctx, req.Set), idx, req.RepoID, req.Reindex)
 		} else if req.Branch != "" {
 			return struct{}{}, idx.DeleteBranch(ctx, req.RepoID, req.Branch)
 		}

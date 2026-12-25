@@ -28,7 +28,6 @@ import (
 	"forgejo.org/modules/charset"
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/indexer/code/internal"
 	indexer_internal "forgejo.org/modules/indexer/internal"
 	inner_zoekt "forgejo.org/modules/indexer/internal/zoekt"
@@ -176,13 +175,7 @@ func (b *Indexer) Index(ctx context.Context, repo *repo_model.Repository, branch
 	}
 
 	if len(changes.Updates) > 0 {
-		r, err := gitrepo.OpenRepository(ctx, repo)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-
-		if err := r.WithCatFileBatch(ctx, func(w io.Writer, r *bufio.Reader) error {
+		if err := internal.WithBlobBatch(ctx, repo, sha, changes.Updates, func(w io.Writer, r *bufio.Reader) error {
 			for _, update := range changes.Updates {
 				err := b.addUpdate(ctx, builder, w, r, update, repo, []string{"HEAD"})
 				if err != nil {
@@ -214,6 +207,7 @@ func (b *Indexer) SupportsRegex() bool {
 
 type branchDoc struct {
 	update   internal.FileUpdate
+	commit   string // of the first branch the file is on
 	branches []string
 }
 
@@ -231,7 +225,7 @@ func groupBranchFiles(branches []internal.BranchFiles, defaultBranch string) []*
 			key := [2]string{f.Filename, f.BlobSha}
 			doc, ok := byKey[key]
 			if !ok {
-				doc = &branchDoc{update: f}
+				doc = &branchDoc{update: f, commit: br.CommitID}
 				byKey[key] = doc
 				docs = append(docs, doc)
 			}
@@ -259,20 +253,30 @@ func (b *Indexer) IndexBranches(ctx context.Context, repo *repo_model.Repository
 		return fmt.Errorf("index.NewBuilder: %w", err)
 	}
 
-	r, err := gitrepo.OpenRepository(ctx, repo)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	if err := r.WithCatFileBatch(ctx, func(w io.Writer, r *bufio.Reader) error {
-		for _, doc := range groupBranchFiles(branches, defaultBranch) {
-			if err := b.addUpdate(ctx, builder, w, r, doc.update, repo, doc.branches); err != nil {
-				return err
-			}
+	// one batch per commit: the documents first seen on a branch are read at that branch's commit, and they come
+	// in runs (groupBranchFiles creates them branch by branch)
+	docs := groupBranchFiles(branches, defaultBranch)
+	for len(docs) > 0 {
+		n := 1
+		for n < len(docs) && docs[n].commit == docs[0].commit {
+			n++
 		}
-		return nil
-	}); err != nil {
-		return err
+		run := docs[:n]
+		docs = docs[n:]
+		files := make([]internal.FileUpdate, len(run))
+		for i, doc := range run {
+			files[i] = doc.update
+		}
+		if err := internal.WithBlobBatch(ctx, repo, run[0].commit, files, func(w io.Writer, r *bufio.Reader) error {
+			for _, doc := range run {
+				if err := b.addUpdate(ctx, builder, w, r, doc.update, repo, doc.branches); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	return builder.Finish()
 }

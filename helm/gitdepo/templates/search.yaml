@@ -1,10 +1,14 @@
 {{- if and .Values.ha.enabled .Values.ha.indexer.searchPods.enabled }}
 {{- $pods := .Values.ha.indexer.searchPods }}
-# Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
+{{- range $set := include "gitdepo.searchSets" . | splitList " " }}
+{{- with $ }}
+{{- $name := include "gitdepo.searchSetName" (dict "root" . "set" $set) }}
+---
+# Index set {{ $set }}. Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "gitdepo.searchName" . }}
+  name: {{ $name }}
   labels:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
@@ -15,25 +19,25 @@ spec:
       port: 3000
       targetPort: http
   selector:
-    {{- include "gitdepo.searchSelector" . | nindent 4 }}
+    {{- include "gitdepo.searchSetSelector" (dict "root" . "set" $set) | nindent 4 }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ include "gitdepo.searchName" . }}
+  name: {{ $name }}
   labels:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ include "gitdepo.searchName" . }}
+  serviceName: {{ $name }}
   replicas: {{ $pods.replicas }}
   podManagementPolicy: Parallel
   selector:
     matchLabels:
-      {{- include "gitdepo.searchSelector" . | nindent 6 }}
+      {{- include "gitdepo.searchSetSelector" (dict "root" . "set" $set) | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "gitdepo.searchSelector" . | nindent 8 }}
+        {{- include "gitdepo.searchSetSelector" (dict "root" . "set" $set) | nindent 8 }}
     spec:
       serviceAccountName: {{ include "gitdepo.serviceAccountName" . }}
       {{- with .Values.imagePullSecrets }}
@@ -79,16 +83,12 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          # no repository volume: a search pod reads what it indexes through the instances (REPO_INDEXER_CONTENT_URL)
           volumeMounts:
-            # the repositories, read to index them
-            - {name: data, mountPath: /var/lib/gitea}
             - {name: index, mountPath: /var/lib/gitdepo-index}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: {{ .Values.persistence.existingClaim | default (include "gitdepo.fullname" .) }}
         - name: tmp
           emptyDir: {}
         - name: run
@@ -105,7 +105,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
                   matchLabels:
-                    {{- include "gitdepo.searchSelector" . | nindent 20 }}
+                    {{- include "gitdepo.searchSetSelector" (dict "root" . "set" $set) | nindent 20 }}
       {{- with .Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
@@ -122,19 +122,21 @@ spec:
           requests:
             storage: {{ $pods.size }}
 ---
-# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
-# can't be searched until it is back.
+# A node drain takes down one search pod of a set at a time: each holds its own share of the index, and its
+# repositories can't be searched until it is back.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "gitdepo.searchName" . }}
+  name: {{ $name }}
   labels:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
   maxUnavailable: 1
   selector:
     matchLabels:
-      {{- include "gitdepo.searchSelector" . | nindent 6 }}
+      {{- include "gitdepo.searchSetSelector" (dict "root" . "set" $set) | nindent 6 }}
+{{- end }}
+{{- end }}
 {{- if $pods.networkPolicy.enabled }}
 ---
 # Only the gitdepo instances send requests to the search pods (the pods don't talk to each other).

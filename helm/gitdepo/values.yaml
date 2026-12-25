@@ -72,6 +72,9 @@ ha:
     searchPods:
       enabled: false
       replicas: 2
+      # 2: two index sets (blue/green) of `replicas` pods each, so a full rebuild goes into the set that isn't
+      # searched (Site administration, Code search)
+      sets: 1
       # per pod: the index takes about 3-3.5 times the source it holds (all repositories / replicas)
       size: 50Gi
       storageClassName: ""

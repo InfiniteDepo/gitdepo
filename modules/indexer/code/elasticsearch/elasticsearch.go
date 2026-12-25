@@ -16,7 +16,6 @@ import (
 	"forgejo.org/modules/analyze"
 	"forgejo.org/modules/charset"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/indexer/code/internal"
 	indexer_internal "forgejo.org/modules/indexer/internal"
 	inner_elasticsearch "forgejo.org/modules/indexer/internal/elasticsearch"
@@ -206,13 +205,7 @@ func (b *Indexer) addDelete(branch, filename string, repo *repo_model.Repository
 func (b *Indexer) Index(ctx context.Context, repo *repo_model.Repository, branch, sha string, isDefault bool, changes *internal.RepoChanges) error {
 	reqs := make([]elastic.BulkableRequest, 0)
 	if len(changes.Updates) > 0 {
-		r, err := gitrepo.OpenRepository(ctx, repo)
-		if err != nil {
-			return err
-		}
-		defer r.Close()
-
-		if err := r.WithCatFileBatch(ctx, func(w io.Writer, r *bufio.Reader) error {
+		if err := internal.WithBlobBatch(ctx, repo, sha, changes.Updates, func(w io.Writer, r *bufio.Reader) error {
 			for _, update := range changes.Updates {
 				updateReqs, err := b.addUpdate(ctx, w, r, branch, sha, isDefault, update, repo)
 				if err != nil {

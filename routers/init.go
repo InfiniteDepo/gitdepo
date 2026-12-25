@@ -253,6 +253,10 @@ func NormalRoutes() *web.Route {
 		// requests of the instances that send code search here, signed (see docs/code-search.md)
 		r.Post("/api/code_search/{action}", code_indexer.ServePod)
 	}
+	if setting.Indexer.RepoIndexerEnabled && len(setting.Indexer.RepoSearchPods) > 0 {
+		// the search pods read the repositories through these instances, signed (see docs/code-search.md)
+		r.Post("/api/code_search/content/{action}", code_indexer.ContentHandler().ServeHTTP)
+	}
 
 	if setting.Packages.Enabled {
 		// This implements package support for most package managers
