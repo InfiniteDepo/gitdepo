@@ -119,6 +119,9 @@ var Actions = map[string]string{
 	"account.user.role_revoked":                CategoryAccount,
 	"account.user.updated":                     CategoryAccount,
 
+	"admin.azure_connection.created":                CategoryAdmin,
+	"admin.azure_connection.deleted":                CategoryAdmin,
+	"admin.azure_connection.updated":                CategoryAdmin,
 	"admin.cron.run":                                CategoryAdmin,
 	"admin.git_pod.pinned":                          CategoryAdmin,
 	"admin.git_pod.unpinned":                        CategoryAdmin,
@@ -152,6 +155,8 @@ var Actions = map[string]string{
 	"admin.quota_rule.deleted":                      CategoryAdmin,
 	"admin.quota_rule.updated":                      CategoryAdmin,
 	"admin.secret_alerts.exported":                  CategoryAdmin,
+	"admin.secret_reference_grant.created":          CategoryAdmin,
+	"admin.secret_reference_grant.deleted":          CategoryAdmin,
 	"admin.setting.changed":                         CategoryAdmin,
 	"admin.ssh_host_keys.imported":                  CategoryAdmin,
 	"admin.user_group.created":                      CategoryAdmin,
@@ -179,6 +184,8 @@ var Actions = map[string]string{
 	"activity.git.push.refused":            CategoryActivity,
 	"activity.git.push.refused.aggregated": CategoryActivity,
 
+	"activity.actions_secret.resolved":              CategoryActivity,
+	"activity.azure_connection.tested":              CategoryActivity,
 	"activity.dependency_graph.connection_tested":   CategoryActivity,
 	"activity.dependency_graph.searched":            CategoryActivity,
 	"activity.dependency_graph.searched.aggregated": CategoryActivity,

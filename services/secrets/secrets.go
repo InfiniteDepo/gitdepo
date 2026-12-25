@@ -5,9 +5,11 @@ package secrets
 
 import (
 	"context"
+	"errors"
 
 	"forgejo.org/models/db"
 	secret_model "forgejo.org/models/secret"
+	"forgejo.org/modules/util"
 )
 
 // CreateOrUpdateSecret creates or updates a secret of an owner, a project, a repository, or (environmentID not 0) an
@@ -46,7 +48,7 @@ func CreateOrUpdateSecret(ctx context.Context, ownerID, groupID, repoID, environ
 	}
 
 	s.SetData(data)
-	if err := secret_model.UpdateSecret(ctx, s, true, "data"); err != nil {
+	if err := secret_model.UpdateSecret(ctx, s, true, "data", "reference"); err != nil {
 		return nil, false, err
 	}
 	return s, false, nil
@@ -121,4 +123,18 @@ func DeleteSecretByName(ctx context.Context, ownerID, groupID, repoID, environme
 
 func deleteSecret(ctx context.Context, s *secret_model.Secret) error {
 	return secret_model.DeleteSecret(ctx, s)
+}
+
+// CreateSecretReference inserts a secret of a level that refers to the Key Vault secret vaultName (version "" for the
+// latest) in the vault of the grant; a grant covering the level and the name must allow it (secret_model.ErrNoGrant).
+func CreateSecretReference(ctx context.Context, ownerID, groupID, repoID, environmentID int64, name string, grantID int64, vaultName, version string) (*secret_model.Secret, error) {
+	g, err := secret_model.GetGrant(ctx, grantID)
+	if errors.Is(err, util.ErrNotExist) {
+		return nil, secret_model.ErrNoGrant // one answer for a grant that is gone and one of another level
+	} else if err != nil {
+		return nil, err
+	}
+	return secret_model.InsertSecretReference(ctx, ownerID, groupID, repoID, environmentID, name, &secret_model.Reference{
+		Provider: secret_model.ProviderAzureKeyVault, ConnectionID: g.ConnectionID, Vault: g.Vault, Name: vaultName, Version: version,
+	})
 }

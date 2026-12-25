@@ -6,6 +6,7 @@ package secrets
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"forgejo.org/models/db"
 	secret_model "forgejo.org/models/secret"
@@ -27,12 +28,35 @@ func SetSecretsContext(ctx *context.Context, ownerID, groupID, repoID, environme
 	}
 
 	ctx.Data["Secrets"] = secrets
+
+	// the Key Vault secrets this level may refer to
+	scope, err := secret_model.ScopeOf(ctx, &secret_model.Secret{OwnerID: ownerID, GroupID: groupID, RepoID: repoID})
+	if err != nil {
+		ctx.ServerError("ScopeOf", err)
+		return
+	}
+	grants, err := secret_model.FindGrantsCovering(ctx, scope)
+	if err != nil {
+		ctx.ServerError("FindGrantsCovering", err)
+		return
+	}
+	ctx.Data["SecretGrants"] = grants
 }
 
 func CreateSecretPost(ctx *context.Context, ownerID, groupID, repoID, environmentID int64, redirectURL string) {
 	form := web.GetForm(ctx).(*forms.CreateSecretForm)
 
-	secret, err := secrets_service.CreateSecret(ctx, ownerID, groupID, repoID, environmentID, form.Name, form.Data)
+	var secret *secret_model.Secret
+	var err error
+	switch {
+	case form.GrantID != 0:
+		secret, err = secrets_service.CreateSecretReference(ctx, ownerID, groupID, repoID, environmentID, form.Name, form.GrantID, strings.TrimSpace(form.RefName), strings.TrimSpace(form.RefVersion))
+	case form.Data == "":
+		ctx.JSONError(ctx.Tr("actions.secrets.creation.value_required"))
+		return
+	default:
+		secret, err = secrets_service.CreateSecret(ctx, ownerID, groupID, repoID, environmentID, form.Name, form.Data)
+	}
 	if err != nil {
 		Failed(ctx, "CreateSecret", err, ctx.Tr("secrets.creation.failed"), ctx.Tr("actions.secrets.value_too_large", secret_model.MaxValueSize>>10))
 		return
@@ -73,6 +97,10 @@ func Failed(ctx *context.Context, what string, err error, msg, tooLarge any) {
 	switch {
 	case errors.Is(err, util.ErrNotExist):
 		ctx.NotFound(what, err)
+	case errors.Is(err, secret_model.ErrNoGrant):
+		ctx.JSONError(ctx.Tr("actions.secrets.reference.no_grant"))
+	case errors.Is(err, secret_model.ErrInvalidReference):
+		ctx.JSONError(ctx.Tr("actions.secrets.reference.invalid"))
 	case errors.Is(err, util.ErrPermissionDenied):
 		log.Info("%s refused: %v", what, err)
 		ctx.Error(http.StatusForbidden)
