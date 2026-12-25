@@ -64,9 +64,13 @@ func ProjectSnapshot(ctx *app_context.PrivateContext) {
 	case "restore":
 		var report *projectsnapshot.Report
 		if report, err = projectsnapshot.Restore(auditCtx, doer, projectsnapshot.RestoreOptions{
-			SnapshotID: params.SnapshotID, NewProject: params.NewProject,
+			SnapshotID: params.SnapshotID, NewProject: params.NewProject, DryRun: params.DryRun, Wikis: params.Wikis,
 		}); err == nil {
-			lines := append([]string{fmt.Sprintf("Restored snapshot %d into project %d:", params.SnapshotID, report.GroupID)}, report.Lines()...)
+			head := fmt.Sprintf("Restored snapshot %d into project %d:", params.SnapshotID, report.GroupID)
+			if params.DryRun {
+				head = fmt.Sprintf("Dry run of snapshot %d, nothing changed; a restore would do:", params.SnapshotID)
+			}
+			lines := append([]string{head}, report.Lines()...)
 			text = strings.Join(lines, "\n")
 		}
 	default:

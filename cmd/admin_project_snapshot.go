@@ -46,12 +46,14 @@ func subcmdProjectSnapshot() *cli.Command {
 		}, {
 			Name: "restore",
 			Usage: "Restore the repositories of a project from a snapshot, in place or into a new project. The repositories " +
-				"are read-only meanwhile; the wiki, LFS objects, issues and pull requests are not restored",
+				"are read-only meanwhile; each comes back with the refs of its pull requests that still exist, and with --wikis its wiki (LFS objects, issues and pull requests are not restored)",
 			Before: noDanglingArgs,
 			Action: runProjectSnapshot("restore"),
 			Flags: []cli.Flag{
 				&cli.Int64Flag{Name: "id", Usage: "The snapshot's ID (see list)", Required: true},
 				&cli.StringFlag{Name: "new-project", Usage: "Restore into a new project of this name in the snapshot's organization, not in place"},
+				&cli.BoolFlag{Name: "dry-run", Usage: "Run every check and show what a restore would do, changing nothing"},
+				&cli.BoolFlag{Name: "wikis", Usage: "Restore the wikis too. A secret purge doesn't cover wikis: a wiki restored from the snapshot can bring back history removed since"},
 				doer,
 			},
 		}},
@@ -91,7 +93,8 @@ func runProjectSnapshot(action string) cli.ActionFunc {
 		setting.MustInstalled()
 		text, extra := private.ProjectSnapshot(ctx, private.ProjectSnapshotParams{
 			Action: action, Doer: c.String("doer"), ProjectID: c.Int64("project-id"), SnapshotID: c.Int64("id"),
-			NewProject: c.String("new-project"), PauseWrites: c.Bool("pause-writes"),
+			NewProject: c.String("new-project"), DryRun: c.Bool("dry-run"), Wikis: c.Bool("wikis"),
+			PauseWrites: c.Bool("pause-writes"),
 		})
 		if extra.HasError() {
 			return errors.New(extra.UserMsg)
