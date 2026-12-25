@@ -1115,6 +1115,12 @@ func registerRoutes(m *web.Route) {
 
 		m.Get("/storage", admin.Storage)
 		m.Get("/storage/moves", admin.RepoMoves)
+		m.Group("/storage/snapshots", func() {
+			m.Get("", admin.ProjectSnapshots)
+			m.Get("/{project}", admin.ProjectSnapshots)
+			m.Post("/{project}/take", admin.TakeProjectSnapshot)
+			m.Post("/{project}/restore", admin.RestoreProjectSnapshot)
+		})
 		m.Post("/storage/recalculate", admin.StorageRecalculate)
 		m.Post("/storage/git-pods/pin", admin.GitPodPin)
 		m.Get("/access-reports", admin.AccessReports)
@@ -2016,6 +2022,8 @@ func registerRoutes(m *web.Route) {
 					m.Post("/delete", reqRepoAdmin, actions.DeleteRun)
 					m.Post("/keep", reqRepoAdmin, actions.KeepRun)
 					m.Post("/unkeep", reqRepoAdmin, actions.UnkeepRun)
+					m.Get("/tests", actions.Tests)
+					m.Get("/tests/{test}", actions.TestHistory)
 					m.Get("/artifacts", actions.ArtifactsView)
 					m.Get("/artifacts/{artifact_name_or_id}", actions.ArtifactsDownloadView)
 					m.Delete("/artifacts/{artifact_name}", reqRepoActionsWriter, actions.ArtifactsDeleteView)

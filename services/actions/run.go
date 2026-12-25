@@ -347,6 +347,10 @@ func deleteRun(ctx context.Context, runID int64, unlessKept bool) error {
 			return fmt.Errorf("unable to delete artifacts of run %d: %w", run.ID, err)
 		}
 
+		if err := actions_model.DeleteTestResultsOfRun(ctx, run.ID); err != nil {
+			return fmt.Errorf("unable to delete test results of run %d: %w", run.ID, err)
+		}
+
 		err = deleteJobsOfRun(ctx, run.ID)
 		if err != nil {
 			return fmt.Errorf("unable to delete jobs of run %d: %w", run.ID, err)

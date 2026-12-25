@@ -41,6 +41,41 @@
         }
       }
     },
+    "/actions/run/test_results": {
+      "post": {
+        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e, never \u003ccode\u003eapplication/x-www-form-urlencoded\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and 50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.\n",
+        "consumes": [
+          "application/xml"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Upload a test result file (JUnit XML) for the job of a token",
+        "operationId": "uploadActionsTestResults",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the file, shown with its results",
+            "name": "name",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ActionTestReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/activitypub/actor": {
       "get": {
         "produces": [
@@ -2124,6 +2159,209 @@
           },
           "403": {
             "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/restores": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the latest restores (and dry runs) of a project's snapshots, newest first",
+        "operationId": "adminListProjectRestoreRuns",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRestoreRunList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/restores/{run}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get a restore (or dry run) of a project's snapshot, with its progress and report",
+        "operationId": "adminGetProjectRestoreRun",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the run",
+            "name": "run",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRestoreRun"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/snapshots": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the snapshots of a project, newest first",
+        "operationId": "adminListProjectSnapshots",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectSnapshotList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      },
+      "post": {
+        "description": "Only a storage provider that takes snapshots (Azure Files) has them; another one answers 422.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Take a snapshot of a project's share now",
+        "operationId": "adminTakeProjectSnapshot",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ProjectSnapshot"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/snapshots/{snapshot}/restore": {
+      "post": {
+        "description": "Restores the project's repositories (with their wikis when asked for) and the refs of pull requests that still exist, in place or into a new project; an in-place restore of a deleted project is refused (422). Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Start a restore (or a dry run) of a project snapshot in the background",
+        "operationId": "adminRestoreProjectSnapshot",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot",
+            "name": "snapshot",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreProjectSnapshotOption"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/ProjectRestoreRun"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
           }
         }
       }
@@ -34979,6 +35217,48 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport is a test result file stored with a job",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "description": "sum of the test durations, in milliseconds",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Duration"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Failed"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "passed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Passed"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Skipped"
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Total"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionUsage": {
       "description": "ActionUsage is the Actions usage of the instance in a period",
       "type": "object",
@@ -44263,6 +44543,202 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ProjectRestoreOutcome": {
+      "description": "ProjectRestoreOutcome is what a project restore did with one repository",
+      "type": "object",
+      "properties": {
+        "fork_pull_refs": {
+          "description": "pull requests (by number) from forks whose refs a restore into a new project leaves out",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "ForkPullRefs"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "new_repo_id": {
+          "description": "the repository a recreated one is now",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "NewRepoID"
+        },
+        "pull_refs": {
+          "description": "pull request refs (refs/pull/\u003cn\u003e/head) restored for pull requests that still exist",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "PullRefs"
+        },
+        "reason": {
+          "description": "why it was skipped",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "repo_id": {
+          "description": "the repository in the snapshot; 0 for one added since",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "result": {
+          "description": "restored, recreated, skipped, partly restored or not restored (empty: not reached)",
+          "type": "string",
+          "x-go-name": "Result"
+        },
+        "wiki": {
+          "description": "the wiki was restored with it",
+          "type": "boolean",
+          "x-go-name": "Wiki"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRestoreReport": {
+      "description": "ProjectRestoreReport is what a project restore did with each repository of the snapshot",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "project_id": {
+          "description": "the project restored into; 0 for a dry run into a new project",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectRestoreOutcome"
+          },
+          "x-go-name": "Repos"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRestoreRun": {
+      "description": "ProjectRestoreRun is a restore (or dry run) of a project snapshot that runs in the background",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "doer_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "DoerID"
+        },
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "error": {
+          "description": "the error a failed run stopped with",
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "new_project": {
+          "type": "string",
+          "x-go-name": "NewProject"
+        },
+        "project_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "report": {
+          "$ref": "#/definitions/ProjectRestoreReport"
+        },
+        "snapshot_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SnapshotID"
+        },
+        "status": {
+          "description": "running, done or failed",
+          "type": "string",
+          "x-go-name": "Status"
+        },
+        "updated": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectSnapshot": {
+      "description": "ProjectSnapshot is a snapshot gitdepo took of a project's share",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "project_id": {
+          "description": "the project the snapshot is of; it may be deleted",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "repos": {
+          "description": "the repositories the snapshot holds",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectSnapshotRepo"
+          },
+          "x-go-name": "Repos"
+        },
+        "share": {
+          "type": "string",
+          "x-go-name": "Share"
+        },
+        "snapshot": {
+          "description": "the storage provider's name of the snapshot",
+          "type": "string",
+          "x-go-name": "Snapshot"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectSnapshotRepo": {
+      "description": "ProjectSnapshotRepo is a repository a project snapshot holds",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "purged": {
+          "description": "a secret purge cleaned the repository since: a restore never brings it back from this snapshot",
+          "type": "boolean",
+          "x-go-name": "Purged"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ProjectTransferConflict": {
       "description": "ProjectTransferConflict is one reason a project can't move",
       "type": "object",
@@ -46407,6 +46883,28 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreProjectSnapshotOption": {
+      "description": "RestoreProjectSnapshotOption chooses where a snapshot is restored",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "description": "run every check and report what a restore would do, changing nothing",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "new_project": {
+          "description": "restore into a new project of this name in the snapshot's organization; in place when empty",
+          "type": "string",
+          "x-go-name": "NewProject"
+        },
+        "wikis": {
+          "description": "restore each repository's wiki too; off by default, since a secret purge doesn't cover wikis and the\nsnapshot's copy of a wiki may hold history removed since",
+          "type": "boolean",
+          "x-go-name": "Wikis"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48866,6 +49364,12 @@
         }
       }
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport",
+      "schema": {
+        "$ref": "#/definitions/ActionTestReport"
+      }
+    },
     "ActionUsage": {
       "description": "ActionUsage",
       "schema": {
@@ -49846,6 +50350,36 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/Project"
+        }
+      }
+    },
+    "ProjectRestoreRun": {
+      "description": "ProjectRestoreRun",
+      "schema": {
+        "$ref": "#/definitions/ProjectRestoreRun"
+      }
+    },
+    "ProjectRestoreRunList": {
+      "description": "ProjectRestoreRunList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProjectRestoreRun"
+        }
+      }
+    },
+    "ProjectSnapshot": {
+      "description": "ProjectSnapshot",
+      "schema": {
+        "$ref": "#/definitions/ProjectSnapshot"
+      }
+    },
+    "ProjectSnapshotList": {
+      "description": "ProjectSnapshotList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProjectSnapshot"
         }
       }
     },
