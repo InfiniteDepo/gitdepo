@@ -107,6 +107,7 @@
 	"org.settings.pull_request_template_lock.locked": "Repositories can't override the organization's pull request template",
 	"org.settings.pull_request_template_lock.desc": "New pull requests in every repository of this organization, projects included, start with the organization's pull request template, even when the repository has its own. Issue templates are not affected. While the organization has no pull request template, repositories keep using their own.",
 	"org.settings.pull_request_template_lock.saved": "The pull request template setting has been saved.",
+	"org.settings.pull_request_template_lock.save": "Save pull request template setting",
 	"form.PrivateForkPolicy": "Forks of private repositories",
 	"org.settings.restrict_repo_visibility_change": "Only organization owners can change the visibility of repositories",
 	"org.settings.repo_policies_desc": "Only organization owners can delete or transfer repositories.",
