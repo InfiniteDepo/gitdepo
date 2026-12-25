@@ -277,6 +277,12 @@ func startClearing(ctx context.Context, name string, rebuild bool) error {
 // rebuild it, rebuilding and queues every repository for it. Pushes aren't indexed into a set that is being
 // emptied, so nothing is written there meanwhile.
 func clearSet(ctx context.Context, s indexSet, rebuild bool) error {
+	// one clear per set at a time; a second one (e.g. a retry of a stuck "clearing" set) leaves it to the first
+	locked, ctx, release, err := globallock.TryLock(ctx, "code_search_set_clear_"+s.name)
+	defer release()
+	if err != nil || !locked {
+		return err
+	}
 	p := s.indexer()
 	for _, pod := range p.pods {
 		var resp podListResponse
@@ -303,7 +309,7 @@ func clearSet(ctx context.Context, s indexSet, rebuild bool) error {
 	if !rebuild {
 		return nil
 	}
-	_, err := reindexRepos(ctx, s.name, func(int64) bool { return true })
+	_, err = reindexRepos(ctx, s.name, func(int64) bool { return true })
 	return err
 }
 

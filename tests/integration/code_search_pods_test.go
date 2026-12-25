@@ -18,6 +18,7 @@ import (
 	user_model "forgejo.org/models/user"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/indexer/code/bleve"
+	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/routers"
@@ -48,6 +49,10 @@ func TestCodeSearchPods(t *testing.T) {
 		pods = append(pods, srv.URL)
 	}
 	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, pods)()
+	// the pods read the repositories through the main instance's content API, never from a mount
+	content := httptest.NewServer(code_indexer.ContentHandler())
+	t.Cleanup(content.Close)
+	defer test.MockVariableValue(&setting.Indexer.RepoContentURL, content.URL)()
 
 	// repo1: user2, public (pod 1). repo2: user2, private (pod 0). repo4: user5, public, user29 (restricted) is a
 	// collaborator (pod 0). repo5: org3, made public here (pod 1).
@@ -125,4 +130,92 @@ func TestCodeSearchPodRoute(t *testing.T) {
 	req = NewRequestWithBody(t, "POST", "/api/code_search/list", strings.NewReader("{}"))
 	req.Header.Set("X-Gitdepo-Search-Pod", strconv.FormatInt(time.Now().Unix(), 10)+":00")
 	MakeRequest(t, req, http.StatusUnauthorized)
+}
+
+// The content route exists only where search pods are configured, and there it refuses an unsigned request.
+func TestCodeSearchContentRoute(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	body := `{"repo_id":1,"commit":"65f1bf27bc3bf70f64657658635e66094edbcb4d"}`
+
+	MakeRequest(t, NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body)), http.StatusNotFound)
+
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{"http://search-0:3000"})()
+	defer test.MockVariableValue(&testWebRoutes, routers.NormalRoutes())()
+	MakeRequest(t, NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body)), http.StatusUnauthorized)
+	req := NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body))
+	req.Header.Set("X-Gitdepo-Search-Pod", strconv.FormatInt(time.Now().Unix(), 10)+":00")
+	MakeRequest(t, req, http.StatusUnauthorized)
+}
+
+// With two index sets, an admin rebuilds the inactive one, switches to it once it is complete and empties the
+// old one; a refused action records nothing.
+func TestCodeSearchIndexSetsAdmin(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
+	codesearch.ReadableCache.Purge()
+	t.Cleanup(codesearch.ReadableCache.Purge)
+
+	pod := func() string {
+		idx := bleve.NewIndexer(t.TempDir())
+		_, err := idx.Init(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(idx.Close)
+		srv := httptest.NewServer(code_indexer.PodHandler(idx))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	content := httptest.NewServer(code_indexer.ContentHandler())
+	t.Cleanup(content.Close)
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{pod()})()
+	defer test.MockVariableValue(&setting.Indexer.RepoSearchPodsGreen, []string{pod()})()
+	defer test.MockVariableValue(&setting.Indexer.RepoContentURL, content.URL)()
+
+	// most fixture repositories have no git data, which would keep the rebuild pending: index two of them
+	_, err := db.Exec(db.DefaultContext, "UPDATE repository SET is_empty = ? WHERE id NOT IN (1, 2)", true)
+	require.NoError(t, err)
+
+	session := loginUser(t, "user1")
+	state := func(set string) string {
+		t.Helper()
+		doc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/admin/monitor/code_search"), http.StatusOK).Body)
+		return strings.TrimSpace(doc.Find(`#code-search-sets [data-set="` + set + `"] .set-state`).Text())
+	}
+	post := func(set, action string, status int) {
+		t.Helper()
+		session.MakeRequest(t, NewRequest(t, "POST", "/admin/monitor/code_search/sets/"+set+"/"+action), status)
+	}
+	assert.Contains(t, state("blue"), "Active")
+	assert.Equal(t, "Empty", state("green"))
+
+	since := auditMaxID(t)
+	post("green", "switch", http.StatusSeeOther)
+	assert.Contains(t, flashMessage(t, session), "can't do that now")
+	post("blue", "empty", http.StatusSeeOther)
+	assert.Contains(t, flashMessage(t, session), "can't do that now")
+	post("purple", "rebuild", http.StatusNotFound)
+	post("green", "paint", http.StatusNotFound)
+	assert.Empty(t, auditActions(t, since, "admin.code_search.set_switched"), "a refused switch is not recorded")
+	assert.Empty(t, auditActions(t, since, "admin.code_search.set_emptied"))
+
+	post("green", "rebuild", http.StatusSeeOther)
+	assert.Equal(t, "green", adminOne(t, since, "admin.code_search.set_rebuild_started").TargetName)
+	require.Eventually(t, func() bool {
+		_ = queue.GetManager().FlushAll(db.DefaultContext, 10*time.Second)
+		sets, err := code_indexer.IndexSets(db.DefaultContext)
+		return err == nil && sets[1].Ready()
+	}, 60*time.Second, 100*time.Millisecond)
+
+	post("green", "switch", http.StatusSeeOther)
+	assert.Equal(t, "green", adminOne(t, since, "admin.code_search.set_switched").TargetName)
+	assert.Contains(t, state("green"), "Active")
+	post("blue", "empty", http.StatusSeeOther)
+	assert.Equal(t, "blue", adminOne(t, since, "admin.code_search.set_emptied").TargetName)
+	require.Eventually(t, func() bool {
+		sets, err := code_indexer.IndexSets(db.DefaultContext)
+		return err == nil && sets[0].State == repo_model.CodeIndexSetIdle
+	}, 30*time.Second, 100*time.Millisecond)
+
+	user2 := loginUser(t, "user2")
+	user2.MakeRequest(t, NewRequest(t, "POST", "/admin/monitor/code_search/sets/blue/rebuild"), http.StatusForbidden)
 }

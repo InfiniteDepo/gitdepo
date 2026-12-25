@@ -6,6 +6,7 @@ package indexer
 import (
 	"context"
 	"errors"
+	"slices"
 
 	audit_model "forgejo.org/models/audit"
 	repo_model "forgejo.org/models/repo"
@@ -66,8 +67,19 @@ func ChangeCodeIndexSet(ctx context.Context, set, action string) error {
 		"switch":  "admin.code_search.set_switched",
 		"empty":   "admin.code_search.set_emptied",
 	}[action]
-	if run == nil || (set != code_indexer.SetBlue && set != code_indexer.SetGreen) {
+	if run == nil {
 		return code_indexer.ErrUnknownIndexSet
+	}
+	// refuse what the set's state already rules out before recording, so a refusal leaves no entry
+	sets, err := code_indexer.IndexSets(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(sets, func(s *code_indexer.IndexSetStatus) bool { return s.Name == set })
+	if i < 0 {
+		return code_indexer.ErrUnknownIndexSet
+	} else if sets[i].State == repo_model.CodeIndexSetActive || (action == "switch" && !sets[i].Ready()) {
+		return code_indexer.ErrIndexSetNotReady
 	}
 	if err := recordCodeIndex(ctx, record, set, nil); err != nil {
 		return err
