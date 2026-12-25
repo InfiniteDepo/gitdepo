@@ -6,6 +6,8 @@ package setting
 import (
 	"testing"
 
+	"forgejo.org/modules/test"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -150,4 +152,65 @@ func TestBackupProfileInstanceStorage(t *testing.T) {
 			require.ErrorContains(t, err, "[backup.profile.p] is the storage of ["+tc.section+"]")
 		})
 	}
+}
+
+// Every storage of the instance is checked: a profile on any of them is refused, and names its section.
+func TestBackupProfileEveryInstanceStorage(t *testing.T) {
+	storages := map[string]**Storage{
+		"attachment":          &Attachment.Storage,
+		"lfs":                 &LFS.Storage,
+		"avatar":              &Avatar.Storage,
+		"repo-avatar":         &RepoAvatar.Storage,
+		"repo-archive":        &RepoArchive.Storage,
+		"packages":            &Packages.Storage,
+		"storage.actions_log": &Actions.LogStorage,
+		"actions.artifacts":   &Actions.ArtifactStorage,
+		"backups":             &Backups.Storage,
+		"backups_offcluster":  &Backups.OffCluster.Storage,
+	}
+	for _, s := range storages {
+		defer test.MockVariableValue(s, nil)()
+	}
+	own := func(bucket string) *Storage {
+		return &Storage{Type: MinioStorageType, MinioConfig: MinioStorageConfig{Endpoint: "s3.example.com", Bucket: bucket, UseSSL: true}}
+	}
+	defer test.MockVariableValue(&BackupProfiles, map[string]*Storage{"p": own("shared")})()
+	require.NoError(t, checkBackupProfiles())
+	for section, s := range storages {
+		t.Run(section, func(t *testing.T) {
+			for other, o := range storages {
+				*o = own("bucket-of-" + other)
+			}
+			require.NoError(t, checkBackupProfiles())
+			*s = own("shared")
+			assert.Equal(t, section, BackupProfileInstanceStorage(BackupProfiles["p"]))
+			require.ErrorContains(t, checkBackupProfiles(), "[backup.profile.p] is the storage of ["+section+"]")
+		})
+	}
+}
+
+// The check is part of loading the settings: an instance with such a profile doesn't start.
+func TestBackupProfileCheckedOnLoad(t *testing.T) {
+	defer test.MockVariableValue(&BackupProfiles, BackupProfiles)()
+	defer test.MockVariableValue(&Backups, Backups)()
+	load := func(container string) error {
+		cfg, err := NewConfigProviderFromData(`
+[storage]
+STORAGE_TYPE = azureblob
+AZURE_BLOB_ENDPOINT = https://primary.blob.core.windows.net
+AZURE_BLOB_CONTAINER = gitdepo
+
+[backups]
+ENABLED = true
+
+[backup.profile.p]
+STORAGE_TYPE = azureblob
+AZURE_BLOB_ENDPOINT = https://PRIMARY.blob.core.windows.net:443/
+AZURE_BLOB_CONTAINER = ` + container + "\n")
+		require.NoError(t, err)
+		return loadCommonSettingsFrom(cfg)
+	}
+	require.NoError(t, load("offsite"))
+	require.Contains(t, BackupProfiles, "p")
+	require.ErrorContains(t, load("gitdepo"), "[backup.profile.p] is the storage of [")
 }

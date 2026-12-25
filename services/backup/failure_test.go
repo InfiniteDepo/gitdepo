@@ -33,6 +33,7 @@ type flakyStore struct {
 	saveErr  func(path string) error
 	statSize int64 // set: Stat reports this size
 	onSave   func()
+	onDelete func()
 	saves    []string
 }
 
@@ -47,6 +48,13 @@ func (f *flakyStore) SaveTier(path string, r io.Reader, size int64, tier string)
 		}
 	}
 	return f.TieredStorage.SaveTier(path, r, size, tier)
+}
+
+func (f *flakyStore) Delete(path string) error {
+	if f.onDelete != nil {
+		f.onDelete()
+	}
+	return f.TieredStorage.Delete(path)
 }
 
 type sizedInfo struct {

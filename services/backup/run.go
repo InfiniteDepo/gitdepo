@@ -165,7 +165,7 @@ func Run(ctx context.Context, policyID int64, trigger string) (*backup_model.Run
 	}
 	pruned := map[string]any{}
 	if r.store != nil && r.run.Done() && !interrupted {
-		if pruned, err = r.prune(ctx); err != nil {
+		if pruned, err = r.prune(ctx, held); err != nil {
 			log.Error("Backup policy %s: retention: %v", p.Name, err) // the next run tries again
 		}
 	}
@@ -403,14 +403,30 @@ func (r *runner) addToCatalog(ctx context.Context, rr *backup_model.RunRepo, rea
 // the newest completed run is always kept, so what this run uploaded for the repositories it backed up is needed. The
 // objects of repositories it could not back up stay too: the next run of such a repository needs them, and a tier
 // like Archive charges for an early deletion.
-func (r *runner) prune(ctx context.Context) (map[string]any, error) {
+//
+// held is the context of the policy's lock. Once the lock is lost another instance can be running the policy, so
+// nothing more is deleted (the next run prunes), and the objects of a newer run are never deleted: they are
+// recorded when they are uploaded, before that run names the repositories it backed up.
+func (r *runner) prune(ctx, held context.Context) (map[string]any, error) {
 	p := r.policy
+	pruned := map[string]any{"runs": 0, "objects": 0}
+	lost := func() bool {
+		if !errors.Is(context.Cause(held), globallock.ErrLockLost) {
+			return false
+		}
+		log.Warn("Backup policy %s, run %d: the lock was lost, the next run applies the retention", p.Name, r.run.ID)
+		return true
+	}
+	if lost() {
+		return pruned, nil
+	}
 	runs, err := backup_model.FindRuns(ctx, p.ID, 0)
 	if err != nil {
 		return nil, err
 	}
 	cutoff := timeutil.TimeStampNow().AddDuration(-time.Duration(p.KeepDays) * 24 * time.Hour)
 	done, prunedRuns, prunedObjects := 0, 0, 0
+	defer func() { pruned["runs"], pruned["objects"] = prunedRuns, prunedObjects }()
 	for _, run := range runs {
 		keep := run.Status == backup_model.RunRunning || p.KeepDays > 0 && run.StartedUnix >= cutoff
 		if run.Done() {
@@ -419,6 +435,9 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		}
 		if keep {
 			continue
+		}
+		if lost() {
+			return pruned, nil
 		}
 		if run.Catalog != "" {
 			if err := r.store.Delete(r.key(run.Catalog)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -435,8 +454,11 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	for _, o := range objects {
-		if r.failed[o.RepoID] {
+		if r.failed[o.RepoID] || o.RunID > r.run.ID {
 			continue
+		}
+		if lost() {
+			return pruned, nil
 		}
 		if err := r.store.Delete(r.key(o.ObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
@@ -446,5 +468,5 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		}
 		prunedObjects++
 	}
-	return map[string]any{"runs": prunedRuns, "objects": prunedObjects}, nil
+	return pruned, nil
 }

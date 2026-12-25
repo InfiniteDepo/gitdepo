@@ -94,17 +94,24 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	if opts.Repos != nil {
 		repoIDs = make([]int64, 0, len(opts.Repos))
 	}
+	var trashed map[string]int64 // the scope's entries in the trash, loaded once and only if a name isn't found
 	for _, name := range opts.Repos {
-		id, ok := inScope(p.RepoIDs, name, func(id int64) string {
-			repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, id)
-			if err != nil || repo.TrashedUnix == 0 {
-				return ""
-			}
-			return repo.FullName()
-		})
 		if repo, err := repo_model.GetRepositoryByFullName(ctx, name); err == nil {
-			id = repo.ID
-		} else if !ok {
+			repoIDs = append(repoIDs, repo.ID)
+			continue
+		}
+		if trashed == nil {
+			var repos []*repo_model.Repository
+			if err := db.GetEngine(ctx).In("id", p.RepoIDs).Where("trashed_unix != 0").Find(&repos); err != nil {
+				return err
+			}
+			trashed = make(map[string]int64, len(repos))
+			for _, repo := range repos {
+				trashed[strings.ToLower(repo.FullName())] = repo.ID
+			}
+		}
+		id, ok := trashed[strings.ToLower(name)]
+		if !ok {
 			return invalid("repository %q does not exist", name)
 		}
 		repoIDs = append(repoIDs, id)
@@ -113,17 +120,26 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	if opts.Orgs != nil {
 		orgIDs = make([]int64, 0, len(opts.Orgs))
 	}
+	trashed = nil
 	for _, name := range opts.Orgs {
-		id, ok := inScope(p.OrgIDs, name, func(id int64) string {
-			org, err := user_model.GetUserByIDIncludingTrashed(ctx, id)
-			if err != nil || org.TrashedUnix == 0 {
-				return ""
-			}
-			return org.Name
-		})
 		if org, err := organization.GetOrgByName(ctx, name); err == nil {
-			id = org.ID
-		} else if !ok {
+			orgIDs = append(orgIDs, org.ID)
+			continue
+		}
+		if trashed == nil {
+			orgs, err := user_model.GetUsersByIDs(ctx, p.OrgIDs) // those in the trash too
+			if err != nil {
+				return err
+			}
+			trashed = make(map[string]int64, len(orgs))
+			for _, org := range orgs {
+				if org.TrashedUnix != 0 {
+					trashed[org.LowerName] = org.ID
+				}
+			}
+		}
+		id, ok := trashed[strings.ToLower(name)]
+		if !ok {
 			return invalid("organization %q does not exist", name)
 		}
 		orgIDs = append(orgIDs, id)
@@ -137,18 +153,6 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	p.RepoIDs, p.OrgIDs = slices.Compact(repoIDs), slices.Compact(orgIDs)
 	p.KeepRuns, p.KeepDays, p.Enabled, p.NextRunUnix = opts.KeepRuns, opts.KeepDays, opts.Enabled, next
 	return nil
-}
-
-// inScope finds name among the entries of a policy's scope that are in the trash (trashedName gives their name, ""
-// for any other): a lookup by name doesn't find those, and a change that sends the names of Options back keeps them.
-// Nothing in the trash is added to a scope.
-func inScope(ids []int64, name string, trashedName func(id int64) string) (int64, bool) {
-	for _, id := range ids {
-		if n := trashedName(id); n != "" && strings.EqualFold(n, name) {
-			return id, true
-		}
-	}
-	return 0, false
 }
 
 // Options returns the settings of a policy with its repositories and organizations named, those in the trash
