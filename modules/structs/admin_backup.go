@@ -63,9 +63,12 @@ type CreateBackupNotificationChannelOption struct {
 	Headers []*BackupNotificationValue `json:"headers"`
 	// named secrets for the payload template ({{.Secrets.name}}), stored encrypted
 	Secrets []*BackupNotificationValue `json:"secrets"`
-	// signs the body with HMAC-SHA256 in X-Hub-Signature-256
+	// signs the body with HMAC-SHA256 in X-Hub-Signature-256, and X-Backup-Timestamp + "." + body in
+	// X-Backup-Signature-256
 	SigningSecret string `json:"signing_secret"`
-	// a Go text/template over the event; the default JSON payload if empty
+	// a Go text/template over the event; the default JSON payload if empty. range only over .Failures (not nested), no
+	// define, block or template. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or
+	// write a whole value with the json function) and the result must be valid JSON
 	Template string `json:"template"`
 }
 

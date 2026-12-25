@@ -169,8 +169,10 @@ type jsonFailure struct {
 }
 
 func escapedData(ev *Event, secrets map[string]string) *jsonTemplateData {
-	d := &jsonTemplateData{Event: escape(ev.Event), Instance: escape(ev.Instance), Summary: ev.Summary,
-		Failures: make([]jsonFailure, 0, len(ev.Failures)), Secrets: make(map[string]jsonText, len(secrets))}
+	d := &jsonTemplateData{
+		Event: escape(ev.Event), Instance: escape(ev.Instance), Summary: ev.Summary,
+		Failures: make([]jsonFailure, 0, len(ev.Failures)), Secrets: make(map[string]jsonText, len(secrets)),
+	}
 	d.Policy.ID, d.Policy.Name = ev.Policy.ID, escape(ev.Policy.Name)
 	d.Run.ID, d.Run.Status, d.Run.URL = ev.Run.ID, escape(ev.Run.Status), escape(ev.Run.URL)
 	d.Run.StartedAt, d.Run.FinishedAt = ev.Run.StartedAt, ev.Run.FinishedAt
@@ -208,7 +210,7 @@ func parseTemplate(text string) (*template.Template, error) {
 	if len(t.Templates()) > 1 {
 		return nil, util.NewInvalidArgumentErrorf("payload template: define and block are not allowed")
 	}
-	if err := checkNodes(t.Tree.Root, false); err != nil {
+	if err := checkNodes(t.Root, false); err != nil {
 		return nil, err
 	}
 	return t, nil

@@ -4,8 +4,10 @@
 package notify
 
 import (
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/setting"
@@ -32,7 +34,7 @@ func TestDefaultPayload(t *testing.T) {
 	defer test.MockVariableValue(&setting.AppURL, "https://git.example.com/")()
 	ev := failedEvent()
 	ev.normalize()
-	b, err := payload("", &ev, nil)
+	b, err := payload("", "", &ev, nil)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{
 		"event": "backup.failed",
@@ -47,7 +49,7 @@ func TestDefaultPayload(t *testing.T) {
 	// no failures is an empty list, not null
 	ev = Event{Event: EventBackupSucceeded}
 	ev.normalize()
-	b, err = payload("", &ev, nil)
+	b, err = payload("", "", &ev, nil)
 	require.NoError(t, err)
 	assert.Contains(t, string(b), `"failures":[]`)
 }
@@ -55,17 +57,88 @@ func TestDefaultPayload(t *testing.T) {
 func TestTemplatePayload(t *testing.T) {
 	ev := failedEvent()
 	ev.normalize()
-	tmpl := `{"routing_key":"{{.Secrets.routing_key}}","summary":{{json (printf "backup %s failed (%d repos)" .Policy.Name .Summary.ReposFailed)}}}`
-	b, err := payload(tmpl, &ev, map[string]string{"routing_key": "rk-1"})
+	tmpl := `{"routing_key":"{{.Secrets.routing_key}}","summary":"backup {{.Policy.Name}} failed ({{.Summary.ReposFailed}} repos)","policy":{{json .Policy}},"name":{{json .Policy.Name}}}`
+	b, err := payload(tmpl, "application/json", &ev, map[string]string{"routing_key": `rk-"1`})
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(b, &got))
+	assert.Equal(t, map[string]any{
+		"routing_key": `rk-"1`, "summary": `backup nightly-"platform" failed (2 repos)`,
+		"policy": map[string]any{"id": float64(3), "name": `nightly-"platform"`}, "name": `nightly-"platform"`,
+	}, got)
+
+	// other content types see the texts as they are
+	b, err = payload(`{{json (printf "backup %s" .Policy.Name)}} {{(index .Failures 0).Repo}}`, "text/plain", &ev, nil)
+	require.NoError(t, err)
+	assert.Equal(t, `"backup nightly-\"platform\"" payments/ledger`, string(b))
+
+	// a render error never carries the template's or a secret's text
+	_, err = payload(`{{.Secrets.missing}}`, "", &ev, map[string]string{"routing_key": "rk-1"})
+	require.ErrorIs(t, err, errTemplate)
+	assert.NotContains(t, err.Error(), "rk-1")
+}
+
+// A text can't add a key to a JSON payload, and what doesn't render JSON is refused when sent.
+func TestTemplateJSONInjection(t *testing.T) {
+	ev := failedEvent()
+	ev.Policy.Name = `x","routing_key":"attacker`
+	ev.Failures[0].Error = "a\"b\n</script>"
+	ev.normalize()
+	b, err := payload(`{"routing_key":"{{.Secrets.k}}","policy":"{{.Policy.Name}}","e":"{{range .Failures}}{{.Error}}{{end}}"}`,
+		"application/json", &ev, map[string]string{"k": `rk","x":"y`})
 	require.NoError(t, err)
 	var got map[string]string
 	require.NoError(t, json.Unmarshal(b, &got))
-	assert.Equal(t, map[string]string{"routing_key": "rk-1", "summary": `backup nightly-"platform" failed (2 repos)`}, got)
+	assert.Equal(t, map[string]string{"routing_key": `rk","x":"y`, "policy": `x","routing_key":"attacker`, "e": "a\"b\n</script>"}, got)
 
-	// a render error never carries the template's or a secret's text
-	_, err = payload(`{{.Secrets.missing}}`, &ev, map[string]string{"routing_key": "rk-1"})
-	require.ErrorIs(t, err, errTemplate)
-	assert.NotContains(t, err.Error(), "rk-1")
+	_, err = payload(`{"n":{{.Summary.ReposFailed}}`, "application/json", &ev, nil)
+	require.ErrorIs(t, err, errNotJSON)
+}
+
+// A template's time is bounded: no template calls, and range only over the failures, not nested.
+func TestTemplateBounds(t *testing.T) {
+	for _, tmpl := range []string{
+		`{{range 1000000000}}x{{end}}`,
+		`{{range $i := 1000000000}}x{{end}}`,
+		`{{define "a"}}{{template "a"}}{{end}}{{template "a"}}`,
+		`{{block "a" .}}x{{end}}`,
+		`{{template "payload" .}}`,
+		`{{range .Failures}}{{range $.Failures}}x{{end}}{{end}}`,
+		`{{if true}}{{range .Failures}}{{with .}}{{range $.Failures}}x{{end}}{{end}}{{end}}{{end}}`,
+		`{{range .Policy.Name}}x{{end}}`,
+		`{{$f := .Failures}}{{range $f}}x{{end}}`,
+		`{{range slice .Failures 0}}x{{end}}`,
+	} {
+		require.ErrorIs(t, CheckTemplate(tmpl), util.ErrInvalidArgument, tmpl)
+		require.ErrorIs(t, ValidateTemplate(tmpl, "text/plain", nil), util.ErrInvalidArgument, tmpl)
+	}
+	for _, tmpl := range []string{
+		`{{range .Failures}}{{.Repo}}{{else}}none{{end}}`,
+		`{{range $i, $f := $.Failures}}{{if $i}},{{end}}{{$f.Repo}}{{end}}`,
+		`{{with .Policy}}{{.Name}}{{end}}{{range .Failures}}{{if .Error}}{{.Error}}{{end}}{{end}}`,
+	} {
+		require.NoError(t, ValidateTemplate(tmpl, "text/plain", nil), tmpl)
+	}
+}
+
+// The texts of an event are capped, and so is the stored event.
+func TestEventLimits(t *testing.T) {
+	ev := failedEvent()
+	long := strings.Repeat("é", maxText) // two bytes each
+	ev.Failures = nil
+	for range maxFailures + 10 {
+		ev.Failures = append(ev.Failures, Failure{Repo: long, Stage: "upload", Error: long + "\xff"})
+	}
+	data, err := ev.encode()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(data), maxData)
+	assert.True(t, utf8.ValidString(data))
+	var got Event
+	require.NoError(t, json.Unmarshal([]byte(data), &got))
+	require.NotEmpty(t, got.Failures)
+	assert.Less(t, len(got.Failures), maxFailures)
+	assert.Len(t, got.Failures[0].Repo, maxText)
+	assert.Len(t, got.Failures[0].Error, maxText)
 }
 
 func TestValidateTemplate(t *testing.T) {

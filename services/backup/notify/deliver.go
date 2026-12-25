@@ -376,13 +376,16 @@ func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.
 		if slices.Contains(sent, h) {
 			continue
 		}
-		if err := mailer.SendBackupNotification(addr, m); err != nil {
+		if err := sendMail(addr, m); err != nil {
 			return classifyMailError(err)
 		}
 		sent = append(sent, h)
 	}
 	return result{class: ClassOK}
 }
+
+// sendMail mails one notification; mockable.
+var sendMail = mailer.SendBackupNotification
 
 // addressHash names a recipient in the delivery row without storing the address.
 func addressHash(addr string) string {

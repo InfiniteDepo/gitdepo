@@ -4,6 +4,7 @@
 package notify
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -14,14 +15,17 @@ import (
 	"testing"
 	"time"
 
+	audit_model "forgejo.org/models/audit"
 	backup_model "forgejo.org/models/backup"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/mailer"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -91,8 +95,10 @@ func TestSaveHTTPChannel(t *testing.T) {
 	for _, v := range []string{headerValue, secretValue, signKey} {
 		assert.NotContains(t, c.Config, v)
 	}
+	assert.NotContains(t, c.Config, "/hook") // the URL is stored encrypted too
 	view, err := GetView(t.Context(), c.ID)
 	require.NoError(t, err)
+	assert.Equal(t, "http://127.0.0.1:1/…", view.URL) // only its origin is shown
 	assert.Equal(t, []string{"Authorization"}, view.HeaderNames)
 	assert.Equal(t, []string{"routing_key"}, view.SecretNames)
 	assert.True(t, view.Signed)
@@ -119,6 +125,9 @@ func TestSaveHTTPChannel(t *testing.T) {
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://user:pw@example.com/")},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Headers: &[]NameValue{{Name: "X-Hub-Signature-256", Value: "v"}}},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Headers: &[]NameValue{{Name: "X-A", Value: "a\r\nb"}}},
+		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Headers: &[]NameValue{{Name: "X-A", Value: "a\x01b"}}},
+		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Headers: &[]NameValue{{Name: "X-Backup-Timestamp", Value: "1"}}},
+		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Template: new("{{range 9}}x{{end}}")},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Template: new("{{.Secrets.nope}}")},
 		{Type: backup_model.ChannelHTTP, Name: new("a"), URL: new("https://example.com/"), Addresses: &[]string{"a@example.com"}},
 		{Type: backup_model.ChannelHTTP, Name: new("Not Valid"), URL: new("https://example.com/")},
@@ -187,6 +196,9 @@ func TestDeliverHTTP(t *testing.T) {
 	assert.Equal(t, "application/json", r[0].header.Get("Content-Type"))
 	assert.Equal(t, EventBackupFailed, r[0].header.Get("X-Backup-Event"))
 	assert.Equal(t, "sha256="+Sign([]byte(signKey), []byte(r[0].body)), r[0].header.Get("X-Hub-Signature-256"))
+	ts := r[0].header.Get("X-Backup-Timestamp")
+	assert.NotEmpty(t, ts)
+	assert.Equal(t, "sha256="+Sign([]byte(signKey), []byte(ts+"."+r[0].body)), r[0].header.Get("X-Backup-Signature-256"))
 
 	d = onlyDelivery(t, c.ID)
 	assert.Equal(t, backup_model.DeliverySucceeded, d.Status)
@@ -198,11 +210,30 @@ func TestDeliverHTTP(t *testing.T) {
 		assert.NotContains(t, d.Data+d.Class, v)
 	}
 
-	// a test notification is sent at once
+	// a test notification is sent at once, and recorded in the audit log
 	td, err := SendTest(t.Context(), c.ID)
 	require.NoError(t, err)
 	assert.Equal(t, backup_model.DeliverySucceeded, td.Status)
 	assert.Len(t, got(), 2)
+	unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_channel.tested", TargetID: c.ID})
+
+	// a test whose caller goes away during the send still stores its result
+	ctx, cancel := context.WithCancel(t.Context())
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body) // so that the server sees the client go away
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+	}))
+	t.Cleanup(hang.Close)
+	hc := httpChannel(t, "hang", hang.URL, "")
+	_, err = SendTest(ctx, hc.ID)
+	require.ErrorIs(t, err, context.Canceled) // reading the result back
+	hd := onlyDelivery(t, hc.ID)
+	assert.Equal(t, backup_model.DeliveryFailed, hd.Status)
+	assert.Equal(t, ClassConnection, hd.Class)
 
 	filtered, _ := lc.Check(100 * time.Millisecond)
 	assert.Equal(t, []bool{false, false, false}, filtered, "a secret was logged")
@@ -307,6 +338,120 @@ func TestDeliverRetry(t *testing.T) {
 		assert.Equal(t, 2, d.Tries)
 		assert.Len(t, got(), 1)
 	})
+}
+
+// A delivery whose channel is gone ends at once, and one left in sending with no try left ends when polled.
+func TestDeliverWithoutChannel(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	t.Cleanup(test.MockVariableValue(&setting.Webhook.AllowedHostList, "loopback"))
+	defer timeutil.MockUnset()
+
+	require.ErrorIs(t, Notify(t.Context(), []int64{9999}, failedEvent()), util.ErrNotExist)
+	assert.Zero(t, unittest.GetCount(t, &backup_model.Delivery{}))
+
+	d := &backup_model.Delivery{ChannelID: 9999, Event: EventBackupFailed, Data: "{}"}
+	require.NoError(t, backup_model.InsertDelivery(t.Context(), d))
+	require.NoError(t, deliver(t.Context(), d.ID))
+	d, err := backup_model.GetDelivery(t.Context(), d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, backup_model.DeliveryFailed, d.Status)
+	assert.Equal(t, ClassChannelMissing, d.Class)
+
+	// stale rows: one with tries left is due again, one without and a test are ended
+	srv, _ := receiver(t)
+	c := httpChannel(t, "stale", srv.URL, "")
+	now := timeutil.TimeStampNow()
+	rows := map[string]*backup_model.Delivery{
+		"left":  {ChannelID: c.ID, Event: EventBackupFailed, Data: "{}"},
+		"spent": {ChannelID: c.ID, Event: EventBackupFailed, Data: "{}"},
+		"test":  {ChannelID: c.ID, Event: EventTest, Data: "{}"},
+	}
+	for name, r := range rows {
+		require.NoError(t, backup_model.InsertDelivery(t.Context(), r))
+		tries := map[string]int{"left": 2, "spent": MaxTries, "test": 1}[name]
+		_, err := db.GetEngine(t.Context()).ID(r.ID).Cols("status", "tries", "updated_unix").
+			Update(&backup_model.Delivery{Status: backup_model.DeliverySending, Tries: tries, UpdatedUnix: now})
+		require.NoError(t, err)
+	}
+	timeutil.MockSet(now.AsTime().Add(staleSending + time.Second))
+	later := timeutil.TimeStampNow()
+	ids, err := backup_model.DueDeliveryIDs(t.Context(), later, later.Add(-int64(staleSending.Seconds())), 100)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{rows["left"].ID}, ids)
+	PushDue(t.Context())
+	for name, status := range map[string]string{"left": backup_model.DeliverySending, "spent": backup_model.DeliveryFailed, "test": backup_model.DeliveryFailed} {
+		r, err := backup_model.GetDelivery(t.Context(), rows[name].ID)
+		require.NoError(t, err)
+		assert.Equal(t, status, r.Status, name)
+		if status == backup_model.DeliveryFailed {
+			assert.Equal(t, ClassInterrupted, r.Class, name)
+		}
+	}
+
+	// finished rows are cleaned up after a while, others stay
+	n, err := backup_model.DeleteFinishedDeliveries(t.Context(), later.Add(1))
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, n) // the missing channel's, spent and test
+	assert.Equal(t, 1, unittest.GetCount(t, &backup_model.Delivery{}))
+}
+
+func TestRecipients(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ch := &backup_model.Channel{OwnerID: 3, Type: backup_model.ChannelEmail}
+	cfg := &backup_model.ChannelConfig{Addresses: []string{"ops@example.com", "USER2@example.com"}, SiteAdmins: true, OrgOwners: true}
+
+	// user 1 is the admin, user 2 the owner of org 3; user 2 is listed already (any case)
+	to, err := recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ops@example.com", "USER2@example.com", "user1@example.com"}, to)
+
+	// an inactive user and one who turned mail off are left out; an explicit address always stays
+	_, err = db.GetEngine(t.Context()).ID(1).Cols("email_notifications_preference").Update(&user_model.User{EmailNotificationsPreference: user_model.EmailNotificationsDisabled})
+	require.NoError(t, err)
+	cfg.Addresses = nil
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user2@example.com"}, to)
+	_, err = db.GetEngine(t.Context()).ID(2).Cols("is_active").Update(&user_model.User{IsActive: false})
+	require.NoError(t, err)
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, to)
+}
+
+// A temporary SMTP error retries only the recipients not mailed yet.
+func TestSendEmail(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	defer test.MockVariableValue(&setting.MailService, &setting.Mailer{From: "gitdepo@example.com"})()
+	var mailed []string
+	fail := map[string]bool{"b@example.com": true}
+	defer test.MockVariableValue(&sendMail, func(to string, m mailer.BackupMail) error {
+		if fail[to] {
+			delete(fail, to)
+			return &textproto.Error{Code: 451, Msg: "later"}
+		}
+		mailed = append(mailed, to)
+		return nil
+	})()
+
+	c, err := Save(t.Context(), 0, Input{Type: backup_model.ChannelEmail, Name: new("ops"), Addresses: &[]string{"a@example.com", "b@example.com", "c@example.com"}})
+	require.NoError(t, err)
+	require.NoError(t, Notify(t.Context(), []int64{c.ID}, failedEvent()))
+	id := onlyDelivery(t, c.ID).ID
+	require.NoError(t, deliver(t.Context(), id))
+	d := onlyDelivery(t, c.ID)
+	assert.Equal(t, backup_model.DeliveryRetrying, d.Status)
+	assert.Equal(t, ClassSMTPTemporary, d.Class)
+	assert.Equal(t, 451, d.StatusCode)
+	assert.NotContains(t, d.Sent, "example.com") // hashes, not addresses
+	assert.Equal(t, []string{"a@example.com"}, mailed)
+
+	timeutil.MockSet(time.Now().Add(time.Hour))
+	defer timeutil.MockUnset()
+	require.NoError(t, deliver(t.Context(), id))
+	d = onlyDelivery(t, c.ID)
+	assert.Equal(t, backup_model.DeliverySucceeded, d.Status)
+	assert.Equal(t, []string{"a@example.com", "b@example.com", "c@example.com"}, mailed)
 }
 
 func TestClassifyMailError(t *testing.T) {

@@ -83,7 +83,9 @@ func TestAPIAdminBackupNotificationChannels(t *testing.T) {
 		assert.NotNil(t, list[0].Next)
 
 		// the test notification goes to the address and the site admin (user1)
+		since = auditMaxID(t)
 		resp = MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("%s/%d/test", base, ch.ID)).AddTokenAuth(adminToken), http.StatusOK)
+		auditOne(t, since, "admin.backup_channel.tested")
 		d := decodeBackup[api.BackupNotificationDelivery](t, resp)
 		assert.Equal(t, backup_model.DeliverySucceeded, d.Status)
 		assert.Equal(t, "test", d.Event)
@@ -114,8 +116,11 @@ func TestAPIAdminBackupNotificationChannels(t *testing.T) {
 		resp := MakeRequest(t, NewRequestWithJSON(t, "POST", base, create).AddTokenAuth(adminToken), http.StatusCreated)
 		ch := decodeBackup[api.BackupNotificationChannel](t, resp)
 		assert.Equal(t, []string{"Authorization"}, ch.HeaderNames)
+		assert.Equal(t, srv.URL+"/…", ch.URL) // only the origin
+		create.URL = srv.URL + "/hook?token=abc"
 		assert.NotContains(t, resp.Body.String(), backupNotifyHeader)
 		MakeRequest(t, NewRequestWithJSON(t, "POST", base, create).AddTokenAuth(adminToken), http.StatusConflict)
+		assert.NotContains(t, MakeRequest(t, NewRequest(t, "GET", base).AddTokenAuth(adminToken), http.StatusOK).Body.String(), "token=abc")
 
 		bad := `{{.Nope}}`
 		MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("%s/%d", base, ch.ID), &api.EditBackupNotificationChannelOption{Template: &bad}).AddTokenAuth(adminToken), http.StatusUnprocessableEntity)
@@ -132,7 +137,9 @@ func TestAPIAdminBackupNotificationChannels(t *testing.T) {
 
 		active = true
 		MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("%s/%d", base, ch.ID), &api.EditBackupNotificationChannelOption{IsActive: &active}).AddTokenAuth(adminToken), http.StatusOK)
+		since = auditMaxID(t)
 		resp = MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("%s/%d/test", base, ch.ID)).AddTokenAuth(adminToken), http.StatusOK)
+		auditOne(t, since, "admin.backup_channel.tested")
 		d := decodeBackup[api.BackupNotificationDelivery](t, resp)
 		assert.Equal(t, backup_model.DeliverySucceeded, d.Status)
 		assert.Equal(t, http.StatusAccepted, d.StatusCode)
@@ -154,6 +161,7 @@ func TestAPIAdminBackupNotificationChannels(t *testing.T) {
 		}).AddTokenAuth(adminToken), http.StatusCreated)
 		ch := decodeBackup[api.BackupNotificationChannel](t, resp)
 		assert.Equal(t, "org3", ch.Org)
+		assert.EqualValues(t, 3, ch.OrgID)
 		require.NoError(t, backup_model.DeleteOwnerChannels(t.Context(), 3))
 		unittest.AssertNotExistsBean(t, &backup_model.Channel{ID: ch.ID})
 	})

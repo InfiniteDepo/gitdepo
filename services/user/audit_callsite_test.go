@@ -49,6 +49,7 @@ var auditedWrites = map[string]string{
 	"services/remote.MaybePromoteRemoteUser":         "records account.user.updated",
 	"services/auth/source/db.Authenticate":           "not recorded: the password rehash at sign-in keeps the same password",
 	"models/actions.NewRunnerToken":                  "not the user table (a runner token's is_active)",
+	"models/backup.UpdateChannel":                    "not the user table (a channel's is_active); records admin.backup_channel.updated",
 
 	// SSH keys and access tokens
 	"services/user.deleteUser":                     "counted in account.user.deleted (bulk, with the account)",

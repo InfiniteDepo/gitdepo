@@ -35562,9 +35562,15 @@
           "x-go-name": "Name"
         },
         "org": {
-          "description": "the organization whose policies may use the channel, empty for an instance channel",
+          "description": "the organization whose policies may use the channel, empty for an instance channel (and for an organization in\nthe trash, which org_id still names)",
           "type": "string",
           "x-go-name": "Org"
+        },
+        "org_id": {
+          "description": "the organization's ID, 0 for an instance channel",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OrgID"
         },
         "org_owners": {
           "type": "boolean",
@@ -35599,7 +35605,7 @@
           "x-go-name": "Updated"
         },
         "url": {
-          "description": "http",
+          "description": "http: of the URL only scheme and host are shown",
           "type": "string",
           "x-go-name": "URL"
         }
@@ -36961,7 +36967,7 @@
           "x-go-name": "Secrets"
         },
         "signing_secret": {
-          "description": "signs the body with HMAC-SHA256 in X-Hub-Signature-256",
+          "description": "signs the body with HMAC-SHA256 in X-Hub-Signature-256, and X-Backup-Timestamp + \".\" + body in\nX-Backup-Signature-256",
           "type": "string",
           "x-go-name": "SigningSecret"
         },
@@ -36970,7 +36976,7 @@
           "x-go-name": "SiteAdmins"
         },
         "template": {
-          "description": "a Go text/template over the event; the default JSON payload if empty",
+          "description": "a Go text/template over the event; the default JSON payload if empty. range only over .Failures (not nested), no\ndefine, block or template. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or\nwrite a whole value with the json function) and the result must be valid JSON",
           "type": "string",
           "x-go-name": "Template"
         },
