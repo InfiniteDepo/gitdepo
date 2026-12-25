@@ -125,8 +125,11 @@ networkPolicy:
   httpFrom:
     # ingress-nginx in its own namespace (the application routing add-on: app-routing-system)
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
-    # Azure Monitor managed Prometheus scrapes /metrics from kube-system (narrow it to the scraper's pod labels)
+    # Azure Monitor managed Prometheus: only its scraper pods (check: kubectl -n kube-system get pods -l
+    # rsName=ama-metrics), never the whole of kube-system, whose every pod would be inside the trusted proxy range
     - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {rsName: ama-metrics}}
+    # in-cluster Actions runners and other clients of the gitdepo-http Service go here too
 
 persistence:
   # the repositories: a pre-created PV and PVC on the Premium NFS share (runbook, "Storage"); its provisioned size

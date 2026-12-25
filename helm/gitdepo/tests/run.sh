@@ -109,6 +109,14 @@ if grep -q "kind: NetworkPolicy" <<<"$out" || ! grep -qF 'gitdepo-pgbouncer.gitd
 	failed=1
 fi
 refused "networkPolicy.httpFrom (the ingress controller's pods) is required" --set networkPolicy.enabled=true
+# a separate Redis for the locks only
+out=$(render "${ha[@]}" --set ha.redis.globalLockSecret=gitdepo-lock-redis)
+if ! grep -qF 'GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_LOCK_REDIS_URL)/0"' <<<"$out" ||
+	! grep -A1 "name: GITDEPO_LOCK_REDIS_URL" <<<"$out" | grep -qF "name: gitdepo-lock-redis, key: url" ||
+	! grep -qF 'GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"' <<<"$out"; then
+	echo "FAIL: ha.redis.globalLockSecret should move only [global_lock] to its own Redis"
+	failed=1
+fi
 # two instances keep minAvailable 1 (in the ha-shared golden file), three or more get maxUnavailable 1
 if ! render "${ha[@]}" --set replicaCount=3 | grep -A14 "kind: PodDisruptionBudget" | grep -qF "maxUnavailable: 1"; then
 	echo "FAIL: three instances should get a PodDisruptionBudget with maxUnavailable 1"

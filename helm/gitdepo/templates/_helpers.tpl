@@ -131,7 +131,13 @@ whose ID modulo the number of pods is its ordinal). */}}
   valueFrom: {secretKeyRef: {name: {{ .Values.ha.redis.existingSecret }}, key: {{ .Values.ha.redis.secretKey }}}}
 {{- end }}
 - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+{{- with .Values.ha.redis.globalLockSecret }}
+- name: GITDEPO_LOCK_REDIS_URL
+  valueFrom: {secretKeyRef: {name: {{ . }}, key: url}}
+- {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_LOCK_REDIS_URL)/0"}
+{{- else }}
 - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+{{- end }}
 - {name: GITEA__QUEUE__TYPE, value: redis}
 - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
 - {name: GITEA__CACHE__ADAPTER, value: redis}
@@ -243,7 +249,7 @@ pgbouncer.allowPlaintextClients); PgBouncer itself connects to the server with d
 {{- $pg := . }}
 {{- range $section, $keys := $.Values.config }}{{ if eq (lower $section) "database" }}{{ range $key, $_ := $keys }}
 {{- if and (eq (upper $key) "SCHEMA") (eq $pg.poolMode "transaction") }}{{ fail "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA (search_path is set per connection): use session" }}{{ end }}
-{{- if has (upper $key) (list "HOST" "SSL_MODE" "NAME") }}{{ fail (printf "pgbouncer.enabled sets the instances' database %s itself: remove config.database.%s (use database.* for the server)" (upper $key) $key) }}{{ end }}
+{{- if has (upper $key) (list "HOST" "SSL_MODE" "NAME") }}{{ fail (printf "pgbouncer.enabled sets the instances' database %s itself: remove config.database.%s (database.host and database.sslMode are the server's; database.name names the database on both the server and PgBouncer)" (upper $key) $key) }}{{ end }}
 {{- end }}{{ end }}{{ end }}
 {{- if contains "," $.Values.database.host }}{{ fail "pgbouncer.enabled needs a single database.host" }}{{ end }}
 {{- if contains "/" $.Values.database.host }}{{ fail "pgbouncer.enabled needs database.host as host:port, not a socket" }}{{ end }}
