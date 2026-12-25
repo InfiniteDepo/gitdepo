@@ -129,12 +129,6 @@ func (e *Event) encode() (string, error) {
 	}
 }
 
-// templateData is what a payload template sees: the event, plus the channel's named secrets.
-type templateData struct {
-	Event
-	Secrets map[string]string
-}
-
 // jsonText is a string already escaped for the inside of a JSON string. For a JSON content type, a template sees
 // every text as jsonText, so that a value with a quote can't add a key; the json function still writes it right.
 type jsonText string
@@ -146,45 +140,47 @@ func escape(s string) jsonText {
 	return jsonText(b[1 : len(b)-1])
 }
 
-// jsonTemplateData is templateData with every text escaped.
-type jsonTemplateData struct {
-	Event    jsonText `json:"event"`
-	Instance jsonText `json:"instance"`
+// templateData is what a payload template sees: the event's fields by name, and the channel's named secrets. The
+// texts are strings, or jsonText for a JSON content type; every field means the same in both, and as JSON the data
+// is the default payload.
+type templateData[T ~string] struct {
+	Event    T `json:"event"`
+	Instance T `json:"instance"`
 	Policy   struct {
-		ID   int64    `json:"id"`
-		Name jsonText `json:"name"`
+		ID   int64 `json:"id"`
+		Name T     `json:"name"`
 	} `json:"policy"`
 	Run struct {
 		ID         int64      `json:"id"`
-		Status     jsonText   `json:"status"`
+		Status     T          `json:"status"`
 		StartedAt  *time.Time `json:"started_at"`
 		FinishedAt *time.Time `json:"finished_at"`
-		URL        jsonText   `json:"url"`
+		URL        T          `json:"url"`
 	} `json:"run"`
-	Summary  Summary             `json:"summary"`
-	Failures []jsonFailure       `json:"failures"`
-	Secrets  map[string]jsonText `json:"-"`
+	Summary  Summary              `json:"summary"`
+	Failures []templateFailure[T] `json:"failures"`
+	Secrets  map[string]T         `json:"-"`
 }
 
-type jsonFailure struct {
-	Repo  jsonText `json:"repo"`
-	Stage jsonText `json:"stage"`
-	Error jsonText `json:"error"`
+type templateFailure[T ~string] struct {
+	Repo  T `json:"repo"`
+	Stage T `json:"stage"`
+	Error T `json:"error"`
 }
 
-func escapedData(ev *Event, secrets map[string]string) *jsonTemplateData {
-	d := &jsonTemplateData{
-		Event: escape(ev.Event), Instance: escape(ev.Instance), Summary: ev.Summary,
-		Failures: make([]jsonFailure, 0, len(ev.Failures)), Secrets: make(map[string]jsonText, len(secrets)),
+func newTemplateData[T ~string](ev *Event, secrets map[string]string, text func(string) T) *templateData[T] {
+	d := &templateData[T]{
+		Event: text(ev.Event), Instance: text(ev.Instance), Summary: ev.Summary,
+		Failures: make([]templateFailure[T], 0, len(ev.Failures)), Secrets: make(map[string]T, len(secrets)),
 	}
-	d.Policy.ID, d.Policy.Name = ev.Policy.ID, escape(ev.Policy.Name)
-	d.Run.ID, d.Run.Status, d.Run.URL = ev.Run.ID, escape(ev.Run.Status), escape(ev.Run.URL)
+	d.Policy.ID, d.Policy.Name = ev.Policy.ID, text(ev.Policy.Name)
+	d.Run.ID, d.Run.Status, d.Run.URL = ev.Run.ID, text(ev.Run.Status), text(ev.Run.URL)
 	d.Run.StartedAt, d.Run.FinishedAt = ev.Run.StartedAt, ev.Run.FinishedAt
 	for _, f := range ev.Failures {
-		d.Failures = append(d.Failures, jsonFailure{escape(f.Repo), escape(f.Stage), escape(f.Error)})
+		d.Failures = append(d.Failures, templateFailure[T]{text(f.Repo), text(f.Stage), text(f.Error)})
 	}
 	for k, v := range secrets {
-		d.Secrets[k] = escape(v)
+		d.Secrets[k] = text(v)
 	}
 	return d
 }
@@ -387,7 +383,9 @@ func checkArg(a parse.Node) error {
 var allowedMethods = []string{"Unix"}
 
 // dataMethods are the names of every method of every type a template can reach in its data.
-var dataMethods = methodNames(map[string]bool{}, map[reflect.Type]bool{}, reflect.TypeFor[templateData](), reflect.TypeFor[jsonTemplateData]())
+// methodNames panics on a type whose methods can't be listed (an interface holds any type; a func or chan field
+// has no place in the data), so that such a field is found when the package starts, not let through.
+var dataMethods = methodNames(map[string]bool{}, map[reflect.Type]bool{}, reflect.TypeFor[templateData[string]](), reflect.TypeFor[templateData[jsonText]]())
 
 func methodNames(names map[string]bool, seen map[reflect.Type]bool, types ...reflect.Type) map[string]bool {
 	for _, t := range types {
@@ -399,7 +397,9 @@ func methodNames(names map[string]bool, seen map[reflect.Type]bool, types ...ref
 			names[m.Name] = true
 		}
 		switch t.Kind() {
-		case reflect.Pointer, reflect.Slice, reflect.Map:
+		case reflect.Interface, reflect.Func, reflect.Chan:
+			panic("notify: template data of type " + t.String() + ": its methods can't be listed")
+		case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
 			methodNames(names, seen, t.Elem())
 		case reflect.Struct:
 			for f := range t.Fields() {
@@ -457,10 +457,10 @@ func payload(tmpl, contentType string, ev *Event, secrets map[string]string) ([]
 	if err != nil {
 		return nil, err
 	}
-	var data any = templateData{Event: *ev, Secrets: secrets}
+	var data any = newTemplateData(ev, secrets, func(s string) string { return s })
 	asJSON := isJSON(contentType)
 	if asJSON {
-		data = escapedData(ev, secrets)
+		data = newTemplateData(ev, secrets, escape)
 	}
 	// this render's own budget, so that renders at the same time don't share one
 	if t, err = t.Clone(); err != nil {

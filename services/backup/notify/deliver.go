@@ -457,15 +457,18 @@ func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model
 		users = append(users, admins...)
 	}
 	if cfg.OrgOwners && ch.OwnerID != 0 {
+		// an organization whose row is gone has no owners; the others still get the mail
 		org, err := organization.GetOrgByIDIncludingTrashed(ctx, ch.OwnerID)
-		if err != nil {
+		if err != nil && !user_model.IsErrUserNotExist(err) {
 			return nil, err
 		}
-		owners, err := actingOwners(ctx, org)
-		if err != nil {
-			return nil, err
+		if err == nil {
+			owners, err := actingOwners(ctx, org)
+			if err != nil {
+				return nil, err
+			}
+			users = append(users, owners...)
 		}
-		users = append(users, owners...)
 	}
 	users = slices.DeleteFunc(users, func(u *user_model.User) bool { return !usable(u) })
 	users, err := mailer.FilterBackupRecipients(ctx, users)

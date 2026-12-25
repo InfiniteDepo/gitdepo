@@ -474,6 +474,22 @@ func TestRecipientsTrashedOrg(t *testing.T) {
 	assert.Empty(t, to)
 }
 
+// A channel whose organization row is gone has no owners to mail; site admins and listed addresses still get it.
+// Any other error of the lookup fails the delivery.
+func TestRecipientsMissingOrg(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ch := &backup_model.Channel{OwnerID: 99999, Type: backup_model.ChannelEmail}
+	cfg := &backup_model.ChannelConfig{Addresses: []string{"ops@example.com"}, SiteAdmins: true, OrgOwners: true}
+	to, err := recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ops@example.com", "user1@example.com"}, to)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = recipients(ctx, ch, &backup_model.ChannelConfig{Addresses: []string{"ops@example.com"}, OrgOwners: true})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 // A template that builds many values below the limit of one is refused when it's saved (the sample has every
 // failure an event can carry), and one stored anyway stops early when it's sent.
 func TestCostlyTemplate(t *testing.T) {

@@ -4,6 +4,8 @@
 package notify
 
 import (
+	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -409,4 +411,52 @@ func TestPrintArgLimit(t *testing.T) {
 		_, err := payload(tmpl, "text/plain", &ev, nil)
 		require.Error(t, err, tmpl)
 	}
+}
+
+// A field means the same in every content type: .Event is the event's name, never the whole event, and the whole
+// data as JSON is the default payload (no secrets).
+func TestTemplateFields(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppURL, "https://git.example.com/")()
+	ev := failedEvent()
+	ev.normalize()
+	secrets := map[string]string{"key": "s3cret-value"}
+	want := []string{"backup.failed", "https://git.example.com", `nightly-"platform"`, "failed"}
+
+	b, err := payload("{{.Event}}\n{{.Instance}}\n{{.Policy.Name}}\n{{.Run.Status}}", "text/plain", &ev, secrets)
+	require.NoError(t, err)
+	assert.Equal(t, strings.Join(want, "\n"), string(b))
+
+	b, err = payload(`["{{.Event}}","{{.Instance}}","{{.Policy.Name}}","{{.Run.Status}}"]`, "application/json", &ev, secrets)
+	require.NoError(t, err)
+	assert.Equal(t, `["backup.failed","https://git.example.com","nightly-\"platform\"","failed"]`, string(b))
+
+	def, err := payload("", "", &ev, nil)
+	require.NoError(t, err)
+	for _, contentType := range []string{"text/plain", "application/json"} {
+		b, err = payload(`{{json .}}`, contentType, &ev, secrets)
+		require.NoError(t, err, contentType)
+		assert.JSONEq(t, string(def), string(b), contentType)
+		assert.NotContains(t, string(b), "s3cret", contentType)
+	}
+}
+
+// A data type whose methods can't be listed (an interface holds any type) is refused when the package starts,
+// instead of letting its methods through the field check.
+func TestMethodNamesFailsClosed(t *testing.T) {
+	for _, typ := range []any{
+		struct{ V any }{},
+		struct{ F func() string }{},
+		struct{ C chan string }{},
+		struct{ M map[string]fmt.Stringer }{},
+		struct{ S []*any }{},
+	} {
+		assert.Panics(t, func() { methodNames(map[string]bool{}, map[reflect.Type]bool{}, reflect.TypeOf(typ)) }, "%T", typ)
+	}
+	assert.NotPanics(t, func() {
+		methodNames(map[string]bool{}, map[reflect.Type]bool{}, reflect.TypeOf(struct {
+			T *time.Time
+			M map[string][]jsonText
+			u any
+		}{}))
+	})
 }
