@@ -115,6 +115,21 @@ func toIssue(ctx context.Context, doer *user_model.User, issue *issues_model.Iss
 		apiIssue.Deadline = issue.DeadlineUnix.AsTimePtr()
 	}
 
+	if !issue.IsPull && issue.Repo != nil && issue.Repo.Owner.IsOrganization() {
+		if err := issue.LoadIssueType(ctx); err != nil {
+			return &api.Issue{}
+		}
+		if issue.Type != nil {
+			apiIssue.Type = ToIssueType(issue.Type)
+		}
+		if err := issue.LoadFieldValues(ctx); err != nil {
+			return &api.Issue{}
+		}
+		if len(issue.FieldValues) > 0 {
+			apiIssue.Fields = ToIssueFieldValues(issue.FieldValues)
+		}
+	}
+
 	return apiIssue
 }
 

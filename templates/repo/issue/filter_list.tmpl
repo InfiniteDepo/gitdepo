@@ -1,6 +1,24 @@
 <!-- Label -->
 {{template "shared/label_filter" .}}
 
+{{if .IssueTypes}}
+<!-- Issue type -->
+<div class="list-header-issue-type ui dropdown jump item">
+	<span class="text">
+		{{ctx.Locale.Tr "repo.issues.filter_issue_type"}}
+	</span>
+	{{svg "octicon-triangle-down" 14 "dropdown icon"}}
+	<div class="menu">
+		<a rel="nofollow" class="{{if not $.IssueTypeID}}active selected {{end}}item" href="?q={{$.Keyword}}&type={{$.ViewType}}&sort={{$.SortType}}&state={{$.State}}&labels={{$.SelectLabels}}&milestone={{$.MilestoneID}}&project={{$.ProjectID}}&assignee={{$.AssigneeID}}&poster={{$.PosterID}}{{if $.ShowArchivedLabels}}&archived=true{{end}}">{{ctx.Locale.Tr "repo.issues.filter_issue_type_all"}}</a>
+		{{range .IssueTypes}}
+			<a rel="nofollow" class="{{if eq $.IssueTypeID .ID}}active selected {{end}}item" href="?q={{$.Keyword}}&type={{$.ViewType}}&sort={{$.SortType}}&state={{$.State}}&labels={{$.SelectLabels}}&milestone={{$.MilestoneID}}&project={{$.ProjectID}}&assignee={{$.AssigneeID}}&poster={{$.PosterID}}{{if $.ShowArchivedLabels}}&archived=true{{end}}&issue_type={{.ID}}">
+				{{template "repo/issue/issue_type" .}}
+			</a>
+		{{end}}
+	</div>
+</div>
+{{end}}
+
 {{if not .Milestone}}
 <!-- Milestone -->
 <div class="list-header-milestone ui {{if not (or .OpenMilestones .ClosedMilestones)}}disabled{{end}} dropdown jump item">

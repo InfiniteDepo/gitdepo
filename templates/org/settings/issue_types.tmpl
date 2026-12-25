@@ -1,0 +1,67 @@
+{{template "org/settings/layout_head" (dict "ctxData" . "pageClass" "organization settings issue-types")}}
+	<div class="org-setting-content">
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "org.settings.issue_types"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "org.settings.issue_types_desc"}}</p>
+			{{range .IssueTypes}}
+				<div class="flex-item issue-type-item">
+					<form class="ui form tw-flex tw-flex-wrap tw-gap-2 tw-items-end" method="post" action="{{$.OrgLink}}/settings/issue_types/type">
+						<input type="hidden" name="id" value="{{.ID}}">
+						<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_name"}}<input name="name" value="{{.Name}}" maxlength="50" required></label></div>
+						<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_icon"}}
+							<select name="icon">{{$icon := .Icon}}{{range $.IssueTypeIcons}}<option value="{{.}}"{{if eq . $icon}} selected{{end}}>{{.}}</option>{{end}}</select>
+						</label></div>
+						<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_color"}}<input name="color" value="{{.Color}}" maxlength="7" placeholder="#rrggbb"></label></div>
+						<span class="tw-self-center">{{template "repo/issue/issue_type" .}}</span>
+						<button class="ui small primary button">{{ctx.Locale.Tr "save"}}</button>
+					</form>
+					<form method="post" action="{{$.OrgLink}}/settings/issue_types/type/delete">
+						<input type="hidden" name="id" value="{{.ID}}">
+						<button class="ui small red button">{{ctx.Locale.Tr "remove"}}</button>
+					</form>
+				</div>
+			{{end}}
+			<div class="divider"></div>
+			<form class="ui form tw-flex tw-flex-wrap tw-gap-2 tw-items-end new-issue-type" method="post" action="{{.OrgLink}}/settings/issue_types/type">
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_name"}}<input name="name" maxlength="50" required></label></div>
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_icon"}}
+					<select name="icon">{{range .IssueTypeIcons}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+				</label></div>
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_color"}}<input name="color" maxlength="7" placeholder="#rrggbb"></label></div>
+				<button class="ui small primary button">{{ctx.Locale.Tr "org.settings.issue_types_add"}}</button>
+			</form>
+		</div>
+
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "org.settings.issue_fields"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "org.settings.issue_fields_desc"}}</p>
+			{{range .IssueFields}}
+				<div class="flex-item issue-field-item">
+					<form class="ui form tw-flex tw-flex-wrap tw-gap-2 tw-items-end" method="post" action="{{$.OrgLink}}/settings/issue_types/field">
+						<input type="hidden" name="id" value="{{.ID}}">
+						<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_name"}}<input name="name" value="{{.Name}}" maxlength="50" required></label></div>
+						<span class="tw-self-center">{{template "org/settings/issue_field_type" .Type}}</span>
+						{{if eq .Type "single_select"}}
+							<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_field_options"}}<textarea name="options" rows="3">{{range .Options}}{{.Name}}
+{{end}}</textarea></label></div>
+						{{end}}
+						<button class="ui small primary button">{{ctx.Locale.Tr "save"}}</button>
+					</form>
+					<form method="post" action="{{$.OrgLink}}/settings/issue_types/field/delete">
+						<input type="hidden" name="id" value="{{.ID}}">
+						<button class="ui small red button">{{ctx.Locale.Tr "remove"}}</button>
+					</form>
+				</div>
+			{{end}}
+			<div class="divider"></div>
+			<form class="ui form tw-flex tw-flex-wrap tw-gap-2 tw-items-end new-issue-field" method="post" action="{{.OrgLink}}/settings/issue_types/field">
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_types_name"}}<input name="name" maxlength="50" required></label></div>
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_field_type"}}
+					<select name="type">{{range .IssueFieldTypes}}<option value="{{.}}">{{template "org/settings/issue_field_type" .}}</option>{{end}}</select>
+				</label></div>
+				<div class="field"><label>{{ctx.Locale.Tr "org.settings.issue_field_options"}}<textarea name="options" rows="3" placeholder="{{ctx.Locale.Tr "org.settings.issue_field_options_hint"}}"></textarea></label></div>
+				<button class="ui small primary button">{{ctx.Locale.Tr "org.settings.issue_fields_add"}}</button>
+			</form>
+		</div>
+	</div>
+{{template "org/settings/layout_footer" .}}

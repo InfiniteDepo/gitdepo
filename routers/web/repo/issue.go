@@ -189,6 +189,29 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		mileIDs = []int64{milestoneID}
 	}
 
+	// issue types of the repository's owner, only on issue lists; the filter is a database query (not indexed)
+	var issueTypeID int64
+	if !isPullOption.ValueOrZeroValue() && ctx.Repo.Owner.IsOrganization() {
+		issueTypes, err := issues_model.GetIssueTypesByOrgID(ctx, repo.OwnerID)
+		if err != nil {
+			ctx.ServerError("GetIssueTypesByOrgID", err)
+			return
+		}
+		ctx.Data["IssueTypes"] = issueTypes
+		if id := ctx.FormInt64("issue_type"); id > 0 {
+			for _, t := range issueTypes {
+				if t.ID == id {
+					issueTypeID = id
+					ctx.Data["IssueType"] = t
+				}
+			}
+			if issueTypeID == 0 {
+				issueTypeID = -1 // a type of no issue: nothing matches
+			}
+		}
+	}
+	ctx.Data["IssueTypeID"] = issueTypeID
+
 	var issueStats *issues_model.IssueStats
 	statsOpts := &issues_model.IssuesOptions{
 		RepoIDs:           []int64{repo.ID},
@@ -202,6 +225,7 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		ReviewedID:        reviewedID,
 		IsPull:            isPullOption,
 		IssueIDs:          nil,
+		TypeID:            issueTypeID,
 	}
 	if keyword != "" {
 		allIssueIDs, _, err := issueIDsFromSearch(ctx, keyword, statsOpts)
@@ -269,7 +293,7 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 
 	var issues issues_model.IssueList
 	{
-		ids, opts, err := issueIDsFromSearch(ctx, keyword, &issues_model.IssuesOptions{
+		listOpts := &issues_model.IssuesOptions{
 			Paginator: &db.ListOptions{
 				Page:     pager.Paginater.Current(),
 				PageSize: setting.UI.IssuePagingNum,
@@ -286,27 +310,42 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			IsPull:            isPullOption,
 			LabelIDs:          labelIDs,
 			SortType:          sortType,
-		})
-		if err != nil {
-			if issue_indexer.IsAvailable(ctx) {
-				ctx.ServerError("issueIDsFromSearch", err)
+		}
+		var ids []int64
+		if issueTypeID != 0 {
+			// filtered by type in the database, among the issues the keyword found
+			listOpts.TypeID = issueTypeID
+			listOpts.IssueIDs = statsOpts.IssueIDs
+			if keyword == "" || len(listOpts.IssueIDs) > 0 {
+				if ids, _, err = issues_model.IssueIDs(ctx, listOpts); err != nil {
+					ctx.ServerError("IssueIDs", err)
+					return
+				}
+			}
+		} else {
+			var opts *issue_indexer.SearchOptions
+			ids, opts, err = issueIDsFromSearch(ctx, keyword, listOpts)
+			if err != nil {
+				if issue_indexer.IsAvailable(ctx) {
+					ctx.ServerError("issueIDsFromSearch", err)
+					return
+				}
+				ctx.Data["IssueIndexerUnavailable"] = true
 				return
 			}
-			ctx.Data["IssueIndexerUnavailable"] = true
-			return
+
+			// The values of these parameters may have been changed
+			// depending on the query syntax
+			isShowClosed = opts.IsClosed
+			sortType = opts.SortBy.ToIssueSort()
+			posterID = opts.PosterID.ValueOrZeroValue()
+			assigneeID = opts.AssigneeID.ValueOrZeroValue()
 		}
 		issues, err = issues_model.GetIssuesByIDs(ctx, ids, true)
 		if err != nil {
 			ctx.ServerError("GetIssuesByIDs", err)
 			return
 		}
-
-		// The values of these parameters may have been changed
-		// depending on the query syntax
-		isShowClosed = opts.IsClosed
-		sortType = opts.SortBy.ToIssueSort()
-		posterID = opts.PosterID.ValueOrZeroValue()
-		assigneeID = opts.AssigneeID.ValueOrZeroValue()
 	}
 
 	approvalCounts, err := issues.GetApprovalCounts(ctx)
@@ -488,6 +527,7 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 	pager.AddParam(ctx, "project", "ProjectID")
 	pager.AddParam(ctx, "assignee", "AssigneeID")
 	pager.AddParam(ctx, "poster", "PosterID")
+	pager.AddParam(ctx, "issue_type", "IssueTypeID")
 	pager.AddParam(ctx, "archived", "ShowArchivedLabels")
 
 	ctx.Data["Page"] = pager
@@ -2402,6 +2442,10 @@ func ViewIssue(ctx *context.Context) {
 	ctx.Data["SignInLink"] = setting.AppSubURL + "/user/login?redirect_to=" + url.QueryEscape(ctx.Data["Link"].(string))
 	ctx.Data["IsIssuePoster"] = ctx.IsSigned && issue.IsPoster(ctx.Doer.ID)
 	ctx.Data["HasIssuesOrPullsWritePermission"] = ctx.Repo.CanWriteIssuesOrPulls(issue.IsPull)
+	prepareIssueTypeFields(ctx, issue)
+	if ctx.Written() {
+		return
+	}
 	ctx.Data["HasProjectsWritePermission"] = ctx.Repo.CanWrite(unit.TypeProjects)
 	ctx.Data["IsRepoAdmin"] = ctx.IsSigned && (ctx.Repo.IsAdmin() || ctx.Doer.IsAdmin)
 	ctx.Data["LockReasons"] = setting.Repository.Issue.LockReasons

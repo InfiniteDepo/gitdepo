@@ -24,6 +24,7 @@ import (
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
@@ -758,6 +759,15 @@ func CreateIssue(ctx *context.APIContext) {
 		form.Labels = make([]int64, 0)
 	}
 
+	var typeName *string
+	if form.Type != "" {
+		typeName = &form.Type
+	}
+	typeAndFields := checkIssueTypeAndFields(ctx, false, typeName, form.Fields)
+	if ctx.Written() {
+		return
+	}
+
 	if err := issue_service.NewIssue(ctx, ctx.Repo().Repository, issue, form.Labels, nil, assigneeIDs); err != nil {
 		if errors.Is(err, user_model.ErrBlockedByUser) {
 			ctx.Error(http.StatusForbidden, "BlockedByUser", err)
@@ -767,6 +777,11 @@ func CreateIssue(ctx *context.APIContext) {
 			return
 		}
 		ctx.Error(http.StatusInternalServerError, "NewIssue", err)
+		return
+	}
+
+	if err := typeAndFields.Apply(ctx, issue); err != nil {
+		ctx.InternalServerError(err)
 		return
 	}
 
@@ -841,6 +856,11 @@ func EditIssue(ctx *context.APIContext) {
 	err := issue.LoadAttributes(ctx)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadAttributes", err)
+		return
+	}
+
+	typeAndFields := checkIssueTypeAndFields(ctx, issue.IsPull, form.Type, form.Fields)
+	if ctx.Written() {
 		return
 	}
 
@@ -933,6 +953,11 @@ func EditIssue(ctx *context.APIContext) {
 			return
 		}
 	}
+	if err := typeAndFields.Apply(ctx, issue); err != nil {
+		ctx.InternalServerError(err)
+		return
+	}
+
 	if form.State != nil {
 		if issue.IsPull {
 			if err := issue.LoadPullRequest(ctx); err != nil {
@@ -1073,4 +1098,30 @@ func UpdateIssueDeadline(ctx *context.APIContext) {
 	}
 
 	ctx.JSON(http.StatusCreated, api.IssueDeadline{Deadline: &deadline})
+}
+
+// checkIssueTypeAndFields checks a change of the type (by name, nil = unchanged) and field values (by field name)
+// of an issue of the repository: only people who can write issues may set them (403), and the names and values must
+// be valid for the repository's owner (422).
+func checkIssueTypeAndFields(ctx *context.APIContext, isPull bool, typeName *string, fields map[string]string) *issue_service.TypeAndFields {
+	if typeName != nil || len(fields) > 0 {
+		if !ctx.Repo().CanWriteIssuesOrPulls(isPull) {
+			ctx.Error(http.StatusForbidden, "", "setting the type or fields needs write access to issues")
+			return nil
+		}
+	}
+	repo := ctx.Repo().Repository
+	typeID, values, err := issue_service.ResolveIssueTypeAndFields(ctx, repo.OwnerID, typeName, fields)
+	if err == nil {
+		var c *issue_service.TypeAndFields
+		if c, err = issue_service.CheckIssueTypeAndFields(ctx, repo, isPull, typeID, values); err == nil {
+			return c
+		}
+	}
+	if errors.Is(err, util.ErrInvalidArgument) {
+		ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+	} else {
+		ctx.InternalServerError(err)
+	}
+	return nil
 }
