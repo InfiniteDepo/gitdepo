@@ -1,0 +1,8 @@
+<div class="side {{.class}}">
+	<p class="side-header">{{.label}}</p>
+	{{if .blob}}
+		<iframe class="external-render" src="{{.src}}" title="{{.label}}" sandbox="allow-scripts" loading="lazy" width="100%" height="300" frameborder="0"></iframe>
+	{{else}}
+		<p class="text grey">{{ctx.Locale.Tr "repo.diff.drawio.none"}}</p>
+	{{end}}
+</div>

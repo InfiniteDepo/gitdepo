@@ -57,3 +57,32 @@ func TestExtensions(t *testing.T) {
 	setting.DrawioEnabled = false
 	assert.Empty(t, Renderer{}.Extensions())
 }
+
+func TestEmbedRepoLink(t *testing.T) {
+	defer test.MockVariableValue(&setting.DrawioEnabled, true)()
+	defer test.MockVariableValue(&setting.AppURL, "https://example.com/sub/")()
+	defer test.MockVariableValue(&setting.AppSubURL, "/sub")()
+
+	for _, c := range []struct{ base, dest, want string }{
+		{"/sub/o/r", "/sub/o/r/media/branch/main/docs/a.drawio", "/sub/o/r"},
+		{"/sub/o/r/", "/sub/o/r/src/tag/v1/a.DRAWIO", "/sub/o/r"},
+		{"/sub/o/p/r", "/sub/o/p/r/raw/commit/abc/a.drawio.xml?x=1#y", "/sub/o/p/r"},
+		{"https://example.com/sub/o/r/", "https://example.com/sub/o/r/media/branch/main/a.drawio", "/sub/o/r"},
+		{"/sub/o/r", "https://example.com/sub/o/r/src/branch/main/a.drawio", "/sub/o/r"},
+		// not a diagram, not this repository or not a file link
+		{"/sub/o/r", "/sub/o/r/media/branch/main/a.drawio.svg", ""},
+		{"/sub/o/r", "/sub/o/r2/media/branch/main/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/other/media/branch/main/a.drawio", ""},
+		{"/sub/o/r", "https://evil.example/sub/o/r/media/branch/main/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/r/wiki/raw/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/r/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/r/media/blob/a.drawio", ""},
+		{"/sub/o/r", "/sub/o/r/src/branch/main/../../../x/y/src/branch/main/a.drawio", ""},
+		{"", "/sub/o/r/media/branch/main/a.drawio", ""},
+	} {
+		assert.Equal(t, c.want, EmbedRepoLink(c.base, c.dest), "%s %s", c.base, c.dest)
+	}
+
+	setting.DrawioEnabled = false
+	assert.Empty(t, EmbedRepoLink("/sub/o/r", "/sub/o/r/media/branch/main/a.drawio"))
+}

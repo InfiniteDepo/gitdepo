@@ -1,0 +1,9 @@
+{{/* both sides are served by the "/render" route in a sandboxed iframe, on an opaque origin */}}
+<tr>
+	<td colspan="2">
+		<div class="drawio-diff">
+			{{template "repo/diff/drawio_side" dict "class" "drawio-diff-before" "blob" .blobBase "label" (ctx.Locale.Tr "repo.diff.file_before") "src" (print .root.BeforeRenderPath "/" (PathEscapeSegments .file.OldName))}}
+			{{template "repo/diff/drawio_side" dict "class" "drawio-diff-after" "blob" .blobHead "label" (ctx.Locale.Tr "repo.diff.file_after") "src" (print .root.RenderPath "/" (PathEscapeSegments .file.Name))}}
+		</div>
+	</td>
+</tr>

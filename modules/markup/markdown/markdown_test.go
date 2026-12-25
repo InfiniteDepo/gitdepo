@@ -1599,3 +1599,45 @@ func TestCodeblockLanguageTransformation(t *testing.T) {
 </code></pre>`,
 	)
 }
+
+func TestRender_DrawioImages(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppURL, AppURL)()
+	defer test.MockVariableValue(&setting.DrawioEnabled, true)()
+
+	render := func(input string, isWiki bool) string {
+		buffer, err := markdown.RenderString(&markup.RenderContext{
+			Ctx:    git.DefaultContext,
+			Links:  markup.Links{Base: "/gogits/gogs", BranchPath: "branch/main", TreePath: "docs"},
+			IsWiki: isWiki,
+		}, input)
+		require.NoError(t, err)
+		return strings.TrimSpace(string(buffer))
+	}
+
+	assert.Equal(t,
+		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="/gogits/gogs/media/branch/main/docs/arch.drawio" rel="nofollow">Arch &amp; co</a></p>`,
+		render("![Arch & co](arch.drawio)", false))
+	assert.Equal(t,
+		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="/gogits/gogs/media/branch/main/arch.drawio.xml" title="T" rel="nofollow">arch.drawio.xml</a></p>`,
+		render("![][d]\n\n[d]: /arch.drawio.xml \"T\"", false))
+	assert.Equal(t,
+		`<p><a class="drawio-embed" data-repo-link="/gogits/gogs" href="`+AppURL+`gogits/gogs/src/branch/main/a.drawio" rel="nofollow">x</a></p>`,
+		render("![x]("+AppURL+"gogits/gogs/src/branch/main/a.drawio)", false))
+
+	// images of other repositories, the wiki, inside links and other formats stay images
+	for _, input := range []string{
+		"![x](" + AppURL + "other/repo/src/branch/main/a.drawio)",
+		"[![x](a.drawio)](https://example.com)",
+		"![x](a.drawio.svg)",
+	} {
+		assert.Contains(t, render(input, false), "<img ", input)
+	}
+	assert.NotContains(t, render("![x](a.drawio)", true), "drawio-embed")
+
+	// raw HTML can't smuggle anything but a path into the attribute
+	out := render(`<a class="drawio-embed" data-repo-link="javascript:alert(1)" href="/x">y</a>`, false)
+	assert.NotContains(t, out, "data-repo-link")
+
+	setting.DrawioEnabled = false
+	assert.Contains(t, render("![x](a.drawio)", false), "<img ")
+}
