@@ -452,6 +452,52 @@ func TestRecipientsTwoFactor(t *testing.T) {
 	assert.Equal(t, []string{"user1@example.com"}, to)
 }
 
+// An organization in the trash still has owners to mail.
+func TestRecipientsTrashedOrg(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE `user` SET trashed_unix = 1 WHERE id = 3")
+	require.NoError(t, err)
+	to, err := recipients(t.Context(), &backup_model.Channel{OwnerID: 3, Type: backup_model.ChannelEmail}, &backup_model.ChannelConfig{OrgOwners: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user2@example.com"}, to)
+}
+
+// A template that builds many values below the limit of one is refused when it's saved (the sample has every
+// failure an event can carry), and one stored anyway stops early when it's sent.
+func TestCostlyTemplate(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	t.Cleanup(test.MockVariableValue(&setting.Webhook.AllowedHostList, "loopback"))
+	srv, got := receiver(t)
+	costly := `{{range .Failures}}` + strings.Repeat(`{{if len (printf "%q%q" $.Failures $.Failures)}}{{end}}`, 280) + `{{end}}{}`
+	require.LessOrEqual(t, len(costly), maxTemplate)
+
+	// one such value for each failure is too much already, and the same template without the range is fine
+	c := httpChannel(t, "pager", srv.URL, "")
+	for _, tmpl := range []string{costly, `{{range .Failures}}{{if len (printf "%q%q" $.Failures $.Failures)}}{{end}}{{end}}{}`} {
+		_, err := Save(t.Context(), c.ID, Input{Template: new(tmpl)})
+		require.ErrorIs(t, err, util.ErrInvalidArgument)
+	}
+	_, err := Save(t.Context(), c.ID, Input{Template: new(`{{if len (printf "%q%q" $.Failures $.Failures)}}{{end}}{}`)})
+	require.NoError(t, err)
+
+	c, err = backup_model.GetChannel(t.Context(), c.ID)
+	require.NoError(t, err)
+	cfg, err := c.ParseConfig()
+	require.NoError(t, err)
+	cfg.Template = costly
+	require.NoError(t, c.SetConfig(cfg))
+	require.NoError(t, backup_model.UpdateChannel(t.Context(), c))
+	require.NoError(t, Notify(t.Context(), []int64{c.ID}, *fullEvent(t)))
+	start := time.Now()
+	used := allocated(func() { require.NoError(t, deliver(t.Context(), onlyDelivery(t, c.ID).ID)) })
+	assert.Less(t, used, uint64(16<<20))
+	assert.Less(t, time.Since(start), 2*time.Second)
+	d := onlyDelivery(t, c.ID)
+	assert.Equal(t, backup_model.DeliveryFailed, d.Status)
+	assert.Equal(t, ClassTemplate, d.Class)
+	assert.Empty(t, got())
+}
+
 // A template that builds a large value is refused when it's saved, and one stored anyway when it's sent; the sample
 // is rendered outside the transaction of the save.
 func TestGrowingTemplate(t *testing.T) {

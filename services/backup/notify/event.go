@@ -188,15 +188,24 @@ func escapedData(ev *Event, secrets map[string]string) *jsonTemplateData {
 	return d
 }
 
-// capped refuses a value longer than the largest payload, so that nested calls can't build a large one in memory.
-func capped(s string) (string, error) {
-	if len(s) > maxPayload {
+// maxWork is the most bytes the functions of one render may return, all calls together: a template can call them
+// thousands of times, for each failure, and throw the results away.
+const maxWork = 1 << 20
+
+// budget is what one render has left of maxWork.
+type budget struct{ left int }
+
+// capped refuses a value longer than the largest payload, so that nested calls can't build a large one in memory,
+// and any value once the render's budget is spent.
+func (b *budget) capped(s string) (string, error) {
+	if b.left -= len(s); b.left < 0 || len(s) > maxPayload {
 		return "", errors.New("value too large")
 	}
 	return s, nil
 }
 
-// maxPrintArgs is the most arguments print, printf and println take: each can be as long as the stored event.
+// maxPrintArgs is the most values print, printf and println take, a piped one included and printf's format not:
+// each can be as long as the stored event.
 const maxPrintArgs = 8
 
 // checkFormat refuses a width or precision: "%01000000d" would make a megabyte out of ten bytes.
@@ -221,35 +230,42 @@ func printArgs(a []any) error {
 	return nil
 }
 
-// templateFuncs are the functions a template may call (see allowedFuncs); those that return a text cap it.
-var templateFuncs = template.FuncMap{
-	// json writes a value as JSON, so that a name with a quote can't break the payload
-	"json": func(v any) (string, error) {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return "", err
-		}
-		return capped(string(b))
-	},
-	"printf": func(format string, a ...any) (string, error) {
-		if err := cmp.Or(checkFormat(format), printArgs(a)); err != nil {
-			return "", err
-		}
-		return capped(fmt.Sprintf(format, a...))
-	},
-	"print": func(a ...any) (string, error) {
-		if err := printArgs(a); err != nil {
-			return "", err
-		}
-		return capped(fmt.Sprint(a...))
-	},
-	"println": func(a ...any) (string, error) {
-		if err := printArgs(a); err != nil {
-			return "", err
-		}
-		return capped(fmt.Sprintln(a...))
-	},
+// funcs are the functions a template may call (see allowedFuncs); those that return a text cap it and take it
+// from the budget.
+func (b *budget) funcs() template.FuncMap {
+	capped := b.capped
+	return template.FuncMap{
+		// json writes a value as JSON, so that a name with a quote can't break the payload
+		"json": func(v any) (string, error) {
+			b, err := json.Marshal(v)
+			if err != nil {
+				return "", err
+			}
+			return capped(string(b))
+		},
+		"printf": func(format string, a ...any) (string, error) {
+			if err := cmp.Or(checkFormat(format), printArgs(a)); err != nil {
+				return "", err
+			}
+			return capped(fmt.Sprintf(format, a...))
+		},
+		"print": func(a ...any) (string, error) {
+			if err := printArgs(a); err != nil {
+				return "", err
+			}
+			return capped(fmt.Sprint(a...))
+		},
+		"println": func(a ...any) (string, error) {
+			if err := printArgs(a); err != nil {
+				return "", err
+			}
+			return capped(fmt.Sprintln(a...))
+		},
+	}
 }
+
+// templateFuncs are the functions a template is parsed with. They have no budget: a render binds its own.
+var templateFuncs = new(budget).funcs()
 
 // allowedFuncs are templateFuncs and the built-in functions that can't make a value longer. Not allowed: html, js
 // and urlquery (each call can make its own result longer), slice and call.
@@ -325,7 +341,12 @@ func checkPipe(p *parse.PipeNode, rangeDecl bool) error {
 		}
 		// what the print functions refuse when called is refused here where it can be seen
 		if isFunc && strings.HasPrefix(fn.Ident, "print") {
-			if err := printArgs(make([]any, len(c.Args)-1)); err != nil {
+			// counted as when called: with the value piped in, without printf's format
+			values := len(c.Args) - 1 + min(i, 1)
+			if fn.Ident == "printf" {
+				values = max(values-1, 0)
+			}
+			if err := printArgs(make([]any, values)); err != nil {
 				return util.NewInvalidArgumentErrorf("payload template: %s: %v", fn.Ident, err)
 			}
 			if format, ok := c.Args[min(1, len(c.Args)-1)].(*parse.StringNode); ok && fn.Ident == "printf" {
@@ -393,6 +414,11 @@ func payload(tmpl, contentType string, ev *Event, secrets map[string]string) ([]
 	if asJSON {
 		data = escapedData(ev, secrets)
 	}
+	// this render's own budget, so that renders at the same time don't share one
+	if t, err = t.Clone(); err != nil {
+		return nil, err
+	}
+	t.Funcs((&budget{left: maxWork}).funcs())
 	var buf bytes.Buffer
 	if err := t.Execute(&limitedWriter{w: &buf, n: maxPayload}, data); err != nil {
 		return nil, errTemplate
@@ -423,7 +449,8 @@ func sampleEvent(event string) *Event {
 }
 
 // ValidateTemplate checks a payload template when it's saved: it must parse, render the sample event with the
-// named secrets (and no other), and, for a JSON content type, render valid JSON.
+// named secrets (and no other), with one failure and with as many and as long as a stored event holds, and, for a
+// JSON content type, render valid JSON.
 func ValidateTemplate(tmpl, contentType string, secretNames []string) error {
 	if tmpl == "" {
 		return nil
@@ -435,9 +462,15 @@ func ValidateTemplate(tmpl, contentType string, secretNames []string) error {
 	ev := sampleEvent(EventBackupFailed)
 	ev.Failures = []Failure{{Repo: `org/re"po`, Stage: "upload", Error: `an "error"`}}
 	_, err := payload(tmpl, contentType, ev, secrets)
+	if err == nil {
+		for len(ev.Failures) < maxFailures {
+			ev.Failures = append(ev.Failures, Failure{Repo: strings.Repeat("r", 100) + `"`, Stage: "upload", Error: strings.Repeat("e", 370) + `"`})
+		}
+		_, err = payload(tmpl, contentType, ev, secrets)
+	}
 	switch {
 	case errors.Is(err, errTemplate):
-		return util.NewInvalidArgumentErrorf("the payload template fails on a sample event (unknown field or secret?)")
+		return util.NewInvalidArgumentErrorf("the payload template fails on a sample event (unknown field or secret, or values of more than %d bytes in total?)", maxWork)
 	case errors.Is(err, errNotJSON):
 		return util.NewInvalidArgumentErrorf("the payload template does not render valid JSON")
 	}

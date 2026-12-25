@@ -440,7 +440,7 @@ func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model
 		if err := team.LoadMembers(ctx); err != nil {
 			return nil, err
 		}
-		org, err := organization.GetOrgByID(ctx, ch.OwnerID)
+		org, err := organization.GetOrgByIDIncludingTrashed(ctx, ch.OwnerID)
 		if err != nil {
 			return nil, err
 		}

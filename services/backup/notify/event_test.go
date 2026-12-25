@@ -253,3 +253,114 @@ func TestTemplateGrowth(t *testing.T) {
 		assert.Equal(t, want, string(b), tmpl)
 	}
 }
+
+// fullEvent is an event with the most failures, about as large as a stored event gets.
+func fullEvent(t *testing.T) *Event {
+	ev := failedEvent()
+	ev.Failures = nil
+	for range maxFailures {
+		ev.Failures = append(ev.Failures, Failure{Repo: strings.Repeat("r", 100), Stage: "upload", Error: strings.Repeat("e", 370) + `"`})
+	}
+	data, err := ev.encode()
+	require.NoError(t, err)
+	require.Len(t, ev.Failures, maxFailures)
+	require.Greater(t, len(data), maxData*3/4)
+	return &ev
+}
+
+// One render has one budget for everything its functions return, so a template that builds many values just under
+// the limit of one, for each failure, stops early; the save checks it with a full list of failures.
+func TestTemplateWorkBudget(t *testing.T) {
+	ev := fullEvent(t)
+	fill := func(action string) string {
+		return `{{range .Failures}}` + strings.Repeat(action, (maxTemplate-32)/len(action)) + `{{end}}`
+	}
+	probes := []string{
+		// cheap with one failure, far too much with a hundred
+		`{{range .Failures}}{{if len (printf "%q%q" $.Failures $.Failures)}}{{end}}{{end}}`,
+		fill(`{{if len (printf "%q%q" $.Failures $.Failures)}}{{end}}`),
+		fill(`{{if len (print $.Failures $.Failures $.Failures)}}{{end}}`),
+		fill(`{{if len (println $.Failures $.Failures $.Failures)}}{{end}}`),
+		fill(`{{if len (json $.Failures)}}{{end}}`),
+		fill(`{{if len (printf "%x" (printf "%x" (json $.Failures)))}}{{end}}`),
+	}
+	for _, tmpl := range probes {
+		for _, ct := range []string{"text/plain", "application/json"} {
+			require.NoError(t, CheckTemplate(tmpl))
+			var sendErr, saveErr error
+			start := time.Now()
+			got := allocated(func() {
+				saveErr = ValidateTemplate(tmpl, ct, nil)
+				_, sendErr = payload(tmpl, ct, ev, nil)
+			})
+			require.ErrorIs(t, saveErr, util.ErrInvalidArgument, tmpl[:80])
+			require.ErrorIs(t, sendErr, errTemplate, tmpl[:80])
+			assert.Less(t, got, uint64(32<<20), tmpl[:80]) // two renders: the budget each, the last value and its buffers
+			assert.Less(t, time.Since(start), 2*time.Second, tmpl[:80])
+		}
+	}
+
+	// a payload that lists every failure stays far below the budget
+	for tmpl, ct := range map[string]string{
+		`{{range .Failures}}{{json .}}{{printf "%s: %s\n" .Repo .Error}}{{end}}`:               "text/plain",
+		`[{{range $i, $f := .Failures}}{{if $i}},{{end}}{{json $f}}{{end}}]`:                   "application/json",
+		`{"text":"{{range .Failures}}{{print .Repo " " .Stage}} {{.Error}}; {{end}}","n":100}`: "application/json",
+	} {
+		require.NoError(t, ValidateTemplate(tmpl, ct, nil), tmpl)
+		_, err := payload(tmpl, ct, ev, nil)
+		require.NoError(t, err, tmpl)
+	}
+
+	// each render has its own budget: renders at the same time, each using most of one, all pass
+	most := `{{range .Failures}}{{if len (printf "%s" .Error)}}{{end}}{{end}}` + strings.Repeat(`{{if len (json $.Failures)}}{{end}}`, 12)
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() {
+			_, err := payload(most, "text/plain", ev, nil)
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		require.NoError(t, <-errs)
+	}
+	// and a few more values are too many
+	_, err := payload(most+strings.Repeat(`{{if len (json $.Failures)}}{{end}}`, 12), "text/plain", ev, nil)
+	require.ErrorIs(t, err, errTemplate)
+}
+
+// print, printf and println take at most maxPrintArgs values (printf's format is not one of them), counted the
+// same way when the template is saved and when it is rendered; a piped value is one of them.
+func TestPrintArgLimit(t *testing.T) {
+	ev := failedEvent()
+	ev.normalize()
+	args := func(n int) string { return strings.Repeat(" 1", n) }
+	verbs := func(n int) string { return strings.Repeat("%d", n) }
+	for tmpl, want := range map[string]string{
+		`{{printf "` + verbs(maxPrintArgs) + `"` + args(maxPrintArgs) + `}}`:       strings.Repeat("1", maxPrintArgs),
+		`{{print` + args(maxPrintArgs) + `}}`:                                      strings.TrimSpace(args(maxPrintArgs)),
+		`{{println` + args(maxPrintArgs) + `}}`:                                    strings.TrimSpace(args(maxPrintArgs)) + "\n",
+		`{{1 | printf "` + verbs(maxPrintArgs) + `"` + args(maxPrintArgs-1) + `}}`: strings.Repeat("1", maxPrintArgs),
+		`{{1 | print` + args(maxPrintArgs-1) + `}}`:                                strings.TrimSpace(args(maxPrintArgs)),
+		`{{"x" | printf}}`: "x",
+	} {
+		require.NoError(t, CheckTemplate(tmpl), tmpl)
+		require.NoError(t, ValidateTemplate(tmpl, "text/plain", nil), tmpl)
+		b, err := payload(tmpl, "text/plain", &ev, nil)
+		require.NoError(t, err, tmpl)
+		assert.Equal(t, want, string(b), tmpl)
+	}
+	for _, tmpl := range []string{
+		`{{printf "` + verbs(maxPrintArgs+1) + `"` + args(maxPrintArgs+1) + `}}`,
+		`{{print` + args(maxPrintArgs+1) + `}}`,
+		`{{println` + args(maxPrintArgs+1) + `}}`,
+		`{{1 | printf "` + verbs(maxPrintArgs+1) + `"` + args(maxPrintArgs) + `}}`,
+		`{{1 | print` + args(maxPrintArgs) + `}}`,
+		`{{if len (1 | println` + args(maxPrintArgs) + `)}}{{end}}`,
+	} {
+		require.ErrorIs(t, CheckTemplate(tmpl), util.ErrInvalidArgument, tmpl)
+		require.ErrorIs(t, ValidateTemplate(tmpl, "text/plain", nil), util.ErrInvalidArgument, tmpl)
+		// the render refuses it as well, were it stored before the check
+		_, err := payload(tmpl, "text/plain", &ev, nil)
+		require.Error(t, err, tmpl)
+	}
+}
