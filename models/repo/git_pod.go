@@ -92,6 +92,13 @@ func SetGitPodState(ctx context.Context, share, to string, from ...string) (bool
 	return n > 0, err
 }
 
+// RestoreGitPodState puts back the state and since of a share that SetGitPodState moved to GitPodWaking.
+func RestoreGitPodState(ctx context.Context, share, state string, since timeutil.TimeStamp) error {
+	_, err := db.GetEngine(ctx).Where(builder.Eq{"share": share, "state": GitPodWaking}).Cols("state", "since").
+		Update(&GitPodShare{State: state, Since: since})
+	return err
+}
+
 // SetGitPodIdle moves the share to GitPodScaledToZero if it has run (ready or waking) with no git activity since
 // before cutoff (an unknown, 0, activity is never idle), and reports whether it did.
 func SetGitPodIdle(ctx context.Context, share string, cutoff timeutil.TimeStamp) (bool, error) {

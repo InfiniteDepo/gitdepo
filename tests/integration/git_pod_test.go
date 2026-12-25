@@ -341,6 +341,11 @@ func TestGitPodWake(t *testing.T) {
 			row := NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"]`)
 			assert.Contains(t, row.Text(), "sleepy")
 			assert.Contains(t, row.Find(".git-pod-state").Text(), "Scaled to zero")
+			_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ? WHERE share = ?", repo_model.GitPodWaking, share)
+			require.NoError(t, err)
+			resp = session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+			row = NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"]`)
+			assert.Contains(t, row.Find(".git-pod-state").Text(), "Waking")
 
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
 				"project": strconv.FormatInt(group.ID, 10), "warm": "true",

@@ -379,7 +379,7 @@ spec:
       expression: "request.subResource == 'scale'"
   validations:
     - expression: >-
-        variables.scale ? (object.metadata.name.matches('^gitdepo-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
+        variables.scale ? (object.metadata.name.matches(r'^gitdepo-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
         (!has(object.spec.replicas) || object.spec.replicas <= 1)) : (
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&

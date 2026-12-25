@@ -156,8 +156,10 @@ func TestIdleScaleDown(t *testing.T) {
 		clear(activity.written)
 		activity.Unlock()
 		defer test.MockVariableValue(&touchEvery, 20*time.Millisecond)()
-		loopCtx, stop := context.WithCancel(ctx)
-		go touchInFlight(loopCtx)
+		loopCtx, cancel := context.WithCancel(ctx)
+		loopDone := make(chan struct{})
+		go func() { defer close(loopDone); touchInFlight(loopCtx) }()
+		stop := func() { cancel(); <-loopDone } // the loop reads touchEvery, which the deferred mock restores
 		assert.Eventually(t, func() bool {
 			row, err := repo_model.GetGitPodShare(db.DefaultContext, "p-2")
 			return err == nil && time.Since(row.LastActivity.AsTime()) < time.Minute
@@ -309,6 +311,91 @@ func TestWake(t *testing.T) {
 		require.ErrorIs(t, err, gitpod.ErrUnavailable)
 		assert.Less(t, time.Since(start), time.Second, "answered at once")
 		assert.Len(t, kube.scaled(), scales, "nothing scaled")
+	})
+
+	t.Run("one share at its cap doesn't block another", func(t *testing.T) {
+		defer test.MockVariableValue(&maxShareWakeWaiters, 2)()
+		defer test.MockVariableValue(&maxWakeWaiters, 3)()
+		defer test.MockVariableValue(&setting.GitPods.WakeTimeout, time.Minute)()
+		setShare(t, 2, "p-2")
+		require.NoError(t, Reconcile(ctx, kube))
+		idleFor(t, "p-1", 3*time.Hour)
+		idleFor(t, "p-2", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		require.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-2"))
+		// p-1's pod doesn't start, p-2's does
+		var p1Ready atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/p-2/healthz" || r.URL.Path == "/p-1/healthz" && p1Ready.Load() {
+				_, _ = w.Write([]byte("ok"))
+				return
+			}
+			http.Error(w, "starting", http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+		defer test.MockVariableValue(&gitpod.Address, func(share string) string { return srv.URL + "/" + share })()
+
+		stuck, cancel := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() {
+				_, done, err := Use(stuck, "p-1")
+				done()
+				assert.ErrorIs(t, err, context.Canceled)
+			})
+		}
+		assert.Eventually(t, func() bool {
+			wakes.Lock()
+			defer wakes.Unlock()
+			return wakes.perShare["p-1"] == 2
+		}, 5*time.Second, 5*time.Millisecond)
+
+		start := time.Now()
+		_, done, err := Use(ctx, "p-1")
+		done()
+		require.ErrorIs(t, err, gitpod.ErrUnavailable, "p-1 is at its cap")
+		assert.Less(t, time.Since(start), time.Second, "answered at once")
+
+		inPod, done, err := Use(ctx, "p-2")
+		done()
+		require.NoError(t, err, "a request under the caps gets through")
+		assert.True(t, inPod)
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-2"))
+
+		cancel()
+		wg.Wait()
+		wakes.Lock()
+		assert.Empty(t, wakes.perShare)
+		wakes.Unlock()
+		// the wake outlives the requests that gave up: let it end, so later tests don't join it
+		p1Ready.Store(true)
+		assert.Eventually(t, func() bool {
+			wakes.Lock()
+			defer wakes.Unlock()
+			return len(wakes.calls) == 0
+		}, 5*time.Second, 5*time.Millisecond)
+	})
+
+	t.Run("a failed scale-up is tried again by the next request", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.GitPods.WakeTimeout, time.Second)()
+		idleFor(t, "p-2", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		require.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-2"))
+		kube.mu.Lock()
+		kube.noScale = true
+		kube.mu.Unlock()
+		_, done, err := Use(ctx, "p-2")
+		done()
+		require.ErrorIs(t, err, gitpod.ErrUnavailable)
+		assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-2"), "the state is put back")
+		kube.mu.Lock()
+		kube.noScale = false
+		kube.mu.Unlock()
+		ready.Store(true)
+		inPod, done, err := Use(ctx, "p-2")
+		done()
+		require.NoError(t, err, "no minute's wait")
+		assert.True(t, inPod)
 	})
 
 	t.Run("a share without pods runs on the main instances", func(t *testing.T) {

@@ -44,6 +44,7 @@ type fakeKube struct {
 	scales   []string // name=replicas of every Scale
 	notReady bool
 	fail     string // Apply refuses objects of this name
+	noScale  bool   // Scale fails
 	applies  int
 }
 
@@ -54,7 +55,7 @@ func newFakeKube() *fakeKube {
 func (f *fakeKube) Scale(_ context.Context, name string, replicas int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.objs[Deployments][name]; !ok {
+	if _, ok := f.objs[Deployments][name]; !ok || f.noScale {
 		return fmt.Errorf("scale deployment %s: not found", name)
 	}
 	f.replicas[name] = replicas

@@ -38,6 +38,9 @@ var (
 	wakeEvery = time.Minute
 	// maxWakeWaiters is how many requests of this instance may wait for wakes at once; more answer 503 at once.
 	maxWakeWaiters = 256
+	// maxShareWakeWaiters is how many of them may wait for one share, so one share whose pod doesn't start can't
+	// take every slot from the others.
+	maxShareWakeWaiters = 32
 )
 
 // touchShare writes a share's activity; tests replace it.
@@ -169,21 +172,26 @@ type wakeCall struct {
 // waiting for them.
 var wakes = struct {
 	sync.Mutex
-	calls   map[string]*wakeCall
-	waiters int
-}{calls: map[string]*wakeCall{}}
+	calls    map[string]*wakeCall
+	waiters  int
+	perShare map[string]int
+}{calls: map[string]*wakeCall{}, perShare: map[string]int{}}
 
 // wake scales the share's Git pods back up and waits for them to be ready, at most WAKE_TIMEOUT, or until ctx ends.
 func wake(ctx context.Context, share string) error {
 	wakes.Lock()
-	if wakes.waiters >= maxWakeWaiters {
+	if wakes.waiters >= maxWakeWaiters || wakes.perShare[share] >= maxShareWakeWaiters {
 		wakes.Unlock()
 		return fmt.Errorf("%w: too many requests waiting for Git pods", gitpod.ErrUnavailable)
 	}
 	wakes.waiters++
+	wakes.perShare[share]++
 	defer func() {
 		wakes.Lock()
 		wakes.waiters--
+		if wakes.perShare[share]--; wakes.perShare[share] == 0 {
+			delete(wakes.perShare, share)
+		}
 		wakes.Unlock()
 	}()
 	call := wakes.calls[share]
@@ -254,10 +262,15 @@ func scaleUp(ctx context.Context, share string) error {
 	if _, err := repo_model.SetGitPodState(held, share, repo_model.GitPodWaking, repo_model.GitPodScaledToZero, repo_model.GitPodWaking); err != nil {
 		return err
 	}
-	if Kube == nil {
-		return fmt.Errorf("%w: no Kubernetes client", gitpod.ErrUnavailable)
+	err = errors.New("no Kubernetes client")
+	if Kube != nil {
+		err = Kube.Scale(held, gitpod.ServiceName(share), 1)
 	}
-	if err := Kube.Scale(held, gitpod.ServiceName(share), 1); err != nil {
+	if err != nil {
+		// nothing was scaled: put the state back, so the next request tries again at once
+		if rerr := repo_model.RestoreGitPodState(held, share, row.State, row.Since); rerr != nil {
+			log.Error("Git pods: restore the state of %s: %v", share, rerr)
+		}
 		return fmt.Errorf("%w: %v", gitpod.ErrUnavailable, err)
 	}
 	return nil
