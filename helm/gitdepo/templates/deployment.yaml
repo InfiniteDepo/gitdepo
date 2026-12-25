@@ -3,6 +3,7 @@
 {{- $_ := required "database.existingSecret is required" .Values.database.existingSecret }}
 {{- include "gitdepo.validateHA" . }}
 {{- include "gitdepo.validateGitPods" . }}
+{{- include "gitdepo.validatePgbouncer" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -73,6 +74,9 @@ spec:
           ports:
             - {name: http, containerPort: 3000}
             - {name: ssh, containerPort: 2222}
+            {{- if and .Values.ha.enabled .Values.ha.indexer.searchPods.enabled }}
+            - {name: content, containerPort: 3001}
+            {{- end }}
           startupProbe:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 5
@@ -98,6 +102,9 @@ spec:
             - {name: data, mountPath: /var/lib/gitea}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+            - {name: pgbouncer-ca, mountPath: {{ include "gitdepo.pgbouncerCaDir" . }}, readOnly: true}
+            {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -106,6 +113,13 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: {{ .Values.pgbouncer.tlsSecret }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -123,6 +137,12 @@ spec:
                 labelSelector:
                   matchLabels:
                     {{- include "gitdepo.selector" . | nindent 20 }}
+      {{- end }}
+      {{- range $i, $c := .Values.topologySpreadConstraints }}
+      {{- if eq $i 0 }}
+      topologySpreadConstraints:
+      {{- end }}
+        - {{ toYaml (merge (deepCopy $c) (dict "labelSelector" (dict "matchLabels" (include "gitdepo.selector" $ | fromYaml)))) | nindent 10 | trim }}
       {{- end }}
       {{- with .Values.tolerations }}
       tolerations:

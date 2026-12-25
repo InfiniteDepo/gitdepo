@@ -15,6 +15,8 @@ type ProjectSnapshotParams struct {
 	ProjectID  int64 // take
 	SnapshotID int64 // delete, restore
 	NewProject string
+	DryRun     bool // restore: check and report only
+	Wikis      bool // restore: the wikis too
 }
 
 // ProjectSnapshot asks the server to take, delete or restore a project snapshot; it returns a summary.

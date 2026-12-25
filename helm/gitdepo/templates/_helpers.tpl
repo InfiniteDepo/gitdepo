@@ -32,6 +32,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.ha.indexer.searchPods.enabled }}
 {{- if .Values.ha.indexer.elasticsearchSecret }}{{ fail "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be set" }}{{ end }}
 {{- if lt (int .Values.ha.indexer.searchPods.replicas) 1 }}{{ fail "ha.indexer.searchPods.replicas must be at least 1" }}{{ end }}
+{{- if not (has (int .Values.ha.indexer.searchPods.sets) (list 1 2)) }}{{ fail "ha.indexer.searchPods.sets must be 1 or 2" }}{{ end }}
 {{- end }}
 {{- else if .Values.ha.indexer.searchPods.enabled }}
 {{- fail "ha.indexer.searchPods needs ha.enabled" }}
@@ -62,10 +63,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 # mounted at /run/forgejo: let it create a folder of its own there
 - {name: GITEA__SERVER__INTERNAL_LISTENER_PATH, value: "/run/forgejo/private/internal.sock"}
 - {name: GITEA__DATABASE__DB_TYPE, value: {{ .Values.database.type | quote }}}
+{{- if .Values.pgbouncer.enabled }}
+# through PgBouncer (pgbouncer.*), which connects to {{ .Values.database.host }}
+- {name: GITEA__DATABASE__HOST, value: "{{ include "gitdepo.pgbouncerName" . }}.{{ .Release.Namespace }}.svc:6432"}
+{{- else }}
 - {name: GITEA__DATABASE__HOST, value: {{ .Values.database.host | quote }}}
-- {name: GITEA__DATABASE__NAME, value: {{ .Values.database.name | quote }}}
+{{- end }}
+- {name: GITEA__DATABASE__NAME, value: {{ include "gitdepo.databaseName" . | quote }}}
 - {name: GITEA__DATABASE__USER, value: {{ .Values.database.user | quote }}}
-- {name: GITEA__DATABASE__SSL_MODE, value: {{ .Values.database.sslMode | quote }}}
+- {name: GITEA__DATABASE__SSL_MODE, value: {{ include "gitdepo.databaseSslMode" . | quote }}}
 - name: GITEA__DATABASE__PASSWD
   valueFrom:
     secretKeyRef:
@@ -98,13 +104,28 @@ app.kubernetes.io/name: {{ .Chart.Name }}-search
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* REPO_INDEXER_SEARCH_PODS: each search pod by its stable name, in ordinal order (a pod holds the repositories
-whose ID modulo the number of pods is its ordinal). */}}
+{{/* The index sets: blue, and green with ha.indexer.searchPods.sets: 2 (docs/code-search.md). */}}
+{{- define "gitdepo.searchSets" -}}
+{{- if eq (int .Values.ha.indexer.searchPods.sets) 2 }}blue green{{ else }}blue{{ end -}}
+{{- end -}}
+
+{{/* A set's StatefulSet and Service (dict: root, set): blue keeps the name of a single set. */}}
+{{- define "gitdepo.searchSetName" -}}
+{{- include "gitdepo.searchName" .root }}{{ if ne .set "blue" }}-{{ .set }}{{ end -}}
+{{- end -}}
+
+{{- define "gitdepo.searchSetSelector" -}}
+{{ include "gitdepo.searchSelector" .root }}
+gitdepo.io/index-set: {{ .set }}
+{{- end -}}
+
+{{/* REPO_INDEXER_SEARCH_PODS(_GREEN) (dict: root, set): each search pod of a set by its stable name, in ordinal
+order (a pod holds the repositories whose ID modulo the number of pods is its ordinal). */}}
 {{- define "gitdepo.searchPodURLs" -}}
-{{- $name := include "gitdepo.searchName" . -}}
+{{- $name := include "gitdepo.searchSetName" . -}}
 {{- $urls := list -}}
-{{- range $i := until (int .Values.ha.indexer.searchPods.replicas) -}}
-{{- $urls = append $urls (printf "http://%s-%d.%s.%s.svc:3000" $name $i $name $.Release.Namespace) -}}
+{{- range $i := until (int .root.Values.ha.indexer.searchPods.replicas) -}}
+{{- $urls = append $urls (printf "http://%s-%d.%s.%s.svc:3000" $name $i $name $.root.Release.Namespace) -}}
 {{- end -}}
 {{- join "," $urls -}}
 {{- end -}}
@@ -126,7 +147,13 @@ whose ID modulo the number of pods is its ordinal). */}}
   valueFrom: {secretKeyRef: {name: {{ .Values.ha.redis.existingSecret }}, key: {{ .Values.ha.redis.secretKey }}}}
 {{- end }}
 - {name: GITEA__GLOBAL_LOCK__SERVICE_TYPE, value: redis}
+{{- with .Values.ha.redis.globalLockSecret }}
+- name: GITDEPO_LOCK_REDIS_URL
+  valueFrom: {secretKeyRef: {name: {{ . }}, key: url}}
+- {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_LOCK_REDIS_URL)/0"}
+{{- else }}
 - {name: GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_REDIS_URL)/0"}
+{{- end }}
 - {name: GITEA__QUEUE__TYPE, value: redis}
 - {name: GITEA__QUEUE__CONN_STR, value: "$(GITDEPO_REDIS_URL)/1"}
 - {name: GITEA__CACHE__ADAPTER, value: redis}
@@ -140,8 +167,13 @@ whose ID modulo the number of pods is its ordinal). */}}
 {{- if .searchPod }}
 - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
 - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
+# the repositories are read through the instances' content port, from their volume
+- {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://{{ include "gitdepo.fullname" . }}-content.{{ .Release.Namespace }}.svc:3001"}
 {{- else }}
-- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" . | quote }}}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" (dict "root" . "set" "blue") | quote }}}
+{{- if eq (int .Values.ha.indexer.searchPods.sets) 2 }}
+- {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS_GREEN, value: {{ include "gitdepo.searchPodURLs" (dict "root" . "set" "green") | quote }}}
+{{- end }}
 {{- end }}
 {{- else if .Values.ha.indexer.elasticsearchSecret }}
 {{- with .Values.ha.indexer.elasticsearchSecret }}
@@ -200,4 +232,49 @@ whose ID modulo the number of pods is its ordinal). */}}
 - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}
 - name: GITEA__GIT_PODS__TOKEN_KEY
   valueFrom: {secretKeyRef: {name: {{ .Values.gitPods.existingSecret }}, key: TOKEN_KEY}}
+{{- end -}}
+
+{{- define "gitdepo.pgbouncerName" -}}
+{{ include "gitdepo.fullname" . | trunc 53 | trimSuffix "-" }}-pgbouncer
+{{- end -}}
+
+{{/* Not a superset of gitdepo.selector: the Service, PDB and anti-affinity of gitdepo must not select PgBouncer. */}}
+{{- define "gitdepo.pgbouncerSelector" -}}
+app.kubernetes.io/name: {{ .Chart.Name }}-pgbouncer
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* sslmode of the instances: to PgBouncer verify-full with pgbouncer.tlsSecret, else disable (only with
+pgbouncer.allowPlaintextClients); PgBouncer itself connects to the server with database.sslMode. */}}
+{{- define "gitdepo.databaseSslMode" -}}
+{{- if not .Values.pgbouncer.enabled }}{{ .Values.database.sslMode }}{{ else if .Values.pgbouncer.tlsSecret }}verify-full{{ else }}disable{{ end }}
+{{- end -}}
+
+{{/* The CA of pgbouncer.tlsSecret in the instances and search pods, for sslmode=verify-full. */}}
+{{- define "gitdepo.pgbouncerCaDir" -}}/etc/gitdepo-pgbouncer-ca{{- end -}}
+
+{{/* database.name, with the CA file of PgBouncer's certificate as sslrootcert (pgx reads it from the URL). */}}
+{{- define "gitdepo.databaseName" -}}
+{{- $name := .Values.database.name }}
+{{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+{{- $name = printf "%s%ssslrootcert=%s/ca.crt" $name (ternary "&" "?" (contains "?" $name)) (include "gitdepo.pgbouncerCaDir" .) }}
+{{- end }}
+{{- $name }}
+{{- end -}}
+
+{{- define "gitdepo.validatePgbouncer" -}}
+{{- with .Values.pgbouncer }}{{ if .enabled }}
+{{- if ne $.Values.database.type "postgres" }}{{ fail "pgbouncer.enabled needs database.type postgres" }}{{ end }}
+{{- if not (has .poolMode (list "transaction" "session")) }}{{ fail "pgbouncer.poolMode must be transaction or session" }}{{ end }}
+{{- if not (or .tlsSecret .allowPlaintextClients) }}{{ fail "pgbouncer.enabled needs pgbouncer.tlsSecret (TLS from the instances), or pgbouncer.allowPlaintextClients: true to send queries unencrypted on the pod network" }}{{ end }}
+{{- $pg := . }}
+{{- range $section, $keys := $.Values.config }}{{ if eq (lower $section) "database" }}{{ range $key, $_ := $keys }}
+{{- if and (eq (upper $key) "SCHEMA") (eq $pg.poolMode "transaction") }}{{ fail "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA (search_path is set per connection): use session" }}{{ end }}
+{{- if has (upper $key) (list "HOST" "SSL_MODE" "NAME") }}{{ fail (printf "pgbouncer.enabled sets the instances' database %s itself: remove config.database.%s (database.host and database.sslMode are the server's; database.name names the database on both the server and PgBouncer)" (upper $key) $key) }}{{ end }}
+{{- end }}{{ end }}{{ end }}
+{{- if contains "," $.Values.database.host }}{{ fail "pgbouncer.enabled needs a single database.host" }}{{ end }}
+{{- if contains "/" $.Values.database.host }}{{ fail "pgbouncer.enabled needs database.host as host:port, not a socket" }}{{ end }}
+{{- if and (contains ":" (regexReplaceAll ":[0-9]+$" $.Values.database.host "")) (not (hasPrefix "[" $.Values.database.host)) }}{{ fail "pgbouncer.enabled needs an IPv6 database.host in brackets: [fd00::1]:5432" }}{{ end }}
+{{- if lt (int .replicas) 1 }}{{ fail "pgbouncer.replicas must be at least 1" }}{{ end }}
+{{- end }}{{ end }}
 {{- end -}}

@@ -26,6 +26,37 @@ spec:
       ports:
         - {port: http, protocol: TCP}
 ---
+# Source: gitdepo/templates/search.yaml
+# The instances' content port (what the search pods index) only to the search pods. Their web and SSH ports stay open,
+# unless networkPolicy.enabled restricts them (policies add up: an open rule here would undo that one).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo-content
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: http, protocol: TCP}
+        - {port: ssh, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-search
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: content, protocol: TCP}
+---
 # Source: gitdepo/templates/pdb.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -45,8 +76,8 @@ spec:
       app.kubernetes.io/instance: gitdepo
 ---
 # Source: gitdepo/templates/search.yaml
-# A node drain takes down one search pod at a time: each holds its own share of the index, and its repositories
-# can't be searched until it is back.
+# A node drain takes down one search pod of a set at a time: each holds its own share of the index, and its
+# repositories can't be searched until it is back.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -63,6 +94,7 @@ spec:
     matchLabels:
       app.kubernetes.io/name: gitdepo-search
       app.kubernetes.io/instance: gitdepo
+      gitdepo.io/index-set: blue
 ---
 # Source: gitdepo/templates/serviceaccount.yaml
 apiVersion: v1
@@ -114,7 +146,7 @@ spec:
     - {name: redis, port: 6379, targetPort: redis}
 ---
 # Source: gitdepo/templates/search.yaml
-# Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
+# Index set blue. Headless: each search pod is reached by its stable name (REPO_INDEXER_SEARCH_PODS), never balanced.
 apiVersion: v1
 kind: Service
 metadata:
@@ -134,6 +166,29 @@ spec:
       targetPort: http
   selector:
     app.kubernetes.io/name: gitdepo-search
+    app.kubernetes.io/instance: gitdepo
+    gitdepo.io/index-set: blue
+---
+# Source: gitdepo/templates/search.yaml
+# The search pods read the repositories through the instances on this port, which no Ingress routes to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-content
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: content
+      port: 3001
+      targetPort: content
+  selector:
+    app.kubernetes.io/name: gitdepo
     app.kubernetes.io/instance: gitdepo
 ---
 # Source: gitdepo/templates/service.yaml
@@ -244,6 +299,7 @@ spec:
           ports:
             - {name: http, containerPort: 3000}
             - {name: ssh, containerPort: 2222}
+            - {name: content, containerPort: 3001}
           startupProbe:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 5
@@ -348,11 +404,13 @@ spec:
     matchLabels:
       app.kubernetes.io/name: gitdepo-search
       app.kubernetes.io/instance: gitdepo
+      gitdepo.io/index-set: blue
   template:
     metadata:
       labels:
         app.kubernetes.io/name: gitdepo-search
         app.kubernetes.io/instance: gitdepo
+        gitdepo.io/index-set: blue
     spec:
       serviceAccountName: gitdepo
       securityContext:
@@ -410,6 +468,8 @@ spec:
             - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
             - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
             - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
+            # the repositories are read through the instances' content port, from their volume
+            - {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://gitdepo-content.gitdepo.svc:3001"}
             - {name: GITEA__STORAGE__SHARED, value: "true"}
           ports:
             - {name: http, containerPort: 3000}
@@ -424,16 +484,12 @@ spec:
             tcpSocket: {port: http}
             periodSeconds: 20
             failureThreshold: 6
+          # no repository volume: a search pod reads what it indexes through the instances (REPO_INDEXER_CONTENT_URL)
           volumeMounts:
-            # the repositories, read to index them
-            - {name: data, mountPath: /var/lib/gitea}
             - {name: index, mountPath: /var/lib/gitdepo-index}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
       volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: gitdepo
         - name: tmp
           emptyDir: {}
         - name: run
@@ -448,6 +504,7 @@ spec:
                   matchLabels:
                     app.kubernetes.io/name: gitdepo-search
                     app.kubernetes.io/instance: gitdepo
+                    gitdepo.io/index-set: blue
   volumeClaimTemplates:
     - metadata:
         name: index
