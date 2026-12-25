@@ -142,6 +142,7 @@ Projects group repositories under an organization (`org/project/repo`).
 |---|---|
 | **zoekt code search** ([#270](https://github.com/InfiniteDepo/gitdepo/pull/270), [#280](https://github.com/InfiniteDepo/gitdepo/pull/280), [#353](https://github.com/InfiniteDepo/gitdepo/pull/353)) | Exact and regular-expression search over several branches. `[indexer] REPO_INDEXER_TYPE = zoekt`. |
 | **Code search purge and reindex** ([#657](https://github.com/InfiniteDepo/gitdepo/issues/657)) | Deleted and trashed repositories leave the code index through a retried queue and an hourly sweep; admins reindex one or all repositories and purge leftovers from Monitoring → Code search or `/api/v1/admin/code_search`. See [code-search.md](code-search.md). |
+| **AI providers** ([#561](https://github.com/InfiniteDepo/gitdepo/issues/561)) | Site administration → AI: a chat and an embedding provider (OpenAI-compatible, including Ollama and vLLM, or Anthropic), keys stored encrypted, off by default and only after the admin acknowledges the providers' data terms. Calls follow the webhook host list, never use a proxy or follow a redirect, and a key goes over plain http only to listed hosts. A Test button sends one fixed request. AI search builds on this; see [ai.md](ai.md). |
 
 ## Interface
 

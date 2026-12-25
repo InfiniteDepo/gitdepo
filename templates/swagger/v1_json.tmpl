@@ -1104,6 +1104,134 @@
         }
       }
     },
+    "/admin/code_search/sets": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the index sets of the code search pods",
+        "operationId": "adminListCodeSearchIndexSets",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSets"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "description": "code search is not enabled"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/empty": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active",
+        "operationId": "adminCodeSearchIndexSetEmpty",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/rebuild": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active and index every repository into it",
+        "operationId": "adminCodeSearchIndexSetRebuild",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/switch": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Make code search answer from an index set, once it is complete",
+        "operationId": "adminCodeSearchIndexSetSwitch",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
     "/admin/cron": {
       "get": {
         "produces": [
@@ -25966,7 +26094,7 @@
           },
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -29053,7 +29181,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -36181,6 +36309,69 @@
         "status": {
           "type": "string",
           "x-go-name": "Status"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet is the state of an index set of the search pods",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "description": "whether no action is possible on the set until its background work is done",
+          "type": "boolean",
+          "x-go-name": "Busy"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "pending": {
+          "description": "repositories still to index into the set while it is rebuilding or on standby",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pending"
+        },
+        "pods": {
+          "description": "the number of search pods of the set",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pods"
+        },
+        "queueing": {
+          "description": "whether a rebuild is still queueing repositories",
+          "type": "boolean",
+          "x-go-name": "Queueing"
+        },
+        "ready": {
+          "description": "whether search can switch to the set",
+          "type": "boolean",
+          "x-go-name": "Ready"
+        },
+        "state": {
+          "description": "idle (empty), active (searched), clearing (being emptied), rebuilding or standby (complete, not searched)",
+          "type": "string",
+          "x-go-name": "State"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets are the index sets of the search pods",
+      "type": "object",
+      "properties": {
+        "no_active_set": {
+          "description": "search pods are configured but none of their sets is active, so nothing can be searched",
+          "type": "boolean",
+          "x-go-name": "NoActiveSet"
+        },
+        "sets": {
+          "description": "the sets, empty unless two are configured",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CodeSearchIndexSet"
+          },
+          "x-go-name": "Sets"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -49139,6 +49330,18 @@
           "format": "int64",
           "description": "Commits per page"
         }
+      }
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSet"
+      }
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSets"
       }
     },
     "CodeSearchIndexStatus": {
