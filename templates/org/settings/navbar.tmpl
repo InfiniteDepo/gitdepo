@@ -46,6 +46,10 @@
 				</a>
 			</div>
 		</details>
+		{{else}}
+		<a class="{{if .PageIsSharedSettingsRequiredWorkflows}}active {{end}}item" href="{{.OrgLink}}/settings/actions/required_workflows">
+			{{ctx.Locale.Tr "actions.required_workflows"}}
+		</a>
 		{{end}}
 		<a class="{{if .PageIsOrgSettingsRepos}}active {{end}}item" href="{{.OrgLink}}/settings/repos">
 			{{ctx.Locale.Tr "settings.repos"}}

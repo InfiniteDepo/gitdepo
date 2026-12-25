@@ -436,6 +436,10 @@ func RenameBranch(ctx context.Context, repo *repo_model.Repository, doer *user_m
 				return err
 			}
 		}
+		// the required runs of the pull requests into the branch follow its name, as the pull requests do
+		if err := actions_model.RenameRequiredWorkflowRunBase(ctx, repo.ID, from, to); err != nil {
+			return err
+		}
 		err2 := gitRepo.RenameBranch(from, to)
 		if err2 != nil {
 			return err2

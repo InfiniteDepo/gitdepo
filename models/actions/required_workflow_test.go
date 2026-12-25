@@ -4,6 +4,8 @@
 package actions
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"forgejo.org/models/db"
@@ -43,6 +45,22 @@ func TestRequiredWorkflowValidate(t *testing.T) {
 		"bad pattern":         func(rw *RequiredWorkflow) { rw.TargetType, rw.TargetPattern = RequiredWorkflowTargetPattern, "[" },
 		"bad branch":          func(rw *RequiredWorkflow) { rw.BranchPatterns = []string{"["} },
 		"unknown target":      func(rw *RequiredWorkflow) { rw.TargetType = 9 },
+		"reflog ref":          func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/main@{1}" },
+		"range ref":           func(rw *RequiredWorkflow) { rw.Ref = "refs/tags/v1..v2" },
+		"control char in ref": func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/ma\x01in" },
+		"lock ref":            func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/main.lock" },
+		"long path":           func(rw *RequiredWorkflow) { rw.Path = strings.Repeat("a", 252) + ".yml" },
+		"long ref":            func(rw *RequiredWorkflow) { rw.Ref = "refs/heads/" + strings.Repeat("a", 250) },
+		"long pattern": func(rw *RequiredWorkflow) {
+			rw.TargetType, rw.TargetPattern = RequiredWorkflowTargetPattern, strings.Repeat("a", 256)
+		},
+		"long branch pattern": func(rw *RequiredWorkflow) { rw.BranchPatterns = []string{strings.Repeat("a", 256)} },
+		"many branch patterns": func(rw *RequiredWorkflow) {
+			rw.BranchPatterns = slices.Repeat([]string{"main"}, MaxRequiredWorkflowBranchPatterns+1)
+		},
+		"many repositories": func(rw *RequiredWorkflow) {
+			rw.TargetType, rw.TargetRepoIDs = RequiredWorkflowTargetSelected, make([]int64, MaxRequiredWorkflowTargetRepos+1)
+		},
 	} {
 		rw := ok()
 		change(rw)
@@ -142,4 +160,19 @@ func TestRequiredWorkflowCRUD(t *testing.T) {
 		require.NoError(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "w" + string(rune('a'+i)), RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}))
 	}
 	require.ErrorIs(t, InsertRequiredWorkflow(ctx, &RequiredWorkflow{OwnerID: 3, Name: "one more", RepoID: 3, Path: "a.yml", Ref: "refs/heads/main"}), util.ErrInvalidArgument)
+}
+
+func TestRenameRequiredWorkflowRunBase(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	required := &ActionRun{RepoID: 4, OwnerID: 1, Index: 901, WorkflowID: "a.yml", RequiredWorkflowID: 7, RequiredWorkflowBaseBranch: "main", Version: 3}
+	otherBase := &ActionRun{RepoID: 4, OwnerID: 1, Index: 902, WorkflowID: "a.yml", RequiredWorkflowID: 7, RequiredWorkflowBaseBranch: "next"}
+	otherRepo := &ActionRun{RepoID: 5, OwnerID: 1, Index: 903, WorkflowID: "a.yml", RequiredWorkflowID: 7, RequiredWorkflowBaseBranch: "main"}
+	require.NoError(t, db.Insert(db.DefaultContext, required, otherBase, otherRepo))
+	_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_run SET version = 3 WHERE id = ?", required.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, RenameRequiredWorkflowRunBase(db.DefaultContext, 4, "main", "trunk"))
+	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: required.ID, RequiredWorkflowBaseBranch: "trunk"})
+	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: otherBase.ID, RequiredWorkflowBaseBranch: "next"})
+	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: otherRepo.ID, RequiredWorkflowBaseBranch: "main"})
 }

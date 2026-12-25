@@ -5,6 +5,9 @@
 		</h4>
 		<div class="ui attached segment">
 			<p>{{ctx.Locale.Tr "actions.required_workflows.desc"}}</p>
+			{{if not .EnableActions}}
+			<div class="ui warning message" id="required-workflows-actions-off">{{ctx.Locale.Tr "actions.required_workflows.actions_off"}}</div>
+			{{end}}
 			{{if .RequiredWorkflows}}
 			<div class="flex-list" id="required-workflows">
 				{{range .RequiredWorkflows}}
@@ -31,6 +34,7 @@
 			</div>
 			<div class="divider"></div>
 			{{end}}
+			{{if .EnableActions}}
 			<form class="ui form" method="post" action="{{.Link}}">
 				<div class="required field">
 					<label for="required-workflow-name">{{ctx.Locale.Tr "actions.required_workflows.name"}}</label>
@@ -42,11 +46,11 @@
 				</div>
 				<div class="required field">
 					<label for="required-workflow-path">{{ctx.Locale.Tr "actions.required_workflows.path"}}</label>
-					<input id="required-workflow-path" name="path" placeholder=".forgejo/workflows/check.yml" required>
+					<input id="required-workflow-path" name="path" placeholder=".forgejo/workflows/check.yml" maxlength="255" required>
 				</div>
 				<div class="required field">
 					<label for="required-workflow-ref">{{ctx.Locale.Tr "actions.required_workflows.ref"}}</label>
-					<input id="required-workflow-ref" name="ref" required>
+					<input id="required-workflow-ref" name="ref" maxlength="255" required>
 					<p class="help">{{ctx.Locale.Tr "actions.required_workflows.ref_desc"}}</p>
 				</div>
 				<div class="field">
@@ -72,6 +76,7 @@
 				</div>
 				<button class="ui primary button">{{ctx.Locale.Tr "actions.required_workflows.add"}}</button>
 			</form>
+			{{end}}
 		</div>
 	</div>
 <dialog class="modal" id="delete-required-workflow">

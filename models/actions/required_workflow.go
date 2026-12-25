@@ -15,6 +15,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/git"
 	linearglob "forgejo.org/modules/glob"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -53,6 +54,13 @@ func ParseRequiredWorkflowTarget(name string) (RequiredWorkflowTarget, bool) {
 
 // MaxRequiredWorkflows bounds the required workflows of one owner: each adds a run to every pull request event.
 const MaxRequiredWorkflows = 20
+
+// Bounds of the lists and texts of one required workflow (the text columns hold 255 characters).
+const (
+	MaxRequiredWorkflowBranchPatterns = 50
+	MaxRequiredWorkflowTargetRepos    = 1000
+	maxRequiredWorkflowText           = 255
+)
 
 // RequiredWorkflow is a workflow file of a repository of an organization (OwnerID) that runs on the pull requests of the repositories it targets, in their context, and must pass before they merge.
 type RequiredWorkflow struct {
@@ -94,6 +102,12 @@ func (rw *RequiredWorkflow) Validate() error {
 	if !requiredWorkflowNameRe.MatchString(rw.Name) {
 		return util.NewInvalidArgumentErrorf("the name must be 1 to 64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit")
 	}
+	if len(rw.Path) > maxRequiredWorkflowText || len(rw.Ref) > maxRequiredWorkflowText || len(rw.TargetPattern) > maxRequiredWorkflowText {
+		return util.NewInvalidArgumentErrorf("the path, the ref and the repository name pattern hold at most %d characters", maxRequiredWorkflowText)
+	}
+	if len(rw.BranchPatterns) > MaxRequiredWorkflowBranchPatterns || len(rw.TargetRepoIDs) > MaxRequiredWorkflowTargetRepos {
+		return util.NewInvalidArgumentErrorf("at most %d branch patterns and %d selected repositories", MaxRequiredWorkflowBranchPatterns, MaxRequiredWorkflowTargetRepos)
+	}
 	if p := path.Clean(rw.Path); p != rw.Path || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "..") ||
 		!(strings.HasSuffix(p, ".yml") || strings.HasSuffix(p, ".yaml")) {
 		return util.NewInvalidArgumentErrorf("the path must be a relative path to a .yml or .yaml file")
@@ -103,7 +117,8 @@ func (rw *RequiredWorkflow) Validate() error {
 		if !ok {
 			name, ok = strings.CutPrefix(rw.Ref, "refs/tags/")
 		}
-		if !ok || name == "" || strings.ContainsAny(name, " \t\r\n~^:?*[\\") || strings.HasPrefix(name, "-") {
+		// git's check-ref-format rules: no control characters, "..", "@{" and the like
+		if !ok || name == "" || !git.IsValidRefPattern(name) || strings.HasPrefix(name, "-") {
 			return util.NewInvalidArgumentErrorf("the ref must be refs/heads/<branch>, refs/tags/<tag> or a full commit ID")
 		}
 	}
@@ -121,7 +136,7 @@ func (rw *RequiredWorkflow) Validate() error {
 		return util.NewInvalidArgumentErrorf("invalid target")
 	}
 	for _, p := range rw.BranchPatterns {
-		if _, err := linearglob.CompileExact(p); err != nil || p == "" {
+		if _, err := linearglob.CompileExact(p); err != nil || p == "" || len(p) > maxRequiredWorkflowText {
 			return util.NewInvalidArgumentErrorf("invalid branch pattern %q", p)
 		}
 	}
@@ -290,17 +305,28 @@ func DeleteRequiredWorkflow(ctx context.Context, ownerID, id int64) error {
 }
 
 // GetLatestRequiredWorkflowRun returns the latest run of the required workflow rwID for the pull request prID at its
-// head commit sha, with the file read at sourceCommit, nil if there is none: a run of another pull request with the
-// same head, or of an older version of the file, doesn't count.
-func GetLatestRequiredWorkflowRun(ctx context.Context, prID, rwID int64, sha, sourceCommit string) (*ActionRun, error) {
+// head commit sha, with the file read at sourceCommit, made for the base branch base and not before since (the last
+// change of the base branch), nil if there is none: a run of another pull request with the same head, of an older
+// version of the file, or from when the pull request had another base, doesn't count.
+func GetLatestRequiredWorkflowRun(ctx context.Context, prID, rwID int64, sha, sourceCommit, base string, since timeutil.TimeStamp) (*ActionRun, error) {
 	run := &ActionRun{}
 	has, err := db.GetEngine(ctx).Where(builder.Eq{
 		"pull_request_id": prID, "required_workflow_id": rwID, "commit_sha": sha, "workflow_source_commit": sourceCommit,
-	}).Desc("id").Get(run)
+		"required_workflow_base_branch": base,
+	}).And(builder.Gte{"created": since}).Desc("id").Get(run)
 	if err != nil {
 		return nil, fmt.Errorf("GetLatestRequiredWorkflowRun: %w", err)
 	} else if !has {
 		return nil, nil //nolint:nilnil // no run yet: the check is pending
 	}
 	return run, nil
+}
+
+// RenameRequiredWorkflowRunBase makes the required runs for pull requests into the branch from of the repository
+// follow its rename to to, as the pull requests themselves do.
+func RenameRequiredWorkflowRunBase(ctx context.Context, repoID int64, from, to string) error {
+	// by table: an update of the bean would also match and bump the runs' version
+	_, err := db.GetEngine(ctx).Table("action_run").Where(builder.Eq{"repo_id": repoID, "required_workflow_base_branch": from}.And(builder.Neq{"required_workflow_id": 0})).
+		Update(map[string]any{"required_workflow_base_branch": to})
+	return err
 }

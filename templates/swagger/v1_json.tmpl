@@ -38302,6 +38302,7 @@
       ],
       "properties": {
         "branch_patterns": {
+          "description": "at most 50, of at most 255 characters each",
           "type": "array",
           "items": {
             "type": "string"
@@ -38317,7 +38318,7 @@
           "x-go-name": "Path"
         },
         "ref": {
-          "description": "a branch, a tag (stored as refs/heads/… or refs/tags/…; a name that is both must be written that way) or a\nfull commit ID; a branch needs a protection rule that restricts pushes",
+          "description": "a branch, a tag (stored as refs/heads/… or refs/tags/…; a name that is both must be written that way) or a\nfull commit ID; a branch needs protection that restricts pushes and merges and covers the file, a tag needs a\ntag protection rule",
           "type": "string",
           "x-go-name": "Ref"
         },
@@ -38339,6 +38340,7 @@
           "x-go-name": "TargetPattern"
         },
         "target_repositories": {
+          "description": "at most 1000",
           "type": "array",
           "items": {
             "type": "string"

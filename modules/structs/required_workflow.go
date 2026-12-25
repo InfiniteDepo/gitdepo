@@ -36,12 +36,15 @@ type CreateRequiredWorkflowOption struct {
 	// required: true
 	Path string `json:"path" binding:"Required;MaxSize(255)"`
 	// a branch, a tag (stored as refs/heads/… or refs/tags/…; a name that is both must be written that way) or a
-	// full commit ID; a branch needs a protection rule that restricts pushes
+	// full commit ID; a branch needs protection that restricts pushes and merges and covers the file, a tag needs a
+	// tag protection rule
 	// required: true
 	Ref string `json:"ref" binding:"Required;MaxSize(255)"`
 	// enum: all,selected,pattern
-	Target             string   `json:"target"`
+	Target string `json:"target"`
+	// at most 1000
 	TargetRepositories []string `json:"target_repositories"`
 	TargetPattern      string   `json:"target_pattern" binding:"MaxSize(255)"`
-	BranchPatterns     []string `json:"branch_patterns"`
+	// at most 50, of at most 255 characters each
+	BranchPatterns []string `json:"branch_patterns"`
 }

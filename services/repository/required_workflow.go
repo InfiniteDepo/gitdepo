@@ -18,8 +18,11 @@ import (
 // owners and site admins, who may change the required workflows anyway, may.
 func checkRequiredWorkflowRename(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, newName, from, to string) error {
 	err := actions_model.CheckRequiredWorkflowRename(ctx, repo, newName, from, to)
-	if !errors.As(err, new(actions_model.ErrRequiredWorkflowRename)) || doer.IsAdmin {
+	if !errors.As(err, new(actions_model.ErrRequiredWorkflowRename)) {
 		return err
+	}
+	if doer.IsAdmin {
+		return nil
 	}
 	if owner, oerr := organization.GetOrgByID(ctx, repo.OwnerID); oerr != nil {
 		return oerr

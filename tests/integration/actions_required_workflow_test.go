@@ -27,12 +27,15 @@ import (
 	repo_module "forgejo.org/modules/repository"
 	api "forgejo.org/modules/structs"
 	actions_service "forgejo.org/services/actions"
+	"forgejo.org/services/forms"
+	notify_service "forgejo.org/services/notify"
 	pull_service "forgejo.org/services/pull"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests/forgery"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"xorm.io/builder"
 )
 
 func requiredWorkflowFile(marker string) string {
@@ -114,6 +117,8 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 		pinned := writeRequiredWorkflowSource(t, src, user2, "create", "v1")
 		writeSourceFile(t, src, user2, "create", ".forgejo/workflows/push-only.yml", strings.Replace(requiredWorkflowFile("x"), "on: pull_request", "on: push", 1))
 		writeSourceFile(t, src, user2, "create", ".forgejo/workflows/local.yml", strings.Replace(requiredWorkflowFile("x"), "- run: echo x", "- uses: ./.forgejo/actions/lint", 1))
+		writeSourceFile(t, src, user2, "create", ".forgejo/workflows/call-runs-on.yml", "on: pull_request\njobs:\n  call:\n    runs-on: docker\n    uses: ./.forgejo/workflows/licence.yml\n")
+		writeSourceFile(t, src, user2, "create", ".forgejo/workflows/call-local-action.yml", "on: pull_request\njobs:\n  call:\n    uses: ./.forgejo/workflows/local.yml\n")
 		srcAPI := "/api/v1/repos/org3/ci-policies"
 		MakeRequest(t, NewRequestWithJSON(t, "POST", srcAPI+"/tags", api.CreateTagOption{TagName: "v1", Target: pinned}).AddTokenAuth(token), http.StatusCreated)
 		MakeRequest(t, NewRequestWithJSON(t, "POST", srcAPI+"/branches", api.CreateBranchRepoOption{BranchName: "dual", OldRefName: "main"}).AddTokenAuth(token), http.StatusCreated)
@@ -157,6 +162,17 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 				"local action":           func(o *api.CreateRequiredWorkflowOption) { o.Path = ".forgejo/workflows/local.yml" },
 				"branch and tag":         func(o *api.CreateRequiredWorkflowOption) { o.Ref = "dual" },
 				"unprotected branch":     func(o *api.CreateRequiredWorkflowOption) { o.Ref = "main" },
+				"unprotected tag":        func(o *api.CreateRequiredWorkflowOption) { o.Ref = "v1" },
+				"reflog ref":             func(o *api.CreateRequiredWorkflowOption) { o.Ref = "refs/heads/main@{1}" },
+				"range ref":              func(o *api.CreateRequiredWorkflowOption) { o.Ref = "refs/tags/v1..dual" },
+				"control ref":            func(o *api.CreateRequiredWorkflowOption) { o.Ref = "refs/tags/v\x011" },
+				"long pattern":           func(o *api.CreateRequiredWorkflowOption) { o.BranchPatterns = []string{strings.Repeat("a", 256)} },
+				"many branch patterns": func(o *api.CreateRequiredWorkflowOption) {
+					o.BranchPatterns = slices.Repeat([]string{"main"}, actions_model.MaxRequiredWorkflowBranchPatterns+1)
+				},
+				"many repositories": func(o *api.CreateRequiredWorkflowOption) {
+					o.TargetRepositories = slices.Repeat([]string{"rw-target"}, actions_model.MaxRequiredWorkflowTargetRepos+1)
+				},
 			} {
 				bad := valid
 				change(&bad)
@@ -173,6 +189,18 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 				MakeRequest(t, NewRequestWithJSON(t, "POST", link, valid).AddTokenAuth(tok), http.StatusForbidden)
 			}
 		})
+
+		// the same files at a commit pin, which needs no protection: refused for what they call
+		gitSrc, err := gitrepo.OpenRepository(db.DefaultContext, src)
+		require.NoError(t, err)
+		tip, err := gitSrc.GetBranchCommitID("main")
+		gitSrc.Close()
+		require.NoError(t, err)
+		for _, file := range []string{"call-runs-on.yml", "call-local-action.yml"} {
+			bad := valid
+			bad.Ref, bad.Path = tip, ".forgejo/workflows/"+file
+			create(bad, http.StatusUnprocessableEntity)
+		}
 
 		rw := create(valid, http.StatusCreated)
 		assert.Equal(t, "Licence / * (required)", rw.CheckContext)
@@ -308,6 +336,17 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 
 		t.Run("Renames that leave it are refused", func(t *testing.T) {
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-target/branches/main", api.UpdateBranchRepoOption{Name: "trunk"}).AddTokenAuth(token4), http.StatusForbidden)
+			// the same on the web, with a message
+			session4.MakeRequest(t, NewRequestWithValues(t, "POST", "/org3/rw-target/settings/rename_branch", map[string]string{"from": "main", "to": "trunk"}), http.StatusSeeOther)
+			assert.Contains(t, flashError(t, session4, "/org3/rw-target/branches"), "Licence")
+			unittest.AssertExistsAndLoadBean(t, &git_model.Branch{RepoID: target.ID, Name: "main", IsDeleted: false})
+			unittest.AssertNotExistsBean(t, &git_model.Branch{RepoID: target.ID, Name: "trunk"})
+			// a site admin may, and back; the passing run follows the branch's name both ways
+			admin := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-target/branches/main", api.UpdateBranchRepoOption{Name: "trunk"}).AddTokenAuth(admin), http.StatusNoContent)
+			unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: run.ID, RequiredWorkflowBaseBranch: "trunk"})
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-target/branches/trunk", api.UpdateBranchRepoOption{Name: "main"}).AddTokenAuth(admin), http.StatusNoContent)
+			assert.False(t, vetoed())
 			// an organization owner may, and back
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-target/branches/main", api.UpdateBranchRepoOption{Name: "trunk"}).AddTokenAuth(token), http.StatusNoContent)
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-target/branches/trunk", api.UpdateBranchRepoOption{Name: "main"}).AddTokenAuth(token), http.StatusNoContent)
@@ -343,6 +382,61 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 			assert.True(t, vetoedFor(user2, twin), "the other pull request's run doesn't count")
 		})
 
+		t.Run("Stack panel", func(t *testing.T) {
+			twin := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: target.ID, HeadBranch: "twin"})
+			stack := &pull_service.Stack{BaseBranch: "main"}
+			for _, p := range []*issues_model.PullRequest{unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID}), twin} {
+				require.NoError(t, p.LoadIssue(db.DefaultContext))
+				stack.Entries = append(stack.Entries, &pull_service.StackEntry{PR: p})
+			}
+			gitRepo, err := gitrepo.OpenRepository(db.DefaultContext, target)
+			require.NoError(t, err)
+			defer gitRepo.Close()
+			statuses, err := pull_service.StackStatuses(db.DefaultContext, target, gitRepo, stack)
+			require.NoError(t, err)
+			assert.Equal(t, api.CommitStatusSuccess, statuses[pr.ID].RequiredCheck)
+			assert.Equal(t, api.CommitStatusPending, statuses[twin.ID].RequiredCheck, "its required run hasn't passed")
+
+			// a pull request stacked on another is judged as if on the stack base, where it has no run yet
+			stack.BaseBranch = "other-base"
+			statuses, err = pull_service.StackStatuses(db.DefaultContext, target, gitRepo, stack)
+			require.NoError(t, err)
+			assert.Empty(t, statuses[pr.ID].RequiredCheck, "no required workflow for that base")
+		})
+
+		t.Run("A head that already ran for another pull request", func(t *testing.T) {
+			// "late" is opened at X; "early" reaches X afterwards by a fast-forward merge into its head branch
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/rw-target/branches", api.CreateBranchRepoOption{BranchName: "early", OldRefName: "main"}).AddTokenAuth(token), http.StatusCreated)
+			testEditFile(t, session, "org3", "rw-target", "early", "README.md", "Early")
+			testPullCreate(t, session, "org3", "rw-target", true, "main", "early", "Early")
+			early := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: target.ID, HeadBranch: "early"})
+			MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/rw-target/branches", api.CreateBranchRepoOption{BranchName: "late", OldRefName: "early"}).AddTokenAuth(token), http.StatusCreated)
+			testEditFile(t, session, "org3", "rw-target", "late", "README.md", "Late")
+			testPullCreate(t, session, "org3", "rw-target", true, "main", "late", "Late")
+			late := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: target.ID, HeadBranch: "late"})
+			x, err := issues_model.PullHeadCommitID(db.DefaultContext, late)
+			require.NoError(t, err)
+			waitForRequiredRun(t, &actions_model.ActionRun{RepoID: target.ID, RequiredWorkflowID: rw.ID, PullRequestID: late.ID, CommitSHA: x})
+
+			into := &api.PullRequest{}
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/rw-target/pulls", api.CreatePullRequestOption{Head: "late", Base: "early", Title: "Late into early"}).AddTokenAuth(token), http.StatusCreated), into)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/org3/rw-target/pulls/%d/merge", into.Index), &forms.MergePullRequestForm{Do: string(repo_model.MergeStyleFastForwardOnly)}).AddTokenAuth(token), http.StatusOK)
+			earlyRun := waitForRequiredRun(t, &actions_model.ActionRun{RepoID: target.ID, RequiredWorkflowID: rw.ID, PullRequestID: early.ID, CommitSHA: x})
+			assert.Equal(t, "main", earlyRun.RequiredWorkflowBaseBranch)
+		})
+
+		t.Run("Triggered by the Actions user", func(t *testing.T) {
+			cond := builder.Eq{"pull_request_id": pr.ID, "required_workflow_id": rw.ID}
+			before, err := db.GetEngine(db.DefaultContext).Where(cond).Count(new(actions_model.ActionRun))
+			require.NoError(t, err)
+			pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: pr.ID})
+			require.NoError(t, pr.LoadIssue(db.DefaultContext))
+			notify_service.PullRequestSynchronized(db.DefaultContext, user_model.NewActionsUser(), pr)
+			after, err := db.GetEngine(db.DefaultContext).Where(cond).Count(new(actions_model.ActionRun))
+			require.NoError(t, err)
+			assert.Equal(t, before+1, after, "a pull request the Actions user pushed to still gets its required run")
+		})
+
 		t.Run("Fork pull requests", func(t *testing.T) {
 			session5 := loginUser(t, "user5")
 			testRepoFork(t, session5, "org3", "rw-target", "user5", "rw-target")
@@ -363,15 +457,31 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 		otherPR := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: other.ID, HeadBranch: "feature"})
 
 		t.Run("Branch and tag pins", func(t *testing.T) {
-			// a branch pin needs a rule that restricts pushes (here to user2); the short name is stored qualified
+			// a branch pin needs rules that restrict pushes (here to user2) and merges, and that don't leave the file
+			// unprotected; the short name is stored qualified
 			rule := &git_model.ProtectedBranch{RepoID: src.ID, RuleName: "main", CanPush: true, EnableWhitelist: true}
-			require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, src, rule, git_model.WhitelistOptions{UserIDs: []int64{user2.ID}}))
+			saveRule := func() {
+				t.Helper()
+				require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, src, rule, git_model.WhitelistOptions{UserIDs: []int64{user2.ID}, MergeUserIDs: []int64{user2.ID}}))
+			}
 			byBranch := valid
 			byBranch.Name, byBranch.Ref, byBranch.Target, byBranch.TargetPattern = "Latest", "main", "pattern", "RW-OTH*"
+			saveRule()
+			create(byBranch, http.StatusUnprocessableEntity) // any writer may merge into it
+			rule.EnableMergeWhitelist, rule.UnprotectedFilePatterns = true, ".forgejo/**"
+			saveRule()
+			create(byBranch, http.StatusUnprocessableEntity) // any writer may push the file
+			rule.UnprotectedFilePatterns = "docs/**"
+			saveRule()
 			latest := create(byBranch, http.StatusCreated)
 			assert.Equal(t, "refs/heads/main", latest.Ref)
+			// a tag pin needs a tag protection rule
 			byTag := byBranch
 			byTag.Name, byTag.Ref = "Tagged", "v1"
+			create(byTag, http.StatusUnprocessableEntity)
+			tagRule := &git_model.ProtectedTag{RepoID: src.ID, NamePattern: "v*"}
+			require.NoError(t, git_model.InsertProtectedTag(db.DefaultContext, tagRule))
+			require.NoError(t, git_model.InsertProtectedTag(db.DefaultContext, &git_model.ProtectedTag{RepoID: src.ID, NamePattern: "dual"}))
 			tagged := create(byTag, http.StatusCreated)
 			assert.Equal(t, "refs/tags/v1", tagged.Ref)
 			byTag.Name, byTag.Ref = "Dual tag", "refs/tags/dual"
@@ -389,6 +499,9 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 
 			// a repository rename that leaves the pattern is refused for a repository admin
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/rw-other", api.EditRepoOption{Name: new("elsewhere")}).AddTokenAuth(token4), http.StatusForbidden)
+			resp := session4.MakeRequest(t, NewRequestWithValues(t, "POST", "/org3/rw-other/settings", map[string]string{"action": "update", "repo_name": "elsewhere"}), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), "would stop the required workflow")
+			unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: other.ID, LowerName: "rw-other"})
 
 			// a new file on the branch needs a new run
 			_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_run SET status = ? WHERE repo_id = ? AND required_workflow_id <> 0", actions_model.StatusSuccess, other.ID)
@@ -400,12 +513,30 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 			assert.Equal(t, api.CommitStatusPending, state)
 			assert.Empty(t, checks[0].Reason)
 
-			// a branch that no longer restricts pushes runs nothing and blocks
+			// a branch that leaves the file unprotected, lets any writer merge or no longer restricts pushes runs
+			// nothing and blocks
+			unprotected := func(msg string) {
+				t.Helper()
+				checks, state = requiredChecks(t, otherPR.ID)
+				assert.Equal(t, api.CommitStatusFailure, state, msg)
+				assert.Equal(t, actions_service.RequiredReasonSourceUnprotected, checks[0].Reason, msg)
+				assert.Empty(t, checks[1].Reason, "the tag pin")
+			}
+			rule.UnprotectedFilePatterns = ".forgejo/**"
+			saveRule()
+			unprotected("the file is unprotected")
+			rule.UnprotectedFilePatterns, rule.EnableMergeWhitelist = "", false
+			saveRule()
+			unprotected("any writer may merge")
 			require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, src, rule.ID, true))
-			checks, state = requiredChecks(t, otherPR.ID)
-			assert.Equal(t, api.CommitStatusFailure, state)
-			assert.Equal(t, actions_service.RequiredReasonSourceUnprotected, checks[0].Reason)
-			assert.Empty(t, checks[1].Reason, "the tag pin")
+			unprotected("no rule")
+
+			// so does a tag that lost its protection
+			require.NoError(t, git_model.DeleteProtectedTag(db.DefaultContext, tagRule))
+			checks, _ = requiredChecks(t, otherPR.ID)
+			assert.Equal(t, actions_service.RequiredReasonSourceUnprotected, checks[1].Reason)
+			tagRule.ID = 0
+			require.NoError(t, git_model.InsertProtectedTag(db.DefaultContext, tagRule))
 
 			// a pull request moved to a base branch they apply to gets its runs then
 			for branch, from := range map[string]string{"next": "main", "feature2": "feature"} {
@@ -415,7 +546,88 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/rw-other/pulls", api.CreatePullRequestOption{Head: "feature2", Base: "next", Title: "Moved"}).AddTokenAuth(token), http.StatusCreated), moved)
 			unittest.AssertNotExistsBean(t, &actions_model.ActionRun{RepoID: other.ID, PullRequestID: moved.ID})
 			MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/org3/rw-other/pulls/%d", moved.Index), api.EditPullRequestOption{Base: "main"}).AddTokenAuth(token), http.StatusCreated)
-			waitForRequiredRun(t, &actions_model.ActionRun{RepoID: other.ID, RequiredWorkflowID: tagged.ID, PullRequestID: moved.ID})
+			onMain := waitForRequiredRun(t, &actions_model.ActionRun{RepoID: other.ID, RequiredWorkflowID: tagged.ID, PullRequestID: moved.ID})
+			assert.Equal(t, "main", onMain.RequiredWorkflowBaseBranch)
+
+			// a run counts for the base branch it was made for only
+			both := valid
+			both.Name, both.Target, both.TargetRepositories, both.BranchPatterns = "Both", "selected", []string{"rw-other"}, []string{"main", "next"}
+			bothRW := create(both, http.StatusCreated)
+			retarget := func(base string) {
+				t.Helper()
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/org3/rw-other/pulls/%d", moved.Index), api.EditPullRequestOption{Base: base}).AddTokenAuth(token), http.StatusCreated)
+			}
+			bothState := func() api.CommitStatusState {
+				t.Helper()
+				checks, _ := requiredChecks(t, moved.ID)
+				i := slices.IndexFunc(checks, func(c *pull_service.RequiredWorkflowCheck) bool { return c.Context == bothRW.CheckContext })
+				require.GreaterOrEqual(t, i, 0)
+				return checks[i].State
+			}
+			retarget("next")
+			onNext := waitForRequiredRun(t, &actions_model.ActionRun{RepoID: other.ID, RequiredWorkflowID: bothRW.ID, PullRequestID: moved.ID, RequiredWorkflowBaseBranch: "next"})
+			setRequiredRunStatus(t, onNext, actions_model.StatusSuccess)
+			assert.Equal(t, api.CommitStatusSuccess, bothState())
+			retarget("main")
+			failing := waitForRequiredRun(t, &actions_model.ActionRun{RepoID: other.ID, RequiredWorkflowID: bothRW.ID, PullRequestID: moved.ID, RequiredWorkflowBaseBranch: "main"})
+			setRequiredRunStatus(t, failing, actions_model.StatusFailure)
+			assert.Equal(t, api.CommitStatusFailure, bothState())
+			// with the newer run gone, the passing run for the other base doesn't count
+			_, err = db.GetEngine(db.DefaultContext).ID(failing.ID).Delete(new(actions_model.ActionRun))
+			require.NoError(t, err)
+			assert.Equal(t, api.CommitStatusPending, bothState(), "the run for next doesn't count on main")
+
+			// nor does it after a move away and back that made no run (Actions was off): it is from before the last change
+			_, err = db.GetEngine(db.DefaultContext).Exec("UPDATE action_run SET created = created - 3600 WHERE id = ?", onNext.ID)
+			require.NoError(t, err)
+			forgery.DisableRepoUnits(t, other, unit_model.TypeActions)
+			retarget("next")
+			forgery.EnableRepoUnit(t, other, unit_model.TypeActions, nil)
+			unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: onNext.ID, Status: actions_model.StatusSuccess, RequiredWorkflowBaseBranch: "next"})
+			assert.Equal(t, api.CommitStatusPending, bothState(), "no run since the base changed")
+			MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("%s/%d", link, bothRW.ID)).AddTokenAuth(token), http.StatusNoContent)
+		})
+
+		t.Run("Actions hidden for the organization", func(t *testing.T) {
+			require.NoError(t, db.Insert(db.DefaultContext, &repo_model.OrgUnit{OrgID: org3.ID, Type: unit_model.TypeActions, Disabled: true}))
+			defer func() {
+				_, err := db.DeleteByBean(db.DefaultContext, &repo_model.OrgUnit{OrgID: org3.ID, Type: unit_model.TypeActions})
+				require.NoError(t, err)
+			}()
+			// it keeps blocking, with a reason
+			checks, state := requiredChecks(t, pr.ID)
+			assert.Equal(t, api.CommitStatusFailure, state)
+			assert.Equal(t, actions_service.RequiredReasonActionsDisabled, checks[0].Reason)
+			assert.True(t, vetoed())
+			page := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/org3/rw-target/pulls/%d", pr.Index)), http.StatusOK).Body)
+			assert.Contains(t, page.Find("#required-workflow-checks").Text(), "An organization owner can turn Actions on or remove the required workflow")
+
+			// owners still list and remove them, on the web and the API; they can't add one, and others see nothing
+			var list []*api.RequiredWorkflow
+			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", link).AddTokenAuth(token), http.StatusOK), &list)
+			assert.NotEmpty(t, list)
+			MakeRequest(t, NewRequest(t, "GET", link).AddTokenAuth(token4), http.StatusForbidden)
+			extra := valid
+			extra.Name = "While hidden"
+			create(extra, http.StatusNotFound)
+			page = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/actions/required_workflows"), http.StatusOK).Body)
+			assert.Contains(t, page.Find("#required-workflows").Text(), "Latest")
+			assert.Equal(t, 1, page.Find("#required-workflows-actions-off").Length())
+			assert.Equal(t, 0, page.Find("input[name=path]").Length(), "no form to add one")
+			assert.Equal(t, 1, page.Find(`a.item[href="/org/org3/settings/actions/required_workflows"]`).Length(), "the menu still links to the page")
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/actions/required_workflows", map[string]string{
+				"name": "While hidden", "repository": "ci-policies", "path": ".forgejo/workflows/licence.yml", "ref": pinned, "target": "all",
+			}), http.StatusNotFound)
+			loginUser(t, "user4").MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/actions/required_workflows"), http.StatusNotFound)
+			for _, name := range []string{"Latest", "Dual tag"} {
+				gone := unittest.AssertExistsAndLoadBean(t, &actions_model.RequiredWorkflow{OwnerID: org3.ID, Name: name})
+				if name == "Latest" {
+					session.MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/org/org3/settings/actions/required_workflows/%d/delete", gone.ID)), http.StatusOK)
+				} else {
+					MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("%s/%d", link, gone.ID)).AddTokenAuth(token), http.StatusNoContent)
+				}
+				unittest.AssertNotExistsBean(t, &actions_model.RequiredWorkflow{ID: gone.ID})
+			}
 		})
 
 		t.Run("Delete", func(t *testing.T) {
@@ -426,7 +638,25 @@ func TestActionsRequiredWorkflow(t *testing.T) {
 
 		t.Run("Settings page", func(t *testing.T) {
 			page := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/actions/required_workflows"), http.StatusOK).Body)
-			assert.Contains(t, page.Find("#required-workflows").Text(), "Latest")
+			assert.Contains(t, page.Find("#required-workflows").Text(), "Tagged")
+			assert.Equal(t, 0, page.Find("#required-workflows-actions-off").Length())
+			// values longer than the columns are refused with a message, not stored
+			for field, value := range map[string]string{
+				"path": strings.Repeat("a", 300) + ".yml", "ref": "refs/tags/" + strings.Repeat("a", 300), "target_pattern": strings.Repeat("a", 300),
+				"branch_patterns": strings.Repeat("a", 300), "target_repositories": strings.Repeat("rw-target,", actions_model.MaxRequiredWorkflowTargetRepos+1),
+			} {
+				form := map[string]string{"name": "Too long", "repository": "ci-policies", "path": ".forgejo/workflows/licence.yml", "ref": "v1", "target": "all"}
+				form[field] = value
+				switch field {
+				case "target_pattern":
+					form["target"] = "pattern"
+				case "target_repositories":
+					form["target"] = "selected"
+				}
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/actions/required_workflows", form), http.StatusSeeOther)
+				assert.NotEmpty(t, flashError(t, session, "/org/org3/settings/actions/required_workflows"), field)
+				unittest.AssertNotExistsBean(t, &actions_model.RequiredWorkflow{OwnerID: org3.ID, Name: "Too long"})
+			}
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/actions/required_workflows", map[string]string{
 				"name": "From the page", "repository": "ci-policies", "path": ".forgejo/workflows/licence.yml", "ref": "v1",
 				"target": "all", "branch_patterns": "main, release/*",

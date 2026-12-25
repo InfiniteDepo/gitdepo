@@ -100,9 +100,11 @@ type ActionRun struct {
 	Keep bool `xorm:"NOT NULL DEFAULT false"`
 
 	// RequiredWorkflowID is the required workflow (`required_workflow`) the run comes from, 0 for the repository's own
-	// workflows; its file was read from RequiredWorkflowRepoID at WorkflowSourceCommit.
-	RequiredWorkflowID     int64 `xorm:"NOT NULL DEFAULT 0 index"`
-	RequiredWorkflowRepoID int64 `xorm:"NOT NULL DEFAULT 0"`
+	// workflows; its file was read from RequiredWorkflowRepoID at WorkflowSourceCommit, for a pull request into
+	// RequiredWorkflowBaseBranch.
+	RequiredWorkflowID         int64  `xorm:"NOT NULL DEFAULT 0 index"`
+	RequiredWorkflowRepoID     int64  `xorm:"NOT NULL DEFAULT 0"`
+	RequiredWorkflowBaseBranch string `xorm:"NOT NULL DEFAULT ''"`
 }
 
 func init() {

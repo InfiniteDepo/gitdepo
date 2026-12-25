@@ -1417,11 +1417,13 @@ func registerRoutes(m *web.Route) {
 					m.Post("/{rule}/delete", org_setting.DeleteProtectedBranchRulePost)
 				})
 
+				// listed and removed also while Actions is hidden for the organization: they keep blocking merges then
+				m.Get("/actions/required_workflows", org_setting.RequiredWorkflows)
+				m.Post("/actions/required_workflows/{id}/delete", org_setting.RequiredWorkflowsDeletePost)
 				m.Group("/actions", func() {
 					m.Get("", org_setting.RedirectToDefaultSetting)
 					m.Combo("/retention").Get(org_setting.ActionsRetention).Post(org_setting.ActionsRetentionPost)
-					m.Combo("/required_workflows").Get(org_setting.RequiredWorkflows).Post(org_setting.RequiredWorkflowsCreatePost)
-					m.Post("/required_workflows/{id}/delete", org_setting.RequiredWorkflowsDeletePost)
+					m.Post("/required_workflows", org_setting.RequiredWorkflowsCreatePost)
 					addSettingsRunnersRoutes()
 					addSettingsSecretsRoutes()
 					addSettingsVariablesRoutes()

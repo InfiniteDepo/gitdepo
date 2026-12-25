@@ -36,8 +36,9 @@ func (v18zzzzlcRequiredWorkflow) TableName() string {
 }
 
 type v18zzzzlcActionRun struct {
-	RequiredWorkflowID     int64 `xorm:"NOT NULL DEFAULT 0 index"`
-	RequiredWorkflowRepoID int64 `xorm:"NOT NULL DEFAULT 0"`
+	RequiredWorkflowID         int64  `xorm:"NOT NULL DEFAULT 0 index"`
+	RequiredWorkflowRepoID     int64  `xorm:"NOT NULL DEFAULT 0"`
+	RequiredWorkflowBaseBranch string `xorm:"NOT NULL DEFAULT ''"`
 }
 
 func (v18zzzzlcActionRun) TableName() string {

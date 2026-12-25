@@ -5,9 +5,11 @@ package pull
 
 import (
 	"context"
+	"fmt"
 
 	"forgejo.org/models"
 	actions_model "forgejo.org/models/actions"
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	unit_model "forgejo.org/models/unit"
@@ -16,6 +18,8 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/structs"
 	actions_service "forgejo.org/services/actions"
+
+	"xorm.io/builder"
 )
 
 // RequiredWorkflowCheck is the state of one required workflow of a pull request.
@@ -36,7 +40,8 @@ func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) (
 		checks []*RequiredWorkflowCheck
 		state  structs.CommitStatusState
 	}
-	r, err := cache.GetWithContextCache(ctx, "required_workflow_checks", pr.ID, func() (result, error) {
+	// keyed by the base branch too: a stack evaluates its pull requests as if they were on its base
+	r, err := cache.GetWithContextCache(ctx, "required_workflow_checks", fmt.Sprintf("%d:%s", pr.ID, pr.BaseBranch), func() (result, error) {
 		checks, state, err := requiredWorkflowChecks(ctx, pr)
 		return result{checks, state}, err
 	})
@@ -57,6 +62,12 @@ func requiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) (
 		log.Warn("RequiredWorkflowChecks: head of %-v: %v", pr, err)
 		sha = ""
 	}
+	// a run from before the pull request last changed its base branch doesn't count
+	baseChange := &issues_model.Comment{}
+	if _, err := db.GetEngine(ctx).Where(builder.Eq{"issue_id": pr.IssueID, "type": issues_model.CommentTypeChangeTargetBranch}).
+		Cols("created_unix").Desc("id").Get(baseChange); err != nil {
+		return nil, "", err
+	}
 
 	repos := map[int64]*git.Repository{}
 	defer func() {
@@ -75,7 +86,7 @@ func requiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) (
 			log.Warn("RequiredWorkflowChecks: required workflow %d: %v", rw.ID, err)
 			c.State, c.Reason = structs.CommitStatusFailure, actions_service.RequiredWorkflowReason(err)
 		} else if sha != "" {
-			run, err := actions_model.GetLatestRequiredWorkflowRun(ctx, pr.ID, rw.ID, sha, commit.ID.String())
+			run, err := actions_model.GetLatestRequiredWorkflowRun(ctx, pr.ID, rw.ID, sha, commit.ID.String(), pr.BaseBranch, baseChange.CreatedUnix)
 			if err != nil {
 				return nil, "", err
 			}
