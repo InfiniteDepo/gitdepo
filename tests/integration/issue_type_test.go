@@ -19,8 +19,12 @@ import (
 	"forgejo.org/models/organization"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	webhook_model "forgejo.org/models/webhook"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/queue"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
+	repo_router "forgejo.org/routers/web/repo"
 	org_service "forgejo.org/services/org"
 	"forgejo.org/tests"
 
@@ -394,6 +398,91 @@ func TestIssueTypeKeywordFilter(t *testing.T) {
 	assert.Contains(t, href, typeParam)
 	assert.Positive(t, doc.Find(fmt.Sprintf(`.list-header-sort a[href*="issue_type=%d"]`, bug.ID)).Length())
 	doc.AssertElement(t, fmt.Sprintf(`.issue-list-search input[name="issue_type"][value="%d"]`, bug.ID), true)
+	doc.AssertElement(t, ".issue-type-search-cut", false)
+
+	// past the cap, only the first hits are filtered by type, and the page says so
+	defer test.MockVariableValue(&repo_router.MaxIssueTypeSearchHits, 1)()
+	doc = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org3/repo5/issues?state=all&q=zebra"+typeParam), http.StatusOK).Body)
+	doc.AssertElement(t, ".issue-type-search-cut", true)
+	assert.LessOrEqual(t, doc.Find("#issue-list .flex-item").Length(), 1)
+}
+
+func TestIssueTypeWebhookAndTimeline(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	ctx := audit_model.WithSystem(t.Context(), "test")
+	hook := &webhook_model.Webhook{RepoID: 32, URL: "http://127.0.0.1:1/hook", HTTPMethod: "POST", ContentType: webhook_model.ContentTypeJSON, Type: "forgejo", Events: `{"send_everything":true}`, IsActive: true}
+	require.NoError(t, webhook_model.CreateWebhook(ctx, hook, ""))
+	payloads := func(action string) []*api.IssuePayload {
+		t.Helper()
+		tasks := []*webhook_model.HookTask{}
+		require.NoError(t, db.GetEngine(ctx).Where("hook_id = ? AND event_type = ?", hook.ID, "issues").Asc("id").Find(&tasks))
+		var out []*api.IssuePayload
+		for _, task := range tasks {
+			p := new(api.IssuePayload)
+			require.NoError(t, json.Unmarshal([]byte(task.PayloadContent), p))
+			if string(p.Action) == action {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+
+	createIssueTypesAPI(t, getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization))
+	token := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteIssue)
+	req := NewRequestWithJSON(t, "POST", "/api/v1/repos/org3/repo21/issues", &api.CreateIssueOption{Title: "hooked", Type: "Bug", Fields: map[string]string{"Priority": "High"}}).AddTokenAuth(token)
+	created := decodeAs[api.Issue](t, MakeRequest(t, req, http.StatusCreated))
+
+	// "opened" carries the type and fields
+	opened := payloads("opened")
+	require.Len(t, opened, 1)
+	require.NotNil(t, opened[0].Issue.Type)
+	assert.Equal(t, "Bug", opened[0].Issue.Type.Name)
+	require.Len(t, opened[0].Issue.Fields, 1)
+	assert.Equal(t, "High", opened[0].Issue.Fields[0].Value)
+
+	// a change is an "edited" event with the new values; the same values send nothing
+	issueURL := fmt.Sprintf("/api/v1/repos/org3/repo21/issues/%d", created.Index)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", issueURL, &api.EditIssueOption{Fields: map[string]string{"Priority": "Low"}}).AddTokenAuth(token), http.StatusCreated)
+	edited := payloads("edited")
+	require.Len(t, edited, 1)
+	require.Len(t, edited[0].Issue.Fields, 1)
+	assert.Equal(t, "Low", edited[0].Issue.Fields[0].Value)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", issueURL, &api.EditIssueOption{Fields: map[string]string{"Priority": "low"}}).AddTokenAuth(token), http.StatusCreated)
+	assert.Len(t, payloads("edited"), 1)
+
+	// the timeline renders each kind of change
+	_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = 5", false)
+	require.NoError(t, err)
+	_, err = db.GetEngine(ctx).Exec("INSERT INTO issue_index (group_id, max_index) VALUES (5, 1)")
+	require.NoError(t, err)
+	repo5 := "/api/v1/repos/org3/repo5/issues"
+	created = decodeAs[api.Issue](t, MakeRequest(t, NewRequestWithJSON(t, "POST", repo5, &api.CreateIssueOption{Title: "timeline"}).AddTokenAuth(token), http.StatusCreated))
+	issueURL = fmt.Sprintf("%s/%d", repo5, created.Index)
+	for _, edit := range []*api.EditIssueOption{
+		{Type: new("Bug")},
+		{Type: new(""), Fields: map[string]string{"Priority": "High", "Estimate": "3"}},
+	} {
+		MakeRequest(t, NewRequestWithJSON(t, "PATCH", issueURL, edit).AddTokenAuth(token), http.StatusCreated)
+	}
+	require.NoError(t, issues_model.SaveIssueType(ctx, &issues_model.IssueType{OrgID: 3, Name: "Task <i>"}))
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", issueURL, &api.EditIssueOption{Type: new("Bug")}).AddTokenAuth(token), http.StatusCreated)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", issueURL, &api.EditIssueOption{Type: new("Task <i>")}).AddTokenAuth(token), http.StatusCreated)
+
+	doc := NewHTMLParser(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/org3/repo5/issues/%d", created.Index)), http.StatusOK).Body)
+	var events []string
+	doc.Find(".issue-type-fields-event > .text").Each(func(_ int, s *goquery.Selection) {
+		events = append(events, strings.Join(strings.Fields(s.Text()), " "))
+	})
+	require.Len(t, events, 4)
+	assert.Contains(t, events[0], "user2 set the type to Bug")
+	assert.Contains(t, events[1], "user2 removed the type Bug")
+	assert.Contains(t, events[1], "changed the fields Estimate, Priority")
+	assert.Contains(t, events[3], "user2 changed the type from Bug to Task <i>")
+	// type names are user text: escaped, never markup
+	html, err := doc.Find(".issue-type-fields-event > .text").Last().Html()
+	require.NoError(t, err)
+	assert.Contains(t, html, "<b>Task &lt;i&gt;</b>")
 }
 
 func TestIssueTypeValuesDeleted(t *testing.T) {

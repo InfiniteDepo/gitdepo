@@ -5174,5 +5174,6 @@
 	"repo.issues.type_set_at": "set the type to <b>%[1]s</b> %[2]s",
 	"repo.issues.type_removed_at": "removed the type <b>%[1]s</b> %[2]s",
 	"repo.issues.fields_changed_at": "changed the fields <b>%[1]s</b> %[2]s",
+	"repo.issues.filter_issue_type_cut": "The search found too many issues to filter them all by type: only the first %d matches were filtered. Narrow the search to see the rest.",
 	"repo.issues.filter_issue_type_all": "All types"
 }

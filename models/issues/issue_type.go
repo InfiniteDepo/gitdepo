@@ -594,13 +594,37 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 		return false, nil
 	}
 	err = db.WithTx(ctx, func(ctx context.Context) error {
+		e := db.GetEngine(ctx)
+		// every lock first (type, fields, issue: the order of every writer), so that the reads below see the rows as
+		// committed by whoever held them before (on MySQL, REPEATABLE READ takes its snapshot at the first read)
+		if typeID != nil && *typeID != 0 {
+			if err := lockRows(ctx, "issue_type", ownerID, []int64{*typeID}); err != nil {
+				return err
+			}
+		}
+		fieldIDs := make([]int64, 0, len(values))
+		for id := range values {
+			fieldIDs = append(fieldIDs, id)
+		}
+		slices.Sort(fieldIDs)
+		if err := lockRows(ctx, "issue_field", ownerID, fieldIDs); err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, "UPDATE issue SET type_id = type_id WHERE id = ?", issue.ID); err != nil {
+			return err
+		}
+
+		row := new(Issue)
+		if has, err := e.ID(issue.ID).Cols("type_id").Get(row); err != nil {
+			return err
+		} else if !has {
+			return util.NewNotExistErrorf("issue does not exist")
+		}
+		issue.TypeID = row.TypeID
 		var change IssueTypeFieldsChange
-		if typeID != nil && *typeID != issue.TypeID {
+		if typeID != nil && *typeID != row.TypeID {
 			change.TypeChanged = true
 			if *typeID != 0 {
-				if err := lockRows(ctx, "issue_type", ownerID, []int64{*typeID}); err != nil {
-					return err
-				}
 				t, err := GetIssueType(ctx, ownerID, *typeID)
 				if err != nil {
 					if errors.Is(err, util.ErrNotExist) {
@@ -610,25 +634,18 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 				}
 				change.ToType = t.Name
 			}
-			if issue.TypeID != 0 {
+			if row.TypeID != 0 {
 				old := new(IssueType)
-				if _, err := db.GetEngine(ctx).ID(issue.TypeID).Get(old); err != nil {
+				if _, err := e.ID(row.TypeID).Get(old); err != nil {
 					return err
 				}
 				change.FromType = old.Name
 			}
 		}
 
-		fieldIDs := make([]int64, 0, len(values))
-		for id := range values {
-			fieldIDs = append(fieldIDs, id)
-		}
-		slices.Sort(fieldIDs)
-		if err := lockRows(ctx, "issue_field", ownerID, fieldIDs); err != nil {
-			return err
-		}
 		fields := []*IssueField{}
 		if len(fieldIDs) > 0 {
+			var err error
 			if fields, err = findIssueFields(ctx, builder.Eq{"org_id": ownerID}.And(builder.In("id", fieldIDs))); err != nil {
 				return err
 			}
@@ -646,7 +663,6 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 				stored[v.FieldID] = v
 			}
 		}
-		e := db.GetEngine(ctx)
 		for _, f := range fields { // by name, for the comment
 			old := stored[f.ID]
 			if strings.TrimSpace(values[f.ID]) == "" {

@@ -343,6 +343,10 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 			assigneeID = opts.AssigneeID.ValueOrZeroValue()
 
 			if issueTypeID != 0 {
+				if len(ids) > MaxIssueTypeSearchHits {
+					ids = ids[:MaxIssueTypeSearchHits]
+					ctx.Data["IssueTypeSearchCut"] = MaxIssueTypeSearchHits
+				}
 				if ids, err = issues_model.FilterIssueIDsByType(ctx, ids, issueTypeID); err != nil {
 					ctx.ServerError("FilterIssueIDsByType", err)
 					return
@@ -542,6 +546,10 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 
 	ctx.Data["Page"] = pager
 }
+
+// MaxIssueTypeSearchHits is the number of keyword search hits, in the search's order, that the issue list filters
+// by type (the type is not in the indexer): at most a few dozen queries of MaxQueryParameters IDs per page view.
+var MaxIssueTypeSearchHits = 10000
 
 func issueIDsFromSearch(
 	ctx *context.Context,

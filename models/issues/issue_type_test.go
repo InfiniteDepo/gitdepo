@@ -293,6 +293,15 @@ func TestChangeIssueTypeAndFieldsTimeline(t *testing.T) {
 	assert.Equal(t, issues_model.IssueTypeFieldsChange{TypeChanged: true, FromType: "Bug", ToType: "Task"}, comments[1].IssueTypeFieldsChange())
 	assert.Equal(t, issues_model.IssueTypeFieldsChange{TypeChanged: true, FromType: "Task", Fields: []string{"Priority"}}, comments[2].IssueTypeFieldsChange())
 
+	// the stored type decides, not a stale copy of the issue
+	stale := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6})
+	stale.TypeID = bug.ID
+	doer2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	changed, err = issues_model.ChangeIssueTypeAndFields(ctx, doer2, stale, typesOrgID, &none, nil, false)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Zero(t, stale.TypeID)
+
 	// a new issue gets no comment
 	doer := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
 	issue16 := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 16})
