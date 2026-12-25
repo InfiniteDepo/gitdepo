@@ -1,0 +1,138 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin key-vault")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.key_vault.connections"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.key_vault.desc"}}</p>
+			<table class="ui very basic table" id="key-vault-connections">
+				<thead><tr>
+					<th>{{ctx.Locale.Tr "admin.key_vault.name"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.cloud"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.auth"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.vaults"}}</th>
+				</tr></thead>
+				<tbody>
+					{{range .Connections}}
+					<tr>
+						<td><a href="{{AppSubUrl}}/admin/actions/key-vault/connections/{{.ID}}">{{.Name}}</a></td>
+						<td>{{.Cloud}}</td>
+						<td>{{if .ClientSecret}}{{ctx.Locale.Tr "admin.key_vault.auth.client_secret"}}{{else}}{{ctx.Locale.Tr "admin.key_vault.auth.federation"}}{{end}}</td>
+						<td>{{range $i, $v := .Vaults}}{{if $i}}, {{end}}{{$v}}{{end}}</td>
+					</tr>
+					{{else}}
+					<tr><td colspan="4">{{ctx.Locale.Tr "admin.key_vault.none"}}</td></tr>
+					{{end}}
+				</tbody>
+			</table>
+		</div>
+
+		<h4 class="ui top attached header">
+			{{if .Edit}}{{ctx.Locale.Tr "admin.key_vault.edit" .Edit.Name}}{{else}}{{ctx.Locale.Tr "admin.key_vault.new"}}{{end}}
+		</h4>
+		<div class="ui attached segment">
+			<form class="ui form" id="key-vault-connection-form" method="post" action="{{AppSubUrl}}/admin/actions/key-vault/connections{{if .Edit}}/{{.Edit.ID}}{{end}}">
+				<div class="field">
+					<label for="name">{{ctx.Locale.Tr "admin.key_vault.name"}}</label>
+					<input id="name" name="name" value="{{if .Edit}}{{.Edit.Name}}{{end}}" required maxlength="64">
+				</div>
+				<div class="field">
+					<label for="cloud">{{ctx.Locale.Tr "admin.key_vault.cloud"}}</label>
+					<select id="cloud" name="cloud">
+						{{range .Clouds}}<option value="{{.}}" {{if and $.Edit (eq $.Edit.Cloud .)}}selected{{end}}>{{.}}</option>{{end}}
+					</select>
+				</div>
+				<div class="field">
+					<label for="tenant_id">{{ctx.Locale.Tr "admin.key_vault.tenant_id"}}</label>
+					<input id="tenant_id" name="tenant_id" value="{{if .Edit}}{{.Edit.TenantID}}{{end}}" required maxlength="64">
+				</div>
+				<div class="field">
+					<label for="client_id">{{ctx.Locale.Tr "admin.key_vault.client_id"}}</label>
+					<input id="client_id" name="client_id" value="{{if .Edit}}{{.Edit.ClientID}}{{end}}" required maxlength="64">
+				</div>
+				<div class="field">
+					<label for="vaults">{{ctx.Locale.Tr "admin.key_vault.vaults"}}</label>
+					<textarea id="vaults" name="vaults" rows="3" required>{{.EditVaults}}</textarea>
+					<span class="help">{{ctx.Locale.Tr "admin.key_vault.vaults_helper"}}</span>
+				</div>
+				<div class="field">
+					<label for="client_secret">{{ctx.Locale.Tr "admin.key_vault.client_secret"}}</label>
+					<input id="client_secret" name="client_secret" type="password" autocomplete="off">
+					<span class="help">{{ctx.Locale.Tr "admin.key_vault.client_secret_helper"}}</span>
+				</div>
+				{{if and .Edit .Edit.ClientSecret}}
+				<div class="field">
+					<div class="ui checkbox">
+						<input id="auth" name="auth" type="checkbox" value="federation">
+						<label for="auth">{{ctx.Locale.Tr "admin.key_vault.use_federation"}}</label>
+					</div>
+				</div>
+				{{end}}
+				{{if and .Edit (not .Edit.ClientSecret)}}
+				<p class="help" id="key-vault-federation">{{ctx.Locale.Tr "admin.key_vault.federation_info" .FederationIssuer .FederationSubject .FederationAudience}}</p>
+				{{end}}
+				<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+			</form>
+			{{if .Edit}}
+			<div class="tw-flex tw-gap-2 tw-mt-4">
+				<form method="post" action="{{AppSubUrl}}/admin/actions/key-vault/connections/{{.Edit.ID}}/test">
+					<button class="ui button">{{ctx.Locale.Tr "admin.key_vault.test"}}</button>
+				</form>
+				<form method="post" action="{{AppSubUrl}}/admin/actions/key-vault/connections/{{.Edit.ID}}/delete">
+					<button class="ui red button">{{ctx.Locale.Tr "admin.key_vault.delete"}}</button>
+				</form>
+			</div>
+			{{end}}
+		</div>
+
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.key_vault.grants"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.key_vault.grants_desc"}}</p>
+			<table class="ui very basic table" id="key-vault-grants">
+				<thead><tr>
+					<th>{{ctx.Locale.Tr "admin.key_vault.connection"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.vault"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.secret_pattern"}}</th>
+					<th>{{ctx.Locale.Tr "admin.key_vault.scope"}}</th>
+					<th></th>
+				</tr></thead>
+				<tbody>
+					{{range .Grants}}
+					<tr>
+						<td>{{.Connection}}</td>
+						<td>{{.Vault}}</td>
+						<td>{{.SecretPattern}}</td>
+						<td>{{.Scope}}</td>
+						<td>
+							<form method="post" action="{{AppSubUrl}}/admin/actions/key-vault/grants/{{.ID}}/delete">
+								<button class="ui tiny red button">{{ctx.Locale.Tr "admin.key_vault.revoke"}}</button>
+							</form>
+						</td>
+					</tr>
+					{{else}}
+					<tr><td colspan="5">{{ctx.Locale.Tr "admin.key_vault.no_grants"}}</td></tr>
+					{{end}}
+				</tbody>
+			</table>
+			{{if .Connections}}
+			<form class="ui form" id="key-vault-grant-form" method="post" action="{{AppSubUrl}}/admin/actions/key-vault/grants">
+				<div class="field">
+					<label for="grant-vault">{{ctx.Locale.Tr "admin.key_vault.vault"}}</label>
+					<select id="grant-vault" name="vault_choice" required>
+						{{range $c := .Connections}}{{range .Vaults}}<option value="{{$c.ID}} {{.}}">{{$c.Name}} — {{.}}</option>{{end}}{{end}}
+					</select>
+				</div>
+				<div class="field">
+					<label for="secret_pattern">{{ctx.Locale.Tr "admin.key_vault.secret_pattern"}}</label>
+					<input id="secret_pattern" name="secret_pattern" required maxlength="127" pattern="[0-9A-Za-z*\-]+">
+					<span class="help">{{ctx.Locale.Tr "admin.key_vault.secret_pattern_helper"}}</span>
+				</div>
+				<div class="field">
+					<label for="scope">{{ctx.Locale.Tr "admin.key_vault.scope"}}</label>
+					<input id="scope" name="scope" required placeholder="org/project/repo">
+					<span class="help">{{ctx.Locale.Tr "admin.key_vault.scope_helper"}}</span>
+				</div>
+				<button class="ui primary button">{{ctx.Locale.Tr "admin.key_vault.add_grant"}}</button>
+			</form>
+			{{end}}
+		</div>
+	</div>
+{{template "admin/layout_footer" .}}

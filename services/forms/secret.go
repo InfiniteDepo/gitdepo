@@ -18,7 +18,11 @@ type CreateSecretForm struct {
 	Name string `binding:"Required;MaxSize(255)"`
 	// only a bound on the request: the size of the value is checked after its line breaks are normalized
 	// (secret_model.ValidateValue), and "\r\n" takes two characters
-	Data string `binding:"Required;MaxSize(131072)"`
+	// required unless GrantID is set: then the secret refers to the Key Vault secret RefName (RefVersion "" = latest)
+	Data       string `binding:"MaxSize(131072)"`
+	GrantID    int64
+	RefName    string `binding:"MaxSize(127)"`
+	RefVersion string `binding:"MaxSize(32)"`
 }
 
 // Validate validates the submitted CreateSecretForm.

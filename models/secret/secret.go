@@ -54,6 +54,8 @@ type Secret struct {
 	Name          string             `xorm:"UNIQUE(owner_repo_name) NOT NULL"`
 	Data          []byte             `xorm:"LONGBLOB"` // encrypted data; MaxValueSize plus the encryption overhead is more than a MySQL BLOB holds
 	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
+	// Reference, if set, is the external secret this one is read from when a job starts; Data is empty then
+	Reference *Reference `xorm:"JSON TEXT"`
 }
 
 // ErrSecretNotFound represents a "secret not found" error.
@@ -264,6 +266,7 @@ func (opts FindSecretsOptions) ToOrders() string {
 
 func (s *Secret) SetData(data string) {
 	normalizedData := util.ReserveLineBreakForTextarea(data)
+	s.Reference = nil // a value replaces a reference
 	s.Data = keying.ActionSecret.Encrypt([]byte(normalizedData), keying.ColumnAndID("data", s.ID))
 }
 
@@ -375,12 +378,14 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 	}
 
 	for _, secret := range slices.Concat(ownerSecrets, groupSecrets, repoSecrets) {
-		decryptedData, err := secret.GetDecryptedData()
+		decryptedData, skip, err := valueOf(ctx, secret)
 		if err != nil {
 			log.Error("%v", err)
 			return nil, err
 		}
-		secrets[secret.Name] = decryptedData
+		if !skip {
+			secrets[secret.Name] = decryptedData
+		}
 	}
 
 	return secrets, nil
@@ -396,12 +401,14 @@ func FetchEnvironmentSecrets(ctx context.Context, ownerID, repoID, environmentID
 	}
 	secrets := make(map[string]string, len(rows))
 	for _, secret := range rows {
-		decryptedData, err := secret.GetDecryptedData()
+		decryptedData, skip, err := valueOf(ctx, secret)
 		if err != nil {
 			log.Error("%v", err)
 			return nil, err
 		}
-		secrets[secret.Name] = decryptedData
+		if !skip {
+			secrets[secret.Name] = decryptedData
+		}
 	}
 	return secrets, nil
 }

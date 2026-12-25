@@ -144,6 +144,7 @@ func projectDeleteCounts(ctx context.Context, group *repo_model.RepoGroup) (map[
 		{"webhooks", "webhook", scope},
 		{"secrets", "secret", scope},
 		{"variables", "action_variable", scope},
+		{"secret_reference_grants", "secret_reference_grant", scope},
 		{"deploy_keys", "org_deploy_key", builder.Eq{"org_id": group.OwnerID, "group_id": group.ID}},
 		{"access_tokens", "access_token", builder.Eq{"owner_type": auth_model.AccessTokenOwnerProject, "owner_id": group.OwnerID, "group_id": group.ID}},
 	} {

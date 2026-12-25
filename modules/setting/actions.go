@@ -34,6 +34,7 @@ var (
 		IDTokenExpirationTime        int64             `ini:"ID_TOKEN_EXPIRATION_TIME"`
 		RunnerRegistration           string            `ini:"RUNNER_REGISTRATION"`
 		DefaultTokenPermissions      string            `ini:"DEFAULT_TOKEN_PERMISSIONS"`
+		SecretStoreAllowedHostList   string            `ini:"SECRET_STORE_ALLOWED_HOST_LIST"`
 
 		IDTokenKeyCfg *jwtx.KeyCfg
 	}{
@@ -47,6 +48,7 @@ var (
 		IDTokenExpirationTime:        3600,
 		RunnerRegistration:           RunnerRegistrationEveryone,
 		DefaultTokenPermissions:      "write",
+		SecretStoreAllowedHostList:   "external",
 	}
 )
 

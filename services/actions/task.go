@@ -13,6 +13,7 @@ import (
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unit"
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/cache"
@@ -38,6 +39,9 @@ var ErrEphemeralRunnerHasAssignedTask = errors.New("ephemeral runner already has
 func PickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKey, handle *string) (*runnerv1.Task, error) {
 	for range maxFailedPicks {
 		task, job, err := pickTask(ctx, runner, requestKey, handle)
+		if errors.Is(err, errSecretReference) {
+			continue // the job failed
+		}
 		if !errors.Is(err, errEnvironmentNotReleased) || job == nil {
 			return task, err
 		}
@@ -81,9 +85,11 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 	}
 
 	var (
-		task *runnerv1.Task
-		job  *actions_model.ActionRunJob
+		task   *runnerv1.Task
+		job    *actions_model.ActionRunJob
+		picked *actions_model.ActionTask
 	)
+	ctx, pending := secret_model.WithPendingReferences(ctx)
 
 	if runner.Ephemeral {
 		hasRunnerAssignedTask, err := actions_model.HasTaskForRunner(ctx, runner.ID)
@@ -107,7 +113,7 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 		if err := t.LoadAttributes(ctx); err != nil {
 			return fmt.Errorf("task LoadAttributes: %w", err)
 		}
-		job = t.Job
+		job, picked = t.Job, t
 
 		secrets, err := getSecretsOfTask(ctx, t)
 		if err != nil {
@@ -153,6 +159,17 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 		return nil, job, err
 	}
 
+	if pending.Found() {
+		secrets, msg := resolveSecretReferences(ctx, picked)
+		if msg != "" {
+			if err := failTaskForSecret(ctx, picked, msg); err != nil {
+				return nil, job, err
+			}
+			return nil, job, errSecretReference
+		}
+		task.Secrets = secrets
+	}
+
 	CreateCommitStatus(ctx, job)
 
 	return task, job, nil
@@ -166,10 +183,11 @@ func IsNoTaskAvailable(err error) bool {
 
 func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*runnerv1.Task, error) {
 	retval := make([]*runnerv1.Task, 0, len(tasks))
-	var failed []*actions_model.ActionTask // tasks whose environment is gone
+	var failed []*actions_model.ActionTask    // tasks whose environment is gone
+	var recovered []*actions_model.ActionTask // tasks with secret references, at their index in retval (nil: none)
 
 	err := db.WithTx(ctx, func(ctx context.Context) error {
-		retval, failed = retval[:0], failed[:0]
+		retval, failed, recovered = retval[:0], failed[:0], recovered[:0]
 		for _, t := range tasks {
 			// `Token` is stored in the database w/ a one-way hash, so we can't recover it from the original.  Instead
 			// we generate a new token to create usable runnerv1.Task objects.
@@ -183,7 +201,8 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 			}
 			job := t.Job
 
-			secrets, err := getSecretsOfTask(ctx, t)
+			pctx, pending := secret_model.WithPendingReferences(ctx)
+			secrets, err := getSecretsOfTask(pctx, t)
 			if errors.Is(err, errEnvironmentNotReleased) {
 				failed = append(failed, t)
 				continue
@@ -222,6 +241,11 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 				return fmt.Errorf("generateTaskContext: %w", err)
 			}
 
+			if pending.Found() {
+				recovered = append(recovered, t)
+			} else {
+				recovered = append(recovered, nil)
+			}
 			retval = append(retval, &runnerv1.Task{
 				Id:              t.ID,
 				WorkflowPayload: t.Job.WorkflowPayload,
@@ -236,6 +260,22 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 	if err != nil {
 		return nil, err
 	}
+	// references are resolved again, never kept from the first pick; a task whose reference fails stops as failed
+	resolved := retval[:0]
+	for i, rt := range retval {
+		if t := recovered[i]; t != nil {
+			secrets, msg := resolveSecretReferences(ctx, t)
+			if msg != "" {
+				if err := failTaskForSecret(ctx, t, msg); err != nil {
+					log.Error("stop task %d whose secret reference failed: %v", t.ID, err)
+				}
+				continue
+			}
+			rt.Secrets = secrets
+		}
+		resolved = append(resolved, rt)
+	}
+	retval = resolved
 	// the other tasks are handed back: a task whose environment is gone stops as failed, it never fails the request
 	for _, t := range failed {
 		if err := StopTask(ctx, t.ID, actions_model.StatusFailure); err != nil {

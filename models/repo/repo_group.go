@@ -261,8 +261,9 @@ func DeleteRepoGroup(ctx context.Context, group *RepoGroup) error {
 				return err
 			}
 		}
-		// its Actions secrets and variables (the packages can't be imported here, so by SQL)
-		for _, table := range []string{"secret", "action_variable"} {
+		// its Actions secrets and variables, and the grants of secret references to it and its repositories (the
+		// packages can't be imported here, so by SQL)
+		for _, table := range []string{"secret", "action_variable", "secret_reference_grant"} {
 			if _, err := db.Exec(ctx, "DELETE FROM `"+table+"` WHERE owner_id = ? AND group_id = ?", group.OwnerID, group.ID); err != nil {
 				return err
 			}
@@ -450,6 +451,10 @@ func MoveRepoGroupOwner(ctx context.Context, group *RepoGroup, oldOwner, newOwne
 		if _, err := db.Exec(ctx, q, newOwner.ID, oldOwner.ID, group.ID); err != nil {
 			return err
 		}
+	}
+	// a site admin granted secret references to the project and its repositories in the old organization
+	if _, err := db.Exec(ctx, "DELETE FROM `secret_reference_grant` WHERE owner_id = ? AND group_id = ?", oldOwner.ID, group.ID); err != nil {
+		return err
 	}
 	group.OwnerID = newOwner.ID
 	return nil

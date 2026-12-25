@@ -335,6 +335,7 @@ func tombstoneUser(ctx context.Context, u *user_model.User) error {
 		&activities_model.Notification{UserID: u.ID},
 		&issues_model.IssueWatch{UserID: u.ID},
 		&secret_model.Secret{OwnerID: u.ID},
+		&secret_model.ReferenceGrant{OwnerID: u.ID},
 		&actions_model.ActionVariable{OwnerID: u.ID},
 	); err != nil {
 		return fmt.Errorf("tombstone: %w", err)
