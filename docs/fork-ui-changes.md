@@ -1,7 +1,8 @@
 # Fork UI changes
 
-Every `custom/` template override and every in-place edit of an upstream template. When upstream changes a listed
-file, review the row again against the new upstream version.
+Every `custom/` template override and every in-place edit of an upstream template made for the UX revamp (#71) and
+later; earlier fork edits are not listed yet. When upstream changes a listed file, review the row again against the
+new upstream version.
 
 | Local file | Upstream file | Upstream blob | Approach | Why |
 | --- | --- | --- | --- | --- |

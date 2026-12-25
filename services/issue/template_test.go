@@ -4,6 +4,7 @@
 package issue
 
 import (
+	"context"
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
@@ -85,4 +86,20 @@ func TestPullRequestTemplateCommitLockedWithoutOrgTemplate(t *testing.T) {
 	commit, _, closer2 := PullRequestTemplateCommit(ctx, repo, gitRepo, false)
 	defer closer2()
 	assert.Nil(t, commit, "no template anywhere")
+}
+
+func TestPullRequestTemplateCommitFailsClosed(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+	gitRepo, err := gitrepo.OpenRepository(t.Context(), repo)
+	require.NoError(t, err)
+	defer gitRepo.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the setting can't be read
+	_, err = PullRequestTemplateLocked(ctx, repo.OwnerID)
+	require.Error(t, err)
+	commit, _, closer := PullRequestTemplateCommit(ctx, repo, gitRepo, true)
+	defer closer()
+	assert.Nil(t, commit, "no template while the lock is unknown, not the repository's own")
 }

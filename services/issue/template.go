@@ -139,7 +139,9 @@ func sourceCommit(ctx context.Context, src *repo_model.Repository, has func(*git
 // one is used and the repo's own files are ignored, so ?template= can't pick another file either.
 func PullRequestTemplateCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, explicit bool) (commit *git.Commit, own bool, closer func()) {
 	if locked, err := PullRequestTemplateLocked(ctx, repo.OwnerID); err != nil {
+		// fail closed: without the setting we can't tell whether the repository may use its own template
 		log.Error("PullRequestTemplateLocked(%d): %v", repo.OwnerID, err)
+		return nil, false, func() {}
 	} else if locked {
 		if src := ownerTemplatesRepo(ctx, repo); src != nil && src.ID != repo.ID {
 			if c, closer := sourceCommit(ctx, src, HasPullRequestTemplate); c != nil {
@@ -188,6 +190,10 @@ func SetPullRequestTemplateLocked(ctx context.Context, org *user_model.User, loc
 		return util.NewInvalidArgumentErrorf("%s is not an organization", org.Name)
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
+		// lock the organization row first, so that two saves at once can't both record a change
+		if _, err := db.Exec(ctx, "UPDATE `user` SET id = id WHERE id = ?", org.ID); err != nil {
+			return err
+		}
 		old, err := PullRequestTemplateLocked(ctx, org.ID)
 		if err != nil || old == locked {
 			return err
