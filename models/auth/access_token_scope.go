@@ -477,6 +477,10 @@ func (s AccessTokenScope) HasAnyOfCategory(category AccessTokenScopeCategory) (b
 // next lower level (the category's read scope, or the resource's level below) doesn't grant. So for write:repository
 // a token with code:write has part of it and one with read:repository doesn't.
 func (s AccessTokenScope) HasPartOf(rule AccessTokenScope) (bool, error) {
+	if rule == AccessTokenScopeAll {
+		// all has no level of its own: only a token holding all of it
+		return s.HasScope(rule)
+	}
 	bitmap, err := s.parse()
 	if err != nil {
 		return false, err

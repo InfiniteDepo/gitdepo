@@ -56,13 +56,18 @@ func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
 			var err error
 			switch accessMode {
 			case perm.AccessModeRead:
-				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopeReadPackage)
+				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopePackageRead)
 				if err != nil {
 					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
 					return
 				}
 			case perm.AccessModeWrite:
-				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopeWritePackage)
+				// write:package holds package:manage; a fine-grained token needs manage to delete
+				required := auth_model.AccessTokenScopePackageWrite
+				if ctx.Req.Method == http.MethodDelete {
+					required = auth_model.AccessTokenScopePackageManage
+				}
+				scopeMatched, err = scope.HasScope(required)
 				if err != nil {
 					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
 					return

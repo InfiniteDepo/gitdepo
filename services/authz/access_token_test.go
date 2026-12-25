@@ -100,6 +100,17 @@ func TestValidateAccessToken(t *testing.T) {
 		require.ErrorIs(t, err, ErrSpecifiedReposInvalidScope)
 		require.ErrorContains(t, err, string(auth.AccessTokenScopeReadAdmin))
 	})
+
+	t.Run("fine-grained scopes and specified repos", func(t *testing.T) {
+		resources := []*auth.AccessTokenResourceRepo{{RepoID: 12}}
+		token := &auth.AccessToken{ResourceAllRepos: false, Scope: "code:write,pull_request:manage,issue:read"}
+		require.NoError(t, ValidateAccessToken(&user_model.User{}, token, resources))
+
+		token = &auth.AccessToken{ResourceAllRepos: false, Scope: "code:read,package:read"}
+		err := ValidateAccessToken(&user_model.User{}, token, resources)
+		require.ErrorIs(t, err, ErrSpecifiedReposInvalidScope)
+		require.ErrorContains(t, err, "package:read")
+	})
 }
 
 func TestValidateOwnedAccessTokenPackageScope(t *testing.T) {
@@ -115,15 +126,17 @@ func TestValidateOwnedAccessTokenPackageScope(t *testing.T) {
 		{"project", auth.AccessTokenOwnerProject, true, false},
 		{"repository", auth.AccessTokenOwnerRepo, true, false},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			token := &auth.AccessToken{OwnerType: c.ownerType, ResourceAllRepos: c.allRepos, Mode: perm.AccessModeWrite, Scope: "read:package", ExpiresUnix: expires}
-			err := ValidateOwnedAccessToken(token, 1)
-			if c.ok {
-				require.NoError(t, err)
-			} else {
-				require.ErrorIs(t, err, auth.ErrOwnedTokenPackageScope)
-			}
-			assert.Equal(t, c.ok, token.PackageAccessMode(token.OwnerID) == perm.AccessModeWrite)
-		})
+		for _, scope := range []auth.AccessTokenScope{"read:package", "package:read", "package:manage"} {
+			t.Run(c.name+" "+string(scope), func(t *testing.T) {
+				token := &auth.AccessToken{OwnerType: c.ownerType, ResourceAllRepos: c.allRepos, Mode: perm.AccessModeWrite, Scope: scope, ExpiresUnix: expires}
+				err := ValidateOwnedAccessToken(token, 1)
+				if c.ok {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, auth.ErrOwnedTokenPackageScope)
+				}
+				assert.Equal(t, c.ok, token.PackageAccessMode(token.OwnerID) == perm.AccessModeWrite)
+			})
+		}
 	}
 }

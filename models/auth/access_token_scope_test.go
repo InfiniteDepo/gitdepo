@@ -200,6 +200,8 @@ func TestAccessTokenScope_FineGrained(t *testing.T) {
 		{"issue:write", "write:issue", true},
 		{"issue:read", "write:issue", false},
 		{"package:manage", "write:repository", false},
+		{"read:user", "all", false},
+		{"all", "all", true},
 	} {
 		has, err := test.scope.HasPartOf(test.rule)
 		require.NoError(t, err)

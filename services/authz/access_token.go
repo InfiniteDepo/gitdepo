@@ -71,7 +71,7 @@ func ValidateOwnedAccessToken(t *auth_model.AccessToken, numRepos int) error {
 	if err := auth_model.ValidateOwnedTokenMode(t.Mode); err != nil {
 		return err
 	}
-	if hasPackage, err := t.Scope.HasScope(auth_model.AccessTokenScopeReadPackage); err != nil {
+	if hasPackage, err := t.Scope.HasAnyOfCategory(auth_model.AccessTokenScopeCategoryPackage); err != nil {
 		return err
 	} else if hasPackage && (t.OwnerType != auth_model.AccessTokenOwnerOrg || !t.ResourceAllRepos) {
 		return auth_model.ErrOwnedTokenPackageScope
@@ -161,6 +161,10 @@ func ValidateRepositoryResource(resourceAllRepos bool, scope auth_model.AccessTo
 			auth_model.AccessTokenScopeWriteRepository:
 			continue
 		default:
+			if cat, ok := auth_model.FineScopeCategory(auth_model.AccessTokenScope(scope)); ok &&
+				(cat == auth_model.AccessTokenScopeCategoryRepository || cat == auth_model.AccessTokenScopeCategoryIssue) {
+				continue
+			}
 			return fmt.Errorf("%w: cannot be combined with scope %s", ErrSpecifiedReposInvalidScope, scope)
 		}
 	}
