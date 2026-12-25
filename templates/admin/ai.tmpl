@@ -48,13 +48,14 @@
 				</div>
 				<div class="field">
 					<div class="ui checkbox">
-						<input id="retention_acknowledged" name="retention_acknowledged" type="checkbox" {{if .State.RetentionAcknowledged}}checked{{end}}>
+						<input id="retention_acknowledged" name="retention_acknowledged" type="checkbox">
 						<label for="retention_acknowledged">{{ctx.Locale.Tr "admin.ai.retention_acknowledged"}}</label>
 					</div>
+					<span class="help" id="retention-state">{{if .RetentionAcknowledged}}{{ctx.Locale.Tr "admin.ai.retention_acknowledged_set"}}{{else}}{{ctx.Locale.Tr "admin.ai.retention_acknowledged_unset"}}{{end}}</span>
 				</div>
 				<div class="field">
 					<div class="ui checkbox">
-						<input id="enabled" name="enabled" type="checkbox" {{if .State.Enabled}}checked{{end}}>
+						<input id="enabled" name="enabled" type="checkbox" {{if .Enabled}}checked{{end}}>
 						<label for="enabled">{{ctx.Locale.Tr "admin.ai.enabled"}}</label>
 					</div>
 				</div>

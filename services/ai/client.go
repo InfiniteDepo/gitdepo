@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"sync"
 	"time"
 
 	"forgejo.org/modules/globallock"
@@ -49,12 +50,29 @@ func hostList() *hostmatcher.HostMatchList {
 	return hostmatcher.ParseHostMatchList("webhook.ALLOWED_HOST_LIST", v)
 }
 
-// newClient makes the client of every provider request. The dial checks the resolved address against the host
+// shared is the one client of every provider request, built again only when the host policy changes: a client per
+// request would leave its idle connections behind.
+var shared struct {
+	sync.Mutex
+	hosts string
+	c     *http.Client
+}
+
+// client returns the client of every provider request. The dial checks the resolved address against the host
 // policy (DNS rebinding is caught at connect time); there is no proxy, since through one the check would only see
 // the proxy; redirects are never followed. The dial check has a fixed 30 s timeout, so the shorter one is a deadline.
-func newClient() *http.Client {
+func client() *http.Client {
+	shared.Lock()
+	defer shared.Unlock()
+	if shared.c != nil && shared.hosts == setting.Webhook.AllowedHostList {
+		return shared.c
+	}
+	if shared.c != nil {
+		shared.c.CloseIdleConnections()
+	}
 	dial := hostmatcher.NewDialContext("ai", hostList(), nil, nil)
-	return &http.Client{
+	shared.hosts = setting.Webhook.AllowedHostList
+	shared.c = &http.Client{
 		Transport: &http.Transport{
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -65,15 +83,17 @@ func newClient() *http.Client {
 			TLSHandshakeTimeout:    10 * time.Second,
 			ResponseHeaderTimeout:  headerTimeout,
 			MaxResponseHeaderBytes: 64 << 10,
+			IdleConnTimeout:        90 * time.Second,
 			ForceAttemptHTTP2:      true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
+	return shared.c
 }
 
 // do sends req and refuses a redirect.
 func do(req *http.Request) (*http.Response, error) {
-	resp, err := newClient().Do(req)
+	resp, err := client().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -139,10 +159,11 @@ func acquire(ctx context.Context, userID int64) (context.Context, func(), error)
 	if releaseUser == nil {
 		return nil, nil, ErrBusy
 	}
+	slots := aiSlots // release gives back the slot it took
 	t := time.NewTimer(slotWait)
 	defer t.Stop()
 	select {
-	case aiSlots <- struct{}{}:
+	case slots <- struct{}{}:
 	case <-t.C:
 		releaseUser()
 		return nil, nil, ErrBusy
@@ -150,5 +171,5 @@ func acquire(ctx context.Context, userID int64) (context.Context, func(), error)
 		releaseUser()
 		return nil, nil, ctx.Err()
 	}
-	return held, func() { <-aiSlots; releaseUser() }, nil
+	return held, func() { <-slots; releaseUser() }, nil
 }

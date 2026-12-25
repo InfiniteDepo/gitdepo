@@ -24,6 +24,9 @@ var (
 	testLast     = map[string]time.Time{}
 )
 
+// ErrNoProvider is returned when the role has no provider.
+var ErrNoProvider = errors.New("no provider is configured")
+
 // TestResult is the outcome of a test request: the status code (0 if the provider wasn't reached) and a class of
 // failure ("status 4xx", "status 5xx", "connection failed", "timeout", "redirect refused", "invalid configuration"),
 // never what the network or the provider said.
@@ -35,9 +38,9 @@ type TestResult struct {
 // Test sends one fixed request (the provider's model list, no content) to the saved provider of role, as userID,
 // with the same client and limits as every other request.
 func Test(ctx context.Context, userID int64, role string) (TestResult, error) {
-	p := *provider(new(Load(ctx)), role)
+	p := *provider(new(LoadFresh(ctx)), role)
 	if !p.Configured() {
-		return TestResult{}, errors.New("no provider is configured")
+		return TestResult{}, ErrNoProvider
 	}
 	testMu.Lock()
 	if time.Since(testLast[role]) < testInterval {

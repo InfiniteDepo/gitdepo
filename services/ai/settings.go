@@ -26,8 +26,9 @@ const (
 	RoleEmbedding = "embedding"
 )
 
-// Load reads the stored settings past the cache.
-func Load(ctx context.Context) setting.AIState {
+// LoadFresh reads the stored settings past the cache, and drops the cached settings of the whole process to do so:
+// it is for the admin page and the test request. Runtime callers read setting.Config().AI.Value(ctx).
+func LoadFresh(ctx context.Context) setting.AIState {
 	if g := config.GetDynGetter(); g != nil {
 		g.InvalidateCache()
 	}
@@ -103,8 +104,13 @@ func Save(ctx context.Context, in Input) (setting.AIState, error) {
 			if role == RoleEmbedding {
 				pin = in.Embedding
 			}
-			if err := setProvider(provider(&next, role), pin); err != nil {
+			p := provider(&next, role)
+			if err := setProvider(p, pin); err != nil {
 				return err
+			}
+			// the acknowledgement is of the providers' terms: another provider needs it again, in this request
+			if old := provider(&stored, role); (p.Type != old.Type || p.BaseURL != old.BaseURL) && (in.RetentionAcknowledged == nil || !*in.RetentionAcknowledged) {
+				next.RetentionAcknowledged = false
 			}
 		}
 		if err := next.Validate(); err != nil {
@@ -166,13 +172,18 @@ func setProvider(p *setting.AIProvider, in ProviderInput) error {
 	return nil
 }
 
-// lockedState reads the stored settings and locks their row until the transaction ends.
+// lockedState reads the stored settings and locks their row until the transaction ends. A value that can't be read
+// counts as no settings, as it does for every reader, so that an admin can save new ones.
 func lockedState(ctx context.Context) (state setting.AIState, err error) {
 	v, has, err := system_model.GetSettingForUpdate(ctx, setting.Config().AI.DynKey())
 	if err != nil || !has || v == "" {
 		return state, err
 	}
-	return state, json.Unmarshal([]byte(v), &state)
+	if err := json.Unmarshal([]byte(v), &state); err != nil {
+		log.Error("The stored AI settings can't be read and are replaced: %v", err)
+		return setting.AIState{}, nil
+	}
+	return state, nil
 }
 
 func write(ctx context.Context, state setting.AIState) error {

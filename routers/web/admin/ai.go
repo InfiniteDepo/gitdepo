@@ -39,10 +39,11 @@ func AI(ctx *context.Context) {
 	if !aiAdmin(ctx) {
 		return
 	}
-	s := ai_service.Load(ctx)
+	s := ai_service.LoadFresh(ctx)
 	ctx.Data["Title"] = ctx.Tr("admin.ai")
 	ctx.Data["PageIsAdminAI"] = true
-	ctx.Data["State"] = s
+	ctx.Data["Enabled"] = s.Enabled
+	ctx.Data["RetentionAcknowledged"] = s.RetentionAcknowledged
 	ctx.Data["PlainHTTPHosts"] = strings.Join(s.PlainHTTPHosts, "\n")
 	ctx.Data["ProviderTypes"] = setting.AIProviderTypes()
 	ctx.Data["Providers"] = []aiProviderView{
@@ -54,7 +55,8 @@ func AI(ctx *context.Context) {
 
 func aiError(ctx *context.Context, err error) {
 	switch {
-	case errors.Is(err, util.ErrInvalidArgument), errors.Is(err, ai_service.ErrTestRateLimited), errors.Is(err, ai_service.ErrBusy):
+	case errors.Is(err, util.ErrInvalidArgument), errors.Is(err, ai_service.ErrTestRateLimited), errors.Is(err, ai_service.ErrBusy),
+		errors.Is(err, ai_service.ErrNoProvider):
 		// the flash renders HTML and the message can carry what the admin typed
 		ctx.Flash.Error(html.EscapeString(err.Error()))
 		ctx.Redirect(setting.AppSubURL + "/admin/ai")
@@ -77,10 +79,16 @@ func AIPost(ctx *context.Context) {
 	if !aiAdmin(ctx) {
 		return
 	}
-	enabled, ack := ctx.FormBool("enabled"), ctx.FormBool("retention_acknowledged")
+	enabled := ctx.FormBool("enabled")
 	hosts := strings.Fields(ctx.FormString("plain_http_hosts"))
+	// the box is never shown ticked, so a tick is always the admin's: without one the stored acknowledgement is
+	// kept, and Save clears it when a provider changes
+	var ack *bool
+	if ctx.FormBool("retention_acknowledged") {
+		ack = new(true)
+	}
 	if _, err := ai_service.Save(ctx, ai_service.Input{
-		Enabled: &enabled, RetentionAcknowledged: &ack, PlainHTTPHosts: &hosts,
+		Enabled: &enabled, RetentionAcknowledged: ack, PlainHTTPHosts: &hosts,
 		Chat: aiProviderInput(ctx, ai_service.RoleChat), Embedding: aiProviderInput(ctx, ai_service.RoleEmbedding),
 	}); err != nil {
 		aiError(ctx, err)
@@ -103,7 +111,7 @@ func AITest(ctx *context.Context) {
 	ctx.Req.Body = http.MaxBytesReader(ctx.Resp, ctx.Req.Body, 1024) // the test takes no input
 	res, err := ai_service.Test(ctx, ctx.Doer.ID, role)
 	if err != nil {
-		aiError(ctx, util.NewInvalidArgumentErrorf("%v", err))
+		aiError(ctx, err) // anything but the known refusals is a 500: its text can name internal hosts
 		return
 	}
 	if res.Error != "" {

@@ -3132,6 +3132,8 @@
 	"admin.ai.plain_http_hosts": "Plain http hosts",
 	"admin.ai.plain_http_hosts_helper": "Host names or addresses, one per line, to which a key may be sent over plain http (for example a self-hosted server on the cluster network). Listing a host here does not allow it: the webhook host list still decides.",
 	"admin.ai.retention_acknowledged": "I have read the providers' data-retention and training terms",
+	"admin.ai.retention_acknowledged_set": "Acknowledged for the current providers. A change of provider or base URL needs it again.",
+	"admin.ai.retention_acknowledged_unset": "Not acknowledged yet. AI can be turned on only with it.",
 	"admin.ai.enabled": "Turn AI on",
 	"admin.ai.saved": "The AI settings have been saved.",
 	"admin.ai.test.chat": "Test the chat provider",

@@ -103,6 +103,10 @@ func (p AIProvider) Validate(role string, plainHTTPHosts []string) error {
 	if !aiModelRe.MatchString(p.Model) {
 		return errors.New("the model must be 1 to 128 letters, digits or ._:/@+-")
 	}
+	// the model can end up in a request path
+	if segments := strings.Split(p.Model, "/"); slices.Contains(segments, "..") || slices.Contains(segments, ".") {
+		return errors.New("the model must not hold a . or .. path segment")
+	}
 	u, err := ParseAIBaseURL(p.BaseURL)
 	if err != nil {
 		return err

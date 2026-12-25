@@ -6,6 +6,7 @@ package integration
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
@@ -29,7 +30,7 @@ func TestAdminAISettings(t *testing.T) {
 	bumpSettingsRevision(t)
 
 	// off until an admin configures it
-	assert.False(t, ai_service.Load(t.Context()).Enabled)
+	assert.False(t, ai_service.LoadFresh(t.Context()).Enabled)
 
 	user2 := loginUser(t, "user2")
 	user2.MakeRequest(t, NewRequest(t, "GET", "/admin/ai"), http.StatusForbidden)
@@ -54,12 +55,12 @@ func TestAdminAISettings(t *testing.T) {
 	resp := admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/ai", form), http.StatusSeeOther)
 	assert.Equal(t, "/admin/ai", resp.Header().Get("Location"))
 	bumpSettingsRevision(t)
-	assert.False(t, ai_service.Load(t.Context()).Chat.Configured())
+	assert.False(t, ai_service.LoadFresh(t.Context()).Chat.Configured())
 
 	form["retention_acknowledged"] = "on"
 	admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/ai", form), http.StatusSeeOther)
 	bumpSettingsRevision(t)
-	s := ai_service.Load(t.Context())
+	s := ai_service.LoadFresh(t.Context())
 	assert.True(t, s.Enabled)
 	assert.Equal(t, "fake-model", s.Chat.Model)
 	assert.NotEmpty(t, s.Chat.KeyEnc)
@@ -84,4 +85,34 @@ func TestAdminAISettings(t *testing.T) {
 	page = admin.MakeRequest(t, NewRequest(t, "GET", "/admin/ai"), http.StatusOK).Body.String()
 	assert.Contains(t, page, "The provider answered with status 200.")
 	admin.MakeRequest(t, NewRequest(t, "POST", "/admin/ai/test/other"), http.StatusNotFound)
+
+	// a change of provider needs the acknowledgement again: the box is never shown ticked
+	assert.Contains(t, page, `<input id="retention_acknowledged" name="retention_acknowledged" type="checkbox">`)
+	assert.Contains(t, page, "Acknowledged for the current providers.")
+	delete(form, "retention_acknowledged")
+	form["chat_base_url"] = "https://other.invalid"
+	admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/ai", form), http.StatusSeeOther)
+	bumpSettingsRevision(t)
+	assert.Equal(t, "https://fake.invalid", ai_service.LoadFresh(t.Context()).Chat.BaseURL)
+	form["chat_model"] = "fake-model-2"
+	form["chat_base_url"] = "https://fake.invalid"
+	form["embedding_type"], form["embedding_base_url"], form["embedding_model"] = "fake", "https://fake.invalid", "fake-embed"
+	form["retention_acknowledged"] = "on"
+	admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/ai", form), http.StatusSeeOther)
+	bumpSettingsRevision(t)
+	s = ai_service.LoadFresh(t.Context())
+	assert.True(t, s.Enabled && s.RetentionAcknowledged)
+	assert.Equal(t, "fake-model-2", s.Chat.Model)
+
+	// read-only maintenance: the test request only reads, a save is still refused
+	defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+	admin.MakeRequest(t, NewRequest(t, "GET", "/admin/ai"), http.StatusOK) // takes the earlier flash
+	admin.MakeRequest(t, NewRequest(t, "POST", "/admin/ai/test/embedding"), http.StatusSeeOther)
+	page = admin.MakeRequest(t, NewRequest(t, "GET", "/admin/ai"), http.StatusOK).Body.String()
+	assert.Contains(t, page, "The provider answered with status 200.")
+	form["chat_model"] = "fake-model-3"
+	admin.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/ai", form), http.StatusSeeOther)
+	assertMaintenanceFlash(t, admin)
+	bumpSettingsRevision(t)
+	assert.Equal(t, "fake-model-2", ai_service.LoadFresh(t.Context()).Chat.Model)
 }

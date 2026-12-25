@@ -19,11 +19,12 @@ until an administrator configures a provider and turns AI on.
 - **Plain http hosts**: the host names or addresses to which a key may be sent over plain `http` (a self-hosted
   server on the cluster network). Listing a host doesn't allow it; the host list below still decides.
 - **Data-retention acknowledgement**: AI can be turned on only after the administrator confirms having read the
-  providers' data-retention and training terms.
+  providers' data-retention and training terms. It is for the providers as they are: a change of a provider's type or
+  base URL needs it again in the same save (the box is never shown ticked), or AI has to be turned off.
 - **Turn AI on**: off by default.
 - **Test**: sends one fixed request to a saved provider (its model list, no content) and shows the status code or a
   class of failure (`status 4xx`, `connection failed`, `timeout`, `redirect refused`), never the provider's error
-  text. At most one test per provider every 5 seconds per instance.
+  text. At most one test per provider every 5 seconds per instance. It also works in read-only maintenance mode.
 
 Every change is in the audit log as `admin.ai.settings_changed` (changed fields only; a new key appears only as
 `chat_key_changed`/`embedding_key_changed`).
