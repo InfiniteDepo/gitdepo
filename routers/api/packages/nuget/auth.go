@@ -12,6 +12,8 @@ import (
 	auth_model "forgejo.org/models/auth"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/optional"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/auth"
 	"forgejo.org/services/authz"
 )
@@ -23,8 +25,30 @@ var (
 
 type nugetAuthenticationResult struct {
 	*auth.BaseAuthenticationResult
-	user  *user_model.User
-	token *auth_model.AccessToken
+	user    *user_model.User
+	token   *auth_model.AccessToken
+	reducer authz.AuthorizationReducer
+}
+
+// Scope, Reducer, ExpiresAt and AccessTokenID answer as the access token method's result does, so the token is
+// held to its scope and restrictions whichever header carried it.
+func (r *nugetAuthenticationResult) Scope() optional.Option[auth_model.AccessTokenScope] {
+	return optional.Some(r.token.Scope)
+}
+
+func (r *nugetAuthenticationResult) Reducer() authz.AuthorizationReducer {
+	return r.reducer
+}
+
+func (r *nugetAuthenticationResult) ExpiresAt() optional.Option[timeutil.TimeStamp] {
+	if r.token.ExpiresUnix == 0 {
+		return optional.None[timeutil.TimeStamp]()
+	}
+	return optional.Some(r.token.ExpiresUnix)
+}
+
+func (r *nugetAuthenticationResult) AccessTokenID() int64 {
+	return r.token.ID
 }
 
 func (r *nugetAuthenticationResult) User() *user_model.User {
@@ -64,7 +88,12 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		log.Error("UpdateLastUsed:  %v", err)
 	}
 
-	return &auth.AuthenticationSuccess{Result: &nugetAuthenticationResult{user: u, token: token}}
+	reducer, err := authz.GetAuthorizationReducerForAccessToken(req.Context(), token)
+	if err != nil {
+		return &auth.AuthenticationError{Error: fmt.Errorf("nuget auth GetAuthorizationReducerForAccessToken: %w", err)}
+	}
+
+	return &auth.AuthenticationSuccess{Result: &nugetAuthenticationResult{user: u, token: token, reducer: reducer}}
 }
 
 func (r *nugetAuthenticationResult) Credential() audit_model.Credential {
