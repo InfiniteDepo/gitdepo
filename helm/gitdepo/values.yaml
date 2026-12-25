@@ -36,6 +36,18 @@ extraEnvFrom: []
 # Number of instances. More than 1 needs ha.enabled.
 replicaCount: 1
 
+# A NetworkPolicy on the instances: their HTTP port only from httpFrom (the ingress controller's pods; required) and
+# the release's own pods (instances, search pods, Git pods); SSH from anywhere. It keeps other pods from reaching the
+# instances directly, which matters when [security] REVERSE_PROXY_TRUSTED_PROXIES trusts the pod network (a pod could
+# otherwise set X-Forwarded-For). Needs a network plugin that enforces NetworkPolicy. Add metrics scrapers to httpFrom.
+# It also cuts off everything else that calls the instances' Service from inside the cluster (Actions runners in the
+# cluster, other in-cluster clients): list them too. A source that isn't a pod (a hostNetwork ingress controller,
+# Application Gateway for Containers or AGIC from its subnet) needs an ipBlock peer with its address range.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyPeer entries, e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+  httpFrom: []
+
 # Several active instances behind the Service (docs/high-availability.md). Needs replicaCount >= 2, a ReadWriteMany
 # volume (persistence.accessModes, for the repositories), Redis and ha.existingSecret. Renders [global_lock], queues,
 # cache and sessions on Redis, the issue indexer on the database and the code indexer off unless elasticsearch is set.
@@ -50,6 +62,9 @@ ha:
     # rediss://:<password>@host:6380. Databases 0-3 are used for locks, queues, cache and sessions.
     existingSecret: ""
     secretKey: url
+    # Optional: a Secret (key url, same form) of a separate Redis for [global_lock] only, best with maxmemory-policy
+    # noeviction, so memory pressure from the cache can never evict a lock. Empty: the locks use database 0 above.
+    globalLockSecret: ""
     # A single Redis in the release, without a password or persistence: for tests only.
     internal: false
     image: redis:7.4-alpine
@@ -72,6 +87,9 @@ ha:
     searchPods:
       enabled: false
       replicas: 2
+      # 2: two index sets (blue/green) of `replicas` pods each, so a full rebuild goes into the set that isn't
+      # searched (Site administration, Code search)
+      sets: 1
       # per pod: the index takes about 3-3.5 times the source it holds (all repositories / replicas)
       size: 50Gi
       storageClassName: ""
@@ -119,6 +137,48 @@ gitPods:
   admissionPolicy:
     enabled: false
 
+# PgBouncer between the instances (and search pods) and PostgreSQL (docs/high-availability.md, "PgBouncer"): the
+# instances connect to its Service, it connects to database.host. Off by default. The Git pods have no database.
+pgbouncer:
+  enabled: false
+  replicas: 2
+  image:
+    repository: ghcr.io/cloudnative-pg/pgbouncer
+    # PgBouncer 1.26.2 (1.22 or later is needed for prepared statements and DEALLOCATE ALL in transaction mode); the
+    # digest pins it.
+    tag: 1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
+    pullPolicy: IfNotPresent
+  # transaction (default) or session. Transaction mode is safe for gitdepo (prepared statements are tracked by
+  # PgBouncer, no session state is used) except with config.database.SCHEMA, which sets search_path per connection:
+  # the chart refuses that combination; use session mode or "ALTER ROLE ... SET search_path" instead (an
+  # "options=-c search_path=..." in database.name isn't supported either). Session mode keeps a server connection per
+  # client connection, and the instances keep their idle ones ([database] MAX_IDLE_CONNS defaults to MAX_OPEN_CONNS,
+  # CONN_MAX_IDLETIME to never): give it poolSize >= the client connections per pod, or lower those two.
+  poolMode: transaction
+  # Server connections per pod (each pod has its own pool): replicas x poolSize + reservePoolSize must stay below the
+  # server's max_connections, with room for the admin and maintenance connections.
+  poolSize: 20
+  minPoolSize: 0
+  reservePoolSize: 5
+  # Client connections per pod: replicaCount x [database] MAX_OPEN_CONNS (default 30), plus the search pods'.
+  maxClientConn: 500
+  # Prepared statements kept per server connection (pgx caches up to 512 per client connection).
+  maxPreparedStatements: 512
+  # The CA bundle that checks the server's certificate with database.sslMode verify-ca or verify-full.
+  serverTlsCaFile: /etc/ssl/certs/ca-certificates.crt
+  # A kubernetes.io/tls Secret with tls.crt, tls.key and ca.crt (cert-manager with a CA Issuer, see the runbook) for
+  # TLS from the instances to PgBouncer: they connect with sslmode=verify-full against ca.crt and the Service's name.
+  tlsSecret: ""
+  # Without tlsSecret the chart refuses pgbouncer.enabled, unless this is true: then the instances' queries and
+  # results cross the pod network unencrypted (SCRAM still keeps the password itself off the wire).
+  allowPlaintextClients: false
+  resources:
+    requests: {cpu: 100m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  # A NetworkPolicy that lets only the gitdepo instances and search pods reach PgBouncer.
+  networkPolicy:
+    enabled: true
+
 persistence:
   size: 20Gi
   storageClassName: ""
@@ -162,3 +222,5 @@ resources: {}
 nodeSelector: {}
 tolerations: []
 affinity: {}
+# Of the instances, e.g. across zones (topology.kubernetes.io/zone); the label selector is added for you when empty.
+topologySpreadConstraints: []

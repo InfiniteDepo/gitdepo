@@ -120,13 +120,16 @@ Outside the cluster, set `[git_pods] NAMESPACE`. New shares (a new project, a pr
 
 [`examples/storage-git-pods-azurefile-nfs.yaml`](../helm/gitdepo/examples/storage-git-pods-azurefile-nfs.yaml) has StorageClasses for Azure Files NFS through csi-driver-nfs: each PVC gets the sub-directory named after it, so the Git pod sees the same data as the main instances, with `reclaimPolicy: Retain` (deleting a PVC never deletes a project's data) and the NFS options the [mount check](storage-layout.md#git-on-nfs) requires; the Git pods run that check at start too.
 
+The Git pods have no database connection, so PgBouncer (`pgbouncer.enabled`, see [high-availability.md](high-availability.md#pgbouncer)) changes nothing for them: it sits between the main instances (and search pods) and PostgreSQL, and the Git pods reach the database only through the main instances' relay.
+
 The Git pods meet the Restricted Pod Security Standard: non-root (UID 1000), `RuntimeDefault` seccomp, no privilege escalation, all capabilities dropped, a read-only root file system with emptyDirs for `/var/lib/gitea`, `/run/forgejo` and `/tmp`, and no service account token.
 
 ## Not yet
 
 - Git over SSH, and the main instances' own git work (pages, diffs, merges, web edits, moves) still run in the main instances on their mount of the shares; only git over HTTP is routed.
-- No drain hand-over for a share with one Git pod (a drain stops it; git answers 503 until the new pod is ready), no PgBouncer.
-- The operator guides (sizing, idle timeouts per workload, alerting on wakes that time out).
+- No drain hand-over for a share with one Git pod (a drain stops it; git answers 503 until the new pod is ready).
+- Per-workload idle timeouts (one `IDLE_TIMEOUT` for every project and organization share and one `PERSONAL_IDLE_TIMEOUT` for every personal share; pin a busy project warm instead). Sizing, alerts and the drain procedure for AKS are in the [production runbook](runbooks/aks-production.md).
+- Git pods take no node selector or tolerations from the chart, so they schedule on any node that fits.
 - The chart's Ingress still sends every path to the instances, `/api/git-pod/` included (an Ingress can't exclude a path portably): block it at the ingress controller.
 - The PVs are not created by gitdepo (on purpose: no cluster role); `pv-manifests` prints them for the operator.
 - A run on kind should cover: the chart with `gitPods.enabled` and the admission policy, the controller creating and deleting the objects (and the policy refusing a changed one), a push and a clone through a real Git pod with its hooks relayed, a leader pod deleted during reconciliation, a project move switching pods, and with `persistentVolumes` a share without its PV (no pods, git on the main instances) that gets its pods once the printed PV is applied. For scaling: a share scaled to zero after a short `idleTimeout` (the admission policy allowing the scale), a clone and a push that wake it (the first request waits, none fails), a wake that times out on an image that never gets ready (503, `Retry-After`), a pinned project staying up, a long clone outliving `idleTimeout` without being scaled down, and with `autoscale` and metrics-server an autoscaler that scales a share up under load, its budget during a `kubectl drain`, and both gone before the scale to zero.
