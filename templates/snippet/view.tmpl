@@ -1,0 +1,43 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content snippet view">
+	<div class="ui container">
+		{{template "snippet/header" .}}
+		<div class="ui action input tw-w-full tw-mb-4">
+			<input id="snippet-clone-url" value="{{.CloneLink}}" readonly>
+			<button class="ui basic button" data-clipboard-target="#snippet-clone-url" data-tooltip-content="{{ctx.Locale.Tr "copy_url"}}">{{svg "octicon-copy" 14}}</button>
+		</div>
+		{{if .Commit}}
+			<p class="text grey">{{ctx.Locale.Tr "snippets.at_revision"}} <a href="{{.Snippet.Link}}/revisions/{{.Commit.ID}}" class="ui sha label">{{ShortSha .Commit.ID.String}}</a></p>
+		{{end}}
+		{{range .Files}}
+			<h4 class="file-header ui top attached header tw-flex tw-justify-between">
+				<span class="snippet-file-name">{{.Name}}</span>
+				<span>
+					{{if .Language}}<span class="text grey">{{.Language}}</span>{{end}}
+					<a class="ui mini basic button" href="{{$.Snippet.Link}}/raw/{{$.Commit.ID}}/{{PathEscape .Name}}">{{ctx.Locale.Tr "repo.file_raw"}}</a>
+				</span>
+			</h4>
+			<div class="ui bottom attached table unstackable segment">
+				<div class="file-view code-view">
+					{{if .TooLarge}}
+						<div class="tw-p-4">{{ctx.Locale.Tr "repo.file_too_large"}}</div>
+					{{else if .Binary}}
+						<div class="tw-p-4">{{ctx.Locale.Tr "snippets.binary"}}</div>
+					{{else}}
+						<table><tbody>
+							{{range $i, $line := .Lines}}
+								<tr><td class="lines-num"><span data-line-number="{{Eval $i "+" 1}}"></span></td><td class="lines-code chroma"><code class="code-inner">{{$line}}</code></td></tr>
+							{{end}}
+						</tbody></table>
+					{{end}}
+				</div>
+			</div>
+		{{else}}
+			<div class="empty-placeholder">{{ctx.Locale.Tr "snippets.empty"}}</div>
+		{{end}}
+		{{if .FilesHidden}}
+			<div class="ui warning message">{{ctx.Locale.Tr "snippets.files_hidden" .FilesHidden}}</div>
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}
