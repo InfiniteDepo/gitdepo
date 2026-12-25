@@ -2,7 +2,7 @@
 
 Every `custom/` template override and every in-place edit of an upstream template is listed here, so a manual Forgejo merge can't silently lose an upstream change.
 
-`Upstream blob` is `git hash-object` of the in-tree upstream file under `templates/` as it is committed, which is what the check hashes. `make lint-upstream-overrides` (`tools/check-upstream-overrides.sh`) fails when that file changed since, when a listed file is missing, when a file has more than one row and when a committed file under `custom/templates/` is not listed. After reviewing an upstream change and updating the override, record the new blob:
+`Upstream blob` is the git blob of the in-tree upstream file under `templates/` as it is in the index (`git rev-parse :<file>`, the same as `git hash-object` of the committed or staged file), which is what the check hashes. `make lint-upstream-overrides` (`tools/check-upstream-overrides.sh`) fails when that file changed since, when a listed file is missing or not committed, when a cell is empty, when a file has more than one row and when a committed file under `custom/templates/` is not listed. After reviewing an upstream change and updating the override, record the new blob:
 
 ```sh
 tools/check-upstream-overrides.sh --record <local file>

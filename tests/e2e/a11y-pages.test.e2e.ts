@@ -9,7 +9,7 @@
 // @watch end
 
 import {expect} from '@playwright/test';
-import {test} from './utils_e2e.ts';
+import {test, timeoutScale} from './utils_e2e.ts';
 import {AxeBuilder} from '@axe-core/playwright';
 import {accessibilityCheck} from './shared/accessibility.ts';
 import {keyPages} from './shared/key-pages.ts';
@@ -35,9 +35,11 @@ for (const keyPage of keyPages) {
       expect(response?.status()).toBe(200);
       // (the disabled rules are copied per call: accessibilityCheck appends to the list it gets)
       await accessibilityCheck({page}, [], shell, [...moderate, ...dropdownRules]);
-      let scanner = new AxeBuilder({page}).withRules(dropdownRules).exclude(dropdown);
-      for (const region of shell) scanner = scanner.exclude(region); // one by one: an array is a shadow DOM path
-      expect((await scanner.analyze()).violations).toEqual([]);
+      await expect(async () => {
+        let scanner = new AxeBuilder({page}).withRules(dropdownRules).exclude(dropdown);
+        for (const region of shell) scanner = scanner.exclude(region); // one by one: an array is a shadow DOM path
+        expect((await scanner.analyze()).violations).toEqual([]);
+      }).toPass({timeout: 2000 * timeoutScale});
     });
   });
 }

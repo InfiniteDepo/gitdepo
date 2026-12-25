@@ -57,7 +57,7 @@ test.describe('signed in', () => {
     await page.keyboard.type(title);
     await tabTo(page, page.locator('.combo-markdown-editor textarea').first());
     await page.keyboard.type('Created with the keyboard only.');
-    await tabTo(page, page.getByRole('button', {name: 'Create issue'}));
+    await tabTo(page, page.getByRole('button', {name: 'Create issue', exact: true}));
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(/\/user2\/repo1\/issues\/\d+$/);
     await expect(page.locator('#issue-title-display')).toContainText(title);

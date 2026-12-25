@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Offline check of the table in docs/fork-ui-changes.md: every row records the
-# blob (`git hash-object`) of the in-tree upstream file it was reviewed against.
+# blob of the upstream file under templates/ as it is committed (the index:
+# `git rev-parse :<path>`) when the change was reviewed.
 #
 #   tools/check-upstream-overrides.sh                  check every row
 #   tools/check-upstream-overrides.sh --record [FILE]  record the current blob of
@@ -11,86 +12,116 @@
 #                                                      file column; no FILE = all)
 #
 # The check fails when an upstream file changed since it was recorded (and
-# prints the diff), when a listed file is missing, when a file is listed twice
-# and when a committed file under custom/templates/ is not listed. An upstream
-# file of `-` means none (a new custom/ file): nothing is compared.
+# prints the diff), when a listed file is missing or not committed, when a file
+# is listed twice, when a cell is empty, when the table is empty and when a
+# committed file under custom/templates/ is not listed. An upstream file of `-`
+# means none (a new custom/templates/ file): nothing is compared.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 doc=docs/fork-ui-changes.md
 [ -f "$doc" ] || { echo "$doc is missing"; exit 1; }
+sep=$'\x1f' # not whitespace, so `read` keeps empty fields
 
-# rows prints "line<TAB>local<TAB>upstream<TAB>blob" for each data row of the
-# first table, cells trimmed and without backticks.
+norm() { realpath -m --relative-to=. -- "$1"; }
+
+# rows prints "line␟local␟upstream␟blob" for each data row of the first table,
+# cells trimmed and without backticks.
 rows() {
-  awk -F'|' '
+  awk -F'|' -v sep="$sep" '
     /^\|/ { if (done) next; if (!header) { header = 1; next } }
     !/^\|/ { if (header) done = 1; next }
     /^\|[ :|-]+$/ { next }
     {
       out = NR
-      for (i = 2; i <= 4; i++) { c = $i; gsub(/`/, "", c); gsub(/^[ \t]+|[ \t]+$/, "", c); out = out "\t" c }
+      for (i = 2; i <= 4; i++) { c = $i; gsub(/`/, "", c); gsub(/^[ \t]+|[ \t]+$/, "", c); out = out sep c }
       print out
     }' "$doc"
 }
 
+# blob prints the committed (index) blob of a file, or fails when it isn't committed.
+blob() { git rev-parse --verify -q ":$1" 2>/dev/null; }
+
+fail=0
+err() { echo "FAIL $*"; fail=1; }
+
+# table reads the rows into the arrays line, files, upstream, recorded and checks
+# the cells; $1 = check|record (record allows an empty blob).
+table() {
+  line=() files=() upstream=() recorded=()
+  local n l u b
+  while IFS="$sep" read -r n l u b; do
+    [ -n "$l" ] || { err "$doc:$n: Local file is empty"; continue; }
+    [ -n "$u" ] || { err "$doc:$n: Upstream file is empty"; continue; }
+    [ -n "$b" ] || [ "$1" = record ] || { err "$doc:$n: Upstream blob is empty (run --record)"; continue; }
+    l=$(norm "$l")
+    [ "$u" = - ] || u=$(norm "$u")
+    if [ "$u" = - ] && [[ $l != custom/templates/* ]]; then
+      err "$l: '-' as upstream file is only for new files under custom/templates/"
+      continue
+    fi
+    line+=("$n") files+=("$l") upstream+=("$u") recorded+=("$b")
+  done < <(rows)
+  [ "${#files[@]}" -gt 0 ] || [ "$fail" = 1 ] || err "$doc: the table lists no file"
+  while IFS= read -r f; do
+    [ -n "$f" ] && err "$f: listed more than once (one row per file)"
+  done < <(printf '%s\n' "${files[@]}" | sort | uniq -d)
+  return 0
+}
+
 if [ "${1:-}" = --record ]; then
   shift
+  table record
+  [ "$fail" = 0 ] || exit 1
+  want=()
   for f in "$@"; do
-    rows | cut -f2 | grep -qxF -- "$f" || { echo "FAIL $f: no row in $doc"; exit 1; }
+    f=$(norm "$f")
+    printf '%s\n' "${files[@]}" | grep -qxF -- "$f" || { echo "FAIL $f: no row in $doc"; exit 1; }
+    want+=("$f")
   done
   edits=$(mktemp)
   tmp=$(mktemp)
   trap 'rm -f "$edits" "$tmp"' EXIT
-  while IFS=$'\t' read -r line local upstream _; do
-    if [ $# -gt 0 ]; then
-      want=0
-      for f in "$@"; do [ "$f" = "$local" ] && want=1; done
-      [ "$want" = 1 ] || continue
-    fi
-    [ "$upstream" = - ] && continue
-    [ -f "$upstream" ] || { echo "FAIL $local: upstream file $upstream is missing"; exit 1; }
-    printf '%s\t%s\n' "$line" "$(git hash-object "$upstream")" >> "$edits"
-  done < <(rows)
-  awk -F'|' -v OFS='|' 'NR == FNR { blob[$1] = $2; next } FNR in blob { $4 = " `" blob[FNR] "` " } { print }' \
-    FS=$'\t' "$edits" FS='|' "$doc" > "$tmp"
+  for i in "${!files[@]}"; do
+    if [ "${#want[@]}" -gt 0 ] && ! printf '%s\n' "${want[@]}" | grep -qxF -- "${files[$i]}"; then continue; fi
+    [ "${upstream[$i]}" = - ] && continue
+    b=$(blob "${upstream[$i]}") || { echo "FAIL ${files[$i]}: upstream file ${upstream[$i]} is not committed (git add it first)"; exit 1; }
+    printf '%s\t%s\n' "${line[$i]}" "$b" >> "$edits"
+  done
+  [ -s "$edits" ] || { echo "FAIL nothing to record (only rows without an upstream file)"; exit 1; }
+  awk -F'|' -v OFS='|' -v edits="$edits" '
+    FILENAME == edits { split($0, e, "\t"); blob[e[1]] = e[2]; next }
+    FNR in blob { $4 = " `" blob[FNR] "` " }
+    { print }' "$edits" "$doc" > "$tmp"
   cat "$tmp" > "$doc"
   exit 0
 fi
 
-fail=0
-listed=$(rows | cut -f2)
-while IFS= read -r f; do
-  echo "FAIL $f: listed more than once (one row per file)"
-  fail=1
-done < <(sort <<< "$listed" | uniq -d)
-
-while IFS=$'\t' read -r _ local upstream blob; do
-  [ -n "$local" ] || continue
-  if [ ! -f "$local" ]; then echo "FAIL $local: listed but missing"; fail=1; fi
-  [ "$upstream" = - ] && continue
-  if [ ! -f "$upstream" ]; then echo "FAIL $local: upstream file $upstream is missing"; fail=1; continue; fi
-  current=$(git hash-object "$upstream")
-  [ "$current" = "$blob" ] && continue
-  fail=1
-  echo "FAIL $local: $upstream changed since it was reviewed (recorded ${blob:-nothing}, now $current)"
-  if [ -n "$blob" ] && git cat-file -e "$blob" 2>/dev/null; then
-    old=$(mktemp)
-    git cat-file blob "$blob" > "$old"
-    git --no-pager diff --no-index "$old" "$upstream" | sed "s|${old#/}|$upstream (recorded)|g" || true
-    rm -f "$old"
-  else
-    echo "  (blob ${blob:-?} is not in this clone, no diff)"
+table check
+for i in "${!files[@]}"; do
+  l=${files[$i]} u=${upstream[$i]} b=${recorded[$i]}
+  if [ ! -f "$l" ]; then err "$l: listed but missing"
+  elif ! blob "$l" > /dev/null; then err "$l: listed but not committed"
   fi
-done < <(rows)
+  [ "$u" = - ] && continue
+  if [ ! -f "$u" ]; then err "$l: upstream file $u is missing"; continue; fi
+  current=$(blob "$u") || { err "$l: upstream file $u is not committed"; continue; }
+  [ "$current" = "$b" ] && continue
+  err "$l: $u changed since it was reviewed (recorded $b, now $current)"
+  if git cat-file -e "$b" 2>/dev/null; then
+    git --no-pager diff "$b" "$current" | sed "s|^--- a/$b|--- $u (recorded)|; s|^+++ b/$current|+++ $u|" || true
+  else
+    echo "  (blob $b is not in this clone, no diff)"
+  fi
+done
 
 # committed files only: custom/ is gitignored, so a developer's local overrides don't count
 while IFS= read -r f; do
-  grep -qxF -- "$f" <<< "$listed" || { echo "FAIL $f: override not listed in $doc"; fail=1; }
+  printf '%s\n' "${files[@]}" | grep -qxF -- "$f" || err "$f: override not listed in $doc"
 done < <(git ls-files custom/templates)
 
 if [ "$fail" = 1 ]; then
-  echo "Update the override (or in-place edit), then run: tools/check-upstream-overrides.sh --record <local file>"
+  echo "Update the override (or in-place edit), git add it, then run: tools/check-upstream-overrides.sh --record <local file>"
   exit 1
 fi
 echo "upstream overrides: ok"
