@@ -16,6 +16,13 @@ import (
 )
 
 func getDefaultBranchSha(ctx context.Context, repo *repo_model.Repository) (string, error) {
+	if setting.Indexer.RepoContentURL != "" {
+		return remoteDefaultBranchSha(ctx, repo)
+	}
+	return localDefaultBranchSha(ctx, repo)
+}
+
+func localDefaultBranchSha(ctx context.Context, repo *repo_model.Repository) (string, error) {
 	stdout, _, err := git.NewCommand(ctx, "show-ref", "-s").AddDynamicArguments(git.BranchPrefix + repo.DefaultBranch).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
 	if err != nil {
 		return "", err
@@ -25,6 +32,9 @@ func getDefaultBranchSha(ctx context.Context, repo *repo_model.Repository) (stri
 
 // getRepoChanges returns changes to a branch since lastSha, the commit it was last indexed at
 func getRepoChanges(ctx context.Context, repo *repo_model.Repository, branch, lastSha, revision string) (*internal.RepoChanges, error) {
+	if setting.Indexer.RepoContentURL != "" {
+		return remoteRepoChanges(ctx, repo, branch, lastSha, revision)
+	}
 	needGenesis := len(lastSha) == 0
 	if !needGenesis {
 		hasAncestorCmd := git.NewCommand(ctx, "merge-base").AddDynamicArguments(lastSha, revision)
@@ -80,6 +90,9 @@ func parseGitLsTreeOutput(stdout []byte) ([]internal.FileUpdate, error) {
 
 // genesisChanges get changes to add repo to the indexer for the first time
 func genesisChanges(ctx context.Context, repo *repo_model.Repository, revision string) (*internal.RepoChanges, error) {
+	if setting.Indexer.RepoContentURL != "" {
+		return remoteGenesisChanges(ctx, repo, revision)
+	}
 	var changes internal.RepoChanges
 	stdout, _, runErr := git.NewCommand(ctx, "ls-tree", "--full-tree", "-l", "-r").AddDynamicArguments(revision).RunStdBytes(&git.RunOpts{Dir: repo.RepoPath()})
 	if runErr != nil {

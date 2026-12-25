@@ -65,7 +65,7 @@ func TestSearchPodsRouting(t *testing.T) {
 
 	for _, id := range []int64{1, 2} {
 		pushFiles(t, id, "", map[string]string{"pods.txt": "podsmarker " + strconv.FormatInt(id, 10)})
-		require.NoError(t, p.indexOnPod(t.Context(), id, false))
+		require.NoError(t, p.indexOnPod(t.Context(), "", id, false))
 	}
 	assert.Equal(t, []int64{2}, podIDs(t, pods[0]), "2 %% 2 = 0")
 	assert.Equal(t, []int64{1}, podIDs(t, pods[1]))

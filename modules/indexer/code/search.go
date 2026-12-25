@@ -293,7 +293,10 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 		}
 	}
 
-	indexer := currentIndexer()
+	indexer, err := activeIndexer(ctx)
+	if err != nil {
+		return 0, nil, nil, err
+	}
 	if _, onPods := indexer.(*searchPods); !onPods { // each search pod bounds its own searches
 		release, err := takeSearchSlot(ctx)
 		if err != nil {
