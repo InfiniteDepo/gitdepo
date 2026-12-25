@@ -50,6 +50,25 @@ golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" -
 golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
 golden pgbouncer -f "$tests/values-ha.yaml" -f "$tests/values-pgbouncer.yaml"                # PgBouncer, TLS from the instances
 golden aks-production -f "$chart/examples/values-aks-production.yaml" # the 2,000-user AKS example (docs/runbooks)
+golden search-sets -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set ha.indexer.searchPods.sets=2
+
+# search pods never mount the repository volume: they read it through the instances
+for sets in 1 2; do
+	pods=$(render -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set ha.indexer.searchPods.sets=$sets |
+		awk 'BEGIN { RS = "\n---" } /\nkind: StatefulSet/')
+	if [ -z "$pods" ] || grep -qE 'claimName|mountPath: /var/lib/gitea[,}]' <<<"$pods"; then
+		echo "FAIL: a search pod mounts the repository volume (sets=$sets)"
+		failed=1
+	fi
+done
+
+# the content API the search pods read through has its own Service, which no Ingress routes to
+out=$(render -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set ingress.enabled=true --set 'ingress.hosts[0].host=git.example.com')
+ingress=$(awk 'BEGIN { RS = "\n---" } /\nkind: Ingress/' <<<"$out")
+if ! grep -q "name: gitdepo-http" <<<"$ingress" || ! grep -q "name: gitdepo-content" <<<"$out" || grep -q -- "-content" <<<"$ingress"; then
+	echo "FAIL: the content Service is missing or an Ingress routes to it"
+	failed=1
+fi
 
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
@@ -61,6 +80,7 @@ refused "ha.storage.type must be shared or azureblob" "${ha[@]}" --set ha.storag
 refused "ha.indexer.searchPods needs ha.enabled" --set ha.indexer.searchPods.enabled=true
 refused "ha.indexer.searchPods and ha.indexer.elasticsearchSecret can't both be set" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.elasticsearchSecret=es
 refused "ha.indexer.searchPods.replicas must be at least 1" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.searchPods.replicas=0
+refused "ha.indexer.searchPods.sets must be 1 or 2" "${ha[@]}" --set ha.indexer.searchPods.enabled=true --set ha.indexer.searchPods.sets=3
 refused "ha.storage.azureBlob.endpoint is required" "${ha[@]}" --set ha.storage.type=azureblob
 
 # the search pods' NetworkPolicy can be turned off (it is in the search-pods golden file when on)
@@ -109,6 +129,14 @@ if grep -q "kind: NetworkPolicy" <<<"$out" || ! grep -qF 'gitdepo-pgbouncer.gitd
 	failed=1
 fi
 refused "networkPolicy.httpFrom (the ingress controller's pods) is required" --set networkPolicy.enabled=true
+# with networkPolicy and the search pods' content policy both on, no policy opens the instances' HTTP port to everyone
+content=$(render -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set networkPolicy.enabled=true \
+	--set 'networkPolicy.httpFrom[0].namespaceSelector.matchLabels.name=ingress' |
+	awk 'BEGIN { RS = "\n---" } /\nkind: NetworkPolicy/ && /\n  name: gitdepo-content\n/')
+if [ -z "$content" ] || grep -qF "port: http" <<<"$content" || ! grep -qF -- "- {port: content, protocol: TCP}" <<<"$content"; then
+	echo "FAIL: the content NetworkPolicy must not open the instances' HTTP port when networkPolicy.enabled is on"
+	failed=1
+fi
 # a separate Redis for the locks only
 out=$(render "${ha[@]}" --set ha.redis.globalLockSecret=gitdepo-lock-redis)
 if ! grep -qF 'GITEA__GLOBAL_LOCK__SERVICE_CONN_STR, value: "$(GITDEPO_LOCK_REDIS_URL)/0"' <<<"$out" ||

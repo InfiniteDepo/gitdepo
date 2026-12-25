@@ -66,6 +66,9 @@ spec:
           ports:
             - {name: http, containerPort: 3000}
             - {name: ssh, containerPort: 2222}
+            {{- if and .Values.ha.enabled .Values.ha.indexer.searchPods.enabled }}
+            - {name: content, containerPort: 3001}
+            {{- end }}
           startupProbe:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 5
