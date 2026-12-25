@@ -36,8 +36,9 @@ func TestVisibility(t *testing.T) {
 		vis   snippet_model.Visibility
 	}
 	snippets := map[key]*snippet_model.Snippet{}
-	// user2 (public user), org3 (public org; members 2, 4, 28), org22 (limited), org23 (private)
-	for _, owner := range []int64{2, 3, 22, 23} {
+	// user2 (public user), org3 (public org; members 2, 4, 28), org22 (limited), org23 (private; member 5), user31
+	// (private; follows user33, shares org19 with user20)
+	for _, owner := range []int64{2, 3, 22, 23, 31} {
 		for _, vis := range []snippet_model.Visibility{snippet_model.VisibilityPrivate, snippet_model.VisibilityInternal, snippet_model.VisibilityPublic} {
 			s := &snippet_model.Snippet{OwnerID: owner, Title: "t", Visibility: vis}
 			require.NoError(t, snippet_model.Insert(ctx, s))
@@ -59,20 +60,24 @@ func TestVisibility(t *testing.T) {
 	}
 
 	priv, internal, public := snippet_model.VisibilityPrivate, snippet_model.VisibilityInternal, snippet_model.VisibilityPublic
-	// viewers: anonymous, admin 1, owner 2, org3 member 4, non-member 5, restricted 29
-	assert.Equal(t, []bool{false, true, true, false, false, false}, readers(canRead, 2, priv))
-	assert.Equal(t, []bool{false, true, true, true, true, false}, readers(canRead, 2, internal))
-	assert.Equal(t, []bool{true, true, true, true, true, true}, readers(canRead, 2, public))
-	assert.Equal(t, []bool{false, true, true, true, false, false}, readers(canRead, 3, priv))
-	assert.Equal(t, []bool{false, true, true, true, true, false}, readers(canRead, 3, internal))
+	// viewers: anonymous, admin 1, owner 2, org3 member 4, non-member 5, restricted 29, 33, 20
+	assert.Equal(t, []bool{false, true, true, false, false, false, false, false}, readers(canRead, 2, priv))
+	assert.Equal(t, []bool{false, true, true, true, true, false, true, true}, readers(canRead, 2, internal))
+	assert.Equal(t, []bool{true, true, true, true, true, true, true, true}, readers(canRead, 2, public))
+	assert.Equal(t, []bool{false, true, true, true, false, false, false, false}, readers(canRead, 3, priv))
+	assert.Equal(t, []bool{false, true, true, true, true, false, true, true}, readers(canRead, 3, internal))
 	// a restricted user sees no organization it isn't a member of
-	assert.Equal(t, []bool{true, true, true, true, true, false}, readers(canRead, 3, public))
-	assert.Equal(t, []bool{false, true, true, true, true, false}, readers(canRead, 22, public))   // limited: signed-in users who are not restricted
-	assert.Equal(t, []bool{false, true, false, false, true, false}, readers(canRead, 23, public)) // user5 is a member
+	assert.Equal(t, []bool{true, true, true, true, true, false, true, true}, readers(canRead, 3, public))
+	assert.Equal(t, []bool{false, true, true, true, true, false, true, true}, readers(canRead, 22, public))     // limited: signed-in users who are not restricted
+	assert.Equal(t, []bool{false, true, false, false, true, false, false, false}, readers(canRead, 23, public)) // user5 is a member
+	// a private user: seen by the users it follows and those it shares an organization with
+	assert.Equal(t, []bool{false, true, false, false, false, false, false, false}, readers(canRead, 31, priv))
+	assert.Equal(t, []bool{false, true, false, false, false, false, true, true}, readers(canRead, 31, internal))
+	assert.Equal(t, []bool{false, true, false, false, false, false, true, true}, readers(canRead, 31, public))
 
 	t.Run("public not allowed", func(t *testing.T) {
 		defer test.MockVariableValue(&setting.Snippets.AllowPublic, false)()
-		assert.Equal(t, []bool{false, true, true, true, true, false}, readers(canRead, 2, public))
+		assert.Equal(t, []bool{false, true, true, true, true, false, true, true}, readers(canRead, 2, public))
 		checkList(t, snippets, canRead)
 	})
 	checkList(t, snippets, canRead)
@@ -83,11 +88,38 @@ func TestVisibility(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, ok)
 	})
+
+	t.Run("a member blocked by the two-factor requirement is a non-member", func(t *testing.T) {
+		require.NoError(t, user_model.UpdateUserCols(ctx, &user_model.User{ID: 23, RequireTwoFactor: true}, "require_two_factor"))
+		defer func() {
+			require.NoError(t, user_model.UpdateUserCols(ctx, &user_model.User{ID: 23}, "require_two_factor"))
+		}()
+		assert.Equal(t, []bool{false, true, false, false, false, false, false, false}, readers(canRead, 23, public))
+		assert.Equal(t, []bool{false, true, false, false, false, false, false, false}, readers(canRead, 23, priv))
+		checkList(t, snippets, canRead)
+	})
 }
+
+func TestArchivedOrgNotWritable(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	org := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	for _, doer := range []int64{1, 2} { // admin, owner
+		ok, err := snippet_model.CanWrite(t.Context(), org, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: doer}))
+		require.NoError(t, err)
+		assert.True(t, ok)
+		org.IsArchived = true
+		ok, err = snippet_model.CanWrite(t.Context(), org, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: doer}))
+		require.NoError(t, err)
+		assert.False(t, ok)
+		org.IsArchived = false
+	}
+}
+
+var viewers = []int64{0, 1, 2, 4, 5, 29, 33, 20}
 
 func readers(canRead func(int64, snippet_model.Visibility, int64) bool, owner int64, vis snippet_model.Visibility) []bool {
 	var out []bool
-	for _, viewer := range []int64{0, 1, 2, 4, 5, 29} {
+	for _, viewer := range viewers {
 		out = append(out, canRead(owner, vis, viewer))
 	}
 	return out
@@ -95,7 +127,7 @@ func readers(canRead func(int64, snippet_model.Visibility, int64) bool, owner in
 
 func checkList[K comparable](t *testing.T, snippets map[K]*snippet_model.Snippet, canRead func(int64, snippet_model.Visibility, int64) bool) {
 	t.Helper()
-	for _, viewer := range []int64{0, 1, 2, 4, 5, 29} {
+	for _, viewer := range viewers {
 		var doer *user_model.User
 		if viewer != 0 {
 			doer = unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: viewer})

@@ -18,6 +18,7 @@ const (
 	EnvMergeForwardPRID  = "GITEA_MERGE_FORWARD_PR_ID" // the merged pull request a merge forward step carries, checked again by the hook
 	EnvPushTrigger       = "GITEA_PUSH_TRIGGER"
 	EnvIsInternal        = "GITEA_INTERNAL_PUSH"
+	EnvSnippetLimits     = "GITDEPO_SNIPPET_LIMITS" // "<max size>:<max files>" of a push to a snippet, checked by pre-receive
 	EnvAppURL            = "GITEA_ROOT_URL"
 	EnvActionTaskID      = "GITEA_ACTION_TASK_ID"
 	EnvAuditCredential   = "GITEA_AUDIT_CREDENTIAL" // <type>:<id> of the credential that pushes, checked again by the hook

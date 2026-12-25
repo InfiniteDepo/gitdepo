@@ -8,6 +8,7 @@
 			{{template "base/alert" .}}
 		{{end}}
 		<form class="ui form" method="post">
+			{{if .IsEdit}}<input type="hidden" name="last_commit" value="{{.LastCommitID}}">{{end}}
 			{{if not .IsEdit}}
 				<div class="required field">
 					<label for="owner">{{ctx.Locale.Tr "snippets.owner"}}</label>
@@ -24,7 +25,8 @@
 			</div>
 			<div class="field">
 				<label for="description">{{ctx.Locale.Tr "snippets.form.description"}}</label>
-				<textarea id="description" name="description" rows="2">{{.SnippetDescription}}</textarea>
+				<textarea id="description" name="description" rows="2">
+{{.SnippetDescription}}</textarea>
 			</div>
 			<div class="field">
 				<label>{{ctx.Locale.Tr "snippets.form.visibility"}}</label>
@@ -46,7 +48,8 @@
 					</div>
 					<div class="field">
 						<label for="file_content_{{$i}}">{{ctx.Locale.Tr "snippets.form.file_content"}}</label>
-						<textarea id="file_content_{{$i}}" name="file_content" class="tw-font-mono" rows="12" spellcheck="false">{{$f.Content}}</textarea>
+						<textarea id="file_content_{{$i}}" name="file_content" class="tw-font-mono" rows="12" spellcheck="false">
+{{$f.Content}}</textarea>
 					</div>
 				</div>
 			{{end}}

@@ -123,29 +123,52 @@ func GetSnippet(ctx context.Context, ownerID, id int64) (*Snippet, error) {
 	return s, nil
 }
 
-// Insert writes a new snippet and records it.
-func Insert(ctx context.Context, s *Snippet) error {
-	if _, err := db.GetEngine(ctx).Insert(s); err != nil {
-		return err
+// lockOwner locks the owner's row for the transaction of ctx, so that a snippet is never inserted while its owner
+// is being deleted (DeleteByOwner takes the same lock first), and reports whether the owner still exists.
+func lockOwner(ctx context.Context, ownerID int64) (bool, error) {
+	if _, err := db.Exec(ctx, "UPDATE `user` SET is_active = is_active WHERE id = ?", ownerID); err != nil {
+		return false, err
 	}
-	return record(ctx, s, audit_model.LevelActions{Account: "account.snippet.created", Org: "org.snippet.created"},
-		map[string]any{"visibility": s.Visibility.String()})
+	return db.GetEngine(ctx).Table("user").Where("id = ?", ownerID).Exist()
 }
 
-// Update writes title, description and visibility of s; a changed visibility is recorded.
+// Insert writes a new snippet and records it, refusing an owner that no longer exists.
+func Insert(ctx context.Context, s *Snippet) error {
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		if ok, err := lockOwner(ctx, s.OwnerID); err != nil {
+			return err
+		} else if !ok {
+			return user_model.ErrUserNotExist{UID: s.OwnerID}
+		}
+		if _, err := db.GetEngine(ctx).Insert(s); err != nil {
+			return err
+		}
+		return record(ctx, s, audit_model.LevelActions{Account: "account.snippet.created", Org: "org.snippet.created"},
+			map[string]any{"visibility": s.Visibility.String()})
+	})
+}
+
+// Update writes title, description and visibility of s in one transaction with the record of a changed visibility.
 func Update(ctx context.Context, s *Snippet) error {
-	stored, err := GetSnippet(ctx, s.OwnerID, s.ID)
-	if err != nil {
-		return err
-	}
-	if _, err := db.GetEngine(ctx).ID(s.ID).Cols("title", "description", "visibility", "updated_unix").Update(s); err != nil {
-		return err
-	}
-	if stored.Visibility == s.Visibility {
-		return nil
-	}
-	return record(ctx, s, audit_model.LevelActions{Account: "account.snippet.visibility_changed", Org: "org.snippet.visibility_changed"},
-		map[string]any{"from": stored.Visibility.String(), "to": s.Visibility.String()})
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		stored, err := GetSnippet(ctx, s.OwnerID, s.ID)
+		if err != nil {
+			return err
+		}
+		if _, err := db.GetEngine(ctx).ID(s.ID).Cols("title", "description", "visibility", "updated_unix").Update(s); err != nil {
+			return err
+		}
+		if stored.Visibility == s.Visibility {
+			return nil
+		}
+		return record(ctx, s, audit_model.LevelActions{Account: "account.snippet.visibility_changed", Org: "org.snippet.visibility_changed"},
+			map[string]any{"from": stored.Visibility.String(), "to": s.Visibility.String()})
+	})
+}
+
+// CountByOwner counts the snippets of owner ownerID.
+func CountByOwner(ctx context.Context, ownerID int64) (int64, error) {
+	return db.GetEngine(ctx).Where("owner_id = ?", ownerID).Count(new(Snippet))
 }
 
 // Touch moves the snippet's updated time to now, after a push.
@@ -166,6 +189,9 @@ func Delete(ctx context.Context, s *Snippet) error {
 
 // DeleteByOwner removes every snippet of owner, each recorded; the caller removes OwnerPath after the commit.
 func DeleteByOwner(ctx context.Context, owner *user_model.User) error {
+	if _, err := lockOwner(ctx, owner.ID); err != nil {
+		return err
+	}
 	var snippets []*Snippet
 	if err := db.GetEngine(ctx).Where("owner_id = ?", owner.ID).Find(&snippets); err != nil {
 		return err
@@ -233,6 +259,12 @@ func CanRead(ctx context.Context, s *Snippet, doer *user_model.User) (bool, erro
 		if !organization.HasOrgOrUserVisible(ctx, s.Owner, v) {
 			return false, nil
 		}
+		// a member the organization's two-factor requirement blocks sees what a non-member sees
+		if v != nil && (s.Owner.Visibility == structs.VisibleTypePrivate || v.IsRestricted) {
+			if blocked, err := v.TwoFactorBlocked(ctx, s.Owner); err != nil || blocked {
+				return false, err
+			}
+		}
 	} else if !user_model.IsUserVisibleToViewer(ctx, s.Owner, v) {
 		return false, nil
 	}
@@ -250,11 +282,11 @@ func CanRead(ctx context.Context, s *Snippet, doer *user_model.User) (bool, erro
 }
 
 // CanWrite reports whether doer may change s: a site admin, the user who owns it, or for an organization a member
-// who may create repositories there.
+// who may create repositories there. Nobody writes to an archived organization.
 func CanWrite(ctx context.Context, owner, doer *user_model.User) (bool, error) {
 	v := viewer(doer)
 	switch {
-	case v == nil:
+	case v == nil, owner.IsOrganization() && owner.IsArchived:
 		return false, nil
 	case v.IsAdmin || v.ID == owner.ID:
 		return true, nil
@@ -284,15 +316,22 @@ func visibleCond(doer *user_model.User) builder.Cond {
 	if v != nil && !v.IsRestricted {
 		vis = append(vis, VisibilityInternal, VisibilityPublic)
 	}
-	// owners whose profile the viewer can see (lists leave out private users, whose followers would see them): public
-	// ones; limited ones for users who aren't restricted, and for restricted users only individuals; organizations
-	// that only members see come from the owner side below
+	// owners whose profile the viewer can see (user_model.IsUserVisibleToViewer, organization.HasOrgOrUserVisible):
+	// public ones; limited ones and the private users who follow the viewer or share an organization with them for
+	// users who aren't restricted, and for restricted users only public individuals; organizations that only
+	// members see come from the owner side below
 	var owners builder.Cond = builder.Eq{"visibility": structs.VisibleTypePublic}
 	switch {
 	case v != nil && v.IsRestricted:
 		owners = builder.Eq{"visibility": structs.VisibleTypePublic, "type": user_model.UserTypeIndividual}
 	case v != nil:
-		owners = builder.In("visibility", structs.VisibleTypePublic, structs.VisibleTypeLimited)
+		owners = builder.In("visibility", structs.VisibleTypePublic, structs.VisibleTypeLimited).Or(
+			builder.Eq{"visibility": structs.VisibleTypePrivate, "type": user_model.UserTypeIndividual}.And(builder.Or(
+				builder.In("id", builder.Select("user_id").From("follow").Where(builder.Eq{"follow_id": v.ID})),
+				builder.In("id", builder.Select("uid").From("team_user").Where(builder.In("org_id",
+					builder.Select("org_id").From("team_user").Where(builder.Eq{"uid": v.ID})))),
+			)),
+		)
 	}
 	cond := builder.In("snippet.visibility", vis).And(builder.In("snippet.owner_id", builder.Select("id").From("`user`").Where(owners)))
 	if v != nil {

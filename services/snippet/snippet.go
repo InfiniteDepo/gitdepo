@@ -6,16 +6,20 @@ package snippet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"forgejo.org/models/db"
+	quota_model "forgejo.org/models/quota"
 	snippet_model "forgejo.org/models/snippet"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -28,13 +32,14 @@ const (
 	// Branch is the branch the web shows and edits.
 	Branch    = "main"
 	branchRef = "refs/heads/" + Branch
-	// MaxFiles is the most files a snippet edited on the web may have.
-	MaxFiles = 50
 	// MaxTitle is the longest title, in characters.
 	MaxTitle = 255
 	// maxDiff is the most bytes of a revision's diff that are shown.
 	maxDiff = 1 << 20
 )
+
+// commitIDPattern is a full commit ID as the edit form carries it ("" for a snippet without a commit).
+var commitIDPattern = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})?$`)
 
 // File is one file of a snippet as the web edits it.
 type File struct {
@@ -66,7 +71,7 @@ func Validate(title string, files []File) error {
 	if strings.TrimSpace(title) == "" || utf8.RuneCountInString(title) > MaxTitle {
 		return ErrInvalid{"snippets.error.title"}
 	}
-	if len(files) == 0 || len(files) > MaxFiles {
+	if len(files) == 0 || len(files) > setting.Snippets.MaxFiles {
 		return ErrInvalid{"snippets.error.files"}
 	}
 	seen := make(map[string]bool, len(files))
@@ -87,12 +92,25 @@ func Validate(title string, files []File) error {
 	return nil
 }
 
-// Create creates a snippet of owner with its first commit, by doer, who must be allowed to write there.
-func Create(ctx context.Context, doer, owner *user_model.User, s *snippet_model.Snippet, files []File) error {
+// checkWrite checks that doer may write to the snippets of owner and that the owner's storage isn't full.
+func checkWrite(ctx context.Context, doer, owner *user_model.User) error {
 	if ok, err := snippet_model.CanWrite(ctx, owner, doer); err != nil {
 		return err
 	} else if !ok {
 		return util.ErrPermissionDenied
+	}
+	if ok, err := quota_model.EvaluateForUser(ctx, owner.ID, quota_model.LimitSubjectSizeReposAll); err != nil {
+		return err
+	} else if !ok {
+		return ErrInvalid{"snippets.error.storage_full"}
+	}
+	return nil
+}
+
+// Create creates a snippet of owner with its first commit, by doer, who must be allowed to write there.
+func Create(ctx context.Context, doer, owner *user_model.User, s *snippet_model.Snippet, files []File) error {
+	if err := checkWrite(ctx, doer, owner); err != nil {
+		return err
 	}
 	if err := Validate(s.Title, files); err != nil {
 		return err
@@ -100,32 +118,50 @@ func Create(ctx context.Context, doer, owner *user_model.User, s *snippet_model.
 	if s.Visibility == snippet_model.VisibilityPublic && !setting.Snippets.AllowPublic {
 		return ErrInvalid{"snippets.error.public_not_allowed"}
 	}
+	// counted before the insert, so concurrent creations may pass the limit by a few
+	if n, err := snippet_model.CountByOwner(ctx, owner.ID); err != nil {
+		return err
+	} else if n >= int64(setting.Snippets.MaxPerOwner) {
+		return ErrInvalid{"snippets.error.too_many"}
+	}
 	s.OwnerID, s.Owner = owner.ID, owner
-	return db.WithTx(ctx, func(ctx context.Context) error {
-		if err := snippet_model.Insert(ctx, s); err != nil {
-			return err
+	if err := snippet_model.Insert(ctx, s); err != nil {
+		return err
+	}
+	// git runs outside the transaction; a failure takes the row back
+	path := s.RepoPath()
+	err := initRepo(ctx, path)
+	if err == nil {
+		var commitID string
+		if commitID, err = buildCommit(ctx, path, doer, "", files, "Create snippet"); err == nil {
+			err = updateRef(ctx, path, commitID, "")
 		}
-		path := s.RepoPath()
-		if err := initRepo(ctx, path); err != nil {
-			return err
-		}
-		if err := commitFiles(ctx, path, doer, files, "Create snippet"); err != nil {
+		if err != nil {
 			removeRepo(path)
-			return err
 		}
-		return nil
-	})
+	}
+	if err != nil {
+		if err := db.WithTx(ctx, func(ctx context.Context) error { return snippet_model.Delete(ctx, s) }); err != nil {
+			log.Error("Delete snippet %d after a failed creation: %v", s.ID, err)
+		}
+		return err
+	}
+	// the owner was deleted meanwhile and took the row: its directory went before this one was made
+	if _, err := snippet_model.GetSnippet(ctx, s.OwnerID, s.ID); errors.Is(err, snippet_model.ErrSnippetNotExist) {
+		removeRepo(path)
+		return err
+	}
+	return nil
 }
 
-// Update writes title, description and visibility of s and commits files when they changed.
-func Update(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet, files []File, message string) error {
+// Update writes title, description and visibility of s and commits files on lastCommit, the revision the doer
+// edited (ErrChanged when the branch moved since); an unchanged tree makes no commit.
+func Update(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet, files []File, message, lastCommit string) error {
 	if err := s.LoadOwner(ctx); err != nil {
 		return err
 	}
-	if ok, err := snippet_model.CanWrite(ctx, s.Owner, doer); err != nil {
+	if err := checkWrite(ctx, doer, s.Owner); err != nil {
 		return err
-	} else if !ok {
-		return util.ErrPermissionDenied
 	}
 	stored, err := snippet_model.GetSnippet(ctx, s.OwnerID, s.ID)
 	if err != nil {
@@ -138,13 +174,40 @@ func Update(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet
 	if s.Visibility == snippet_model.VisibilityPublic && stored.Visibility != snippet_model.VisibilityPublic && !setting.Snippets.AllowPublic {
 		return ErrInvalid{"snippets.error.public_not_allowed"}
 	}
+	if !commitIDPattern.MatchString(lastCommit) {
+		return ErrChanged
+	}
+	path := s.RepoPath()
+	if size, err := objectsSize(path); err != nil {
+		return err
+	} else if size > setting.Snippets.MaxSize {
+		return ErrInvalid{"snippets.error.repo_full"}
+	}
 	if strings.TrimSpace(message) == "" {
 		message = "Update snippet"
 	}
-	if err := commitFiles(ctx, s.RepoPath(), doer, files, message); err != nil {
+	commitID, err := buildCommit(ctx, path, doer, lastCommit, files, message)
+	if err != nil {
 		return err
 	}
-	return snippet_model.Update(ctx, s)
+	// the branch moves last in the transaction, so a failed row write leaves no commit behind
+	moved := false
+	err = db.WithTx(ctx, func(ctx context.Context) error {
+		if err := snippet_model.Update(ctx, s); err != nil || commitID == "" {
+			return err
+		}
+		if err := updateRef(ctx, path, commitID, lastCommit); err != nil {
+			return err
+		}
+		moved = true
+		return nil
+	})
+	if err != nil && moved {
+		if err := updateRef(ctx, path, lastCommit, commitID); err != nil {
+			log.Error("Reset snippet %d to %s after a failed update: %v", s.ID, lastCommit, err)
+		}
+	}
+	return err
 }
 
 // Delete deletes s and its git repository.
@@ -181,6 +244,22 @@ func removeRepo(path string) {
 	}
 }
 
+// objectsSize is the size on disk of the objects of the repository at path.
+func objectsSize(path string) (int64, error) {
+	var size int64
+	err := filepath.WalkDir(filepath.Join(path, "objects"), func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err == nil {
+			size += info.Size()
+		}
+		return err
+	})
+	return size, err
+}
+
 func initRepo(ctx context.Context, path string) error {
 	// never reuse what a failed removal left behind: it would show a deleted snippet's history in a new one
 	if err := os.MkdirAll(filepath.Dir(path), os.ModePerm); err != nil {
@@ -200,38 +279,53 @@ func initRepo(ctx context.Context, path string) error {
 	return nil
 }
 
-// commitFiles commits files as the whole set of files of the snippet; directories (pushed with git) are kept. An
-// unchanged tree makes no commit.
-func commitFiles(ctx context.Context, path string, doer *user_model.User, files []File, message string) error {
+// buildCommit writes a commit on parent (a commit ID, "" for none) whose top-level regular files are files; the
+// other entries of parent's tree (directories, symbolic links, submodules pushed with git) are kept as they are,
+// and a file that was executable stays so. It returns "" when the tree didn't change. parent must be the branch's
+// commit and editable (Revision.EditableFiles), else ErrChanged or an ErrInvalid.
+func buildCommit(ctx context.Context, path string, doer *user_model.User, parent string, files []File, message string) (string, error) {
 	gitRepo, err := git.OpenRepository(ctx, path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer gitRepo.Close()
 
-	oldID := git.Sha1ObjectFormat.EmptyObjectID().String()
+	head, err := gitRepo.GetRefCommitID(branchRef)
+	if err != nil {
+		head = ""
+	}
+	if head != parent {
+		return "", ErrChanged
+	}
+	var tree bytes.Buffer
 	var parents []string
 	var oldTree string
-	if head, err := gitRepo.GetRefCommitID(branchRef); err == nil {
-		commit, err := gitRepo.GetCommit(head)
-		if err != nil {
-			return err
+	executable := map[string]bool{}
+	if parent != "" {
+		rev := &Revision{Repo: gitRepo}
+		if rev.Commit, err = gitRepo.GetCommit(parent); err != nil {
+			return "", err
 		}
-		oldID, parents, oldTree = head, []string{head}, commit.Tree.ID.String()
-	}
-
-	var tree bytes.Buffer
-	if len(parents) > 0 {
-		commit, err := gitRepo.GetCommit(oldID)
-		if err != nil {
-			return err
+		if _, err := rev.EditableFiles(); err != nil {
+			return "", err
 		}
-		entries, err := commit.ListEntries()
+		parents, oldTree = []string{parent}, rev.Commit.Tree.ID.String()
+		entries, err := rev.Commit.ListEntries()
 		if err != nil {
-			return err
+			return "", err
+		}
+		names := make(map[string]bool, len(files))
+		for _, f := range files {
+			names[strings.ToLower(f.Name)] = true
 		}
 		for _, e := range entries {
-			if e.IsDir() || e.IsSubmodule() {
+			switch {
+			case e.IsExecutable():
+				executable[e.Name()] = true
+			case !e.IsRegular():
+				if names[strings.ToLower(e.Name())] {
+					return "", ErrInvalid{"snippets.error.file_duplicate"}
+				}
 				fmt.Fprintf(&tree, "%06o %s %s\t%s\x00", e.Mode(), e.Type(), e.ID, e.Name())
 			}
 		}
@@ -239,28 +333,45 @@ func commitFiles(ctx context.Context, path string, doer *user_model.User, files 
 	for _, f := range files {
 		id, err := gitRepo.HashObject(strings.NewReader(f.Content))
 		if err != nil {
-			return err
+			return "", err
 		}
-		fmt.Fprintf(&tree, "%06o blob %s\t%s\x00", git.EntryModeBlob, id, f.Name)
+		mode := git.EntryModeBlob
+		if executable[f.Name] {
+			mode = git.EntryModeExec
+		}
+		fmt.Fprintf(&tree, "%06o blob %s\t%s\x00", mode, id, f.Name)
 	}
 	treeID, _, err := git.NewCommand(ctx, "mktree", "-z").RunStdString(&git.RunOpts{Dir: path, Stdin: &tree})
 	if err != nil {
-		return err
+		return "", err
 	}
 	treeID = strings.TrimSpace(treeID)
 	if treeID == oldTree {
-		return nil
+		return "", nil
 	}
 	id, err := git.NewIDFromString(treeID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	sig := doer.NewGitSig()
 	commitID, err := gitRepo.CommitTree(sig, sig, git.NewTree(gitRepo, id), git.CommitTreeOpts{Parents: parents, Message: message, NoGPGSign: true})
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, stderr, err := git.NewCommand(ctx, "update-ref").AddDynamicArguments(branchRef, commitID.String(), oldID).RunStdString(&git.RunOpts{Dir: path}); err != nil {
+	return commitID.String(), nil
+}
+
+// updateRef moves the branch from oldID ("" = no branch) to newID, or deletes it for an empty newID; ErrChanged
+// when the branch isn't at oldID.
+func updateRef(ctx context.Context, path, newID, oldID string) error {
+	empty := git.Sha1ObjectFormat.EmptyObjectID().String()
+	cmd := git.NewCommand(ctx, "update-ref")
+	if newID == "" {
+		cmd.AddArguments("-d").AddDynamicArguments(branchRef, oldID)
+	} else {
+		cmd.AddDynamicArguments(branchRef, newID, cmp.Or(oldID, empty))
+	}
+	if _, stderr, err := cmd.RunStdString(&git.RunOpts{Dir: path}); err != nil {
 		if strings.Contains(stderr, "but expected") || strings.Contains(stderr, "cannot lock ref") {
 			return ErrChanged
 		}

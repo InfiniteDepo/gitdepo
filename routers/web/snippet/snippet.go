@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
@@ -132,7 +133,7 @@ func search(ctx *context.Context, ownerID int64) bool {
 }
 
 // owners are the owners the doer may create snippets for: themselves and the organizations where they may create
-// repositories.
+// repositories, unless archived.
 func owners(ctx *context.Context) ([]*user_model.User, error) {
 	orgs, err := organization.GetOrgsCanCreateRepoByUserID(ctx, ctx.Doer.ID)
 	if err != nil {
@@ -140,7 +141,9 @@ func owners(ctx *context.Context) ([]*user_model.User, error) {
 	}
 	list := []*user_model.User{ctx.Doer}
 	for _, org := range orgs {
-		list = append(list, org.AsUser())
+		if !org.IsArchived {
+			list = append(list, org.AsUser())
+		}
 	}
 	return list, nil
 }
@@ -150,7 +153,8 @@ type formFile struct {
 	Name, Content string
 }
 
-// readForm reads the posted files; a row with neither name nor content is left out, and addRow adds an empty one.
+// readForm reads the posted files, with line ends as "\n"; a row with neither name nor content is left out, and
+// addRow adds an empty one.
 func readForm(ctx *context.Context, addRow bool) (title, description string, vis snippet_model.Visibility, rows []formFile, files []snippet_service.File) {
 	title, description = ctx.FormTrim("title"), ctx.FormString("description")
 	vis, _ = snippet_model.ParseVisibility(ctx.FormString("visibility"))
@@ -158,7 +162,7 @@ func readForm(ctx *context.Context, addRow bool) (title, description string, vis
 	for i, name := range names {
 		var content string
 		if i < len(contents) {
-			content = contents[i]
+			content = strings.ReplaceAll(contents[i], "\r\n", "\n")
 		}
 		if name == "" && content == "" {
 			continue
@@ -176,7 +180,7 @@ func renderForm(ctx *context.Context, title, description string, vis snippet_mod
 	ctx.Data["SnippetTitle"], ctx.Data["SnippetDescription"] = title, description
 	ctx.Data["SnippetVisibility"], ctx.Data["Files"] = vis.String(), rows
 	ctx.Data["AllowPublic"] = setting.Snippets.AllowPublic
-	ctx.Data["MaxFiles"] = snippet_service.MaxFiles
+	ctx.Data["MaxFiles"] = setting.Snippets.MaxFiles
 	status := http.StatusOK
 	if errKey != "" {
 		ctx.Data["Err_Snippet"] = true
@@ -245,18 +249,18 @@ func Edit(ctx *context.Context) {
 	rev, err := snippet_service.OpenRevision(ctx, s, "")
 	if err == nil {
 		defer rev.Close()
-		files, err := rev.Files()
-		if err != nil {
-			ctx.ServerError("Files", err)
+		ctx.Data["LastCommitID"] = rev.Commit.ID.String()
+		files, err := rev.EditableFiles()
+		if invalid, ok := errors.AsType[snippet_service.ErrInvalid](err); ok { // the form would damage them
+			ctx.Flash.Error(ctx.Tr(invalid.Key))
+			ctx.Redirect(s.Link())
+			return
+		} else if err != nil {
+			ctx.ServerError("EditableFiles", err)
 			return
 		}
 		for _, f := range files {
-			if f.TooLarge { // can't be edited here; the form would drop it
-				ctx.Flash.Error(ctx.Tr("snippets.error.edit_too_large"))
-				ctx.Redirect(s.Link())
-				return
-			}
-			rows = append(rows, formFile{f.Name, string(f.Content)})
+			rows = append(rows, formFile{f.Name, f.Content})
 		}
 	} else if !git.IsErrNotExist(err) {
 		ctx.ServerError("OpenRevision", err)
@@ -272,7 +276,8 @@ func Edit(ctx *context.Context) {
 // EditPost commits the changed files and settings of the snippet.
 func EditPost(ctx *context.Context) {
 	s := current(ctx)
-	ctx.Data["IsEdit"] = true
+	lastCommit := ctx.FormString("last_commit")
+	ctx.Data["IsEdit"], ctx.Data["LastCommitID"] = true, lastCommit
 	addRow := ctx.FormString("add_file") != ""
 	title, description, vis, rows, files := readForm(ctx, addRow)
 	if addRow {
@@ -280,7 +285,7 @@ func EditPost(ctx *context.Context) {
 		return
 	}
 	s.Title, s.Description, s.Visibility = title, description, vis
-	if err := snippet_service.Update(ctx, ctx.Doer, s, files, ctx.FormString("message")); err != nil {
+	if err := snippet_service.Update(ctx, ctx.Doer, s, files, ctx.FormString("message"), lastCommit); err != nil {
 		if invalid, ok := errors.AsType[snippet_service.ErrInvalid](err); ok {
 			renderForm(ctx, title, description, vis, rows, invalid.Key)
 		} else if errors.Is(err, snippet_service.ErrChanged) {
@@ -339,15 +344,16 @@ func View(ctx *context.Context) {
 		return
 	}
 	defer rev.Close()
-	files, err := rev.Files()
+	files, hidden, err := rev.Files()
 	if err != nil {
 		ctx.ServerError("Files", err)
 		return
 	}
+	ctx.Data["FilesHidden"] = hidden
 	views := make([]viewFile, 0, len(files))
 	for _, f := range files {
 		v := viewFile{ViewFile: f}
-		if !f.TooLarge {
+		if !f.TooLarge && !f.Binary {
 			if v.Lines, v.Language, err = highlight.File(f.Name, "", f.Content); err != nil {
 				log.Warn("highlight %s: %v", f.Name, err)
 				v.Lines = highlight.PlainText(f.Content)
@@ -414,7 +420,12 @@ func Revision(ctx *context.Context) {
 		ctx.ServerError("Diff", err)
 		return
 	}
-	ctx.Data["DiffLines"], _, _ = highlight.File("revision.diff", "diff", diff)
+	lines, _, err := highlight.File("revision.diff", "diff", diff)
+	if err != nil {
+		log.Warn("highlight the diff of snippet %d: %v", current(ctx).ID, err)
+		lines = highlight.PlainText(diff)
+	}
+	ctx.Data["DiffLines"] = lines
 	ctx.Data["DiffCut"] = cut
 	ctx.HTML(http.StatusOK, tplRevision)
 }

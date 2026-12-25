@@ -35,5 +35,5 @@ func TestValidate(t *testing.T) {
 		assert.Equal(t, ErrInvalid{key}, Validate("title", files), key)
 	}
 	assert.Equal(t, ErrInvalid{"snippets.error.title"}, Validate(" ", ok))
-	assert.Equal(t, ErrInvalid{"snippets.error.files"}, Validate("t", make([]File, MaxFiles+1)))
+	assert.Equal(t, ErrInvalid{"snippets.error.files"}, Validate("t", make([]File, setting.Snippets.MaxFiles+1)))
 }

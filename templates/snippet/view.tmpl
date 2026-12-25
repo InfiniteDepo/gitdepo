@@ -21,6 +21,8 @@
 				<div class="file-view code-view">
 					{{if .TooLarge}}
 						<div class="tw-p-4">{{ctx.Locale.Tr "repo.file_too_large"}}</div>
+					{{else if .Binary}}
+						<div class="tw-p-4">{{ctx.Locale.Tr "snippets.binary"}}</div>
 					{{else}}
 						<table><tbody>
 							{{range $i, $line := .Lines}}
@@ -32,6 +34,9 @@
 			</div>
 		{{else}}
 			<div class="empty-placeholder">{{ctx.Locale.Tr "snippets.empty"}}</div>
+		{{end}}
+		{{if .FilesHidden}}
+			<div class="ui warning message">{{ctx.Locale.Tr "snippets.files_hidden" .FilesHidden}}</div>
 		{{end}}
 	</div>
 </div>

@@ -11,13 +11,17 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
+	quota_model "forgejo.org/models/quota"
 	snippet_model "forgejo.org/models/snippet"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
+	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
 )
 
@@ -197,24 +201,98 @@ func snippetRPC(ctx *context.Context, service string) {
 		env = append(env, "GIT_PROTOCOL="+protocol)
 	}
 	cmd := git.NewCommand(ctx, "upload-pack")
+	oldID := ""
 	if push {
+		if ok, err := quota_model.EvaluateForUser(ctx, s.OwnerID, quota_model.LimitSubjectSizeReposAll); err != nil {
+			ctx.ServerError("EvaluateForUser", err)
+			return
+		} else if !ok {
+			ctx.PlainText(http.StatusRequestEntityTooLarge, "The owner's storage is full")
+			return
+		}
+		oldID = snippetHead(ctx, s)
+		// the pre-receive hook checks the refs and the sizes before the ref moves (snippet.go in cmd/hook)
+		env = append(env, fmt.Sprintf("%s=%d:%d", private.EnvSnippetLimits, setting.Snippets.MaxSize, setting.Snippets.MaxFiles))
 		cmd = git.NewCommand(ctx, "-c").AddDynamicArguments("receive.maxInputSize="+strconv.FormatInt(setting.Snippets.MaxSize, 10)).
-			AddArguments("-c", "receive.denyDeletes=true", "receive-pack")
+			AddArguments("-c", "receive.denyDeletes=true", "-c", "receive.fsckObjects=true", "receive-pack")
 	} else if setting.Git.Timeout.Clone > 0 {
 		cmd.AddOptionFormat("--timeout=%d", setting.Git.Timeout.Clone)
 	}
 	cmd.AddArguments("--stateless-rpc").AddDynamicArguments(s.RepoPath())
 	ctx.Resp.Header().Set("Content-Type", fmt.Sprintf("application/x-git-%s-result", service))
 	var stderr bytes.Buffer
-	if err := cmd.Run(&git.RunOpts{Dir: s.RepoPath(), Env: env, Stdin: body, Stdout: ctx.Resp, Stderr: &stderr, UseContextTimeout: true}); err != nil {
-		if !git.IsErrCanceledOrKilled(err) {
-			log.Error("Serve %s of snippet %d: %v - %s", service, s.ID, err, stderr.String())
-		}
+	counter := &countingWriter{w: ctx.Resp}
+	err := cmd.Run(&git.RunOpts{Dir: s.RepoPath(), Env: env, Stdin: body, Stdout: counter, Stderr: &stderr, UseContextTimeout: true})
+	if err != nil && !git.IsErrCanceledOrKilled(err) {
+		log.Error("Serve %s of snippet %d: %v - %s", service, s.ID, err, stderr.String())
+	}
+	if !push {
+		recordSnippetGitRead(ctx, s, counter.n, err != nil)
 		return
 	}
-	if push {
+	if newID := snippetHead(ctx, s); newID != oldID {
 		if err := snippet_model.Touch(ctx, s.ID); err != nil {
 			log.Error("Touch snippet %d: %v", s.ID, err)
 		}
+		recordSnippetPush(ctx, s, oldID, newID)
 	}
+}
+
+// snippetHead is the commit of the snippet's branch, "" when it has none.
+func snippetHead(ctx *context.Context, s *snippet_model.Snippet) string {
+	id, _, err := git.NewCommand(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/main").RunStdString(&git.RunOpts{Dir: s.RepoPath()})
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(id)
+}
+
+func snippetAuditEvent(s *snippet_model.Snippet, action string, data map[string]any, a *audit_model.Actor) audit_model.Event {
+	ev := audit_model.Event{
+		Action: action, Result: audit_model.ResultSuccess, OwnerID: s.OwnerID,
+		TargetType: "snippet", TargetID: s.ID, TargetName: s.Title, Data: data,
+	}
+	if a.Type == audit_model.ActorUser {
+		ev.SubjectUserID = a.ID
+	}
+	return ev
+}
+
+// recordSnippetGitRead records a clone or fetch of a snippet like common.RecordGitRead does for a repository.
+func recordSnippetGitRead(ctx *context.Context, s *snippet_model.Snippet, n int64, failed bool) {
+	a := audit_model.ActorFromContext(ctx)
+	if a == nil || a.Type == audit_model.ActorAnonymous || (common.WebCredential(a.Credential) && !setting.Audit.LogReads) {
+		return
+	}
+	ev := snippetAuditEvent(s, "activity.git.read", map[string]any{"service": "upload-pack", "protocol": "http", "bytes": n}, a)
+	if !failed {
+		audit_model.RecordActivity(ctx, ev)
+		return
+	}
+	ev.Result = audit_model.ResultFailure
+	audit_model.RecordAggregated(ctx, ev, strings.Join([]string{
+		audit_model.IPKey(a, 48), a.Credential.Type,
+		strconv.FormatInt(a.Credential.ID, 10), "snippet", strconv.FormatInt(s.ID, 10),
+	}, "|"))
+}
+
+// recordSnippetPush records a push that moved the snippet's branch, as a push to a repository is recorded.
+func recordSnippetPush(ctx *context.Context, s *snippet_model.Snippet, oldID, newID string) {
+	a := audit_model.ActorFromContext(ctx)
+	if a == nil {
+		return
+	}
+	forced := false
+	if oldID != "" {
+		_, _, err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(oldID, newID).RunStdString(&git.RunOpts{Dir: s.RepoPath()})
+		forced = err != nil
+	}
+	forcedCount := 0
+	if forced {
+		forcedCount = 1
+	}
+	audit_model.RecordActivity(ctx, snippetAuditEvent(s, "activity.git.push", map[string]any{
+		"refs":         []map[string]any{{"ref": "refs/heads/main", "old": oldID, "new": newID, "forced": forced}},
+		"forced_count": forcedCount,
+	}, a))
 }
