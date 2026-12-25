@@ -1745,6 +1745,7 @@ func Routes() *web.Route {
 			m.Group("/repo-bundles", func() {
 				m.Get("", admin.ListRepoBundles)
 				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
+				m.Post("/restore-project", bind(api.RestoreProjectRepoBundlesOption{}), admin.RestoreProjectRepoBundles)
 			})
 			m.Group("/projects/{id}", func() {
 				m.Combo("/snapshots").Get(admin.ListProjectSnapshots).Post(admin.TakeProjectSnapshot)

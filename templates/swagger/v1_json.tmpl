@@ -3073,6 +3073,45 @@
         }
       }
     },
+    "/admin/repo-bundles/restore-project": {
+      "post": {
+        "description": "Each repository goes back into its current project. An existing one is restored only if it is still in the project (one that moved elsewhere is never moved back); a deleted one is created again (private) in the project, or in target_project_id when the project is gone or the bundle doesn't record it. Every chosen chain is checked (checksum and git bundle verify) before any repository is changed. An existing repository with branches or tags is skipped unless force is set. With dry_run, the report shows what would happen and nothing changes. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore every repository of a project from its backup bundles, deleted ones too",
+        "operationId": "adminRestoreProjectRepoBundles",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreProjectRepoBundlesOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRepoBundleRestoreReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/admin/repos/{id}/pulls/export": {
       "get": {
         "produces": [
@@ -26094,7 +26133,7 @@
           },
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -29181,7 +29220,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -44353,6 +44392,88 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ProjectRepoBundleRestore": {
+      "description": "ProjectRepoBundleRestore is what a project restore did, or would do, with one repository",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "\"replace refs\" (an existing repository), \"create\" (a deleted one, private) or \"skip\"",
+          "type": "string",
+          "x-go-name": "Action"
+        },
+        "bundle_created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "BundleCreated"
+        },
+        "bundle_id": {
+          "description": "the bundle chosen, absent when the repository has none at that time",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "done": {
+          "description": "whether the restore applied the action",
+          "type": "boolean",
+          "x-go-name": "Done"
+        },
+        "new_repo_id": {
+          "description": "the repository a created one is",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "NewRepoID"
+        },
+        "reason": {
+          "description": "why the repository is skipped",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "refuses_run": {
+          "description": "a deleted repository the restore can't place as asked: a real run with one is refused whole",
+          "type": "boolean",
+          "x-go-name": "RefusesRun"
+        },
+        "repo_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the chosen bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "target": {
+          "type": "string",
+          "x-go-name": "Target"
+        },
+        "target_project_id": {
+          "description": "the project and the full name the branches and tags go to",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport is the result of a project restore from backup bundles",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectRepoBundleRestore"
+          },
+          "x-go-name": "Repos"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ProjectRestoreOutcome": {
       "description": "ProjectRestoreOutcome is what a project restore did with one repository",
       "type": "object",
@@ -46698,6 +46819,44 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreProjectRepoBundlesOption": {
+      "description": "RestoreProjectRepoBundlesOption names the project to restore from its repositories' backup bundles",
+      "type": "object",
+      "required": [
+        "project_id"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore each repository to its newest bundle written at or before this time; its newest bundle when not set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "dry_run": {
+          "description": "report what the restore would do, change nothing",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "force": {
+          "description": "replace the branches and tags of existing repositories that have some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "project_id": {
+          "description": "the project; every repository with a bundle written while it was in it is restored, deleted ones too (the\nproject may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "target_project_id": {
+          "description": "the project deleted repositories are created in when their project is gone or not recorded in the bundle;\nexisting repositories are never moved",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -50154,6 +50313,12 @@
         "items": {
           "$ref": "#/definitions/Project"
         }
+      }
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport",
+      "schema": {
+        "$ref": "#/definitions/ProjectRepoBundleRestoreReport"
       }
     },
     "ProjectRestoreRun": {
