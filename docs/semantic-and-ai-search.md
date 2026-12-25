@@ -116,9 +116,10 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 - At most `2×GOMAXPROCS` provider calls run at once per process (`aiSlots`, like `searchSlots` in
   `modules/indexer/code/search.go`); past a short wait the request answers busy (web message, API 503 +
   `Retry-After`). Indexing uses its own smaller share so a reindex can't starve users.
-- Besides `aiSlots`, each user may have at most 2 provider streams open at once (a per-process counter keyed by user
-  ID, plus the same limit across instances through a short-lived claim with `cache.PutExpiring`); a third request
-  answers busy instead of waiting, so one user can't hold every slot.
+- Besides `aiSlots`, each user may have at most 2 provider streams open at once, over every instance: a request takes
+  one of the global locks `ai_stream_<user>_0` and `ai_stream_<user>_1` with `globallock.TryLock` (memory or Redis, as
+  `[global_lock]` says) and holds it for the stream; the lock's context ends the stream if the lock is lost. A third
+  request answers busy instead of waiting, so one user can't hold every slot.
 
 ### Masking before sending
 
