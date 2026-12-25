@@ -154,6 +154,11 @@ var Fields = map[string][]string{
 		"repository.personal_repos", "repository.default_branch_protection", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
 		"secret_scanning.enabled", "secret_scanning.config",
 	},
+	"backup_channel": {
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "url", "content_type",
+		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
+		"template_changed",
+	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
 		"header_names", "filter_changed",

@@ -44,6 +44,7 @@ func cmdAdmin() *cli.Command {
 			subcmdProjectSnapshot(),
 			subcmdRules(),
 			subcmdGitPods(),
+			subcmdBackup(),
 		},
 	}
 }

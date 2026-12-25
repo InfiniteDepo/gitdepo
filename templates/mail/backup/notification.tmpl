@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+	<title>{{.Title}}</title>
+</head>
+
+<body>
+	<h1>{{.Title}}</h1>
+	<p>
+		{{.locale.Tr "mail.backup.event" .Mail.Event}}<br>
+		{{.locale.Tr "mail.backup.policy" .Mail.Policy}}<br>
+		{{with .Mail.Status}}{{$.locale.Tr "mail.backup.status" .}}<br>{{end}}
+		{{with .Mail.StartedAt}}{{$.locale.Tr "mail.backup.started" .}}<br>{{end}}
+		{{with .Mail.FinishedAt}}{{$.locale.Tr "mail.backup.finished" .}}<br>{{end}}
+		{{if .Mail.ReposTotal}}{{.locale.Tr "mail.backup.summary" .Mail.ReposTotal .Mail.ReposSucceeded .Mail.ReposFailed}}{{end}}
+	</p>
+	{{if .Failures}}
+	<p>{{.locale.Tr "mail.backup.failures"}}</p>
+	<ul>
+		{{range .Failures}}<li><code>{{.Repo}}</code>{{with .Stage}} ({{.}}){{end}}: {{.Error}}</li>
+		{{end}}
+	</ul>
+	{{with .More}}<p>{{$.locale.Tr "mail.backup.more" .}}</p>{{end}}
+	{{end}}
+	{{with .Mail.RunURL}}<p><a href="{{.}}">{{$.locale.Tr "mail.backup.open"}}</a></p>{{end}}
+	<p>---<br>{{.locale.Tr "mail.backup.foot" .Mail.Instance}}</p>
+</body>
+</html>
