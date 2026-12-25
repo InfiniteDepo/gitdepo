@@ -6,6 +6,7 @@ package integration
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	repo_service "forgejo.org/services/repository"
@@ -282,55 +284,277 @@ func TestAgentTokens(t *testing.T) {
 		set := func(t *testing.T, tok *api.AccessToken, path string, v bool) {
 			t.Helper()
 			row := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID})
-			opts := auth_model.FindOwnedAccessTokensOptions{OwnerType: row.OwnerType, OwnerID: row.OwnerID}
+			opts := auth_model.FindOwnedAccessTokensOptions{OwnerType: row.OwnerType, OwnerID: row.OwnerID, GroupID: row.GroupID}
 			require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(audit_model.WithSystem(db.DefaultContext, "test"), opts, tok.ID, v, 2, nil), path)
 		}
+		// a token of the project, for the project's API routes and web page, and web tokens of the project and repository
+		projectAPI := fmt.Sprintf("/api/v1/orgs/org3/projects/%d/tokens", group.ID)
+		groupTok := create(t, projectAPI, api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", Agent: true, ExpiresAt: in(30),
+		}, http.StatusCreated)
+		groupWebTok := create(t, projectAPI, api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
+		}, http.StatusCreated)
+		repoWebTok := create(t, "/api/v1/repos/org3/repo3/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
+		}, http.StatusCreated)
+		// the web pages of each level
+		pages := []struct {
+			tok  *api.AccessToken
+			link string
+		}{
+			{webTok, "/org/org3/settings/keys"},
+			{groupWebTok, fmt.Sprintf("/org/org3/groups/%d/settings/keys", group.ID)},
+			{repoWebTok, "/org3/repo3/settings/keys"},
+		}
 		session := loginUser(t, "user2")
-		check := func(t *testing.T) {
+		// refused is the answer of the API to a change that isn't a disable or a revoke
+		check := func(t *testing.T, refused int) {
 			set(t, orgTok, "org", false)
 			set(t, repoTok, "repo", false)
-			set(t, webTok, "web", true)
+			set(t, groupTok, "project", false)
 			set(t, projTok, "project repo", true)
 
 			// enabling and changing the allow-list stay refused
-			resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d", orgTok.ID), api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), NoExpectedStatus)
-			assert.NotEqual(t, http.StatusOK, resp.Code)
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d", orgTok.ID), api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), refused)
 			assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: orgTok.ID}).AllowedIPs)
-			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/keys/tokens/enable", map[string]string{"id": fmt.Sprint(webTok.ID)}), NoExpectedStatus)
-			assert.True(t, disabled(webTok.ID), "enabling is refused")
 
-			// the page shows the disable button, never the enable button
-			page := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/keys"), http.StatusOK).Body)
-			assert.Positive(t, page.Find(".access-token-disable").Length())
-			assert.Zero(t, page.Find(".access-token-enable").Length())
+			// a project token: a PATCH changes nothing, whether it disables, enables or sets the allow-list
+			yes, no := true, false
+			groupPath := fmt.Sprintf("%s/%d", projectAPI, groupTok.ID)
+			for _, opts := range []api.EditOwnedAccessTokenOption{{AllowedIPs: &[]string{"10.0.0.0/8"}}, {Disabled: &yes}} {
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", groupPath, opts).AddTokenAuth(owner), refused)
+				row := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: groupTok.ID})
+				assert.False(t, row.IsDisabled())
+				assert.Empty(t, row.AllowedIPs)
+			}
+			MakeRequest(t, NewRequest(t, "POST", groupPath+"/disable").AddTokenAuth(owner), http.StatusNoContent)
+			assert.True(t, disabled(groupTok.ID))
+			MakeRequest(t, NewRequestWithJSON(t, "PATCH", groupPath, api.EditOwnedAccessTokenOption{Disabled: &no}).AddTokenAuth(owner), refused)
+			assert.True(t, disabled(groupTok.ID), "enabling is refused")
 
 			MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/disable", orgTok.ID)).AddTokenAuth(owner), http.StatusNoContent)
 			MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/repos/org3/repo3/tokens/%d/disable", repoTok.ID)).AddTokenAuth(owner), http.StatusNoContent)
 			assert.True(t, disabled(orgTok.ID))
 			assert.True(t, disabled(repoTok.ID))
 			// on every repository mount, a PATCH can't enable a disabled token or change its allow-list; disabling works
-			no := false
 			for _, m := range mounts {
-				resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", m.path, api.EditOwnedAccessTokenOption{Disabled: &no, AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), NoExpectedStatus)
-				assert.NotEqual(t, http.StatusOK, resp.Code, m.path)
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", m.path, api.EditOwnedAccessTokenOption{Disabled: &no, AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), refused)
 				row := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: m.tok.ID})
 				assert.True(t, row.IsDisabled(), m.path)
 				assert.Empty(t, row.AllowedIPs, m.path)
 				MakeRequest(t, NewRequest(t, "POST", m.path+"/disable").AddTokenAuth(owner), http.StatusNoContent)
 			}
-			set(t, webTok, "web", false)
-			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/keys/tokens/disable", map[string]string{"id": fmt.Sprint(webTok.ID)}), http.StatusSeeOther)
-			assert.True(t, disabled(webTok.ID))
+
+			// the web, at the organization, the project and the repository
+			for _, p := range pages {
+				id := map[string]string{"id": fmt.Sprint(p.tok.ID)}
+				set(t, p.tok, p.link, true)
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", p.link+"/tokens/enable", id), NoExpectedStatus)
+				assert.True(t, disabled(p.tok.ID), "enabling is refused: %s", p.link)
+
+				// the page shows the disable button, never the enable button
+				set(t, p.tok, p.link, false)
+				page := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", p.link), http.StatusOK).Body)
+				assert.Positive(t, page.Find(".access-token-disable").Length(), p.link)
+				set(t, p.tok, p.link, true)
+				page = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", p.link), http.StatusOK).Body)
+				assert.Zero(t, page.Find(".access-token-enable").Length(), p.link)
+
+				set(t, p.tok, p.link, false)
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", p.link+"/tokens/disable", id), http.StatusSeeOther)
+				assert.True(t, disabled(p.tok.ID), p.link)
+			}
 		}
 		t.Run("maintenance", func(t *testing.T) {
 			defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
-			check(t)
+			check(t, http.StatusServiceUnavailable)
 		})
 		t.Run("archived organization", func(t *testing.T) {
 			archiveOrg3(t, false)
 			defer MakeRequest(t, NewRequest(t, "POST", "/api/v1/orgs/org3/unarchive").AddTokenAuth(orgArchiveToken(t, "user2")), http.StatusNoContent)
-			check(t)
+			check(t, http.StatusForbidden)
 		})
+	})
+}
+
+// TestAgentTokenEntryPoints checks that every way a token signs a request in refuses one that is disabled or used
+// from outside its IP allow-list (#482).
+func TestAgentTokenEntryPoints(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	auditFresh(t)
+
+	owner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeReadPackage)
+	expires := time.Now().AddDate(0, 0, 30)
+	create := func(t *testing.T, path string, opts api.CreateOwnedAccessTokenOption) *api.AccessToken {
+		t.Helper()
+		opts.Name, opts.ExpiresAt = fmt.Sprintf("agent-%d", tokenCounter.Add(1)), &expires
+		var out api.AccessToken
+		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", path, opts).AddTokenAuth(owner), http.StatusCreated), &out)
+		return &out
+	}
+	newAgent := func(t *testing.T) *api.AccessToken {
+		t.Helper()
+		return create(t, "/api/v1/orgs/org3/tokens", api.CreateOwnedAccessTokenOption{
+			Scopes: []string{"read:repository", "read:package", "read:organization"}, Permission: "read", Agent: true, AllowedIPs: []string{"203.0.113.0/24"},
+		})
+	}
+	disable := func(t *testing.T, tok *api.AccessToken) {
+		t.Helper()
+		MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/disable", tok.ID)).AddTokenAuth(owner), http.StatusNoContent)
+	}
+	const inside, outside = "203.0.113.9", "198.51.100.1"
+	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: 3, LowerName: "repo3"})
+	basic := func(req *RequestWrapper, token string) *RequestWrapper {
+		req.Request.SetBasicAuth("agent", token)
+		return req
+	}
+
+	// org3/repo3 is private, so each of these needs the token
+	points := []struct {
+		name string
+		req  func(t *testing.T, token string) *RequestWrapper
+	}{
+		{"API by repository ID", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", fmt.Sprintf("/api/v1/repositories/%d", repo3.ID)).AddTokenAuth(token)
+		}},
+		{"git HTTP with Basic", func(t *testing.T, token string) *RequestWrapper {
+			return basic(NewRequest(t, "GET", "/org3/repo3.git/info/refs?service=git-upload-pack"), token)
+		}},
+		{"git HTTP with Bearer", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", "/org3/repo3.git/info/refs?service=git-upload-pack").AddTokenAuth(token)
+		}},
+		{"LFS batch", func(t *testing.T, token string) *RequestWrapper {
+			return basic(NewRequestWithJSON(t, "POST", "/org3/repo3.git/info/lfs/objects/batch", &lfs.BatchRequest{
+				Operation: "download",
+				Objects:   []lfs.Pointer{{Oid: "83de2e488b89a0aa1c97496b888120a28b0c1e15463a4adb8405578c540f36d4", Size: 6}},
+			}).SetHeader("Accept", lfs.AcceptHeader).SetHeader("Content-Type", lfs.MediaType), token)
+		}},
+		{"raw download", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", "/org3/repo3/raw/branch/master/README.md").AddTokenAuth(token)
+		}},
+		{"archive download", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", "/org3/repo3/archive/master.zip").AddTokenAuth(token)
+		}},
+		{"NuGet API key", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", "/api/packages/org3/nuget/index.json").SetHeader("X-NuGet-ApiKey", token)
+		}},
+		{"package registry with Basic", func(t *testing.T, token string) *RequestWrapper {
+			return basic(NewRequest(t, "GET", "/api/packages/org3/composer/packages.json"), token)
+		}},
+		{"MCP", func(t *testing.T, token string) *RequestWrapper {
+			req := NewRequestWithBody(t, "POST", "/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)).AddTokenAuth(token)
+			return req.SetHeader("Content-Type", "application/json").SetHeader("Accept", "application/json, text/event-stream").SetHeader("Mcp-Protocol-Version", "2025-11-25")
+		}},
+		{"Bitbucket REST", func(t *testing.T, token string) *RequestWrapper {
+			return NewRequest(t, "GET", "/rest/api/1.0/projects").AddTokenAuth(token)
+		}},
+	}
+	for _, p := range points {
+		t.Run(p.name, func(t *testing.T) {
+			agent := newAgent(t)
+			status := func(ip string) int {
+				return MakeRequest(t, from(ip, p.req(t, agent.Token)), NoExpectedStatus).Code
+			}
+			assert.Equal(t, http.StatusOK, status(inside))
+			assert.Equal(t, http.StatusOK, status("::ffff:"+inside), "an IPv4-mapped client address")
+			assert.Equal(t, http.StatusUnauthorized, status(outside))
+			assert.Equal(t, http.StatusUnauthorized, status("::ffff:"+outside), "an IPv4-mapped client address")
+			// a client address that can't be read is outside any list
+			assert.Equal(t, http.StatusUnauthorized, MakeRequest(t, p.req(t, agent.Token), NoExpectedStatus).Code)
+
+			disable(t, agent)
+			assert.Equal(t, http.StatusUnauthorized, status(inside), "disabled")
+		})
+	}
+
+	// a trusted proxy's headers that disagree leave the client address unknown, which no list allows
+	t.Run("ambiguous client address", func(t *testing.T) {
+		agent := newAgent(t)
+		proxied := func(xff, realIP string) int {
+			req := from("127.0.0.1", points[0].req(t, agent.Token)).SetHeader("X-Forwarded-For", xff)
+			if realIP != "" {
+				req.SetHeader("X-Real-IP", realIP)
+			}
+			return MakeRequest(t, req, NoExpectedStatus).Code
+		}
+		assert.Equal(t, http.StatusOK, proxied(inside, ""))
+		assert.Equal(t, http.StatusOK, proxied(inside, inside))
+		assert.Equal(t, http.StatusUnauthorized, proxied(outside, ""))
+		assert.Equal(t, http.StatusUnauthorized, proxied(inside, "203.0.113.10"), "both inside the list, but they disagree")
+		assert.Equal(t, http.StatusUnauthorized, proxied(outside, inside))
+	})
+
+	// a Conan login mints a JWT for the token's identity; every use checks the token again
+	t.Run("Conan", func(t *testing.T) {
+		agent := newAgent(t)
+		login := func(ip string, status int) string {
+			return MakeRequest(t, from(ip, basic(NewRequest(t, "GET", "/api/packages/org3/conan/v1/users/authenticate"), agent.Token)), status).Body.String()
+		}
+		login(outside, http.StatusUnauthorized)
+		jwt := login(inside, http.StatusOK)
+		require.NotEmpty(t, jwt)
+		use := func(ip string) int {
+			return MakeRequest(t, from(ip, NewRequest(t, "GET", "/api/packages/org3/conan/v1/users/check_credentials").AddTokenAuth(jwt)), NoExpectedStatus).Code
+		}
+		assert.Equal(t, http.StatusOK, use(inside))
+		assert.Equal(t, http.StatusOK, use("::ffff:"+inside))
+		audit_model.ResetActivity()
+		since := auditMaxID(t)
+		assert.Equal(t, http.StatusUnauthorized, use(outside))
+		tokenRefused(t, since, agent.ID, "ip_not_allowed")
+		disable(t, agent)
+		since = auditMaxID(t)
+		assert.Equal(t, http.StatusUnauthorized, use(inside))
+		tokenRefused(t, since, agent.ID, "token_disabled")
+		login(inside, http.StatusUnauthorized)
+	})
+
+	// a refusal is found in the audit log of the token's organization, project or repository
+	t.Run("audit scope", func(t *testing.T) {
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		group, err := repo_model.CreateRepoGroup(audit_model.WithSystem(db.DefaultContext, "test"), org3, "refusals", "")
+		require.NoError(t, err)
+		auditor := getUserToken(t, "user1", auth_model.AccessTokenScopeReadAdmin)
+		opts := api.CreateOwnedAccessTokenOption{Scopes: []string{"read:repository"}, Permission: "read", AllowedIPs: []string{"203.0.113.0/24"}}
+		for _, c := range []struct {
+			name, tokens, filter string
+			ownerID, groupID     int64
+			repoID               int64
+		}{
+			{"organization", "/api/v1/orgs/org3/tokens", "org=org3", 3, 0, 0},
+			{"project", fmt.Sprintf("/api/v1/orgs/org3/projects/%d/tokens", group.ID), fmt.Sprintf("org=org3&project=%d", group.ID), 3, group.ID, 0},
+			{"repository", "/api/v1/repos/org3/repo3/tokens", "repo=org3/repo3", 0, 0, repo3.ID},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				tok := create(t, c.tokens, opts)
+				found := func(reason string) {
+					t.Helper()
+					var events []*api.AuditEvent
+					DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", "/api/v1/admin/audit?category=all&action=auth.refused&"+c.filter).AddTokenAuth(auditor), http.StatusOK), &events)
+					n := 0
+					for _, e := range events {
+						if e.TargetID == tok.ID && e.Data["reason"] == reason {
+							n++
+						}
+					}
+					assert.Equal(t, 1, n, reason)
+				}
+				audit_model.ResetActivity()
+				since := auditMaxID(t)
+				MakeRequest(t, from(outside, points[0].req(t, tok.Token)), http.StatusUnauthorized)
+				tokenRefused(t, since, tok.ID, "ip_not_allowed")
+				found("ip_not_allowed")
+				e := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "auth.refused", TargetID: tok.ID})
+				assert.Equal(t, []int64{c.ownerID, c.groupID, c.repoID}, []int64{e.OwnerID, e.GroupID, e.RepoID})
+
+				MakeRequest(t, NewRequest(t, "POST", c.tokens+fmt.Sprintf("/%d/disable", tok.ID)).AddTokenAuth(owner), http.StatusNoContent)
+				since = auditMaxID(t)
+				MakeRequest(t, from(inside, points[0].req(t, tok.Token)), http.StatusUnauthorized)
+				tokenRefused(t, since, tok.ID, "token_disabled")
+				found("token_disabled")
+			})
+		}
 	})
 }
 

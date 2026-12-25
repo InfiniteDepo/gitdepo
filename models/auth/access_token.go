@@ -193,22 +193,18 @@ func accessTokenFields(t *AccessToken, repoIDs []int64) map[string]any {
 // recordAccessToken records a change of the token in the audit log. The token's owner is read from the row, never
 // from the doer, who may be an admin acting for the owner.
 func recordAccessToken(ctx context.Context, verb string, t *AccessToken, data map[string]any) error {
-	e := audit_model.Event{
+	ref := t.Ref()
+	return audit_model.RecordCredential(ctx, audit_model.Event{
 		Action:        "credential.access_token." + verb,
-		OwnerID:       t.UID,
+		OwnerID:       ref.OwnerID,
+		GroupID:       ref.GroupID,
+		RepoID:        ref.RepoID,
 		SubjectUserID: t.UID,
 		TargetType:    "access_token",
 		TargetID:      t.ID,
 		TargetName:    t.Name,
 		Data:          data,
-	}
-	switch t.OwnerType {
-	case AccessTokenOwnerOrg, AccessTokenOwnerProject:
-		e.OwnerID, e.GroupID = t.OwnerID, t.GroupID
-	case AccessTokenOwnerRepo:
-		e.OwnerID, e.RepoID = 0, t.OwnerID
-	}
-	return audit_model.RecordCredential(ctx, e)
+	})
 }
 
 func generateAccessToken(t *AccessToken) {
@@ -324,7 +320,7 @@ func checkAccessTokenExpiry(t *AccessToken) (*AccessToken, error) {
 		return nil, ErrAccessTokenNotExist{}
 	}
 	if t.IsDisabled() {
-		return nil, ErrAccessTokenDisabled{ID: t.ID, Name: t.Name}
+		return nil, ErrAccessTokenDisabled{t.Ref()}
 	}
 	if t.IsExpired() {
 		return nil, ErrAccessTokenExpired{ID: t.ID, UID: t.UID, Name: t.Name, Expires: t.ExpiresUnix}

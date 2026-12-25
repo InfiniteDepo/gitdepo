@@ -28,15 +28,14 @@ func AccessTokenUser(req *http.Request, token *auth_model.AccessToken) (*user_mo
 		return nil, &CredentialOwnerError{Err: fmt.Errorf("access token %q: %w", token.Name, err)}
 	}
 	if !token.AllowsIP(httplib.ClientIP(req)) {
-		return nil, &CredentialOwnerError{Err: ErrAccessTokenIPNotAllowed{ID: token.ID, Name: token.Name}}
+		return nil, &CredentialOwnerError{Err: ErrAccessTokenIPNotAllowed{token.Ref()}}
 	}
 	return user_model.NewAccessTokenBot(token), nil
 }
 
 // ErrAccessTokenIPNotAllowed refuses a token used from an address outside its IP allow-list.
 type ErrAccessTokenIPNotAllowed struct {
-	ID   int64
-	Name string
+	auth_model.TokenRef
 }
 
 func (err ErrAccessTokenIPNotAllowed) Error() string {

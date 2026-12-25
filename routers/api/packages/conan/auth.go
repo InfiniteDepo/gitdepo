@@ -63,10 +63,13 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		authScope = optional.Some(scope)
 	}
 
-	u, err := user_model.GetUserByID(req.Context(), uid)
+	u, err := user_model.GetPossibleUserByID(req.Context(), uid)
 	if err != nil {
-		log.Error("GetUserByID:  %v", err)
-		return &auth.AuthenticationError{Error: fmt.Errorf("conan auth GetUserByID failed: %w", err)}
+		log.Error("GetPossibleUserByID:  %v", err)
+		return &auth.AuthenticationError{Error: fmt.Errorf("conan auth GetPossibleUserByID failed: %w", err)}
+	}
+	if err := packages.TokenBotRefusal(req, u); err != nil {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("conan auth: %w", err)}
 	}
 
 	return &auth.AuthenticationSuccess{Result: &conanAuthenticationResult{user: u, scope: authScope, cred: cred}}

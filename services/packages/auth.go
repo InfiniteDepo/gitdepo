@@ -98,11 +98,11 @@ func TokenBotRefusal(req *http.Request, u *user_model.User) error {
 	t := u.BotToken
 	switch {
 	case t.IsDisabled():
-		return auth_model.ErrAccessTokenDisabled{ID: t.ID, Name: t.Name}
+		return auth_model.ErrAccessTokenDisabled{TokenRef: t.Ref()}
 	case !t.IsUsable():
 		return errors.New("access token not usable")
 	case !t.AllowsIP(httplib.ClientIP(req)):
-		return auth.ErrAccessTokenIPNotAllowed{ID: t.ID, Name: t.Name}
+		return auth.ErrAccessTokenIPNotAllowed{TokenRef: t.Ref()}
 	}
 	return nil
 }

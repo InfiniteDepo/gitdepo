@@ -137,9 +137,9 @@ func RecordAuthFailure(b *context.Base, v *auth_service.AuthenticationAttemptedI
 	case errors.As(v.Error, &expired):
 		auth_service.RecordExpired(b, audit_model.CredentialAccessToken, expired.ID, expired.UID, expired.Name, expired.Expires)
 	case errors.As(v.Error, &disabled):
-		auth_service.RecordTokenRefused(b, "token_disabled", disabled.ID, disabled.Name)
+		auth_service.RecordTokenRefused(b, "token_disabled", disabled.TokenRef)
 	case errors.As(v.Error, &blocked):
-		auth_service.RecordTokenRefused(b, "ip_not_allowed", blocked.ID, blocked.Name)
+		auth_service.RecordTokenRefused(b, "ip_not_allowed", blocked.TokenRef)
 	case errors.Is(v.Error, authz.ErrScopePolicyEnforced):
 		auth_service.RecordRefusal(b, "scope_policy", 0, subject, audit_model.IPKey(audit_model.ActorFromContext(b), 48)+"|"+strconv.FormatInt(subject, 10), nil)
 	default:

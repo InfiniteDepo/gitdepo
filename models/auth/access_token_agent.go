@@ -40,10 +40,28 @@ var (
 // ErrAccessTokenChanged is returned when a token changed after the caller read the row it decided on.
 var ErrAccessTokenChanged = errors.New("access token changed meanwhile")
 
+// TokenRef names an access token and the owner, project and repository its audit entries are recorded under.
+type TokenRef struct {
+	ID                       int64
+	Name                     string
+	OwnerID, GroupID, RepoID int64
+}
+
+// Ref is the token's name and audit scope: its user, its organization (and project), or its repository.
+func (t *AccessToken) Ref() TokenRef {
+	r := TokenRef{ID: t.ID, Name: t.Name, OwnerID: t.UID}
+	switch t.OwnerType {
+	case AccessTokenOwnerOrg, AccessTokenOwnerProject:
+		r.OwnerID, r.GroupID = t.OwnerID, t.GroupID
+	case AccessTokenOwnerRepo:
+		r.OwnerID, r.RepoID = 0, t.OwnerID
+	}
+	return r
+}
+
 // ErrAccessTokenDisabled is the refusal of a disabled token.
 type ErrAccessTokenDisabled struct {
-	ID   int64
-	Name string
+	TokenRef
 }
 
 func (err ErrAccessTokenDisabled) Error() string {
