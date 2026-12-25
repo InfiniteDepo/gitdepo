@@ -638,7 +638,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		NumContextLines:      1,
 		ShardMaxMatchCount:   shardMaxMatchCount,
 		TotalMaxMatchCount:   totalMaxMatchCount,
-		MaxDocDisplayCount:   min(skip+take, internal.MaxSearchWindow),
+		MaxDocDisplayCount:   displayCount(opts, skip+take),
 		MaxMatchDisplayCount: maxMatchDisplayCount,
 		MaxWallTime:          regexTimeout,
 	})

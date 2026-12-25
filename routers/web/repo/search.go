@@ -140,6 +140,7 @@ func Search(ctx *context.Context) {
 	var total int
 	var searchResults []*code_indexer.Result
 	var searchResultLanguages []*code_indexer.SearchResultLanguages
+	report := &code_indexer.SearchReport{}
 	if useIndexer {
 		m := mode.ToIndexer()
 		ctx.Data["CodeSearchMode"] = m.String()
@@ -153,6 +154,7 @@ func Search(ctx *context.Context) {
 			Filename:    opts.Path,
 			Branch:      branch,
 			AllBranches: allBranches,
+			Report:      report,
 			Paginator: &db.ListOptions{
 				Page:     page,
 				PageSize: setting.UI.RepoSearchPagingNum,
@@ -200,7 +202,7 @@ func Search(ctx *context.Context) {
 	ctx.Data["Repo"] = ctx.Repo.Repository
 	ctx.Data["SourcePath"] = ctx.Repo.Repository.Link()
 	ctx.Data["SearchResults"] = searchResults
-	ctx.Data["SearchResultLanguages"] = searchResultLanguages
+	common.CodeSearchFacets(ctx, searchResultLanguages, report, nil)
 
 	pager := context.NewPagination(total, setting.UI.RepoSearchPagingNum, page, 5)
 	pager.SetDefaultParams(ctx)

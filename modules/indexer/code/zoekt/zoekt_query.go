@@ -98,6 +98,18 @@ func contentQuery(q *codequery.Query, n *codequery.Node) (query.Q, error) {
 	return query.NewAnd(subs...), nil
 }
 
+// facetWindow is how many of the best files the language and repository counts cover at least, when the caller asks
+// for the counts (opts.Report): the first page alone would count only its own files.
+const facetWindow = 200
+
+// displayCount is how many files zoekt builds the matches of: the results up to the page, or facetWindow for counts.
+func displayCount(opts *internal.SearchOptions, upToPage int) int {
+	if opts.Report != nil {
+		upToPage = max(upToPage, facetWindow)
+	}
+	return min(upToPage, internal.MaxSearchWindow)
+}
+
 // countRepos counts the files per repository, most first.
 func countRepos(files []zoekt.FileMatch) []*internal.SearchResultRepo {
 	counts := map[int64]int{}

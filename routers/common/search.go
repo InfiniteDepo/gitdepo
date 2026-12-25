@@ -6,7 +6,11 @@ package common
 import (
 	gocontext "context"
 	"errors"
+	"net/url"
+	"regexp"
+	"strings"
 
+	repo_model "forgejo.org/models/repo"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
@@ -78,4 +82,63 @@ func CodeSearchError(ctx *context.Context, err error) bool {
 		ctx.Data["CodeIndexerUnavailable"] = true
 	}
 	return true
+}
+
+// CodeFacet is a language or repository of the results of a code search, with the link that adds its filter to the
+// query, or removes it when the query has it already (Active).
+type CodeFacet struct {
+	Name, Color string
+	Count       int
+	Active      bool
+	Link        string
+}
+
+// CodeSearchFacets sets the language and repository counts of a search, and what the indexer ignored of the query,
+// on the page. repos holds the repositories of report.Repos (codesearch.Search); nil for a repository page.
+func CodeSearchFacets(ctx *context.Context, langs []*code_indexer.SearchResultLanguages, report *code_indexer.SearchReport, repos map[int64]*repo_model.Repository) {
+	keyword, _ := ctx.Data["Keyword"].(string)
+	language, _ := ctx.Data["Language"].(string)
+	link := func(filter string, active bool) string {
+		q := " " + keyword + " "
+		if active {
+			q = strings.Replace(q, " "+filter+" ", " ", 1)
+		} else {
+			q += filter
+		}
+		params := url.Values{"q": {strings.TrimSpace(q)}}
+		for key, data := range map[string]string{"mode": "CodeSearchMode", "branch": "SearchBranch", "path": "CodeSearchPath", "l": "Language"} {
+			if v, _ := ctx.Data[data].(string); v != "" && !(key == "l" && active) {
+				params.Set(key, v)
+			}
+		}
+		return "?" + params.Encode()
+	}
+	has := func(filter string) bool { return strings.Contains(" "+keyword+" ", " "+filter+" ") }
+
+	facets := make([]*CodeFacet, 0, len(langs))
+	for _, l := range langs {
+		filter := "lang:" + l.Language
+		if strings.ContainsAny(l.Language, " \"") {
+			filter = `lang:"` + strings.ReplaceAll(l.Language, `"`, `\"`) + `"`
+		}
+		active := has(filter) || language == l.Language
+		facets = append(facets, &CodeFacet{Name: l.Language, Color: l.Color, Count: l.Count, Active: active, Link: link(filter, active)})
+	}
+	ctx.Data["CodeSearchLanguages"] = facets
+
+	if report == nil {
+		return
+	}
+	ctx.Data["CodeSearchIgnored"] = strings.Join(report.Ignored, " ")
+	var repoFacets []*CodeFacet
+	for _, r := range report.Repos {
+		repo := repos[r.RepoID]
+		if repo == nil {
+			continue
+		}
+		filter := "repo:^" + regexp.QuoteMeta(repo.FullName()) + "$"
+		active := has(filter)
+		repoFacets = append(repoFacets, &CodeFacet{Name: repo.FullName(), Count: r.Count, Active: active, Link: link(filter, active)})
+	}
+	ctx.Data["CodeSearchRepos"] = repoFacets
 }
