@@ -29,7 +29,7 @@ import (
 )
 
 // PolicyOptions are the settings of a policy; repositories and organizations are named. A nil Repos or Orgs keeps
-// the policy's (an update), so ones in the trash stay in its scope.
+// the policy's (an update), and one in the trash stays in the scope when its name is sent back; none is added.
 type PolicyOptions struct {
 	Name     string
 	Repos    []string // owner/name or owner/project/name
@@ -73,6 +73,9 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	if profile == nil {
 		return invalid("profile %q: no [backup.profile.%s] in app.ini", opts.Profile, opts.Profile)
 	}
+	if section := setting.BackupProfileInstanceStorage(profile); section != "" {
+		return invalid("profile %q is the storage of [%s]: a backup needs a container or bucket of its own", opts.Profile, section)
+	}
 	if !storage.ValidTier(profile.Type, opts.Tier) {
 		return invalid("tier %q is not a tier of %s", opts.Tier, profile.Type)
 	}
@@ -92,22 +95,38 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 		repoIDs = make([]int64, 0, len(opts.Repos))
 	}
 	for _, name := range opts.Repos {
-		repo, err := repo_model.GetRepositoryByFullName(ctx, name)
-		if err != nil {
+		id, ok := inScope(p.RepoIDs, name, func(id int64) string {
+			repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, id)
+			if err != nil || repo.TrashedUnix == 0 {
+				return ""
+			}
+			return repo.FullName()
+		})
+		if repo, err := repo_model.GetRepositoryByFullName(ctx, name); err == nil {
+			id = repo.ID
+		} else if !ok {
 			return invalid("repository %q does not exist", name)
 		}
-		repoIDs = append(repoIDs, repo.ID)
+		repoIDs = append(repoIDs, id)
 	}
 	orgIDs := p.OrgIDs
 	if opts.Orgs != nil {
 		orgIDs = make([]int64, 0, len(opts.Orgs))
 	}
 	for _, name := range opts.Orgs {
-		org, err := organization.GetOrgByName(ctx, name)
-		if err != nil {
+		id, ok := inScope(p.OrgIDs, name, func(id int64) string {
+			org, err := user_model.GetUserByIDIncludingTrashed(ctx, id)
+			if err != nil || org.TrashedUnix == 0 {
+				return ""
+			}
+			return org.Name
+		})
+		if org, err := organization.GetOrgByName(ctx, name); err == nil {
+			id = org.ID
+		} else if !ok {
 			return invalid("organization %q does not exist", name)
 		}
-		orgIDs = append(orgIDs, org.ID)
+		orgIDs = append(orgIDs, id)
 	}
 	if len(repoIDs)+len(orgIDs) == 0 {
 		return invalid("name at least one repository or organization")
@@ -118,6 +137,18 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	p.RepoIDs, p.OrgIDs = slices.Compact(repoIDs), slices.Compact(orgIDs)
 	p.KeepRuns, p.KeepDays, p.Enabled, p.NextRunUnix = opts.KeepRuns, opts.KeepDays, opts.Enabled, next
 	return nil
+}
+
+// inScope finds name among the entries of a policy's scope that are in the trash (trashedName gives their name, ""
+// for any other): a lookup by name doesn't find those, and a change that sends the names of Options back keeps them.
+// Nothing in the trash is added to a scope.
+func inScope(ids []int64, name string, trashedName func(id int64) string) (int64, bool) {
+	for _, id := range ids {
+		if n := trashedName(id); n != "" && strings.EqualFold(n, name) {
+			return id, true
+		}
+	}
+	return 0, false
 }
 
 // Options returns the settings of a policy with its repositories and organizations named, those in the trash
@@ -155,13 +186,11 @@ func target(p *backup_model.Policy) string {
 	if cfg == nil {
 		return "profile:" + p.Profile
 	}
-	place := []string{string(cfg.Type), cfg.MinioConfig.Endpoint, cfg.MinioConfig.Bucket, cfg.MinioConfig.BasePath}
+	base := cfg.MinioConfig.BasePath
 	if cfg.Type == setting.AzureBlobStorageType {
-		place = []string{string(cfg.Type), cfg.AzureBlobConfig.Endpoint, cfg.AzureBlobConfig.Container, cfg.AzureBlobConfig.BasePath}
+		base = cfg.AzureBlobConfig.BasePath
 	}
-	place[1] = strings.TrimSuffix(strings.ToLower(place[1]), "/")
-	place[3] = strings.Trim(place[3], "/")
-	return strings.Join(append(place, p.Prefix), "\x00")
+	return strings.Join([]string{cfg.Place(), strings.Trim(base, "/"), p.Prefix}, "\x00")
 }
 
 // checkTarget refuses the target of another policy. Objects are below the policy's ID, so policies never share

@@ -105,3 +105,49 @@ MINIO_BUCKET = own-bucket
 	require.ErrorContains(t, load("[backup]\nSTORAGE_TYPE = minio\n[backup.profile.x]\n"), "[backup] must have no keys")
 	require.ErrorContains(t, load("[backup.profile]\nMINIO_SECRET_ACCESS_KEY = x\n[backup.profile.x]\nSTORAGE_TYPE = minio\n"), "[backup.profile] must have no keys")
 }
+
+// A profile must not be the storage the instance itself uses: a backup next to its source is none.
+func TestBackupProfileInstanceStorage(t *testing.T) {
+	oldProfiles, oldAttachment, oldLFS, oldBackups := BackupProfiles, Attachment, LFS, Backups
+	t.Cleanup(func() { BackupProfiles, Attachment, LFS, Backups = oldProfiles, oldAttachment, oldLFS, oldBackups })
+	check := func(ini string) error {
+		Backups = oldBackups
+		cfg, err := NewConfigProviderFromData(ini)
+		require.NoError(t, err)
+		require.NoError(t, loadAttachmentFrom(cfg))
+		require.NoError(t, loadLFSFrom(cfg))
+		require.NoError(t, loadBackupsFrom(cfg))
+		return checkBackupProfiles()
+	}
+	const azure = "[storage]\nSTORAGE_TYPE = azureblob\nAZURE_BLOB_ENDPOINT = https://primary.blob.core.windows.net\nAZURE_BLOB_CONTAINER = gitdepo\n"
+	const minio = "[storage.minio]\nSTORAGE_TYPE = minio\nMINIO_ENDPOINT = s3.example.com\nMINIO_USE_SSL = true\n[lfs]\nSTORAGE_TYPE = minio\nMINIO_BUCKET = lfs\n"
+	const bundles = "[backups]\nENABLED = true\n[storage.backups]\nSTORAGE_TYPE = minio\nMINIO_ENDPOINT = bundles.example.com:9000\nMINIO_BUCKET = bundles\n"
+	azureProfile := func(endpoint, container string) string {
+		return "[backup.profile.p]\nSTORAGE_TYPE = azureblob\nAZURE_BLOB_ENDPOINT = " + endpoint + "\nAZURE_BLOB_CONTAINER = " + container + "\n"
+	}
+	minioProfile := func(endpoint, bucket, more string) string {
+		return "[backup.profile.p]\nSTORAGE_TYPE = minio\nMINIO_ENDPOINT = " + endpoint + "\nMINIO_BUCKET = " + bucket + "\n" + more
+	}
+	for name, tc := range map[string]struct{ ini, section string }{
+		"[storage]":              {azure + azureProfile("https://primary.blob.core.windows.net", "gitdepo"), "attachment"},
+		"port, case, base path":  {azure + azureProfile("https://PRIMARY.blob.core.windows.net:443/", "gitdepo") + "AZURE_BLOB_BASE_PATH = backups/\n", "attachment"},
+		"[storage.minio]":        {minio + minioProfile("S3.example.com:443", "lfs", "MINIO_USE_SSL = true\n"), "lfs"},
+		"[backups]":              {bundles + minioProfile("bundles.example.com:9000", "bundles", ""), "backups"},
+		"other container":        {azure + azureProfile("https://primary.blob.core.windows.net", "offsite"), ""},
+		"other account":          {azure + azureProfile("https://offsite.blob.core.windows.net", "gitdepo"), ""},
+		"other bucket":           {minio + minioProfile("s3.example.com", "backups", "MINIO_USE_SSL = true\n"), ""},
+		"other port":             {minio + minioProfile("s3.example.com:9000", "lfs", "MINIO_USE_SSL = true\n"), ""},
+		"plain http, other port": {minio + minioProfile("s3.example.com", "lfs", ""), ""},
+		"other storage type":     {azure + minioProfile("primary.blob.core.windows.net", "gitdepo", "MINIO_USE_SSL = true\n"), ""},
+		"local storage":          {minioProfile("localhost:9000", "gitea", ""), ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := check(tc.ini)
+			if tc.section == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "[backup.profile.p] is the storage of ["+tc.section+"]")
+		})
+	}
+}

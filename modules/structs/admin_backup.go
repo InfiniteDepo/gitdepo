@@ -19,7 +19,7 @@ type BackupPolicy struct {
 	Prefix  string `json:"prefix"`
 	// storage tier of new bundles: Hot, Cool, Cold or Archive on Azure Blob, STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE on S3; empty for the storage's default
 	Tier string `json:"tier"`
-	// the newest keep_runs runs and the runs of the last keep_days days are kept; the newest completed run always is
+	// the newest keep_runs completed runs and the runs of the last keep_days days are kept (a failed run only by its age); the newest completed run always is
 	KeepRuns int  `json:"keep_runs"`
 	KeepDays int  `json:"keep_days"`
 	Enabled  bool `json:"enabled"`

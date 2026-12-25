@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/repobundle"
 
 	"github.com/stretchr/testify/assert"
@@ -145,7 +146,7 @@ func TestRunFailedRepoKeepsItsObjects(t *testing.T) {
 }
 
 func TestRunInterrupted(t *testing.T) {
-	ctx, _ := setup(t)
+	ctx, srv := setup(t)
 	f := flaky(t)
 	p, err := CreatePolicy(ctx, PolicyOptions{Name: "stop", Repos: []string{"user2/repo1"}, Schedule: "@daily", Profile: "s3", KeepRuns: 5, Enabled: true})
 	require.NoError(t, err)
@@ -158,6 +159,17 @@ func TestRunInterrupted(t *testing.T) {
 	assert.Equal(t, backup_model.RunFailed, stored.Status)
 	assert.Equal(t, "interrupted", stored.Errors[0].Reason)
 	assert.NotZero(t, stored.FinishedUnix)
+
+	// the upload itself went through: it is recorded, so the next run doesn't send it again and retention finds it
+	full := latestBundle(t, 1)
+	obj := unittest.AssertExistsAndLoadBean(t, &backup_model.Object{PolicyID: p.ID, BundleID: full})
+	assert.Equal(t, run.ID, obj.RunID)
+	require.NotNil(t, srv.Object("backups", key(p, obj.ObjectKey)))
+	f.onSave = nil
+	next := runAt(t.Context(), t, p, 1)
+	assert.Equal(t, backup_model.RunSucceeded, next.Status)
+	assert.Zero(t, next.ObjectsSent)
+	assert.Equal(t, 1, unittest.GetCount(t, &backup_model.Object{PolicyID: p.ID}))
 }
 
 // Repositories and organizations in the trash stay in the scope, also through an update that doesn't name them.
@@ -182,6 +194,40 @@ func TestPolicyTrashedScope(t *testing.T) {
 
 	run := runAt(ctx, t, p, 0)
 	assert.Equal(t, 2, run.ReposOK) // repo1 and org3's repo5
+
+	// the names a GET lists can be sent back, with others
+	opts.Repos, opts.Orgs = []string{"User2/Repo1", "user2/repo2"}, []string{"org3", "org17"}
+	p, err = UpdatePolicy(ctx, p.Name, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1, 2}, p.RepoIDs)
+	assert.Equal(t, []int64{3, 17}, p.OrgIDs)
+
+	// but nothing in the trash is added: not to this policy, not to a new one
+	_, err = db.GetEngine(ctx).Exec("UPDATE repository SET trashed_unix = 1 WHERE id = 4")
+	require.NoError(t, err)
+	_, err = db.GetEngine(ctx).Exec(`UPDATE "user" SET trashed_unix = 1 WHERE id = 6`)
+	require.NoError(t, err)
+	for _, change := range []func(o *PolicyOptions){
+		func(o *PolicyOptions) { o.Repos = append(o.Repos, "user5/repo4") },
+		func(o *PolicyOptions) { o.Orgs = append(o.Orgs, "org6") },
+	} {
+		add := opts
+		change(&add)
+		_, err = UpdatePolicy(ctx, p.Name, add)
+		require.ErrorIs(t, err, util.ErrInvalidArgument)
+	}
+	fresh := opts
+	fresh.Name, fresh.Prefix = "trash2", "trash2"
+	_, err = CreatePolicy(ctx, fresh)
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	// dropped from the scope, an entry in the trash doesn't come back
+	opts.Repos = []string{"user2/repo2"}
+	p, err = UpdatePolicy(ctx, p.Name, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{2}, p.RepoIDs)
+	opts.Repos = []string{"user2/repo1"}
+	_, err = UpdatePolicy(ctx, p.Name, opts)
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
 }
 
 // A run left marked running is finished on the cron tick, also for a policy that never runs again.

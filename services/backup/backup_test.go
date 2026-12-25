@@ -5,6 +5,7 @@ package backup
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -225,6 +226,56 @@ func TestRunRetention(t *testing.T) {
 	assert.Contains(t, entry.Data, `"pruned":{"objects":2,"runs":2}`)
 }
 
+// keep_runs counts completed runs only: a failed run in between doesn't push a completed one out.
+func TestRunRetentionCountsCompletedRuns(t *testing.T) {
+	ctx, srv := setup(t)
+	f := flaky(t)
+	t.Cleanup(test.MockVariableValue(&setting.Backups.FullInterval, 2*24*time.Hour))
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	p, err := CreatePolicy(ctx, PolicyOptions{Name: "two", Repos: []string{"user2/repo1"}, Schedule: "@daily", Profile: "s3", KeepRuns: 2, Enabled: true})
+	require.NoError(t, err)
+
+	done1 := runAt(ctx, t, p, 0)
+	require.Equal(t, backup_model.RunSucceeded, done1.Status)
+	chainA := latestBundle(t, 1)
+	fullA := key(p, fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", chainA, chainA))
+
+	// a run that reaches its target and fails on the catalog
+	commit(t, repo, "a")
+	f.saveErr = func(path string) error {
+		if strings.Contains(path, "/catalog/") {
+			return errors.New("refused")
+		}
+		return nil
+	}
+	failed := runAt(ctx, t, p, 1)
+	require.Equal(t, backup_model.RunFailed, failed.Status)
+	assert.Equal(t, "catalog", failed.Errors[0].Reason)
+	assert.Equal(t, 1, failed.ObjectsSent)
+	f.saveErr = nil
+
+	// day 2 starts chain B, so only the first run needs chain A
+	commit(t, repo, "b")
+	done2 := runAt(ctx, t, p, 2)
+	require.Equal(t, backup_model.RunSucceeded, done2.Status)
+	require.NotEqual(t, chainA, latestBundle(t, 1))
+
+	unittest.AssertExistsAndLoadBean(t, &backup_model.Run{ID: done1.ID})
+	unittest.AssertExistsAndLoadBean(t, &backup_model.RunRepo{RunID: done1.ID})
+	assert.NotNil(t, srv.Object("backups", key(p, done1.Catalog)), "the catalog of the second newest completed run")
+	assert.NotNil(t, srv.Object("backups", fullA), "the chain of the second newest completed run")
+	unittest.AssertExistsAndLoadBean(t, &backup_model.Object{PolicyID: p.ID, BundleID: chainA})
+	unittest.AssertNotExistsBean(t, &backup_model.Run{ID: failed.ID}) // failed runs are kept by age only
+
+	// the next completed run pushes the first one out, with its chain
+	commit(t, repo, "c")
+	runAt(ctx, t, p, 3)
+	unittest.AssertNotExistsBean(t, &backup_model.Run{ID: done1.ID})
+	unittest.AssertExistsAndLoadBean(t, &backup_model.Run{ID: done2.ID})
+	assert.Nil(t, srv.Object("backups", fullA))
+	unittest.AssertNotExistsBean(t, &backup_model.Object{PolicyID: p.ID, ChainID: chainA})
+}
+
 func TestRunRefusedWhileRunning(t *testing.T) {
 	ctx, _ := setup(t)
 	p, err := CreatePolicy(ctx, PolicyOptions{Name: "busy", Repos: []string{"user2/repo1"}, Schedule: "@daily", Profile: "s3", KeepRuns: 5, KeepDays: 1, Enabled: true})
@@ -309,6 +360,36 @@ func TestPolicyValidation(t *testing.T) {
 		_, err := CreatePolicy(ctx, opts)
 		require.ErrorIs(t, err, util.ErrInvalidArgument, profile)
 	}
+	// the same place written another way: default port, case, slashes
+	profiles["tls"] = &setting.Storage{Type: setting.MinioStorageType, MinioConfig: setting.MinioStorageConfig{Endpoint: "s3.example.com", Bucket: "b", UseSSL: true, BasePath: "base/"}}
+	profiles["tls-port"] = &setting.Storage{Type: setting.MinioStorageType, MinioConfig: setting.MinioStorageConfig{Endpoint: "S3.example.com:443", Bucket: "b", UseSSL: true, BasePath: "/base"}}
+	profiles["tls-other-port"] = &setting.Storage{Type: setting.MinioStorageType, MinioConfig: setting.MinioStorageConfig{Endpoint: "s3.example.com:9000", Bucket: "b", UseSSL: true, BasePath: "base"}}
+	profiles["az"] = &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: "https://acct.blob.core.windows.net", Container: "c"}}
+	profiles["az-port"] = &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: "https://ACCT.blob.core.windows.net:443/", Container: "c"}}
+	for _, pair := range [][2]string{{"tls", "tls-port"}, {"az", "az-port"}} {
+		opts := valid
+		opts.Name, opts.Profile, opts.Tier = "first-"+pair[0], pair[0], ""
+		_, err := CreatePolicy(ctx, opts)
+		require.NoError(t, err, pair[0])
+		opts.Name, opts.Profile = "second-"+pair[0], pair[1]
+		_, err = CreatePolicy(ctx, opts)
+		require.ErrorIs(t, err, util.ErrInvalidArgument, pair[1])
+		require.ErrorContains(t, err, "has the same target")
+	}
+	other := valid
+	other.Name, other.Profile, other.Tier = "other-port", "tls-other-port", ""
+	_, err = CreatePolicy(ctx, other)
+	require.NoError(t, err)
+
+	// a profile on the storage the instance itself uses is refused
+	t.Cleanup(test.MockVariableValue(&setting.LFS.Storage, &setting.Storage{Type: setting.MinioStorageType, MinioConfig: setting.MinioStorageConfig{Endpoint: "s3.example.com:443", Bucket: "primary", UseSSL: true, BasePath: "lfs/"}}))
+	profiles["primary"] = &setting.Storage{Type: setting.MinioStorageType, MinioConfig: setting.MinioStorageConfig{Endpoint: "s3.example.com", Bucket: "primary", UseSSL: true, BasePath: "backups/"}}
+	own := valid
+	own.Name, own.Profile, own.Tier = "own", "primary", ""
+	_, err = CreatePolicy(ctx, own)
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	require.ErrorContains(t, err, "the storage of [lfs]")
+
 	opts := valid
 	opts.Name, opts.Prefix = "p2", "a" // below one another is fine: objects are below the policy's ID
 	_, err = CreatePolicy(ctx, opts)

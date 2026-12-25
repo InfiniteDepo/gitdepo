@@ -23,8 +23,8 @@ type Policy struct {
 	Profile  string  `xorm:"VARCHAR(64) NOT NULL"`
 	Prefix   string  `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
 	Tier     string  `xorm:"VARCHAR(32) NOT NULL DEFAULT ''"`
-	// KeepRuns and KeepDays are the retention: the newest KeepRuns runs and the runs of the last KeepDays days are
-	// kept (0 = that rule keeps none); the newest completed run is always kept.
+	// KeepRuns and KeepDays are the retention: the newest KeepRuns completed runs and the runs of the last KeepDays
+	// days are kept (0 = that rule keeps none); the newest completed run is always kept.
 	KeepRuns    int                `xorm:"NOT NULL DEFAULT 0"`
 	KeepDays    int                `xorm:"NOT NULL DEFAULT 0"`
 	Enabled     bool               `xorm:"NOT NULL DEFAULT true"`

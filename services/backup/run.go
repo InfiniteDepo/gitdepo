@@ -351,6 +351,10 @@ func (r *runner) upload(ctx context.Context, b *repo_model.RepoBundle) (reason s
 	}
 	r.run.ObjectsSent++
 	r.run.BytesUploaded += n
+	// the object is in the target: record it also when the run is being interrupted, or no run would know of it and
+	// retention would never delete it
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	return "", backup_model.InsertObject(ctx, &backup_model.Object{
 		PolicyID: r.policy.ID, RepoID: b.RepoID, RunID: r.run.ID, ChainID: b.ChainID(), BundleID: b.ID, ObjectKey: key,
 		Checksum: b.SHA256, Size: b.Size, Tier: r.policy.Tier, CreatedUnix: timeutil.TimeStampNow(),
@@ -396,8 +400,9 @@ func (r *runner) addToCatalog(ctx context.Context, rr *backup_model.RunRepo, rea
 
 // prune applies the policy's retention: the runs it doesn't keep lose their catalog and rows, then the chains no
 // kept run needs are deleted from the target. KeepRuns counts completed runs only (failed ones are kept by age), and
-// the newest completed run is always kept. Objects of this run, and of repositories it could not back up, stay: the
-// next run of such a repository needs them, and a tier like Archive charges for an early deletion.
+// the newest completed run is always kept, so what this run uploaded for the repositories it backed up is needed. The
+// objects of repositories it could not back up stay too: the next run of such a repository needs them, and a tier
+// like Archive charges for an early deletion.
 func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 	p := r.policy
 	runs, err := backup_model.FindRuns(ctx, p.ID, 0)
@@ -405,14 +410,11 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	cutoff := timeutil.TimeStampNow().AddDuration(-time.Duration(p.KeepDays) * 24 * time.Hour)
-	var newestDone int64
 	done, prunedRuns, prunedObjects := 0, 0, 0
 	for _, run := range runs {
 		keep := run.Status == backup_model.RunRunning || p.KeepDays > 0 && run.StartedUnix >= cutoff
 		if run.Done() {
-			if done++; done == 1 {
-				newestDone = run.ID
-			}
+			done++
 			keep = keep || done == 1 || done <= p.KeepRuns
 		}
 		if keep {
@@ -433,7 +435,7 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	for _, o := range objects {
-		if o.RunID >= newestDone || r.failed[o.RepoID] {
+		if r.failed[o.RepoID] {
 			continue
 		}
 		if err := r.store.Delete(r.key(o.ObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {

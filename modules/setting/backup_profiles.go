@@ -6,13 +6,16 @@ package setting
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // BackupProfiles are the storage targets of backup policies, by name: [backup.profile.<name>] sections with
 // STORAGE_TYPE minio or azureblob and the keys of that storage type. A profile is read from its own section only,
-// never from [storage] or [storage.<type>], so it can't end up in the primary storage account.
+// never from [storage] or [storage.<type>], and one that names a storage of the instance itself is refused
+// (checkBackupProfiles), so it can't end up in the primary storage account.
 var BackupProfiles = map[string]*Storage{}
 
 const backupProfilePrefix = "backup.profile."
@@ -58,6 +61,42 @@ func loadBackupProfilesFrom(rootCfg ConfigProvider) error {
 			return fmt.Errorf("[%s]: %w", name, err)
 		}
 		BackupProfiles[profile] = s
+	}
+	return nil
+}
+
+// BackupProfileInstanceStorage names the section of a storage of the instance itself (its files, the [backups]
+// bundles or their off-cluster copy) that keeps its objects where the profile does: the same account and container
+// or bucket, whatever the base path. It is empty for a profile of its own.
+func BackupProfileInstanceStorage(profile *Storage) string {
+	for _, s := range []struct {
+		section string
+		storage *Storage
+	}{
+		{"attachment", Attachment.Storage},
+		{"lfs", LFS.Storage},
+		{"avatar", Avatar.Storage},
+		{"repo-avatar", RepoAvatar.Storage},
+		{"repo-archive", RepoArchive.Storage},
+		{"packages", Packages.Storage},
+		{"storage.actions_log", Actions.LogStorage},
+		{"actions.artifacts", Actions.ArtifactStorage},
+		{"backups", Backups.Storage},
+		{"backups_offcluster", Backups.OffCluster.Storage},
+	} {
+		if s.storage != nil && s.storage.Place() != "" && s.storage.Place() == profile.Place() {
+			return s.section
+		}
+	}
+	return ""
+}
+
+// checkBackupProfiles refuses a profile on a storage of the instance itself, once every storage is loaded.
+func checkBackupProfiles() error {
+	for _, name := range slices.Sorted(maps.Keys(BackupProfiles)) {
+		if section := BackupProfileInstanceStorage(BackupProfiles[name]); section != "" {
+			return fmt.Errorf("[%s%s] is the storage of [%s]: a backup profile needs a container or bucket of its own, better in another account", backupProfilePrefix, name, section)
+		}
 	}
 	return nil
 }

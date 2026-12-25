@@ -12,6 +12,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	backup_model "forgejo.org/models/backup"
+	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -112,6 +113,21 @@ func TestBackupPolicy(t *testing.T) {
 		assert.Equal(t, []string{"org3"}, p.Orgs)
 		schedule := "every night"
 		MakeRequest(t, NewRequestWithJSON(t, "PATCH", policies+"/nightly", api.EditBackupPolicyOption{Schedule: &schedule}).AddTokenAuth(admin), http.StatusUnprocessableEntity)
+
+		// what a GET lists can be sent back, also for a repository that went to the trash meanwhile; none is added
+		repos := []string{repoA.FullName()}
+		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", policies+"/nightly", api.EditBackupPolicyOption{Repos: &repos}).AddTokenAuth(admin), http.StatusOK), &p)
+		_, err := db.GetEngine(t.Context()).Exec("UPDATE repository SET trashed_unix = 1 WHERE id IN (?, ?)", repoA.ID, repoB.ID)
+		require.NoError(t, err)
+		var listed []api.BackupPolicy
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", policies).AddTokenAuth(admin), http.StatusOK), &listed)
+		require.Len(t, listed, 1)
+		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", policies+"/nightly", api.EditBackupPolicyOption{Repos: &listed[0].Repos, Orgs: &listed[0].Orgs}).AddTokenAuth(admin), http.StatusOK), &p)
+		assert.Equal(t, []string{repoA.FullName()}, p.Repos)
+		repos = []string{repoA.FullName(), repoB.FullName()}
+		MakeRequest(t, NewRequestWithJSON(t, "PATCH", policies+"/nightly", api.EditBackupPolicyOption{Repos: &repos}).AddTokenAuth(admin), http.StatusUnprocessableEntity)
+		_, err = db.GetEngine(t.Context()).Exec("UPDATE repository SET trashed_unix = 0 WHERE id IN (?, ?)", repoA.ID, repoB.ID)
+		require.NoError(t, err)
 
 		var list []api.BackupPolicy
 		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", policies).AddTokenAuth(admin), http.StatusOK), &list)
