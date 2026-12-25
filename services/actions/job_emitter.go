@@ -535,6 +535,12 @@ func evaluateJobForEmitting(ctx context.Context, blockedJob *actions_model.Actio
 		if err != nil {
 			return fmt.Errorf("failed to convert parsed workflows to jobs of run %d: %w", blockedJob.RunID, err)
 		}
+		// the payload holds no sticky key: the jobs the blocked job expanded into (its matrix) are as sticky as it
+		for _, job := range jobs {
+			if job.JobID == blockedJob.JobID && job.JobNamespace == blockedJob.JobNamespace {
+				job.Sticky = blockedJob.Sticky
+			}
+		}
 		if err := actions_model.InsertRunJobs(ctx, blockedJob.Run, jobs); err != nil {
 			return fmt.Errorf("failure in InsertRunJobs: %w", err)
 		}

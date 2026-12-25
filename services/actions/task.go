@@ -578,6 +578,9 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 	if err := job.LoadAttributes(ctx); err != nil {
 		return nil, err
 	}
+	if !job.StickyAllows(job.Run, runner.ID) {
+		return nil, actions_model.ErrNoJobUpdated // another runner pinned the run since the query
+	}
 
 	priorStatus := job.Status
 
@@ -649,7 +652,7 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 	// that just the same and return the `ErrNoJobUpdated` error code. An alternative would be to use READ COMMITTED
 	// transaction isolation level, but models/db doesn't currently expose that, and it would cause transaction nesting
 	// difficulties.
-	if n, err := actions_model.UpdateRunJobWithoutNotification(ctx, job, builder.Eq{"task_id": 0}); err != nil && errors.Is(err, xorm.ErrDeadlock) {
+	if n, err := actions_model.UpdateRunJobWithoutNotification(ctx, job, builder.Eq{"task_id": 0, "status": priorStatus}); err != nil && errors.Is(err, xorm.ErrDeadlock) {
 		return nil, actions_model.ErrNoJobUpdated
 	} else if err != nil {
 		return nil, err
@@ -657,11 +660,28 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 		return nil, actions_model.ErrNoJobUpdated
 	}
 
-	if job.Run.Started.IsZero() {
-		job.Run.Started = job.Started
-
-		if err = actions_model.UpdateRun(ctx, job.Run); err != nil {
+	// the first sticky job pins the run to its runner; an ephemeral runner takes a single job, so it pins nothing
+	sticky := job.Sticky != actions_model.StickyNone && !runner.Ephemeral
+	pin := sticky && job.Run.StickyRunnerID == 0
+	if job.Run.Started.IsZero() || pin {
+		if job.Run.Started.IsZero() {
+			job.Run.Started = job.Started
+		}
+		if pin {
+			job.Run.StickyRunnerID = runner.ID
+		}
+		// the version check of UpdateRun refuses the pin when another runner pinned the run meanwhile
+		if err = actions_model.UpdateRun(ctx, job.Run); errors.Is(err, actions_model.ErrActionRunOutOfDate) {
+			return nil, actions_model.ErrNoJobUpdated
+		} else if err != nil {
 			return nil, fmt.Errorf("could not update run %d of job %d: %w", job.RunID, job.ID, err)
+		}
+	}
+	if sticky {
+		// the other waiting sticky jobs of the run are now only this runner's: make it ask again, it would otherwise
+		// see an unchanged tasks version when it has room for them
+		if err := actions_model.IncreaseTaskVersion(ctx, job.OwnerID, job.RepoID); err != nil {
+			return nil, err
 		}
 	}
 

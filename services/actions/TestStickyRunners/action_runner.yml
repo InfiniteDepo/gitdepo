@@ -1,0 +1,20 @@
+- id: 41651
+  uuid: 8b0b4f3e-7a43-4d5e-9b8e-4c1d1f6b2a51
+  name: builder-a
+  owner_id: 2
+  ephemeral: false
+  agent_labels: '["debian"]'
+
+- id: 41652
+  uuid: 8b0b4f3e-7a43-4d5e-9b8e-4c1d1f6b2a52
+  name: builder-b
+  owner_id: 2
+  ephemeral: false
+  agent_labels: '["debian"]'
+
+- id: 41653
+  uuid: 8b0b4f3e-7a43-4d5e-9b8e-4c1d1f6b2a53
+  name: pod
+  owner_id: 2
+  ephemeral: true
+  agent_labels: '["debian"]'

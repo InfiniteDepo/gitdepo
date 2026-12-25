@@ -1074,6 +1074,12 @@ func statusDiagnostics(ctx *app_context.Context, status actions_model.Status, ta
 
 		diagnostics = append(diagnostics,
 			ctx.Locale.TrPluralString(len(job.RunsOn), "actions.status.info.waiting", templates.TimeDuration(job.Updated), joinedLabels))
+		// like the assigned runner below, the runner a sticky job waits for is shown to whoever sees the run
+		if job.Sticky != actions_model.StickyNone && job.Run.StickyRunnerID != 0 {
+			if runner, err := actions_model.GetRunnerByID(ctx, job.Run.StickyRunnerID); err == nil {
+				diagnostics = append(diagnostics, ctx.Locale.Tr("actions.status.info.sticky_runner", runner.Name, runner.UUID))
+			}
+		}
 	default:
 		diagnostics = append(diagnostics, template.HTML(status.LocaleString(ctx.Locale)))
 	}

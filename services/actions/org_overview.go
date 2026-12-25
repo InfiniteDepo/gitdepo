@@ -126,7 +126,8 @@ type QueuedJob struct {
 
 // FindOrgQueue lists, oldest first, the jobs waiting for a runner and how many there are. A runner matches as the
 // dispatcher matches it: it is online, its labels cover the job's runs-on and it is global, or belongs to the
-// organization (the owner of the repository), or to the repository of the job.
+// organization (the owner of the repository), or to the repository of the job, and it is the run's sticky runner
+// for a sticky job of a pinned run.
 func FindOrgQueue(ctx context.Context, org *organization.Organization, doer *user_model.User, admin bool, tokenRepos builder.Cond, limit int, now timeutil.TimeStamp) ([]*QueuedJob, int64, error) {
 	e := db.GetEngine(ctx)
 	cond := builder.And(visibleRepoCond(ctx, "repo_id", org, doer, admin, tokenRepos), builder.Eq{"status": actions_model.StatusWaiting, "task_id": 0})
@@ -151,7 +152,7 @@ func FindOrgQueue(ctx context.Context, org *organization.Organization, doer *use
 		return nil, 0, err
 	}
 	var runners []*actions_model.ActionRunner
-	if err := e.Cols("owner_id", "repo_id", "agent_labels").
+	if err := e.Cols("id", "owner_id", "repo_id", "agent_labels").
 		Where("last_online >= ?", int64(now)-int64(actions_model.RunnerOfflineTime/time.Second)).
 		And(builder.Or(
 			builder.Eq{"owner_id": 0, "repo_id": 0},
@@ -170,7 +171,7 @@ func FindOrgQueue(ctx context.Context, org *organization.Organization, doer *use
 		run.Repo = repo // for its link
 		q := &QueuedJob{Job: job, Run: run, Repo: repo}
 		for _, r := range runners {
-			if (r.RepoID == 0 || r.RepoID == job.RepoID) && (r.OwnerID == 0 || r.OwnerID == repo.OwnerID) && job.ItRunsOn(r.AgentLabels) {
+			if (r.RepoID == 0 || r.RepoID == job.RepoID) && (r.OwnerID == 0 || r.OwnerID == repo.OwnerID) && job.ItRunsOn(r.AgentLabels) && job.StickyAllows(run, r.ID) {
 				q.HasRunner = true
 				break
 			}
