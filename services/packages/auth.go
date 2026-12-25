@@ -13,10 +13,12 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/httplib"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/services/auth"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -85,4 +87,22 @@ func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenSc
 	}
 
 	return c.UserID, c.Scope, c.Cred, nil
+}
+
+// TokenBotRefusal tells why a package JWT resolved to u may no longer be used, nil if it may. For an access token
+// identity its token must still be usable (a JWT outlives a disable) and allow the client's address (a JWT travels).
+func TokenBotRefusal(req *http.Request, u *user_model.User) error {
+	if !u.IsAccessTokenBot() {
+		return nil
+	}
+	t := u.BotToken
+	switch {
+	case t.IsDisabled():
+		return auth_model.ErrAccessTokenDisabled{ID: t.ID, Name: t.Name}
+	case !t.IsUsable():
+		return errors.New("access token not usable")
+	case !t.AllowsIP(httplib.ClientIP(req)):
+		return auth.ErrAccessTokenIPNotAllowed{ID: t.ID, Name: t.Name}
+	}
+	return nil
 }

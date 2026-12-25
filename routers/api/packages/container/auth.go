@@ -68,6 +68,9 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 	if err != nil {
 		return &auth.AuthenticationError{Error: fmt.Errorf("container auth GetPossibleUserByID: %w", err)}
 	}
+	if err := packages.TokenBotRefusal(req, u); err != nil {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("container auth: %w", err)}
+	}
 
 	return &auth.AuthenticationSuccess{Result: &containerAuthenticationResult{user: u, scope: authScope, cred: cred}}
 }

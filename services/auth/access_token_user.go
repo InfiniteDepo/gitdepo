@@ -4,7 +4,6 @@
 package auth
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 
@@ -15,8 +14,10 @@ import (
 
 // AccessTokenUser returns who a valid access token acts as: the user of a personal access token, or the identity of
 // a token of an organization, a project or a repository. The latter is refused (a CredentialOwnerError, as the token
-// matched) when its scopes or permission are not allowed for such a token, whatever was stored.
-func AccessTokenUser(ctx context.Context, token *auth_model.AccessToken) (*user_model.User, error) {
+// matched) when its scopes or permission are not allowed for such a token, whatever was stored, or when req's client
+// address is outside its IP allow-list (an unknown or ambiguous address is outside any list).
+func AccessTokenUser(req *http.Request, token *auth_model.AccessToken) (*user_model.User, error) {
+	ctx := req.Context()
 	if token.IsOwnedByUser() {
 		return user_model.GetUserByID(ctx, token.UID)
 	}
@@ -26,7 +27,20 @@ func AccessTokenUser(ctx context.Context, token *auth_model.AccessToken) (*user_
 	if err := auth_model.ValidateOwnedTokenMode(token.Mode); err != nil {
 		return nil, &CredentialOwnerError{Err: fmt.Errorf("access token %q: %w", token.Name, err)}
 	}
+	if !token.AllowsIP(httplib.ClientIP(req)) {
+		return nil, &CredentialOwnerError{Err: ErrAccessTokenIPNotAllowed{ID: token.ID, Name: token.Name}}
+	}
 	return user_model.NewAccessTokenBot(token), nil
+}
+
+// ErrAccessTokenIPNotAllowed refuses a token used from an address outside its IP allow-list.
+type ErrAccessTokenIPNotAllowed struct {
+	ID   int64
+	Name string
+}
+
+func (err ErrAccessTokenIPNotAllowed) Error() string {
+	return fmt.Sprintf("access token %q: client address not allowed", err.Name)
 }
 
 // TokenUseIP is the client address a token's last use records: "" when it can't be parsed or a trusted proxy sent

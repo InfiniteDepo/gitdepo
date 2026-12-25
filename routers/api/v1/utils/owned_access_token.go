@@ -5,6 +5,7 @@ package utils
 
 import (
 	"cmp"
+	stdctx "context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,7 +19,6 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/optional"
-	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
@@ -79,6 +79,13 @@ func toOwnedAccessToken(t *auth_model.AccessToken, names map[int64]string, repos
 		LastUsedIP:     t.LastUsedIP,
 		Rotated:        convert.OptionalTime(t.RotatedUnix),
 		RotatedBySelf:  t.RotatedByID == user_model.AccessTokenBotID(t.ID),
+		Agent:          t.IsAgent,
+		Disabled:       t.IsDisabled(),
+		DisabledAt:     convert.OptionalTime(t.DisabledUnix),
+		AllowedIPs:     t.AllowedIPList(),
+	}
+	if t.IsDisabled() {
+		out.DisabledBy = name(t.DisabledByID)
 	}
 	if t.HasUsed {
 		out.LastUsed = convert.OptionalTime(t.UpdatedUnix)
@@ -138,6 +145,9 @@ func ownedTokenUserNames(ctx *context.APIContext, tokens []*auth_model.AccessTok
 		ids = append(ids, t.CreatorID)
 		if t.RotatedByID > 0 {
 			ids = append(ids, t.RotatedByID)
+		}
+		if t.DisabledByID > 0 {
+			ids = append(ids, t.DisabledByID)
 		}
 	}
 	users, err := user_model.GetPossibleUserByIDs(ctx, ids)
@@ -206,6 +216,11 @@ func CreateOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner) {
 		CreatorID:        ctx.Doer().ID,
 		ExpiresUnix:      ExpiryTimeStamp(form.ExpiresAt),
 		ResourceAllRepos: true,
+		IsAgent:          form.Agent,
+	}
+	if t.AllowedIPs, err = auth_model.ParseAllowedIPs(form.AllowedIPs); err != nil {
+		ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+		return
 	}
 
 	var repos []*repo_model.Repository
@@ -272,7 +287,8 @@ func isOwnedTokenValidationError(err error) bool {
 	return errors.Is(err, authz.ErrOwnedTokenNameTaken) || errors.Is(err, authz.ErrOwnedTokenRepoNotInOrg) || IsExpiryError(err) || errors.Is(err, authz.ErrScopeNotAllowed) ||
 		errors.Is(err, authz.ErrScopeNeedsRepoRestriction) || errors.Is(err, authz.ErrOwnedTokenNoScope) ||
 		errors.Is(err, auth_model.ErrOwnedTokenScope) || errors.Is(err, auth_model.ErrOwnedTokenMode) || errors.Is(err, authz.ErrSpecifiedReposNone) ||
-		errors.Is(err, authz.ErrSpecifiedReposNoPublicOnly) || errors.Is(err, authz.ErrSpecifiedReposInvalidScope)
+		errors.Is(err, authz.ErrSpecifiedReposNoPublicOnly) || errors.Is(err, authz.ErrSpecifiedReposInvalidScope) ||
+		errors.Is(err, auth_model.ErrAgentOwner) || errors.Is(err, auth_model.ErrAllowedIPs)
 }
 
 // RotateOwnedAccessToken gives an access token of an organization, a project or a repository a new secret, shown only
@@ -295,7 +311,7 @@ func RotateOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id i
 	if form.ExpiresAt != nil {
 		expires = optional.Some(ExpiryTimeStamp(form.ExpiresAt))
 	}
-	newExpires := authz.RotationExpiry(setting.AccessTokenExpiry, t.ExpiresUnix != 0)
+	newExpires := authz.RotationExpiry(authz.OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix != 0)
 	if has, v := expires.Get(); has {
 		newExpires = v
 	}
@@ -392,4 +408,86 @@ func DeleteOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id i
 		return
 	}
 	ctx.Status(http.StatusNoContent)
+}
+
+// DisableOwnedAccessToken disables an access token of an organization, a project or a repository, as the disable of
+// EditOwnedAccessToken. It is its own route so that it stays open, as revoking does, where enabling does not
+// (permissions.CredentialRevokeRoutes).
+func DisableOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id int64) {
+	if !mayManageOwnedTokens(ctx) {
+		return
+	}
+	if err := auth_model.SetOwnedAccessTokenDisabled(ctx, owner.opts(), id, true, ctx.Doer().ID, nil); err != nil {
+		if auth_model.IsErrAccessTokenNotExist(err) {
+			ctx.NotFound()
+		} else {
+			ctx.InternalServerError(err)
+		}
+		return
+	}
+	ctx.Status(http.StatusNoContent)
+}
+
+// EditOwnedAccessToken disables or enables an access token of an organization, a project or a repository, or
+// replaces its IP allow-list; a token of another owner is not found. Disabling is always allowed to whoever manages
+// the tokens; enabling or changing the allow-list gives access back, so it is an own act, and a token doing it must
+// hold the token's scopes and not expire before it, as for creating one.
+func EditOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id int64) {
+	if !mayManageOwnedTokens(ctx) {
+		return
+	}
+	form := web.GetForm(ctx).(*api.EditOwnedAccessTokenOption)
+	t := &auth_model.AccessToken{}
+	if has, err := db.GetEngine(ctx).Where(owner.opts().ToConds()).And("id = ?", id).Get(t); err != nil {
+		ctx.InternalServerError(err)
+		return
+	} else if !has {
+		ctx.NotFound()
+		return
+	}
+	var allowedIPs optional.Option[string]
+	if form.AllowedIPs != nil {
+		v, err := auth_model.ParseAllowedIPs(*form.AllowedIPs)
+		if err != nil {
+			ctx.Error(http.StatusUnprocessableEntity, "", err.Error())
+			return
+		}
+		allowedIPs = optional.Some(v)
+	}
+	if has, v := allowedIPs.Get(); has && v != t.AllowedIPs || form.Disabled != nil && !*form.Disabled && t.IsDisabled() {
+		if err := audit_model.CheckOwnAct(ctx); err != nil {
+			ctx.Error(http.StatusForbidden, "", err.Error())
+			return
+		}
+		if !mayGrant(ctx, t.Scope, t.ExpiresUnix) {
+			return
+		}
+	}
+	err := db.WithTx(ctx, func(txCtx stdctx.Context) error {
+		if has, v := allowedIPs.Get(); has {
+			if err := auth_model.SetOwnedAccessTokenAllowedIPs(txCtx, owner.opts(), id, v, t); err != nil {
+				return err
+			}
+		}
+		if form.Disabled != nil {
+			return auth_model.SetOwnedAccessTokenDisabled(txCtx, owner.opts(), id, *form.Disabled, ctx.Doer().ID, t)
+		}
+		return nil
+	})
+	if auth_model.IsErrAccessTokenNotExist(err) {
+		ctx.NotFound()
+		return
+	} else if errors.Is(err, auth_model.ErrAccessTokenChanged) {
+		ctx.Error(http.StatusConflict, "", "the token changed meanwhile, read it again")
+		return
+	} else if err != nil {
+		ctx.InternalServerError(err)
+		return
+	}
+	t = &auth_model.AccessToken{}
+	if has, err := db.GetEngine(ctx).ID(id).Get(t); err != nil || !has {
+		ctx.InternalServerError(fmt.Errorf("reload token %d: %w", id, err))
+		return
+	}
+	writeRotated(ctx, t, nil)
 }

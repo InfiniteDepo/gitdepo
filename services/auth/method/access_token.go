@@ -33,7 +33,7 @@ func (a *AccessToken) Verify(req *http.Request, w http.ResponseWriter, _ auth.Se
 
 	// check personal access token
 	token, err := auth_model.GetAccessTokenBySHA(req.Context(), authToken)
-	if auth_model.IsErrAccessTokenExpired(err) {
+	if auth_model.IsErrAccessTokenExpired(err) || auth_model.IsErrAccessTokenDisabled(err) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: &auth.CredentialOwnerError{Err: err}}
 	} else if auth_model.IsErrAccessTokenNotExist(err) || auth_model.IsErrAccessTokenEmpty(err) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
@@ -42,7 +42,7 @@ func (a *AccessToken) Verify(req *http.Request, w http.ResponseWriter, _ auth.Se
 	}
 
 	log.Trace("AccessToken: Valid AccessToken for user[%d]", token.UID)
-	u, err := auth.AccessTokenUser(req.Context(), token)
+	u, err := auth.AccessTokenUser(req, token)
 	if ownerErr := (*auth.CredentialOwnerError)(nil); errors.As(err, &ownerErr) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
 	} else if err != nil {
@@ -64,7 +64,7 @@ func (a *AccessToken) Verify(req *http.Request, w http.ResponseWriter, _ auth.Se
 		return &auth.AuthenticationError{Error: fmt.Errorf("access token GetAuthorizationReducerForAccessToken: %w", err)}
 	}
 
-	return &auth.AuthenticationSuccess{Result: &accessTokenAuthenticationResult{id: token.ID, name: token.Name, user: u, scope: token.Scope, reducer: reducer, expires: token.ExpiresUnix, restricted: token.RestrictsAccount()}}
+	return &auth.AuthenticationSuccess{Result: &accessTokenAuthenticationResult{id: token.ID, name: token.Name, user: u, scope: token.Scope, reducer: reducer, expires: token.ExpiresUnix, restricted: token.RestrictsAccount(), agent: token.IsAgent}}
 }
 
 func (a *AccessToken) getTokenFromRequest(req *http.Request) optional.Option[string] {

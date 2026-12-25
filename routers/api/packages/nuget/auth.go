@@ -64,7 +64,7 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		return &auth.AuthenticationNotAttempted{}
 	}
 	token, err := auth_model.GetAccessTokenBySHA(req.Context(), apiKey)
-	if auth_model.IsErrAccessTokenExpired(err) {
+	if auth_model.IsErrAccessTokenExpired(err) || auth_model.IsErrAccessTokenDisabled(err) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: &auth.CredentialOwnerError{Err: err}}
 	} else if auth_model.IsErrAccessTokenNotExist(err) || auth_model.IsErrAccessTokenEmpty(err) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
@@ -72,7 +72,7 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		return &auth.AuthenticationError{Error: fmt.Errorf("nuget auth GetAccessTokenBySHA: %w", err)}
 	}
 
-	u, err := auth.AccessTokenUser(req.Context(), token)
+	u, err := auth.AccessTokenUser(req, token)
 	if ownerErr := (*auth.CredentialOwnerError)(nil); errors.As(err, &ownerErr) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
 	} else if err != nil {
@@ -98,5 +98,5 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 }
 
 func (r *nugetAuthenticationResult) Credential() audit_model.Credential {
-	return audit_model.Credential{Type: audit_model.CredentialAccessToken, ID: r.token.ID, Name: r.token.Name, OwnerID: r.user.ID, Restricted: r.token.RestrictsAccount()}
+	return audit_model.Credential{Type: audit_model.CredentialAccessToken, ID: r.token.ID, Name: r.token.Name, OwnerID: r.user.ID, Restricted: r.token.RestrictsAccount(), Agent: r.token.IsAgent}
 }

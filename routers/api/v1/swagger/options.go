@@ -269,6 +269,9 @@ type swaggerParameterBodies struct {
 	RotateOwnedAccessTokenOption api.RotateOwnedAccessTokenOption
 
 	// in:body
+	EditOwnedAccessTokenOption api.EditOwnedAccessTokenOption
+
+	// in:body
 	UserSettingsOptions api.UserSettingsOptions
 
 	// in:body
