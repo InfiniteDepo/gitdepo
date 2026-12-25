@@ -670,6 +670,8 @@ type SubmitReviewForm struct {
 	Type     string
 	CommitID string
 	Files    []string
+	// LabelVotes are "<label ID>:<value>"
+	LabelVotes []string
 }
 
 // Validate validates the fields

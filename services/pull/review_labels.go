@@ -1,0 +1,155 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package pull
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
+	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/cache"
+)
+
+// CountedVote is a current review label vote that counts.
+type CountedVote struct {
+	Voter *user_model.User
+	Value int
+}
+
+// FormattedValue returns the value with its sign.
+func (v CountedVote) FormattedValue() string {
+	return issues_model.FormatValue(v.Value)
+}
+
+// LabelVotes are the counted votes of a review label on a pull request, oldest first.
+type LabelVotes struct {
+	Label *issues_model.ReviewLabel
+	Votes []CountedVote
+}
+
+// CountedReviewLabelVotes returns every review label of the pull request's base repository with the current votes
+// that count now: of an active user that isn't the poster and may still vote the value (issues_model.MayVote), and,
+// on a label that resets on push, given for the head of the pull request. Computed once per request and head.
+func CountedReviewLabelVotes(ctx context.Context, pr *issues_model.PullRequest) ([]*LabelVotes, error) {
+	if err := pr.LoadIssue(ctx); err != nil {
+		return nil, err
+	}
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return nil, err
+	}
+	head, err := issues_model.PullHeadCommitID(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	return cache.GetWithContextCache(ctx, "review_label_votes", fmt.Sprintf("%d:%s", pr.ID, head), func() ([]*LabelVotes, error) {
+		labels, err := issues_model.GetReviewLabels(ctx, pr.BaseRepo)
+		if err != nil || len(labels) == 0 {
+			return nil, err
+		}
+		votes, err := issues_model.GetCurrentReviewLabelVotes(ctx, pr.IssueID)
+		if err != nil {
+			return nil, err
+		}
+		voterIDs := make([]int64, 0, len(votes))
+		for _, v := range votes {
+			voterIDs = append(voterIDs, v.VoterID)
+		}
+		voters, err := user_model.GetUserByIDs(ctx, voterIDs)
+		if err != nil {
+			return nil, err
+		}
+		result := make([]*LabelVotes, 0, len(labels))
+		for _, l := range labels {
+			lv := &LabelVotes{Label: l}
+			for _, v := range votes {
+				i := slices.IndexFunc(voters, func(u *user_model.User) bool { return u.ID == v.VoterID })
+				if v.LabelID != l.ID || i < 0 || !voters[i].IsActive || voters[i].ProhibitLogin || pr.Issue.IsPoster(v.VoterID) ||
+					(l.ResetOnPush && v.CommitID != head) {
+					continue
+				}
+				if ok, err := issues_model.MayVote(ctx, l, pr.BaseRepo, voters[i], v.Value); err != nil {
+					return nil, err
+				} else if ok {
+					lv.Votes = append(lv.Votes, CountedVote{Voter: voters[i], Value: v.Value})
+				}
+			}
+			result = append(result, lv)
+		}
+		return result, nil
+	})
+}
+
+// ReviewLabelRequirementStatus is the status of a review label requirement of a protected branch rule.
+type ReviewLabelRequirementStatus struct {
+	git_model.ReviewLabelRequirement
+	Missing   bool // no review label of the repository has the name
+	Vetoed    bool
+	Satisfied bool
+}
+
+// MinValueText returns the minimum value with its sign.
+func (s *ReviewLabelRequirementStatus) MinValueText() string {
+	return issues_model.FormatValue(s.MinValue)
+}
+
+// Reason says why the requirement is not met.
+func (s *ReviewLabelRequirementStatus) Reason() string {
+	switch {
+	case s.Missing:
+		return fmt.Sprintf("The required review label %q does not exist", s.Label)
+	case s.Vetoed:
+		return fmt.Sprintf("The review label %q has a veto", s.Label)
+	}
+	return fmt.Sprintf("The review label %q needs a vote of %s", s.Label, s.MinValueText())
+}
+
+// EvaluateReviewLabelRequirements returns the status of every review label requirement of the protected branch rule
+// that applies to the pull request: its label needs a counted vote of at least MinValue and no counted veto.
+func EvaluateReviewLabelRequirements(ctx context.Context, pb *git_model.ProtectedBranch, pr *issues_model.PullRequest) ([]*ReviewLabelRequirementStatus, error) {
+	if len(pb.ReviewLabelRequirements) == 0 {
+		return nil, nil
+	}
+	state, budget, err := pullState(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	labels, err := CountedReviewLabelVotes(ctx, pr)
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	if slices.ContainsFunc(pb.ReviewLabelRequirements, func(r git_model.ReviewLabelRequirement) bool { return r.PathPatterns != "" }) {
+		info, err := cache.GetWithContextCache(ctx, "approval_rules_git", state+":false", func() (*pullGitInfo, error) {
+			return loadPullGitInfo(ctx, pr, false)
+		})
+		if err != nil {
+			return nil, err
+		}
+		files = info.files
+	}
+	statuses := make([]*ReviewLabelRequirementStatus, 0, len(pb.ReviewLabelRequirements))
+	for _, r := range pb.ReviewLabelRequirements {
+		if !r.AppliesTo(budget, files) {
+			continue
+		}
+		s := &ReviewLabelRequirementStatus{ReviewLabelRequirement: r}
+		i := slices.IndexFunc(labels, func(lv *LabelVotes) bool { return lv.Label.LowerName == strings.ToLower(r.Label) })
+		if i < 0 {
+			s.Missing = true
+		} else {
+			reached := r.MinValue == 0
+			for _, v := range labels[i].Votes {
+				s.Vetoed = s.Vetoed || labels[i].Label.IsVeto(v.Value)
+				reached = reached || v.Value >= r.MinValue
+			}
+			s.Satisfied = reached && !s.Vetoed
+		}
+		statuses = append(statuses, s)
+	}
+	return statuses, nil
+}

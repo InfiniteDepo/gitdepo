@@ -44,6 +44,8 @@ type PullReview struct {
 
 	HTMLURL     string `json:"html_url"`
 	HTMLPullURL string `json:"pull_request_url"`
+	// Labels are the review label votes given with the review
+	Labels []*ReviewLabelVote `json:"labels"`
 }
 
 // PullReviewComment represents a comment on a pull request review
@@ -78,6 +80,8 @@ type CreatePullReviewOptions struct {
 	Body     string                    `json:"body"`
 	CommitID string                    `json:"commit_id"`
 	Comments []CreatePullReviewComment `json:"comments"`
+	// Labels are review label votes given with the review
+	Labels []*ReviewLabelVote `json:"labels"`
 }
 
 // CreatePullReviewComment represent a review comment for creation api
@@ -99,6 +103,8 @@ type CreatePullReviewCommentOptions CreatePullReviewComment
 type SubmitPullReviewOptions struct {
 	Event ReviewStateType `json:"event"`
 	Body  string          `json:"body"`
+	// Labels are review label votes given with the review
+	Labels []*ReviewLabelVote `json:"labels"`
 }
 
 // DismissPullReviewOptions are options to dismiss a pull review

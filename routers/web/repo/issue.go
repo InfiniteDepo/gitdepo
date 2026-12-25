@@ -2019,9 +2019,14 @@ func ViewIssue(ctx *context.Context) {
 			ctx.ServerError("HeadRulesFileProblems", err)
 			return
 		}
+		if ctx.Data["ReviewLabelVotes"], err = pull_service.CountedReviewLabelVotes(ctx, pull); err != nil {
+			ctx.ServerError("CountedReviewLabelVotes", err)
+			return
+		}
 		if len(pbs) > 0 {
 			showMergeInstructions := ctx.Doer != nil
 			var approvalRules []*pull_service.ApprovalRuleStatus
+			var unmetLabels []*pull_service.ReviewLabelRequirementStatus
 			var changedProtectedFiles []string
 			// the approvals line counts for the first rule that lacks approvals
 			ctx.Data["ProtectedBranch"] = pbs[0]
@@ -2066,7 +2071,18 @@ func ViewIssue(ctx *context.Context) {
 					ctx.Data["IsBlockedByApprovalRules"] = true
 				}
 				approvalRules = append(approvalRules, rules...)
+				labelStatuses, err := pull_service.EvaluateReviewLabelRequirements(ctx, pb, pull)
+				if err != nil {
+					ctx.ServerError("EvaluateReviewLabelRequirements", err)
+					return
+				}
+				for _, s := range labelStatuses {
+					if !s.Satisfied {
+						unmetLabels = append(unmetLabels, s)
+					}
+				}
 			}
+			ctx.Data["ReviewLabelRequirements"] = unmetLabels
 			if shown := ctx.Data["ProtectedBranch"].(*git_model.ProtectedBranch); shown.RequiredApprovals > 0 {
 				ctx.Data["GrantedApprovals"] = issues_model.GetGrantedApprovalsCount(ctx, shown, pull)
 			}

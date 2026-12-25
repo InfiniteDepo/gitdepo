@@ -17,6 +17,7 @@
 	{{- else if or .RulesFileErrors .RulesFileChangeErrors}}red
 	{{- else if .IsBlockedByApprovals}}red
 	{{- else if .IsBlockedByApprovalRules}}red
+	{{- else if .ReviewLabelRequirements}}red
 	{{- else if .IsBlockedByRejection}}red
 	{{- else if .IsBlockedByOfficialReviewRequests}}red
 	{{- else if .IsBlockedByOutdatedBranch}}red
@@ -183,6 +184,7 @@
 					{{end}}
 				{{end}}
 				{{template "repo/issue/view_content/approval_rules" .}}
+				{{template "repo/issue/view_content/review_labels" .}}
 				{{if not .IsBlockedByApprovals}}{{template "repo/issue/view_content/pusher_notes" .}}{{end}}
 				{{if .IsBlockedByApprovals}}
 					<div class="item">
@@ -251,7 +253,7 @@
 					</div>
 				{{end}}
 
-				{{$notAllOverridableChecksOk := or .RulesFileErrors .RulesFileChangeErrors .IsBlockedByApprovals .IsBlockedByApprovalRules .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
+				{{$notAllOverridableChecksOk := or .RulesFileErrors .RulesFileChangeErrors .IsBlockedByApprovals .IsBlockedByApprovalRules .ReviewLabelRequirements .IsBlockedByRejection .IsBlockedByOfficialReviewRequests .IsBlockedByOutdatedBranch .IsBlockedByUnresolvedConversations .IsBlockedByIncompleteTasks .IsBlockedByChangedProtectedFiles (and .EnableStatusCheck (not .RequiredStatusCheckState.IsSuccess))}}
 
 				{{/* admin can merge without checks, writer can merge when checks succeed */}}
 				{{$canMergeNow := and (or .AdminCanOverride (not $notAllOverridableChecksOk)) (or (not .AllowMerge) (not $signingBlocksAllMergeStyles))}}

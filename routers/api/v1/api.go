@@ -1051,6 +1051,14 @@ func Routes() *web.Route {
 						m.Delete("", repo.DeleteBranchProtection)
 					})
 				}, reqToken(), reqAdmin())
+				m.Group("/review_labels", func() {
+					m.Get("", repo.ListReviewLabels)
+					m.Group("", func() {
+						m.Post("", bind(api.ReviewLabelOption{}), repo.CreateReviewLabel)
+						m.Put("/{id}", bind(api.ReviewLabelOption{}), repo.EditReviewLabel)
+						m.Delete("/{id}", repo.DeleteReviewLabel)
+					}, reqToken(), reqAdmin(), mustNotBeArchived())
+				}, reqRepoReader(unit.TypePullRequests))
 				m.Group("/tags", func() {
 					m.Get("", repo.ListTags)
 					m.Get("/*", repo.GetTag)
@@ -1519,6 +1527,10 @@ func Routes() *web.Route {
 					m.Patch("", bind(api.EditOrgBranchProtectionOption{}), org.EditBranchProtection)
 					m.Delete("", org.DeleteBranchProtection)
 				})
+			}, reqToken(), reqOrgOwnership())
+			m.Group("/review_labels", func() {
+				m.Combo("").Get(org.ListReviewLabels).Post(bind(api.ReviewLabelOption{}), org.CreateReviewLabel)
+				m.Combo("/{id}").Put(bind(api.ReviewLabelOption{}), org.EditReviewLabel).Delete(org.DeleteReviewLabel)
 			}, reqToken(), reqOrgOwnership())
 			m.Combo("/repos").Get(user.ListOrgRepos).
 				Post(reqToken(), bind(api.CreateRepoOption{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetOrg), repo.CreateOrgRepo)

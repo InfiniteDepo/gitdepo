@@ -220,8 +220,9 @@ var Fields = map[string][]string{
 		"merge_queue_check_timeout_minutes", "delete_allowlist_user_ids", "delete_allowlist_team_ids",
 		"delete_allowlist_deploy_key_ids", "force_push_allowlist_user_ids", "force_push_allowlist_team_ids",
 		"force_push_allowlist_deploy_key_ids", "apply_to_selected_repos", "approval_rules", "repo_ids", "allowed_merge_styles",
-		"default_merge_style", "default_branch_protection",
+		"default_merge_style", "default_branch_protection", "review_label_requirements",
 	},
+	"review_label": {"name", "min_value", "max_value", "veto", "reset_on_push", "voters"},
 	"vulnerability_alert": {
 		"alert_id", "advisory_id", "ecosystem", "package", "manifest", "reason", "comment", "previous_state", "previous_reason",
 	},

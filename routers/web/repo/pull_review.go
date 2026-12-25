@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"forgejo.org/models"
 	issues_model "forgejo.org/models/issues"
@@ -445,9 +447,27 @@ func SubmitReview(ctx *context.Context) {
 		attachments = form.Files
 	}
 
-	_, comm, err := pull_service.SubmitReview(ctx, ctx.Doer, ctx.Repo.GitRepo, issue, reviewType, form.Content, form.CommitID, attachments)
+	votes := make(map[int64]int, len(form.LabelVotes))
+	for _, v := range form.LabelVotes {
+		if v == "" {
+			continue // no vote
+		}
+		id, value, _ := strings.Cut(v, ":")
+		labelID, err1 := strconv.ParseInt(id, 10, 64)
+		n, err2 := strconv.Atoi(value)
+		if _, dup := votes[labelID]; err1 != nil || err2 != nil || dup {
+			ctx.Error(http.StatusBadRequest)
+			return
+		}
+		votes[labelID] = n
+	}
+
+	_, comm, err := pull_service.SubmitReview(ctx, ctx.Doer, ctx.Repo.GitRepo, issue, reviewType, form.Content, form.CommitID, attachments, votes)
 	if err != nil {
-		if issues_model.IsContentEmptyErr(err) {
+		if errors.Is(err, util.ErrPermissionDenied) || errors.Is(err, util.ErrInvalidArgument) {
+			ctx.Flash.Error(ctx.Tr("repo.diff.review.labels.refused"))
+			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
+		} else if issues_model.IsContentEmptyErr(err) {
 			ctx.Flash.Error(ctx.Tr("repo.issues.review.content.empty"))
 			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
 		} else if errors.Is(err, user_model.ErrBlockedByUser) {

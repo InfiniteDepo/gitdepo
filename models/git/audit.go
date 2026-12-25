@@ -30,6 +30,10 @@ func (protectBranch *ProtectedBranch) AuditFields() map[string]any {
 	if contexts == nil {
 		contexts = []string{}
 	}
+	requirements := make([]string, 0, len(protectBranch.ReviewLabelRequirements))
+	for _, r := range protectBranch.ReviewLabelRequirements {
+		requirements = append(requirements, r.String())
+	}
 	return map[string]any{
 		"rule_name": protectBranch.RuleName, "can_push": protectBranch.CanPush, "enable_whitelist": protectBranch.EnableWhitelist,
 		"whitelist_user_ids": ids(protectBranch.WhitelistUserIDs), "whitelist_team_ids": ids(protectBranch.WhitelistTeamIDs),
@@ -54,7 +58,7 @@ func (protectBranch *ProtectedBranch) AuditFields() map[string]any {
 		"merge_queue_max_group_size": protectBranch.MergeQueueMaxGroupSize, "merge_queue_wait_minutes": protectBranch.MergeQueueWaitMinutes,
 		"merge_queue_check_timeout_minutes": protectBranch.MergeQueueCheckTimeoutMinutes,
 		"allowed_merge_styles":              styles, "default_merge_style": protectBranch.DefaultMergeStyle,
-		"default_branch_protection": protectBranch.DefaultBranchProtection,
+		"default_branch_protection": protectBranch.DefaultBranchProtection, "review_label_requirements": requirements,
 	}
 }
 

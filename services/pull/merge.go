@@ -689,6 +689,15 @@ func checkPullBranchProtection(ctx context.Context, pr *issues_model.PullRequest
 			return nil
 		}
 	}
+	labelStatuses, err := EvaluateReviewLabelRequirements(ctx, pb, pr)
+	if err != nil {
+		return fmt.Errorf("EvaluateReviewLabelRequirements: %w", err)
+	}
+	for _, s := range labelStatuses {
+		if !s.Satisfied && !veto(VetoReviewLabels, s.Reason()) {
+			return nil
+		}
+	}
 	if issues_model.MergeBlockedByRejectedReview(ctx, pb, pr) && !veto(VetoRequestedChanges, "There are requested changes") {
 		return nil
 	}

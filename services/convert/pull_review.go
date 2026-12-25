@@ -37,8 +37,12 @@ func ToPullReview(ctx context.Context, r *issues_model.Review, doer *user_model.
 		HTMLPullURL:       r.Issue.HTMLURL(),
 	}
 
+	var err error
+	if result.Labels, err = toReviewLabelVotes(ctx, r.ID); err != nil {
+		return nil, err
+	}
+
 	if r.ReviewerTeam != nil {
-		var err error
 		result.ReviewerTeam, err = ToTeam(ctx, r.ReviewerTeam)
 		if err != nil {
 			return nil, err

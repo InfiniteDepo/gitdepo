@@ -571,7 +571,8 @@ func IsContentEmptyErr(err error) bool {
 
 // SubmitReview creates a review out of the existing pending review or creates a new one if no pending review exist.
 // mergeBase is the merge base of the pull request the review is made against, empty if unknown.
-func SubmitReview(ctx context.Context, doer *user_model.User, issue *Issue, reviewType ReviewType, content, commitID, mergeBase string, stale bool, attachmentUUIDs []string) (*Review, *Comment, error) {
+// The votes (from CheckReviewLabelVotes) are stored with the review; they count as content.
+func SubmitReview(ctx context.Context, doer *user_model.User, issue *Issue, reviewType ReviewType, content, commitID, mergeBase string, stale bool, attachmentUUIDs []string, votes ...*ReviewLabelVote) (*Review, *Comment, error) {
 	ctx, committer, err := db.TxContext(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -587,7 +588,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, issue *Issue, revi
 			return nil, nil, err
 		}
 
-		if reviewType != ReviewTypeApprove && len(strings.TrimSpace(content)) == 0 {
+		if reviewType != ReviewTypeApprove && len(votes) == 0 && len(strings.TrimSpace(content)) == 0 {
 			return nil, nil, ContentEmptyErr{}
 		}
 
@@ -618,7 +619,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, issue *Issue, revi
 		if err := review.LoadCodeComments(ctx); err != nil {
 			return nil, nil, err
 		}
-		if reviewType != ReviewTypeApprove && len(review.CodeComments) == 0 && len(strings.TrimSpace(content)) == 0 {
+		if reviewType != ReviewTypeApprove && len(review.CodeComments) == 0 && len(votes) == 0 && len(strings.TrimSpace(content)) == 0 {
 			return nil, nil, ContentEmptyErr{}
 		}
 
@@ -648,6 +649,10 @@ func SubmitReview(ctx context.Context, doer *user_model.User, issue *Issue, revi
 		if _, err := sess.ID(review.ID).Cols("content, type, official, commit_id, merge_base, stale").Update(review); err != nil {
 			return nil, nil, err
 		}
+	}
+
+	if err := insertReviewLabelVotes(ctx, review, votes); err != nil {
+		return nil, nil, err
 	}
 
 	comm, err := CreateComment(ctx, &CreateCommentOptions{

@@ -429,9 +429,17 @@ func CreateCodeCommentKnownReviewID(ctx context.Context, doer *user_model.User, 
 }
 
 // SubmitReview creates a review out of the existing pending review or creates a new one if no pending review exist
-func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, issue *issues_model.Issue, reviewType issues_model.ReviewType, content, commitID string, attachmentUUIDs []string) (*issues_model.Review, *issues_model.Comment, error) {
+// labelVotes are the review label votes given with the review, by label ID (see issues_model.CheckReviewLabelVotes).
+func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, issue *issues_model.Issue, reviewType issues_model.ReviewType, content, commitID string, attachmentUUIDs []string, labelVotes ...map[int64]int) (*issues_model.Review, *issues_model.Comment, error) {
 	if err := checkCanReview(ctx, doer, issue); err != nil {
 		return nil, nil, err
+	}
+	var votes []*issues_model.ReviewLabelVote
+	if len(labelVotes) > 0 {
+		var err error
+		if votes, err = issues_model.CheckReviewLabelVotes(ctx, doer, issue, labelVotes[0]); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if err := issue.LoadPullRequest(ctx); err != nil {
@@ -473,7 +481,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 		}
 	}
 
-	review, comm, err := issues_model.SubmitReview(ctx, doer, issue, reviewType, content, commitID, reviewMergeBase(ctx, pr), stale, attachmentUUIDs)
+	review, comm, err := issues_model.SubmitReview(ctx, doer, issue, reviewType, content, commitID, reviewMergeBase(ctx, pr), stale, attachmentUUIDs, votes...)
 	if err != nil {
 		return nil, nil, err
 	}

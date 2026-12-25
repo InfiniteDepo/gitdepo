@@ -31,8 +31,22 @@
 						{{template "repo/upload" .}}
 					</div>
 				{{end}}
-				<div class="divider"></div>
 				{{$showSelfTooltip := (and $.IsSigned ($.Issue.IsPoster $.SignedUser.ID))}}
+				{{if and .ReviewLabels (not $showSelfTooltip)}}
+					<div class="field review-labels">
+						<label>{{ctx.Locale.Tr "repo.diff.review.labels"}}</label>
+						{{range .ReviewLabels}}
+							{{$id := .ID}}
+							<label class="tw-mr-2">{{.Name}}
+								<select name="label_votes">
+									<option value="">{{ctx.Locale.Tr "repo.diff.review.labels.no_vote"}}</option>
+									{{range .Choices}}<option value="{{$id}}:{{.Value}}">{{.Text}}</option>{{end}}
+								</select>
+							</label>
+						{{end}}
+					</div>
+				{{end}}
+				<div class="divider"></div>
 				{{if $showSelfTooltip}}
 					<span class="tw-inline-block" data-tooltip-content="{{ctx.Locale.Tr "repo.diff.review.self_approve"}}">
 						<button type="submit" name="type" value="approve" disabled class="ui submit primary tiny button btn-submit">{{ctx.Locale.Tr "repo.diff.review.approve"}}</button>

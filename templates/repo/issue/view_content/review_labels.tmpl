@@ -1,0 +1,16 @@
+{{range .ReviewLabelRequirements}}
+	<div class="item review-label-requirement">
+		{{svg "octicon-x"}}
+		{{if .Missing}}{{ctx.Locale.Tr "repo.pulls.review_labels.missing" .Label}}{{else if .Vetoed}}{{ctx.Locale.Tr "repo.pulls.review_labels.vetoed" .Label}}{{else}}{{ctx.Locale.Tr "repo.pulls.review_labels.needs" .Label .MinValueText}}{{end}}
+	</div>
+{{end}}
+{{if .ReviewLabelVotes}}
+	<div class="item review-label-votes">
+		{{svg "octicon-tag"}}
+		{{range .ReviewLabelVotes}}
+			<span class="tw-mr-2"><strong>{{.Label.Name}}</strong>
+				{{range .Votes}}<span class="ui small basic label">{{.FormattedValue}} {{.Voter.Name}}</span>{{else}}{{ctx.Locale.Tr "repo.pulls.review_labels.no_votes"}}{{end}}
+			</span>
+		{{end}}
+	</div>
+{{end}}

@@ -257,6 +257,9 @@ type swaggerParameterBodies struct {
 	EditTagProtectionOption api.EditTagProtectionOption
 
 	// in:body
+	ReviewLabelOption api.ReviewLabelOption
+
+	// in:body
 	CreateAccessTokenOption api.CreateAccessTokenOption
 
 	// in:body

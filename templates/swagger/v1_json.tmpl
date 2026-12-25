@@ -10046,6 +10046,175 @@
         }
       }
     },
+    "/orgs/{org}/review_labels": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List the review labels of an organization",
+        "operationId": "orgListReviewLabels",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ReviewLabelList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create a review label of an organization",
+        "operationId": "orgCreateReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/ReviewLabelOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ReviewLabel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/review_labels/{id}": {
+      "put": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Replace a review label of an organization",
+        "operationId": "orgEditReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the review label",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/ReviewLabelOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ReviewLabel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete a review label of an organization with its votes",
+        "operationId": "orgDeleteReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the review label",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/orgs/{org}/teams": {
       "get": {
         "produces": [
@@ -25565,6 +25734,203 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/review_labels": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the review labels of a repository, with those of its organization",
+        "operationId": "repoListReviewLabels",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ReviewLabelList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Create a review label of a repository",
+        "operationId": "repoCreateReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/ReviewLabelOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ReviewLabel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/review_labels/{id}": {
+      "put": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Replace a review label of a repository",
+        "operationId": "repoEditReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the review label",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/ReviewLabelOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ReviewLabel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Delete a review label of a repository with its votes",
+        "operationId": "repoDeleteReviewLabel",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the review label",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/reviewers": {
       "get": {
         "produces": [
@@ -35655,6 +36021,14 @@
           "format": "int64",
           "x-go-name": "RequiredApprovals"
         },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
+        },
         "rule_name": {
           "type": "string",
           "x-go-name": "RuleName"
@@ -36771,6 +37145,14 @@
           "format": "int64",
           "x-go-name": "RequiredApprovals"
         },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty\nlist removes them. At most 20.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
+        },
         "rule_name": {
           "type": "string",
           "x-go-name": "RuleName"
@@ -37631,6 +38013,14 @@
           "format": "int64",
           "x-go-name": "RequiredApprovals"
         },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty\nlist removes them. At most 20.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
+        },
         "rule_name": {
           "type": "string",
           "x-go-name": "RuleName"
@@ -37932,6 +38322,14 @@
         },
         "event": {
           "$ref": "#/definitions/ReviewStateType"
+        },
+        "labels": {
+          "description": "Labels are review label votes given with the review",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelVote"
+          },
+          "x-go-name": "Labels"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -39289,6 +39687,14 @@
           "format": "int64",
           "x-go-name": "RequiredApprovals"
         },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty\nlist removes them. At most 20.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
+        },
         "status_check_contexts": {
           "type": "array",
           "items": {
@@ -39875,6 +40281,14 @@
           "type": "integer",
           "format": "int64",
           "x-go-name": "RequiredApprovals"
+        },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty\nlist removes them. At most 20.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
         },
         "status_check_contexts": {
           "type": "array",
@@ -43235,6 +43649,14 @@
           "format": "int64",
           "x-go-name": "RequiredApprovals"
         },
+        "review_label_requirements": {
+          "description": "ReviewLabelRequirements are the review label votes a pull request needs.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelRequirement"
+          },
+          "x-go-name": "ReviewLabelRequirements"
+        },
         "rule_name": {
           "type": "string",
           "x-go-name": "RuleName"
@@ -44163,6 +44585,7 @@
             "head_branch_missing",
             "approvals",
             "approval_rules",
+            "review_labels",
             "requested_changes",
             "review_requests",
             "outdated_branch",
@@ -44467,6 +44890,14 @@
           "type": "integer",
           "format": "int64",
           "x-go-name": "ID"
+        },
+        "labels": {
+          "description": "Labels are the review label votes given with the review",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelVote"
+          },
+          "x-go-name": "Labels"
         },
         "official": {
           "type": "boolean",
@@ -46125,6 +46556,161 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ReviewLabel": {
+      "description": "ReviewLabel is a label reviewers vote on with a value when they submit a review, e.g. Verified from -1 to +1",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "max_value": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "MaxValue"
+        },
+        "min_value": {
+          "description": "MinValue is 0 or below, down to -10; MaxValue is 1 to 10",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "MinValue"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "organization": {
+          "description": "Organization is true for a label of the organization, which applies to all its repositories",
+          "type": "boolean",
+          "x-go-name": "Organization"
+        },
+        "reset_on_push": {
+          "description": "ResetOnPush counts a vote only while the head of the pull request is the commit it was given for",
+          "type": "boolean",
+          "x-go-name": "ResetOnPush"
+        },
+        "veto": {
+          "description": "Veto makes a vote of MinValue (below 0) block every requirement of the label",
+          "type": "boolean",
+          "x-go-name": "Veto"
+        },
+        "voters": {
+          "description": "Voters are who may vote a value; a value without an entry may be voted by users with write access to the code",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelVoters"
+          },
+          "x-go-name": "Voters"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ReviewLabelOption": {
+      "description": "ReviewLabelOption options to create or replace a review label",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "max_value": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "MaxValue"
+        },
+        "min_value": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "MinValue"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "reset_on_push": {
+          "type": "boolean",
+          "x-go-name": "ResetOnPush"
+        },
+        "veto": {
+          "type": "boolean",
+          "x-go-name": "Veto"
+        },
+        "voters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelVoters"
+          },
+          "x-go-name": "Voters"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ReviewLabelRequirement": {
+      "description": "ReviewLabelRequirement is a requirement of a branch protection on a review label: it needs a counted vote of at\nleast MinValue and no veto",
+      "type": "object",
+      "properties": {
+        "label": {
+          "description": "Label is the name of a review label of the repository or its organization",
+          "type": "string",
+          "x-go-name": "Label"
+        },
+        "min_value": {
+          "description": "MinValue is 0 (only no veto) to 10",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "MinValue"
+        },
+        "path_patterns": {
+          "description": "PathPatterns are globs separated by semicolons; the requirement applies only if the pull request changes a\nmatching file. Empty applies to every pull request.",
+          "type": "string",
+          "x-go-name": "PathPatterns"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ReviewLabelVote": {
+      "description": "ReviewLabelVote is a vote on a review label given with a review; value 0 takes an earlier vote back",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "x-go-name": "Label"
+        },
+        "value": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Value"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ReviewLabelVoters": {
+      "description": "ReviewLabelVoters are the users and teams that may vote a value on a review label",
+      "type": "object",
+      "properties": {
+        "teams": {
+          "description": "Teams of the organization",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Teams"
+        },
+        "usernames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Usernames"
+        },
+        "value": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Value"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ReviewStateType": {
       "description": "ReviewStateType review state type",
       "type": "string",
@@ -46832,6 +47418,14 @@
         },
         "event": {
           "$ref": "#/definitions/ReviewStateType"
+        },
+        "labels": {
+          "description": "Labels are review label votes given with the review",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ReviewLabelVote"
+          },
+          "x-go-name": "Labels"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -49833,6 +50427,21 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/Repository"
+        }
+      }
+    },
+    "ReviewLabel": {
+      "description": "ReviewLabel",
+      "schema": {
+        "$ref": "#/definitions/ReviewLabel"
+      }
+    },
+    "ReviewLabelList": {
+      "description": "ReviewLabelList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ReviewLabel"
         }
       }
     },

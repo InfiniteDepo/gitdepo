@@ -130,6 +130,9 @@ type ProtectedBranch struct {
 	AllowedMergeStyles []string `xorm:"JSON TEXT"`
 	DefaultMergeStyle  string   `xorm:"VARCHAR(30) NOT NULL DEFAULT ''"`
 
+	// Submit requirements on review labels, checked with the approval rules (see ValidateReviewLabelRequirements).
+	ReviewLabelRequirements []ReviewLabelRequirement `xorm:"JSON TEXT"`
+
 	// Repository rules only: the protection the site or organization setting gave the default branch of a new
 	// repository. It follows the default branch, and only those who may relax it change its push, delete and
 	// force-push settings (see MayRelaxDefaultBranchProtection).
@@ -531,6 +534,9 @@ func UpdateProtectBranch(ctx context.Context, repo *repo_model.Repository, prote
 
 	if err = repo.LoadOwner(ctx); err != nil {
 		return fmt.Errorf("LoadOwner: %v", err)
+	}
+	if err = ValidateReviewLabelRequirements(protectBranch.ReviewLabelRequirements); err != nil {
+		return err
 	}
 
 	whitelist, err := updateUserWhitelist(ctx, repo, protectBranch.WhitelistUserIDs, opts.UserIDs)
