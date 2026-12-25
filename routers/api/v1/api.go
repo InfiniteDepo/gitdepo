@@ -962,8 +962,8 @@ func Routes() *web.Route {
 				m.Group("/actions/secure_files", func() {
 					m.Get("", repo.ListRepoSecureFiles)
 					m.Combo("/{filename}").Get(repo.GetRepoSecureFile).
-						Put(repo.PutRepoSecureFile).
-						Delete(repo.DeleteRepoSecureFile)
+						Put(mustNotBeArchived(), repo.PutRepoSecureFile).
+						Delete(mustNotBeArchived(), repo.DeleteRepoSecureFile)
 				}, reqToken(), reqOwner(unit.TypeActions))
 				// environments follow the repository's Actions secrets: the owner (or a site admin) manages them
 				m.Group("/actions/environments", func() {
@@ -1550,7 +1550,7 @@ func Routes() *web.Route {
 				m.Combo("/{filename}").Get(org.GetOrgSecureFile).
 					Put(org.PutOrgSecureFile).
 					Delete(org.DeleteOrgSecureFile)
-			}, reqToken(), reqOrgActions)
+			}, reqToken(), org.HideInvisibleOrg, reqOrgActions, org.EnvironmentToken)
 			// environments its repositories inherit: acting owners only, with their own organization-wide credential
 			m.Group("/actions/environments", func() {
 				m.Get("", repo.ListActionEnvironments)

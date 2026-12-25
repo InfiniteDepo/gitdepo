@@ -18,6 +18,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
+	"forgejo.org/modules/container"
 	"forgejo.org/modules/keying"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
@@ -153,8 +154,8 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 	sum := sha256.Sum256(content)
 
 	var f *ActionSecureFile
-	created := false
-	err := db.WithTx(ctx, func(ctx context.Context) error {
+	var created, inserting bool
+	put := func(ctx context.Context) error {
 		var err error
 		f, err = GetSecureFile(ctx, ownerID, repoID, name, false)
 		if err != nil && !errors.Is(err, ErrSecureFileNotFound) {
@@ -171,10 +172,11 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 				return ErrSecureFilesFull
 			}
 			f = &ActionSecureFile{OwnerID: ownerID, RepoID: repoID, Name: name}
+			inserting = true
 			if err := db.Insert(ctx, f); err != nil {
 				return err
 			}
-			created = true
+			inserting, created = false, true
 		}
 		f.Description = description
 		f.Size = int64(len(content))
@@ -190,7 +192,15 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 			return recordSecureFile(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.created", Org: "org.actions_secure_file.created"}, f, nil)
 		}
 		return recordSecureFile(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.updated", Org: "org.actions_secure_file.updated"}, f, nil)
-	})
+	}
+	err := db.WithTx(ctx, put)
+	if err != nil && inserting {
+		// a concurrent upload of the same name won the unique key: replace its content instead
+		if exists, _ := db.GetEngine(ctx).Where(secureFileScope(ownerID, repoID)).And("name = ?", name).Exist(new(ActionSecureFile)); exists {
+			f, created, inserting = nil, false, false
+			err = db.WithTx(ctx, put)
+		}
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -254,25 +264,68 @@ func isMaskable(content []byte) bool {
 // never replaces a secret.
 const SecureFileMaskPrefix = "secure_file:"
 
+// SecureFileMaskBudget is the most content, in bytes, of the secure files a task gets as masks.
+var SecureFileMaskBudget int64 = 1 << 20
+
 // SecureFileMasks returns the content of the maskable files a job of repo can download, keyed by
-// SecureFileMaskPrefix and the file's ID (a repository's file and its owner's of the same name are both masked), for the task's secrets: the runner masks every secret value in the logs. Binary
-// files are not masked (they don't reach a log as they are).
-func SecureFileMasks(ctx context.Context, repo *repo_model.Repository) (map[string]string, error) {
+// SecureFileMaskPrefix and the file's ID, for the task's secrets: the runner masks every secret value in the logs, and
+// the job can read them from the secrets context. An owner's file that a repository's file of the same name shadows
+// is left out (the job can't download it). The repository's files come first, then the owner's, by name, until
+// SecureFileMaskBudget; the IDs of the files left out over it are returned in skipped. Binary files are not masked
+// (they don't reach a log as they are).
+func SecureFileMasks(ctx context.Context, repo *repo_model.Repository) (masks map[string]string, ids, skipped []int64, err error) {
 	files := make([]*ActionSecureFile, 0, 4)
 	if err := db.GetEngine(ctx).Where(builder.Or(secureFileScope(0, repo.ID), secureFileScope(repo.OwnerID, 0))).
-		And("maskable = ?", true).Find(&files); err != nil {
-		return nil, err
+		Cols("id", "owner_id", "repo_id", "name", "size", "maskable").OrderBy("repo_id DESC, name, id").Find(&files); err != nil {
+		return nil, nil, nil, err
 	}
-	masks := make(map[string]string, len(files))
+	shadowed := make(container.Set[string], len(files))
+	budget := SecureFileMaskBudget
+	for _, f := range files {
+		if f.RepoID != 0 {
+			shadowed.Add(f.Name)
+		} else if shadowed.Contains(f.Name) {
+			continue
+		}
+		if !f.Maskable {
+			continue
+		}
+		if f.Size > budget {
+			skipped = append(skipped, f.ID)
+			continue
+		}
+		budget -= f.Size
+		ids = append(ids, f.ID)
+	}
+	masks = make(map[string]string, len(ids))
+	if len(ids) == 0 {
+		return masks, nil, skipped, nil
+	}
+	files = files[:0]
+	if err := db.GetEngine(ctx).In("id", ids).Find(&files); err != nil {
+		return nil, nil, nil, err
+	}
 	for _, f := range files {
 		content, err := f.Content()
 		if err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 		// a trailing line break would make the runner wait for an empty log line after the content
 		if s := strings.TrimRight(string(content), "\r\n"); s != "" {
 			masks[fmt.Sprintf("%s%d", SecureFileMaskPrefix, f.ID)] = s
 		}
 	}
-	return masks, nil
+	return masks, ids, skipped, nil
+}
+
+// RecordSecureFileMasks records that the job of task got the files ids (and not skipped, over the budget) as masks,
+// which it can read from the secrets context. It fails closed like a download: the task is not handed out.
+func RecordSecureFileMasks(ctx context.Context, task *ActionTask, ids, skipped []int64) error {
+	data := map[string]any{"task_id": task.ID, "job_id": task.JobID, "file_ids": ids}
+	if len(skipped) > 0 {
+		data["skipped_ids"] = skipped
+	}
+	return repo_model.RecordScoped(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.masked"}, 0, 0, task.RepoID, audit_model.Event{
+		TargetType: "actions_secure_file", Data: data,
+	})
 }

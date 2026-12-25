@@ -15,6 +15,7 @@ import (
 	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
 	unit_model "forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -77,6 +78,7 @@ func TestActionsSecureFiles(t *testing.T) {
 		repoCert := []byte("repo-cert\x00\x01\x02-content")
 		orgCert := []byte("org-cert\x00-content")
 		kubeconfig := "apiVersion: v1\nclusters:\n- cluster-secret-value-ABCDEFGH\n"
+		repoShadow := "repo-shadow-text-ABCDEFGH"
 		since := auditSinceID(t)
 
 		t.Run("manage", func(t *testing.T) {
@@ -90,7 +92,8 @@ func TestActionsSecureFiles(t *testing.T) {
 			assert.Nil(t, f.LastUsed)
 
 			upload(t, orgURL+"/cert.p12", token, orgCert, "", http.StatusCreated)
-			upload(t, orgURL+"/kube.conf", token, []byte(kubeconfig), "", http.StatusCreated)
+			upload(t, orgURL+"/kube.conf", token, []byte("placeholder"), "", http.StatusCreated)
+			upload(t, orgURL+"/kube.conf", token, []byte(kubeconfig), "cluster", http.StatusOK)
 
 			// the content is stored encrypted
 			stored := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID, Name: "cert.p12"})
@@ -126,11 +129,54 @@ func TestActionsSecureFiles(t *testing.T) {
 			upload(t, repoURL+"/x", readToken, []byte("x"), "", http.StatusForbidden)
 			MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(readToken), http.StatusForbidden)
 
-			assert.Len(t, auditActions(t, since, "repo.actions_secure_file.created"), 1)
+			// a text file of the repository shadows the organization's of the same name
+			upload(t, repoURL+"/shadow.txt", token, []byte(repoShadow), "", http.StatusCreated)
+			upload(t, orgURL+"/shadow.txt", token, []byte("org-shadow-text-ABCDEFGH"), "", http.StatusCreated)
+
+			assert.Len(t, auditActions(t, since, "repo.actions_secure_file.created"), 2)
 			assert.Len(t, auditActions(t, since, "repo.actions_secure_file.updated"), 2)
 			created := auditActions(t, since, "org.actions_secure_file.created")
-			require.Len(t, created, 2)
+			require.Len(t, created, 3)
 			assert.Equal(t, map[string]any{"name": "cert.p12", "size": float64(len(orgCert))}, auditData(t, created[0]))
+			updated := auditActions(t, since, "org.actions_secure_file.updated")
+			require.Len(t, updated, 1)
+			assert.Equal(t, map[string]any{"name": "kube.conf", "size": float64(len(kubeconfig))}, auditData(t, updated[0]))
+		})
+
+		t.Run("credentials", func(t *testing.T) {
+			scopes := []auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization}
+			// organization files apply to every repository of the organization: only an organization-wide credential
+			// held by the user manages them
+			for who, tok := range map[string]string{
+				"public-only":     getUserToken(t, user2.Name, append(scopes, auth_model.AccessTokenScopePublicOnly)...),
+				"repo-restricted": createFineGrainedRepoAccessToken(t, user2.Name, scopes, []int64{repo.ID}),
+				"OAuth2 grant":    createOAuth2Token(t, loginUser(t, user2.Name), scopes),
+			} {
+				MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(tok), NoExpectedStatus)
+				assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(tok), NoExpectedStatus).Code, who)
+				upload(t, orgURL+"/stolen", tok, []byte("x"), "", http.StatusForbidden)
+			}
+			// a token restricted to another repository doesn't reach this one
+			other := createFineGrainedRepoAccessToken(t, user2.Name, scopes, []int64{1})
+			upload(t, repoURL+"/stolen", other, []byte("x"), "", http.StatusForbidden)
+			unittest.AssertNotExistsBean(t, &actions_model.ActionSecureFile{Name: "stolen"})
+		})
+
+		t.Run("archived", func(t *testing.T) {
+			_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE repository SET is_archived = ? WHERE id = ?", true, repo.ID)
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE repository SET is_archived = ? WHERE id = ?", false, repo.ID)
+				require.NoError(t, err)
+			}()
+			upload(t, repoURL+"/cert.p12", token, []byte("changed"), "", http.StatusLocked)
+			MakeRequest(t, NewRequest(t, "DELETE", repoURL+"/cert.p12").AddTokenAuth(token), http.StatusLocked)
+			MakeRequest(t, NewRequest(t, "GET", repoURL+"/cert.p12").AddTokenAuth(token), http.StatusOK)
+			session := loginUser(t, user2.Name)
+			link := "/" + repo.FullName() + "/settings/actions/secure_files"
+			session.MakeRequest(t, NewRequest(t, "POST", link), http.StatusNotFound)
+			session.MakeRequest(t, NewRequest(t, "POST", link+"/cert.p12/delete"), http.StatusNotFound)
+			assert.EqualValues(t, len(repoCert), unittest.AssertExistsAndLoadBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID, Name: "cert.p12"}).Size)
 		})
 
 		gitRepo, err := gitrepo.OpenRepository(db.DefaultContext, repo)
@@ -148,6 +194,7 @@ func TestActionsSecureFiles(t *testing.T) {
 		removeRegistrationTokenOnCleanup(t, registration.Token)
 		_, _, err = workflow.Dispatch(db.DefaultContext, func(string) string { return "" }, repo, user2)
 		require.NoError(t, err)
+		sinceTask := auditSinceID(t)
 		task := runner.fetchTask(t)
 		jobToken := task.Secrets["FORGEJO_TOKEN"]
 
@@ -158,8 +205,16 @@ func TestActionsSecureFiles(t *testing.T) {
 					masked = append(masked, v)
 				}
 			}
-			// the text file is masked like a secret, without its trailing line break; binary files are not
-			assert.Equal(t, []string{strings.TrimSuffix(kubeconfig, "\n")}, masked)
+			// the text files are masked like secrets, without their trailing line break; binary files are not, nor is
+			// the organization's file the repository's shadows
+			assert.ElementsMatch(t, []string{strings.TrimSuffix(kubeconfig, "\n"), repoShadow}, masked)
+
+			// the job can read them from the secrets context: it is recorded
+			entries := auditActions(t, sinceTask, "repo.actions_secure_file.masked")
+			require.Len(t, entries, 1)
+			data := auditData(t, entries[0])
+			assert.InDelta(t, task.Id, data["task_id"], 0)
+			assert.Len(t, data["file_ids"], 2)
 		})
 
 		download := func(t *testing.T, name, tok string, status int) []byte {
@@ -189,6 +244,49 @@ func TestActionsSecureFiles(t *testing.T) {
 
 			// the job token can't manage secure files
 			MakeRequest(t, NewRequest(t, "GET", repoURL).AddTokenAuth(jobToken), http.StatusForbidden)
+			assert.Equal(t, repoShadow, string(download(t, "shadow.txt", jobToken, http.StatusOK)))
+
+			// a job of a pull request from a fork gets none
+			func() {
+				job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: task.Id}).JobID})
+				_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_run SET is_fork_pull_request = ? WHERE id = ?", true, job.RunID)
+				require.NoError(t, err)
+				defer func() {
+					_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_run SET is_fork_pull_request = ? WHERE repo_id = ?", false, repo.ID)
+					require.NoError(t, err)
+				}()
+				download(t, "cert.p12", jobToken, http.StatusForbidden)
+			}()
+
+			// nor does a job of a reusable workflow
+			func() {
+				stored := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: task.Id})
+				job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: stored.JobID})
+				payload := job.WorkflowPayload
+				single, err := job.DecodeWorkflowPayload()
+				require.NoError(t, err)
+				single.Metadata.WorkflowCallParent = "caller"
+				inner, err := single.Marshal()
+				require.NoError(t, err)
+				_, err = db.GetEngine(db.DefaultContext).ID(job.ID).Cols("workflow_payload").Update(&actions_model.ActionRunJob{WorkflowPayload: inner})
+				require.NoError(t, err)
+				defer func() {
+					_, err := db.GetEngine(db.DefaultContext).ID(job.ID).Cols("workflow_payload").Update(&actions_model.ActionRunJob{WorkflowPayload: payload})
+					require.NoError(t, err)
+				}()
+				download(t, "cert.p12", jobToken, http.StatusForbidden)
+			}()
+
+			// nor a job of an organization that turned Actions off
+			func() {
+				off := &repo_model.OrgUnit{OrgID: org3.ID, Type: unit_model.TypeActions, Disabled: true}
+				require.NoError(t, db.Insert(db.DefaultContext, off))
+				defer unittest.AssertSuccessfulDelete(t, off)
+				// the job token stops authenticating (ActionTask.ActionsAvailable)
+				download(t, "cert.p12", jobToken, http.StatusUnauthorized)
+				MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(token), http.StatusNotFound)
+			}()
+			download(t, "cert.p12", jobToken, http.StatusOK)
 		})
 
 		t.Run("done task", func(t *testing.T) {
@@ -234,7 +332,7 @@ func TestActionsSecureFiles(t *testing.T) {
 			MakeRequest(t, NewRequest(t, "DELETE", orgURL+"/kube.conf").AddTokenAuth(token), http.StatusNoContent)
 			assert.Len(t, auditActions(t, since, "repo.actions_secure_file.deleted"), 1)
 			assert.Len(t, auditActions(t, since, "org.actions_secure_file.deleted"), 1)
-			unittest.AssertNotExistsBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID})
+			unittest.AssertNotExistsBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID, Name: "cert.p12"})
 		})
 	})
 }

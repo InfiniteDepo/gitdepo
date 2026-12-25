@@ -47,7 +47,10 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 		return
 	}
 	task, err := actions.GetTaskByID(ctx, taskID)
-	if err != nil {
+	if errors.Is(err, util.ErrNotExist) {
+		ctx.NotFound()
+		return
+	} else if err != nil {
 		ctx.ServerError("GetTaskByID", err)
 		return
 	}

@@ -11,6 +11,7 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/util"
 )
 
 // ErrNoSecureFiles is the refusal of a secure file to a task that gets none.
@@ -37,7 +38,10 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	if task.Status != actions_model.StatusRunning {
 		return nil, nil, ErrNoSecureFiles
 	}
-	if err := task.LoadAttributes(ctx); err != nil {
+	// a task whose job, run or repository is gone (deleted, trashed) gets none
+	if err := task.LoadAttributes(ctx); errors.Is(err, util.ErrNotExist) {
+		return nil, nil, ErrNoSecureFiles
+	} else if err != nil {
 		return nil, nil, err
 	}
 	if ok, err := SecureFilesJob(task.Job); err != nil {
@@ -45,7 +49,9 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	} else if !ok {
 		return nil, nil, ErrNoSecureFiles
 	}
-	if err := task.Job.Run.LoadRepo(ctx); err != nil {
+	if err := task.Job.Run.LoadRepo(ctx); errors.Is(err, util.ErrNotExist) {
+		return nil, nil, ErrNoSecureFiles
+	} else if err != nil {
 		return nil, nil, err
 	}
 	f, err := actions_model.GetSecureFileForRepo(ctx, task.Job.Run.Repo, name)
@@ -62,19 +68,28 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	return f, content, nil
 }
 
-// withSecureFileMasks adds the content of the job's maskable secure files to secrets, so that the runner masks them
-// like the secrets.
-func withSecureFileMasks(ctx context.Context, job *actions_model.ActionRunJob, secrets map[string]string) error {
+// withSecureFileMasks adds the content of the maskable secure files of the job of task to secrets, so that the runner
+// masks them like the secrets, and records it (the job can read them from the secrets context).
+func withSecureFileMasks(ctx context.Context, task *actions_model.ActionTask, job *actions_model.ActionRunJob, secrets map[string]string) error {
 	if ok, err := SecureFilesJob(job); err != nil || !ok {
 		return err
 	}
 	if err := job.Run.LoadRepo(ctx); err != nil {
 		return err
 	}
-	masks, err := actions_model.SecureFileMasks(ctx, job.Run.Repo)
+	masks, ids, skipped, err := actions_model.SecureFileMasks(ctx, job.Run.Repo)
 	if err != nil {
 		log.Error("SecureFileMasks of repo %d: %v", job.Run.RepoID, err)
-		return fmt.Errorf("failure to fetch secure files")
+		return errors.New("failure to fetch secure files")
+	}
+	if len(skipped) > 0 {
+		log.Warn("Task %d: secure files %v are not masked, over the budget of %d bytes", task.ID, skipped, actions_model.SecureFileMaskBudget)
+	}
+	if len(ids) == 0 && len(skipped) == 0 {
+		return nil
+	}
+	if err := actions_model.RecordSecureFileMasks(ctx, task, ids, skipped); err != nil {
+		return fmt.Errorf("RecordSecureFileMasks: %w", err)
 	}
 	maps.Copy(secrets, masks)
 	return nil

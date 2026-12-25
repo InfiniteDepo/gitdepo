@@ -635,11 +635,11 @@ func registerRoutes(m *web.Route) {
 	}
 
 	// secure files of a repository or an organization (never of a user)
-	addSettingsSecureFilesRoutes := func() {
+	addSettingsSecureFilesRoutes := func(notArchived func(*context.Context)) {
 		m.Group("/secure_files", func() {
 			m.Get("", repo_setting.SecureFiles)
-			m.Post("", repo_setting.SecureFilePost)
-			m.Post("/{filename}/delete", repo_setting.SecureFileDeletePost)
+			m.Post("", notArchived, repo_setting.SecureFilePost)
+			m.Post("/{filename}/delete", notArchived, repo_setting.SecureFileDeletePost)
 		})
 	}
 
@@ -1431,7 +1431,7 @@ func registerRoutes(m *web.Route) {
 					m.Combo("/retention").Get(org_setting.ActionsRetention).Post(org_setting.ActionsRetentionPost)
 					addSettingsRunnersRoutes()
 					addSettingsSecretsRoutes()
-					addSettingsSecureFilesRoutes()
+					addSettingsSecureFilesRoutes(func(*context.Context) {})
 					addSettingsVariablesRoutes()
 					// writes in an archived organization are refused for every route (context.IsArchivedOrgWrite)
 					addSettingsEnvironmentsRoutes(func(*context.Context) {})
@@ -1677,7 +1677,7 @@ func registerRoutes(m *web.Route) {
 				m.Combo("/runs/delete").Get(repo_setting.ActionsDeleteRuns).Post(context.RepoMustNotBeArchived(), repo_setting.ActionsDeleteRunsPost)
 				addSettingsRunnersRoutes()
 				addSettingsSecretsRoutes()
-				addSettingsSecureFilesRoutes()
+				addSettingsSecureFilesRoutes(context.RepoMustNotBeArchived())
 				addSettingsVariablesRoutes()
 				addSettingsEnvironmentsRoutes(context.RepoMustNotBeArchived())
 			}, actions.MustEnableActions)

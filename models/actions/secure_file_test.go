@@ -4,12 +4,14 @@
 package actions
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/test"
 	"forgejo.org/modules/util"
 
 	"github.com/stretchr/testify/assert"
@@ -68,14 +70,21 @@ func TestSecureFiles(t *testing.T) {
 	_, err = GetSecureFileForRepo(ctx, other, "other.txt")
 	require.ErrorIs(t, err, ErrSecureFileNotFound)
 
-	// masks: the text files only (the repository's key.pem is binary now, its owner's is text)
-	masks, err := SecureFileMasks(ctx, repo)
+	// masks: the text files only (the repository's key.pem is binary now), without the owner's key.pem, which the
+	// repository's shadows
+	masks, ids, skipped, err := SecureFileMasks(ctx, repo)
 	require.NoError(t, err)
-	values := []string{}
-	for _, v := range masks {
-		values = append(values, v)
-	}
-	assert.ElementsMatch(t, []string{"org-key", "org-text"}, values)
+	orgText := unittest.AssertExistsAndLoadBean(t, &ActionSecureFile{OwnerID: repo.OwnerID, Name: "other.txt"})
+	assert.Equal(t, map[string]string{SecureFileMaskPrefix + strconv.FormatInt(orgText.ID, 10): "org-text"}, masks)
+	assert.Equal(t, []int64{orgText.ID}, ids)
+	assert.Empty(t, skipped)
+	// over the budget a file is skipped
+	defer test.MockVariableValue(&SecureFileMaskBudget, orgText.Size-1)()
+	masks, ids, skipped, err = SecureFileMasks(ctx, repo)
+	require.NoError(t, err)
+	assert.Empty(t, masks)
+	assert.Empty(t, ids)
+	assert.Equal(t, []int64{orgText.ID}, skipped)
 
 	files, count, err := FindSecureFiles(ctx, repo.OwnerID, 0, db.ListOptions{})
 	require.NoError(t, err)
