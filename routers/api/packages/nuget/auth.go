@@ -31,7 +31,7 @@ type nugetAuthenticationResult struct {
 }
 
 // Scope, Reducer, ExpiresAt and AccessTokenID answer as the access token method's result does, so the token is
-// held to its scope and restrictions whichever header carried it.
+// held to its scope and expiry, as with the access token method.
 func (r *nugetAuthenticationResult) Scope() optional.Option[auth_model.AccessTokenScope] {
 	return optional.Some(r.token.Scope)
 }
@@ -64,11 +64,12 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		return &auth.AuthenticationNotAttempted{}
 	}
 	token, err := auth_model.GetAccessTokenBySHA(req.Context(), apiKey)
-	if err != nil {
-		if !auth_model.IsErrAccessTokenNotExist(err) && !auth_model.IsErrAccessTokenEmpty(err) && !auth_model.IsErrAccessTokenExpired(err) {
-			return &auth.AuthenticationError{Error: fmt.Errorf("nuget auth GetAccessTokenBySHA: %w", err)}
-		}
+	if auth_model.IsErrAccessTokenExpired(err) {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: &auth.CredentialOwnerError{Err: err}}
+	} else if auth_model.IsErrAccessTokenNotExist(err) || auth_model.IsErrAccessTokenEmpty(err) {
 		return &auth.AuthenticationAttemptedIncorrectCredential{Error: err}
+	} else if err != nil {
+		return &auth.AuthenticationError{Error: fmt.Errorf("nuget auth GetAccessTokenBySHA: %w", err)}
 	}
 
 	u, err := auth.AccessTokenUser(req.Context(), token)
@@ -79,7 +80,7 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 	}
 
 	if err := authz.CheckScopePolicyInUse(u, token.Scope, token.ReachesAllRepos()); errors.Is(err, authz.ErrScopePolicyEnforced) {
-		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("%w; replace it with a token that follows the policy", err), UserID: u.ID}
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: &auth.CredentialOwnerError{Err: fmt.Errorf("%w; replace it with a token that follows the policy", err)}, UserID: u.ID}
 	} else if err != nil {
 		return &auth.AuthenticationError{Error: fmt.Errorf("nuget auth CheckScopePolicyInUse: %w", err)}
 	}

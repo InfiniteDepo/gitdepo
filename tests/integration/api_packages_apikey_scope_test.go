@@ -74,6 +74,22 @@ func TestPackageAPIKeyHonoursTokenScope(t *testing.T) {
 		})
 	}
 
+	t.Run("conan login", func(t *testing.T) {
+		defer tests.PrintCurrentTest(t)()
+
+		// The login mints a token of the same scope: a read token's can't publish, and no package scope means no login.
+		req := NewRequest(t, "GET", root+"/conan/v1/users/authenticate")
+		addNuGetAPIKeyHeader(req, readToken)
+		minted := MakeRequest(t, req, http.StatusOK).Body.String()
+		require.NotEmpty(t, minted)
+
+		req = NewRequestWithJSON(t, "POST", root+"/conan/v1/conans/ConanPackage/1.2/forgejo/test/upload_urls", map[string]int64{"conanfile.py": 64}).
+			AddTokenAuth("Bearer " + minted)
+		MakeRequest(t, req, http.StatusUnauthorized)
+
+		do(t, "GET", "/conan/v1/users/authenticate", otherToken, nil, http.StatusUnauthorized)
+	})
+
 	t.Run("nuget with the scope", func(t *testing.T) {
 		defer tests.PrintCurrentTest(t)()
 
