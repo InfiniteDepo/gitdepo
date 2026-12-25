@@ -17306,6 +17306,82 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "The change is a push by the caller, so branch and tag protection, force-push rules (a move that is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing changes and the answer is 409 with the SHA it points at now.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Create, move or delete a branch or tag only if it points at the expected SHA",
+        "operationId": "repoUpdateGitRef",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "the ref without `refs/`, e.g. `heads/main` or `tags/v1.0`",
+            "name": "ref",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/UpdateGitRefOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/Reference"
+          },
+          "201": {
+            "$ref": "#/responses/Reference"
+          },
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "description": "The repository is a mirror, or the push was refused (protection, push rules, permissions)."
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/GitRefConflict"
+          },
+          "413": {
+            "$ref": "#/responses/quotaExceeded"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          },
+          "503": {
+            "description": "The repository's storage is being moved; retry later."
+          }
+        }
       }
     },
     "/repos/{owner}/{repo}/git/tags/{sha}": {
@@ -41335,6 +41411,22 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "GitRefConflict": {
+      "description": "GitRefConflict is the answer when a ref is not at the expected SHA",
+      "type": "object",
+      "properties": {
+        "current_sha": {
+          "description": "the SHA the ref points at now, empty when it does not exist",
+          "type": "string",
+          "x-go-name": "CurrentSHA"
+        },
+        "message": {
+          "type": "string",
+          "x-go-name": "Message"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "GitTreeResponse": {
       "description": "GitTreeResponse returns a git tree",
       "type": "object",
@@ -47492,6 +47584,23 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "UpdateGitRefOption": {
+      "description": "UpdateGitRefOption creates, moves or deletes a branch or tag only while it points at an expected SHA",
+      "type": "object",
+      "properties": {
+        "new_sha": {
+          "description": "the full SHA to point the ref at; empty or the zero ID deletes the ref",
+          "type": "string",
+          "x-go-name": "NewSHA"
+        },
+        "old_sha": {
+          "description": "the full SHA the ref must point at now; empty or the zero ID: the ref must not exist (create)",
+          "type": "string",
+          "x-go-name": "OldSHA"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "UpdateRepoAvatarOption": {
       "description": "UpdateRepoAvatarUserOption options when updating the repo avatar",
       "type": "object",
@@ -48948,6 +49057,12 @@
         "items": {
           "$ref": "#/definitions/GitHook"
         }
+      }
+    },
+    "GitRefConflict": {
+      "description": "GitRefConflict",
+      "schema": {
+        "$ref": "#/definitions/GitRefConflict"
       }
     },
     "GitTreeResponse": {
