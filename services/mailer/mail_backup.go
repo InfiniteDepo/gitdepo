@@ -5,10 +5,13 @@ package mailer
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"html"
+	"slices"
 
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/translation"
@@ -36,6 +39,21 @@ var SendSync = func(msg *Message) error {
 		return errors.New("the mail service is not enabled")
 	}
 	return Sender.Send(setting.MailService.FromEmail, []string{msg.To}, msg.ToMessage())
+}
+
+// FilterBackupRecipients keeps the users whose mail settings take backup notifications (NotifyEventBackup).
+func FilterBackupRecipients(ctx context.Context, users []*user_model.User) ([]*user_model.User, error) {
+	ids := make([]int64, 0, len(users))
+	for _, u := range users {
+		ids = append(ids, u.ID)
+	}
+	f, err := newEmailFilter(ctx, 0, ids...)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(users), func(u *user_model.User) bool {
+		return !f.ShouldEmail(u, user_model.NotifyEventBackup)
+	}), nil
 }
 
 // SendBackupNotification mails one backup notification to one address and waits for the result.

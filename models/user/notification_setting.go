@@ -37,6 +37,7 @@ const (
 	NotifyEventSecretAlert         NotifyEvent = "secret_alert"
 	NotifyEventVulnerabilityAlert  NotifyEvent = "vulnerability_alert" // new critical or high alerts of a repository I write to
 	NotifyEventDeployments         NotifyEvent = "deployments"         // a deployment waits for my review, mine was rejected or expired
+	NotifyEventBackup              NotifyEvent = "backup"              // a backup or restore event, to site admins and organization owners
 	// NotifyEventVulnerabilityMaybe is not a mail kind: ticked (Custom, see Ticked), the vulnerability alert
 	// notifications also list the "may be affected" alerts.
 	NotifyEventVulnerabilityMaybe NotifyEvent = "vulnerability_alert_maybe"
@@ -51,7 +52,7 @@ var AllNotifyEvents = []NotifyEvent{
 	NotifyEventIssueComment, NotifyEventIssueClosedReopened, NotifyEventMention, NotifyEventWatchNewIssue,
 	NotifyEventWatchNewPR, NotifyEventWatchRelease, NotifyEventWatchEveryComment, NotifyEventActionsFailed,
 	NotifyEventCredentialExpiry, NotifyEventSecretAlert, NotifyEventVulnerabilityAlert, NotifyEventVulnerabilityMaybe,
-	NotifyEventDeployments, NotifyEventOwnActions,
+	NotifyEventDeployments, NotifyEventBackup, NotifyEventOwnActions,
 }
 
 func (e NotifyEvent) IsValid() bool { return slices.Contains(AllNotifyEvents, e) }

@@ -157,7 +157,7 @@ var Fields = map[string][]string{
 	"backup_channel": {
 		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
 		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
-		"template_changed",
+		"template_changed", "url_changed",
 	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",

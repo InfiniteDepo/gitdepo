@@ -57,7 +57,7 @@ type ChannelConfig struct {
 	SiteAdmins bool     `json:"site_admins,omitempty"`
 	OrgOwners  bool     `json:"org_owners,omitempty"` // owners of the channel's organization
 	// http
-	URL              string       `json:"url,omitempty"`
+	URLEnc           string       `json:"url_enc,omitempty"` // a path or query can hold a token
 	ContentType      string       `json:"content_type,omitempty"`
 	Headers          []NamedValue `json:"headers,omitempty"`
 	SigningSecretEnc string       `json:"signing_secret_enc,omitempty"`

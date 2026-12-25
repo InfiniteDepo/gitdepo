@@ -39,6 +39,7 @@ type v18zzzzjcBackupNotificationDelivery struct {
 	StatusCode  int                `xorm:"NOT NULL DEFAULT 0"`
 	Class       string             `xorm:"VARCHAR(32) NOT NULL DEFAULT ''"`
 	Tries       int                `xorm:"NOT NULL DEFAULT 0"`
+	Sent        string             `xorm:"TEXT"`
 	NextUnix    timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 	CreatedUnix timeutil.TimeStamp `xorm:"INDEX NOT NULL DEFAULT 0"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`

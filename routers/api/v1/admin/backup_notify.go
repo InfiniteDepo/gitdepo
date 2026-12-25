@@ -20,7 +20,7 @@ import (
 func toAPIBackupChannel(ctx *context.APIContext, v *backup_notify.View) *api.BackupNotificationChannel {
 	c := &api.BackupNotificationChannel{
 		ID: v.ID, Name: v.Name, Type: v.Type, IsActive: v.IsActive, Addresses: v.Config.Addresses,
-		SiteAdmins: v.Config.SiteAdmins, OrgOwners: v.Config.OrgOwners, URL: v.Config.URL,
+		SiteAdmins: v.Config.SiteAdmins, OrgOwners: v.Config.OrgOwners, URL: v.URL, OrgID: v.OwnerID,
 		ContentType: v.Config.ContentType, HeaderNames: v.HeaderNames, SecretNames: v.SecretNames, Signed: v.Signed,
 		Template: v.Config.Template, Created: v.CreatedUnix.AsTime(), Updated: v.UpdatedUnix.AsTime(),
 	}

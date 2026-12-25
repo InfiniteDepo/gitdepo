@@ -9,8 +9,11 @@ import "time"
 // returned, only their names
 type BackupNotificationChannel struct {
 	ID int64 `json:"id"`
-	// the organization whose policies may use the channel, empty for an instance channel
-	Org      string `json:"org"`
+	// the organization whose policies may use the channel, empty for an instance channel (and for an organization in
+	// the trash, which org_id still names)
+	Org string `json:"org"`
+	// the organization's ID, 0 for an instance channel
+	OrgID    int64  `json:"org_id"`
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	IsActive bool   `json:"is_active"`
@@ -18,7 +21,7 @@ type BackupNotificationChannel struct {
 	Addresses  []string `json:"addresses"`
 	SiteAdmins bool     `json:"site_admins"`
 	OrgOwners  bool     `json:"org_owners"`
-	// http
+	// http: of the URL only scheme and host are shown
 	URL         string   `json:"url"`
 	ContentType string   `json:"content_type"`
 	HeaderNames []string `json:"header_names"`

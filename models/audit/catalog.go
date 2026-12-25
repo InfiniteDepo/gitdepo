@@ -137,6 +137,7 @@ var Actions = map[string]string{
 	"admin.dependency_graph.settings_changed":       CategoryAdmin,
 	"admin.backup_channel.created":                  CategoryAdmin,
 	"admin.backup_channel.deleted":                  CategoryAdmin,
+	"admin.backup_channel.tested":                   CategoryAdmin,
 	"admin.backup_channel.updated":                  CategoryAdmin,
 	"admin.log_shipping.created":                    CategoryAdmin,
 	"admin.log_shipping.deleted":                    CategoryAdmin,

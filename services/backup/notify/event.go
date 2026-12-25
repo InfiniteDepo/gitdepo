@@ -10,6 +10,7 @@ import (
 	"errors"
 	"strings"
 	"text/template"
+	"text/template/parse"
 	"time"
 
 	"forgejo.org/modules/json"
@@ -78,8 +79,21 @@ type Failure struct {
 	Error string `json:"error"`
 }
 
-// maxFailures is the most failures an event carries; a run with more is counted in its summary.
-const maxFailures = 100
+// Limits of an event: the most failures it carries (a run with more is counted in its summary), the longest text
+// of a field, and the longest event as stored (a MySQL TEXT holds 65535 bytes).
+const (
+	maxFailures = 100
+	maxText     = 1 << 10
+	maxData     = 60000
+)
+
+// capText cuts s to n bytes at a rune boundary.
+func capText(s string) string {
+	if len(s) <= maxText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxText], "")
+}
 
 func (e *Event) normalize() {
 	if e.Instance == "" {
@@ -91,12 +105,82 @@ func (e *Event) normalize() {
 	if len(e.Failures) > maxFailures {
 		e.Failures = e.Failures[:maxFailures]
 	}
+	e.Event, e.Instance, e.Policy.Name = capText(e.Event), capText(e.Instance), capText(e.Policy.Name)
+	e.Run.Status, e.Run.URL = capText(e.Run.Status), capText(e.Run.URL)
+	for i := range e.Failures {
+		f := &e.Failures[i]
+		f.Repo, f.Stage, f.Error = capText(f.Repo), capText(f.Stage), capText(f.Error)
+	}
+}
+
+// encode is the event as stored in a delivery: normalized, with failures left out until it fits.
+func (e *Event) encode() (string, error) {
+	e.normalize()
+	for {
+		b, err := json.Marshal(e)
+		if err != nil || len(b) <= maxData || len(e.Failures) == 0 {
+			return string(b), err
+		}
+		e.Failures = e.Failures[:len(e.Failures)/2]
+	}
 }
 
 // templateData is what a payload template sees: the event, plus the channel's named secrets.
 type templateData struct {
 	Event
 	Secrets map[string]string
+}
+
+// jsonText is a string already escaped for the inside of a JSON string. For a JSON content type, a template sees
+// every text as jsonText, so that a value with a quote can't add a key; the json function still writes it right.
+type jsonText string
+
+func (t jsonText) MarshalJSON() ([]byte, error) { return []byte(`"` + string(t) + `"`), nil }
+
+func escape(s string) jsonText {
+	b, _ := json.Marshal(s)
+	return jsonText(b[1 : len(b)-1])
+}
+
+// jsonTemplateData is templateData with every text escaped.
+type jsonTemplateData struct {
+	Event    jsonText `json:"event"`
+	Instance jsonText `json:"instance"`
+	Policy   struct {
+		ID   int64    `json:"id"`
+		Name jsonText `json:"name"`
+	} `json:"policy"`
+	Run struct {
+		ID         int64      `json:"id"`
+		Status     jsonText   `json:"status"`
+		StartedAt  *time.Time `json:"started_at"`
+		FinishedAt *time.Time `json:"finished_at"`
+		URL        jsonText   `json:"url"`
+	} `json:"run"`
+	Summary  Summary             `json:"summary"`
+	Failures []jsonFailure       `json:"failures"`
+	Secrets  map[string]jsonText `json:"-"`
+}
+
+type jsonFailure struct {
+	Repo  jsonText `json:"repo"`
+	Stage jsonText `json:"stage"`
+	Error jsonText `json:"error"`
+}
+
+func escapedData(ev *Event, secrets map[string]string) *jsonTemplateData {
+	d := &jsonTemplateData{Event: escape(ev.Event), Instance: escape(ev.Instance), Summary: ev.Summary,
+		Failures: make([]jsonFailure, 0, len(ev.Failures)), Secrets: make(map[string]jsonText, len(secrets))}
+	d.Policy.ID, d.Policy.Name = ev.Policy.ID, escape(ev.Policy.Name)
+	d.Run.ID, d.Run.Status, d.Run.URL = ev.Run.ID, escape(ev.Run.Status), escape(ev.Run.URL)
+	d.Run.StartedAt, d.Run.FinishedAt = ev.Run.StartedAt, ev.Run.FinishedAt
+	for _, f := range ev.Failures {
+		d.Failures = append(d.Failures, jsonFailure{escape(f.Repo), escape(f.Stage), escape(f.Error)})
+	}
+	for k, v := range secrets {
+		d.Secrets[k] = escape(v)
+	}
+	return d
 }
 
 var templateFuncs = template.FuncMap{
@@ -121,11 +205,67 @@ func parseTemplate(text string) (*template.Template, error) {
 	if err != nil {
 		return nil, util.NewInvalidArgumentErrorf("payload template: %v", err)
 	}
+	if len(t.Templates()) > 1 {
+		return nil, util.NewInvalidArgumentErrorf("payload template: define and block are not allowed")
+	}
+	if err := checkNodes(t.Tree.Root, false); err != nil {
+		return nil, err
+	}
 	return t, nil
 }
 
-// payload is the body sent for the event: the default JSON, or the template rendered with the secrets.
-func payload(tmpl string, ev *Event, secrets map[string]string) ([]byte, error) {
+// checkNodes bounds the time a template can take: no template calls, and a range only over the event's failures
+// (at most maxFailures), never nested.
+func checkNodes(n parse.Node, inRange bool) error {
+	switch n := n.(type) {
+	case *parse.ListNode:
+		if n == nil {
+			return nil
+		}
+		for _, c := range n.Nodes {
+			if err := checkNodes(c, inRange); err != nil {
+				return err
+			}
+		}
+	case *parse.TemplateNode:
+		return util.NewInvalidArgumentErrorf("payload template: template calls are not allowed")
+	case *parse.IfNode:
+		return checkBranch(&n.BranchNode, inRange)
+	case *parse.WithNode:
+		return checkBranch(&n.BranchNode, inRange)
+	case *parse.RangeNode:
+		if inRange || !rangesFailures(n.Pipe) {
+			return util.NewInvalidArgumentErrorf("payload template: range only over .Failures, and not nested")
+		}
+		return checkBranch(&n.BranchNode, true)
+	}
+	return nil
+}
+
+func checkBranch(b *parse.BranchNode, inRange bool) error {
+	if err := checkNodes(b.List, inRange); err != nil {
+		return err
+	}
+	return checkNodes(b.ElseList, inRange)
+}
+
+// rangesFailures reports whether the pipeline is just .Failures or $.Failures.
+func rangesFailures(p *parse.PipeNode) bool {
+	if len(p.Cmds) != 1 || len(p.Cmds[0].Args) != 1 {
+		return false
+	}
+	switch a := p.Cmds[0].Args[0].(type) {
+	case *parse.FieldNode:
+		return len(a.Ident) == 1 && a.Ident[0] == "Failures"
+	case *parse.VariableNode:
+		return len(a.Ident) == 2 && a.Ident[0] == "$" && a.Ident[1] == "Failures"
+	}
+	return false
+}
+
+// payload is the body sent for the event: the default JSON, or the template rendered with the secrets. For a JSON
+// content type the template sees escaped texts and must render valid JSON.
+func payload(tmpl, contentType string, ev *Event, secrets map[string]string) ([]byte, error) {
 	if tmpl == "" {
 		return json.Marshal(ev)
 	}
@@ -133,12 +273,23 @@ func payload(tmpl string, ev *Event, secrets map[string]string) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
+	var data any = templateData{Event: *ev, Secrets: secrets}
+	asJSON := isJSON(contentType)
+	if asJSON {
+		data = escapedData(ev, secrets)
+	}
 	var buf bytes.Buffer
-	if err := t.Execute(&limitedWriter{w: &buf, n: maxPayload}, templateData{Event: *ev, Secrets: secrets}); err != nil {
+	if err := t.Execute(&limitedWriter{w: &buf, n: maxPayload}, data); err != nil {
 		return nil, errTemplate
+	}
+	if asJSON && !json.Valid(buf.Bytes()) {
+		return nil, errNotJSON
 	}
 	return buf.Bytes(), nil
 }
+
+// errNotJSON is a template that rendered no valid JSON for a JSON content type.
+var errNotJSON = errors.New("the payload template does not render valid JSON")
 
 // errTemplate is a template that fails to render. Its own error is not kept: it can quote a secret's value.
 var errTemplate = errors.New("the payload template failed to render")
@@ -164,19 +315,27 @@ func ValidateTemplate(tmpl, contentType string, secretNames []string) error {
 	}
 	secrets := make(map[string]string, len(secretNames))
 	for _, n := range secretNames {
-		secrets[n] = "secret"
+		secrets[n] = `se"cret`
 	}
-	b, err := payload(tmpl, sampleEvent(EventBackupFailed), secrets)
-	if err != nil {
-		if errors.Is(err, errTemplate) {
-			return util.NewInvalidArgumentErrorf("the payload template fails on a sample event (unknown field or secret?)")
-		}
-		return err
-	}
-	if isJSON(contentType) && !json.Valid(b) {
+	ev := sampleEvent(EventBackupFailed)
+	ev.Failures = []Failure{{Repo: `org/re"po`, Stage: "upload", Error: `an "error"`}}
+	_, err := payload(tmpl, contentType, ev, secrets)
+	switch {
+	case errors.Is(err, errTemplate):
+		return util.NewInvalidArgumentErrorf("the payload template fails on a sample event (unknown field or secret?)")
+	case errors.Is(err, errNotJSON):
 		return util.NewInvalidArgumentErrorf("the payload template does not render valid JSON")
 	}
-	return nil
+	return err
+}
+
+// CheckTemplate checks only the form of a payload template (cheap, no rendering).
+func CheckTemplate(tmpl string) error {
+	if tmpl == "" {
+		return nil
+	}
+	_, err := parseTemplate(tmpl)
+	return err
 }
 
 func isJSON(contentType string) bool {

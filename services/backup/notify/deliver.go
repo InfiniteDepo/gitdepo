@@ -30,13 +30,14 @@ import (
 	"forgejo.org/modules/queue"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/mailer"
 	"forgejo.org/services/webhook"
 )
 
 // Retry policy: MaxTries tries, waiting 2, 4, 8 and 16 minutes between them (about 30 minutes in all).
 const (
-	MaxTries     = 5
+	MaxTries     = backup_model.MaxTries
 	firstBackoff = 2 * time.Minute
 	// staleSending is how long a try may take before another instance takes the delivery over
 	staleSending = 10 * time.Minute
@@ -61,6 +62,8 @@ const (
 	ClassSMTPTemporary   = "smtp temporary"
 	ClassSMTPPermanent   = "smtp permanent"
 	ClassChannelInactive = "channel inactive"
+	ClassChannelMissing  = "channel missing"
+	ClassInterrupted     = "interrupted"
 )
 
 // result is what one try gave: the class, a status code (HTTP or SMTP) and whether to try again.
@@ -117,10 +120,14 @@ func poll(ctx context.Context) {
 	}
 }
 
-// PushDue queues every delivery that is due now.
+// PushDue queues every delivery that is due now, and ends those an instance left with no try left.
 func PushDue(ctx context.Context) {
 	now := timeutil.TimeStampNow()
-	ids, err := backup_model.DueDeliveryIDs(ctx, now, now.Add(-int64(staleSending.Seconds())), pollBatch)
+	stale := now.Add(-int64(staleSending.Seconds()))
+	if err := backup_model.FailStaleDeliveries(ctx, now, stale, ClassInterrupted); err != nil {
+		log.Error("backup notification: stale deliveries: %v", err)
+	}
+	ids, err := backup_model.DueDeliveryIDs(ctx, now, stale, pollBatch)
 	if err != nil {
 		log.Error("backup notification: due deliveries: %v", err)
 		return
@@ -131,15 +138,20 @@ func PushDue(ctx context.Context) {
 }
 
 // Notify sends the event to each channel: one delivery per channel, in the history and queued. ref is the run or
-// restore job. It never waits for a delivery.
+// restore job. It never waits for a delivery; a channel that doesn't exist is an error, and nothing is sent.
 func Notify(ctx context.Context, channelIDs []int64, ev Event) error {
-	ev.normalize()
-	data, err := json.Marshal(ev)
+	data, err := ev.encode()
 	if err != nil {
 		return err
 	}
-	for _, id := range slices.Compact(slices.Sorted(slices.Values(channelIDs))) {
-		d := &backup_model.Delivery{ChannelID: id, Event: ev.Event, RefID: ev.Run.ID, Data: string(data)}
+	ids := slices.Compact(slices.Sorted(slices.Values(channelIDs)))
+	for _, id := range ids {
+		if _, err := backup_model.GetChannel(ctx, id); err != nil {
+			return err
+		}
+	}
+	for _, id := range ids {
+		d := &backup_model.Delivery{ChannelID: id, Event: ev.Event, RefID: ev.Run.ID, Data: data}
 		if err := backup_model.InsertDelivery(ctx, d); err != nil {
 			return err
 		}
@@ -149,19 +161,26 @@ func Notify(ctx context.Context, channelIDs []int64, ev Event) error {
 }
 
 // SendTest sends a test notification to the channel now and waits for the try. The delivery is in the history like
-// any other; a test is tried only once.
+// any other; a test is tried only once. It is recorded in the audit log before it is sent.
 func SendTest(ctx context.Context, channelID int64) (*backup_model.Delivery, error) {
 	ch, err := backup_model.GetChannel(ctx, channelID)
 	if err != nil {
 		return nil, err
 	}
-	ev := sampleEvent(EventTest)
-	ev.Policy.Name = ch.Name
-	data, err := json.Marshal(ev)
+	cfg, err := ch.ParseConfig()
 	if err != nil {
 		return nil, err
 	}
-	d := &backup_model.Delivery{ChannelID: ch.ID, Event: EventTest, Data: string(data)}
+	if err := recordChannel(ctx, "admin.backup_channel.tested", ch, cfg, nil); err != nil {
+		return nil, err
+	}
+	ev := sampleEvent(EventTest)
+	ev.Policy.Name = ch.Name
+	data, err := ev.encode()
+	if err != nil {
+		return nil, err
+	}
+	d := &backup_model.Delivery{ChannelID: ch.ID, Event: EventTest, Data: data}
 	if err := backup_model.InsertDelivery(ctx, d); err != nil {
 		return nil, err
 	}
@@ -187,8 +206,13 @@ func deliver(ctx context.Context, id int64) error {
 	if err != nil || d == nil {
 		return err
 	}
+	// the result is stored even when the caller goes away (a test request whose client disconnects)
+	finishCtx := context.WithoutCancel(ctx)
 	ch, err := backup_model.GetChannel(ctx, d.ChannelID)
-	if err != nil {
+	if errors.Is(err, util.ErrNotExist) {
+		d.Status, d.Class, d.StatusCode = backup_model.DeliveryFailed, ClassChannelMissing, 0
+		return backup_model.FinishTry(finishCtx, d)
+	} else if err != nil {
 		return err
 	}
 	res := send(ctx, ch, d)
@@ -206,7 +230,7 @@ func deliver(ctx context.Context, id int64) error {
 		// the class only: an error text can hold the URL, a header or a secret
 		log.Warn("backup notification %d (%s) to channel %q: %s, try %d, %s", d.ID, d.Event, ch.Name, res.class, d.Tries, d.Status)
 	}
-	return backup_model.FinishTry(ctx, d)
+	return backup_model.FinishTry(finishCtx, d)
 }
 
 func send(ctx context.Context, ch *backup_model.Channel, d *backup_model.Delivery) result {
@@ -222,7 +246,7 @@ func send(ctx context.Context, ch *backup_model.Channel, d *backup_model.Deliver
 		return result{class: ClassConfig}
 	}
 	if ch.Type == backup_model.ChannelEmail {
-		return sendEmail(ctx, ch, cfg, ev)
+		return sendEmail(ctx, ch, cfg, d, ev)
 	}
 	return sendHTTP(ctx, cfg, d, ev)
 }
@@ -236,11 +260,15 @@ func sendHTTP(ctx context.Context, cfg *backup_model.ChannelConfig, d *backup_mo
 		}
 		secrets[s.Name] = v
 	}
-	body, err := payload(cfg.Template, ev, secrets)
+	body, err := payload(cfg.Template, cfg.ContentType, ev, secrets)
 	if err != nil {
 		return result{class: ClassTemplate}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.URL, bytes.NewReader(body))
+	target, err := decrypt(cfg.URLEnc)
+	if err != nil {
+		return result{class: ClassConfig}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return result{class: ClassConfig}
 	}
@@ -260,6 +288,10 @@ func sendHTTP(ctx context.Context, cfg *backup_model.ChannelConfig, d *backup_mo
 			return result{class: ClassConfig}
 		}
 		req.Header.Set("X-Hub-Signature-256", "sha256="+Sign([]byte(key), body))
+		// with the time signed too, a receiver can refuse a replayed request
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set("X-Backup-Timestamp", ts)
+		req.Header.Set("X-Backup-Signature-256", "sha256="+Sign([]byte(key), append([]byte(ts+"."), body...)))
 	}
 
 	transport := webhook.OutboundTransport()
@@ -313,7 +345,7 @@ func classifyHTTPError(err error) result {
 	}
 }
 
-func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.ChannelConfig, ev *Event) result {
+func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.ChannelConfig, d *backup_model.Delivery, ev *Event) result {
 	if setting.MailService == nil {
 		return result{class: ClassMailDisabled}
 	}
@@ -332,13 +364,30 @@ func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.
 	for _, f := range ev.Failures {
 		m.Failures = append(m.Failures, mailer.BackupMailFailure{Repo: f.Repo, Stage: f.Stage, Error: f.Error})
 	}
-	// a temporary error stops this try: the next one mails every recipient again
+	// a temporary error stops this try; the next one mails only the recipients not mailed yet
+	var sent []string
+	_ = json.Unmarshal([]byte(d.Sent), &sent)
+	defer func() {
+		b, _ := json.Marshal(sent)
+		d.Sent = string(b)
+	}()
 	for _, addr := range to {
+		h := addressHash(addr)
+		if slices.Contains(sent, h) {
+			continue
+		}
 		if err := mailer.SendBackupNotification(addr, m); err != nil {
 			return classifyMailError(err)
 		}
+		sent = append(sent, h)
 	}
 	return result{class: ClassOK}
+}
+
+// addressHash names a recipient in the delivery row without storing the address.
+func addressHash(addr string) string {
+	h := sha256.Sum256([]byte(strings.ToLower(addr)))
+	return hex.EncodeToString(h[:8])
 }
 
 func classifyMailError(err error) result {
@@ -365,7 +414,8 @@ func usable(u *user_model.User) bool {
 	return u.IsActive && !u.ProhibitLogin && u.Email != ""
 }
 
-// recipients are the channel's addresses, the usable site admins and the owners of the channel's organization.
+// recipients are the channel's addresses, and the usable site admins and owners of the channel's organization who
+// want backup mail.
 func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.ChannelConfig) ([]string, error) {
 	to := slices.Clone(cfg.Addresses)
 	var users []*user_model.User
@@ -386,8 +436,13 @@ func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model
 		}
 		users = append(users, team.Members...)
 	}
+	users = slices.DeleteFunc(users, func(u *user_model.User) bool { return !usable(u) })
+	users, err := mailer.FilterBackupRecipients(ctx, users)
+	if err != nil {
+		return nil, err
+	}
 	for _, u := range users {
-		if usable(u) && !slices.ContainsFunc(to, func(a string) bool { return strings.EqualFold(a, u.Email) }) {
+		if !slices.ContainsFunc(to, func(a string) bool { return strings.EqualFold(a, u.Email) }) {
 			to = append(to, u.Email)
 		}
 	}

@@ -41,7 +41,10 @@ var (
 )
 
 // reservedHeaders are set by the sender itself.
-var reservedHeaders = []string{"Content-Type", "Content-Length", "Host", "X-Hub-Signature-256", "X-Backup-Event", "X-Backup-Delivery"}
+var reservedHeaders = []string{
+	"Content-Type", "Content-Length", "Host", "X-Hub-Signature-256", "X-Backup-Event", "X-Backup-Delivery",
+	"X-Backup-Timestamp", "X-Backup-Signature-256",
+}
 
 // NameValue is a header or named secret as entered. An empty value keeps the stored value of that name.
 type NameValue struct{ Name, Value string }
@@ -66,10 +69,12 @@ type Input struct {
 	Template      *string
 }
 
-// View is a channel as shown: never a header value or secret, only their names.
+// View is a channel as shown: never a header value or secret, only their names, and of the URL only scheme and
+// host (its path or query can hold a token).
 type View struct {
 	*backup_model.Channel
 	Config      *backup_model.ChannelConfig
+	URL         string
 	HeaderNames []string
 	SecretNames []string
 	Signed      bool
@@ -90,6 +95,9 @@ func toView(c *backup_model.Channel) (*View, error) {
 		return nil, err
 	}
 	v := &View{Channel: c, Config: cfg, Signed: cfg.SigningSecretEnc != "", HeaderNames: []string{}, SecretNames: []string{}}
+	if origin := channelOrigin(cfg); origin != "" {
+		v.URL = origin + "/…"
+	}
 	for _, h := range cfg.Headers {
 		v.HeaderNames = append(v.HeaderNames, h.Name)
 	}
@@ -119,8 +127,25 @@ func ListViews(ctx context.Context) ([]*View, error) {
 func encrypt(v string) (string, error) { return secret.EncryptSecret(setting.SecretKey, v) }
 func decrypt(v string) (string, error) { return secret.DecryptSecret(setting.SecretKey, v) }
 
+// channelOrigin is the scheme and host of the channel's URL, "" for none.
+func channelOrigin(cfg *backup_model.ChannelConfig) string {
+	if cfg.URLEnc == "" {
+		return ""
+	}
+	u, err := decrypt(cfg.URLEnc)
+	if err != nil {
+		return ""
+	}
+	return audit_model.Origin(u)
+}
+
 // Save creates (id 0) or changes a channel, and records it in the audit log.
 func Save(ctx context.Context, id int64, in Input) (*backup_model.Channel, error) {
+	if in.Template != nil {
+		if err := CheckTemplate(*in.Template); err != nil {
+			return nil, err
+		}
+	}
 	var saved *backup_model.Channel
 	err := db.WithTx(ctx, func(ctx context.Context) error {
 		c := &backup_model.Channel{OwnerID: in.OwnerID, Type: in.Type, IsActive: true}
@@ -253,14 +278,28 @@ func applyHTTP(cfg, old *backup_model.ChannelConfig, in Input) error {
 	if in.Addresses != nil || in.SiteAdmins != nil || in.OrgOwners != nil {
 		return util.NewInvalidArgumentErrorf("an http channel has no addresses, site_admins or org_owners")
 	}
-	if in.URL != nil {
-		cfg.URL = strings.TrimSpace(*in.URL)
+	oldURL := ""
+	if old.URLEnc != "" {
+		var err error
+		if oldURL, err = decrypt(old.URLEnc); err != nil {
+			return err
+		}
 	}
-	if err := checkURL(cfg.URL); err != nil {
+	target := oldURL
+	if in.URL != nil {
+		target = strings.TrimSpace(*in.URL)
+	}
+	if err := checkURL(target); err != nil {
 		return err
 	}
+	if target != oldURL {
+		var err error
+		if cfg.URLEnc, err = encrypt(target); err != nil {
+			return err
+		}
+	}
 	// a new URL needs every stored value again, so that nobody can send the stored values to a place of their choice
-	newURL := old.URL != "" && cfg.URL != old.URL
+	newURL := oldURL != "" && target != oldURL
 	keep := !newURL
 	if in.ContentType != nil {
 		cfg.ContentType = strings.TrimSpace(*in.ContentType)
@@ -372,7 +411,8 @@ func namedValues(in []NameValue, stored []backup_model.NamedValue, keep bool, li
 			out = append(out, stored[i])
 			continue
 		}
-		if len(nv.Value) > MaxValueLength || strings.ContainsAny(nv.Value, "\r\n\x00") {
+		if len(nv.Value) > MaxValueLength || strings.ContainsAny(nv.Value, "\r\n\x00") ||
+			(what == "header" && !httpguts.ValidHeaderFieldValue(nv.Value)) {
 			return nil, util.NewInvalidArgumentErrorf("invalid value of the %s %s", what, name)
 		}
 		enc, err := encrypt(nv.Value)
@@ -398,7 +438,7 @@ func channelFields(c *backup_model.Channel, cfg *backup_model.ChannelConfig) map
 	for _, s := range cfg.Secrets {
 		secrets = append(secrets, s.Name)
 	}
-	f["endpoint"], f["content_type"], f["header_names"], f["secret_names"] = audit_model.Origin(cfg.URL), cfg.ContentType, headers, secrets
+	f["endpoint"], f["content_type"], f["header_names"], f["secret_names"] = channelOrigin(cfg), cfg.ContentType, headers, secrets
 	f["signed"], f["templated"] = cfg.SigningSecretEnc != "", cfg.Template != ""
 	return f
 }
@@ -411,6 +451,7 @@ func channelChanges(before *backup_model.Channel, old *backup_model.ChannelConfi
 		"secrets_changed":  !slices.Equal(old.Secrets, cfg.Secrets),
 		"signing_changed":  old.SigningSecretEnc != cfg.SigningSecretEnc,
 		"template_changed": old.Template != cfg.Template, // its text isn't recorded
+		"url_changed":      old.URLEnc != cfg.URLEnc,     // only its origin is
 	}
 	for k, v := range flags {
 		if v {
