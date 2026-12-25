@@ -5,6 +5,7 @@ package integration
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	auth_model "forgejo.org/models/auth"
 	repo_model "forgejo.org/models/repo"
@@ -270,6 +272,8 @@ func TestAPIRepoHistory(t *testing.T) {
 			// a page may skip at most MaxFollowSkip commits
 			get(t, fmt.Sprintf("/commits?path=new.txt&follow=true&limit=10&page=%d", api_repo.MaxFollowSkip/10+1)+noDetails, http.StatusOK, nil)
 			get(t, fmt.Sprintf("/commits?path=new.txt&follow=true&limit=10&page=%d", api_repo.MaxFollowSkip/10+2), http.StatusUnprocessableEntity, nil)
+			// a page whose skip overflows int is refused too, not served as page 1
+			get(t, fmt.Sprintf("/commits?path=new.txt&follow=true&limit=10&page=%d", math.MaxInt/5), http.StatusUnprocessableEntity, nil)
 		})
 
 		t.Run("commits between two refs", func(t *testing.T) {
@@ -350,7 +354,7 @@ func TestAPIRepoHistory(t *testing.T) {
 
 			t.Run("repeated paths", func(t *testing.T) {
 				batch := api.FileContentsBatch{}
-				get(t, "/file-contents?path=counter.txt&path=dir&path=counter.txt", http.StatusOK, &batch)
+				get(t, "/file-contents?path=counter.txt&path=dir&path=counter.txt&path=./counter.txt&path=dir/", http.StatusOK, &batch)
 				require.Len(t, batch.Files, 2)
 				assert.Equal(t, "counter.txt", batch.Files[0].Path)
 				assert.Equal(t, "dir", batch.Files[1].Path)
@@ -371,6 +375,18 @@ func TestAPIRepoHistory(t *testing.T) {
 				defer test.MockVariableValue(&setting.API.MaxResponseItems, 2)()
 				get(t, "/file-contents?path=a&path=b&path=c", http.StatusUnprocessableEntity, nil)
 			})
+		})
+
+		t.Run("timeout", func(t *testing.T) {
+			defer test.MockVariableValue(&git.HistoryTimeout, time.Nanosecond)()
+			for _, p := range []string{
+				"/file-contents?path=counter.txt&path=dir",
+				"/blame/blame.txt",
+				"/commits?path=new.txt&follow=true",
+			} {
+				resp := get(t, p, http.StatusServiceUnavailable, nil)
+				assert.Equal(t, "60", resp.Header.Get("Retry-After"), p)
+			}
 		})
 
 		t.Run("repository by ID", func(t *testing.T) {

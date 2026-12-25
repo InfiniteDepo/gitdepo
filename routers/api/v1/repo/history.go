@@ -56,8 +56,8 @@ func historyCommit(ctx *context.APIContext, gitRepo *git.Repository, ref string)
 	}
 	commit, err := gitRepo.GetCommit(ref)
 	if err != nil {
-		if !git.IsErrNotExist(err) {
-			historyError(ctx, "GetCommit", err)
+		if !git.IsErrNotExist(err) || gitRepo.Ctx.Err() != nil {
+			historyError(ctx, gitRepo.Ctx, "GetCommit", err)
 			return nil
 		}
 		ctx.NotFound()
@@ -66,9 +66,10 @@ func historyCommit(ctx *context.APIContext, gitRepo *git.Repository, ref string)
 	return commit
 }
 
-// historyError answers 503 with Retry-After when a git command ran out of time, else 500.
-func historyError(ctx *context.APIContext, name string, err error) {
-	if errors.Is(err, stdctx.DeadlineExceeded) {
+// historyError answers 503 with Retry-After when a git command ran out of time, else 500. gitCtx is the context
+// the git commands ran under: once it expired, git is killed and the error need not say why.
+func historyError(ctx *context.APIContext, gitCtx stdctx.Context, name string, err error) {
+	if errors.Is(err, stdctx.DeadlineExceeded) || errors.Is(gitCtx.Err(), stdctx.DeadlineExceeded) {
 		ctx.RespHeader().Set("Retry-After", "60")
 		ctx.Error(http.StatusServiceUnavailable, "", "the query took too long")
 		return
@@ -165,7 +166,7 @@ func GetBlame(ctx *context.APIContext) {
 
 	lines, commits, err := git.BlameLines(ctx, ctx.Repo().GitRepo.Path, commit.ID.String(), treePath, from, to)
 	if err != nil {
-		historyError(ctx, "BlameLines", err)
+		historyError(ctx, ctx, "BlameLines", err)
 		return
 	}
 	for _, l := range lines {
@@ -304,7 +305,7 @@ func GetCommitAncestry(ctx *context.APIContext) {
 	}
 	is, err := ctx.Repo().GitRepo.IsAncestor(a, b)
 	if err != nil {
-		historyError(ctx, "IsAncestor", err)
+		historyError(ctx, ctx, "IsAncestor", err)
 		return
 	}
 	ctx.JSON(http.StatusOK, &api.CommitAncestry{Ancestor: a, Descendant: b, IsAncestor: is})
@@ -354,7 +355,7 @@ func GetMergeBase(ctx *context.APIContext) {
 	}
 	base, err := ctx.Repo().GitRepo.MergeBaseOf(a, b)
 	if err != nil {
-		historyError(ctx, "MergeBaseOf", err)
+		historyError(ctx, ctx, "MergeBaseOf", err)
 		return
 	}
 	ctx.JSON(http.StatusOK, &api.MergeBase{Base: a, Head: b, MergeBase: base})
@@ -386,8 +387,9 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	// swagger:operation GET /repos/{owner}/{repo}/file-contents repository repoGetFileContentsBatch
 	// ---
 	// summary: Read many files and directories at one commit
-	// description: All paths are read at the commit the ref points to when the request starts, and a repeated path
-	//   is answered once. File contents count against the API's maximum blob size in the order asked; a file that
+	// description: All paths are read at the commit the ref points to when the request starts, and a path asked for
+	//   again (also spelled differently, as `./a`) is answered once, under its first spelling. File contents count
+	//   against the API's maximum blob size in the order asked; a file that
 	//   doesn't fit in what is left comes without content (`content_omitted`), while smaller later files still get
 	//   theirs. An LFS file is returned as its pointer text. A directory lists its entries, at most the API's tree
 	//   page size.
@@ -442,7 +444,7 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	defer cancel()
 	gitRepo, err := gitrepo.OpenRepository(gitCtx, repo)
 	if err != nil {
-		ctx.ServerError("OpenRepository", err)
+		historyError(ctx, gitCtx, "OpenRepository", err)
 		return
 	}
 	defer gitRepo.Close()
@@ -458,24 +460,25 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	budget := setting.API.DefaultMaxBlobSize
 	seen := make(map[string]bool, len(paths))
 	for _, p := range paths {
-		if seen[p] {
-			continue
+		treePath := files_service.CleanUploadFileName(p)
+		valid := treePath != "" || p == ""
+		if valid && seen[treePath] {
+			continue // the same path spelled again: read and charged once
 		}
-		seen[p] = true
+		seen[treePath] = valid
 		item := &api.FileContentsItem{Path: p}
 		result.Files = append(result.Files, item)
 
-		treePath := files_service.CleanUploadFileName(p)
-		if treePath == "" && p != "" {
+		if !valid {
 			item.Error = "invalid_path"
 			continue
 		}
 		entry, err := commit.GetTreeEntryByPath(treePath)
-		if git.IsErrNotExist(err) {
+		if git.IsErrNotExist(err) && gitCtx.Err() == nil {
 			item.Error = "not_found"
 			continue
 		} else if err != nil {
-			historyError(ctx, "GetTreeEntryByPath", err)
+			historyError(ctx, gitCtx, "GetTreeEntryByPath", err)
 			return
 		}
 		omit := false
@@ -492,13 +495,13 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 				item.Error = "invalid_path"
 				continue
 			}
-			historyError(ctx, "GetContents", err)
+			historyError(ctx, gitCtx, "GetContents", err)
 			return
 		}
 		item.Contents, item.ContentOmitted = contents, omit
 		if entry.IsDir() {
 			if item.Entries, item.EntriesTruncated, err = treeEntries(commit, repo.APIURL(), treePath); err != nil {
-				historyError(ctx, "treeEntries", err)
+				historyError(ctx, gitCtx, "treeEntries", err)
 				return
 			}
 		}
@@ -551,11 +554,11 @@ func getFollowedCommits(ctx *context.APIContext, sha, treePath, not string, page
 		ctx.Error(http.StatusUnprocessableEntity, "", "invalid path")
 		return
 	}
-	skip := (page - 1) * pageSize
-	if skip > MaxFollowSkip {
+	if page-1 > MaxFollowSkip/max(pageSize, 1) { // before multiplying: a huge page would overflow
 		ctx.Error(http.StatusUnprocessableEntity, "", fmt.Sprintf("with follow, a page can skip at most %d commits", MaxFollowSkip))
 		return
 	}
+	skip := (page - 1) * pageSize
 	if !common.ChargeHeavyAPI(ctx) {
 		return
 	}
@@ -565,7 +568,7 @@ func getFollowedCommits(ctx *context.APIContext, sha, treePath, not string, page
 	}
 	commits, hasMore, err := ctx.Repo().GitRepo.CommitsByFileFollow(commit.ID.String(), treePath, skip, pageSize)
 	if err != nil {
-		historyError(ctx, "CommitsByFileFollow", err)
+		historyError(ctx, ctx, "CommitsByFileFollow", err)
 		return
 	}
 	if page == 1 && len(commits) == 0 {

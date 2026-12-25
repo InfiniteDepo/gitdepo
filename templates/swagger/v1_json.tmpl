@@ -16590,7 +16590,7 @@
     },
     "/repos/{owner}/{repo}/file-contents": {
       "get": {
-        "description": "All paths are read at the commit the ref points to when the request starts, and a repeated path is answered once. File contents count against the API's maximum blob size in the order asked; a file that doesn't fit in what is left comes without content (`content_omitted`), while smaller later files still get theirs. An LFS file is returned as its pointer text. A directory lists its entries, at most the API's tree page size.",
+        "description": "All paths are read at the commit the ref points to when the request starts, and a path asked for again (also spelled differently, as `./a`) is answered once, under its first spelling. File contents count against the API's maximum blob size in the order asked; a file that doesn't fit in what is left comes without content (`content_omitted`), while smaller later files still get theirs. An LFS file is returned as its pointer text. A directory lists its entries, at most the API's tree page size.",
         "produces": [
           "application/json"
         ],
