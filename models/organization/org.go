@@ -516,6 +516,7 @@ func DeleteOrganization(ctx context.Context, org *Organization) error {
 		&OrgVerifiedDomain{OrgID: org.ID},
 		&user_model.Setting{UserID: org.ID, SettingKey: SettingKeyRequireVerifiedDomain},
 		&secret_model.Secret{OwnerID: org.ID},
+		&actions_model.ActionSecureFile{OwnerID: org.ID},
 		&actions_model.ActionVariable{OwnerID: org.ID},
 		&actions_model.ActionRunner{OwnerID: org.ID},
 		&actions_model.ActionRunnerToken{OwnerID: optional.Some(org.ID)},

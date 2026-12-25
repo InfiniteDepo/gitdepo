@@ -41,6 +41,42 @@
         }
       }
     },
+    "/actions/secure_files/{filename}": {
+      "get": {
+        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none. Every download is recorded in the audit log.\n",
+        "produces": [
+          "application/octet-stream"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Download a secure file of the job's repository or of its owner",
+        "operationId": "downloadActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "the content of the file",
+            "schema": {
+              "type": "file"
+            }
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/activitypub/actor": {
       "get": {
         "produces": [
@@ -5977,6 +6013,172 @@
           },
           "400": {
             "$ref": "#/responses/error"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/actions/secure_files": {
+      "get": {
+        "description": "Metadata only; the content of a secure file is never returned.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List the Actions secure files of an organization",
+        "operationId": "organizationListActionsSecureFiles",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFileList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/actions/secure_files/{filename}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Get the metadata of an Actions secure file of an organization",
+        "operationId": "organizationGetActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "put": {
+        "description": "The content is encrypted at rest and can only be downloaded by a running job, with its automatic token, through GET /actions/secure_files/{filename}.",
+        "consumes": [
+          "multipart/form-data"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Upload or replace an Actions secure file of an organization",
+        "operationId": "organizationPutActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "file",
+            "description": "the content",
+            "name": "file",
+            "in": "formData",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "what the file is for",
+            "name": "description",
+            "in": "formData"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "201": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete an Actions secure file of an organization",
+        "operationId": "organizationDeleteActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
           },
           "404": {
             "$ref": "#/responses/notFound"
@@ -14047,6 +14249,200 @@
           },
           "400": {
             "$ref": "#/responses/error"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/actions/secure_files": {
+      "get": {
+        "description": "Metadata only; the content of a secure file is never returned.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the Actions secure files of a repository",
+        "operationId": "repositoryListActionsSecureFiles",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFileList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/actions/secure_files/{filename}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get the metadata of an Actions secure file of a repository",
+        "operationId": "repositoryGetActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "put": {
+        "description": "The content is encrypted at rest and can only be downloaded by a running job, with its automatic token, through GET /actions/secure_files/{filename}.",
+        "consumes": [
+          "multipart/form-data"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Upload or replace an Actions secure file of a repository",
+        "operationId": "repositoryPutActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "file",
+            "description": "the content",
+            "name": "file",
+            "in": "formData",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "what the file is for",
+            "name": "description",
+            "in": "formData"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "201": {
+            "$ref": "#/responses/ActionSecureFile"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "repository"
+        ],
+        "summary": "Delete an Actions secure file of a repository",
+        "operationId": "repositoryDeleteActionsSecureFile",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the secure file",
+            "name": "filename",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
           },
           "404": {
             "$ref": "#/responses/notFound"
@@ -34548,6 +34944,55 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionSecureFile": {
+      "type": "object",
+      "title": "ActionSecureFile is the metadata of an Actions secure file; its content is never returned.",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "description": {
+          "type": "string",
+          "x-go-name": "Description"
+        },
+        "last_used_at": {
+          "description": "when a job last downloaded it; absent if never",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "LastUsed"
+        },
+        "name": {
+          "description": "the file's name",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "sha256": {
+          "description": "SHA-256 of the content, hex encoded",
+          "type": "string",
+          "x-go-name": "SHA256"
+        },
+        "size": {
+          "description": "size in bytes",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Size"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        },
+        "uploaded_by_id": {
+          "description": "ID of the user who uploaded the current content",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "UploadedByID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionTask": {
       "description": "ActionTask represents a ActionTask",
       "type": "object",
@@ -48458,6 +48903,28 @@
           "type": "integer",
           "format": "int64",
           "description": "Total number of runners matching the search criteria (excluding page and limit)"
+        }
+      }
+    },
+    "ActionSecureFile": {
+      "description": "ActionSecureFile",
+      "schema": {
+        "$ref": "#/definitions/ActionSecureFile"
+      }
+    },
+    "ActionSecureFileList": {
+      "description": "ActionSecureFileList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ActionSecureFile"
+        }
+      },
+      "headers": {
+        "X-Total-Count": {
+          "type": "integer",
+          "format": "int64",
+          "description": "The total number of secure files"
         }
       }
     },

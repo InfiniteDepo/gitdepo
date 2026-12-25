@@ -18,8 +18,12 @@ import (
 )
 
 func getSecretsOfTask(ctx context.Context, task *actions_model.ActionTask) (map[string]string, error) {
-	secrets, err := getSecretsOfJob(ctx, jobOfTask(task))
+	job := jobOfTask(task)
+	secrets, err := getSecretsOfJob(ctx, job)
 	if err != nil {
+		return nil, err
+	}
+	if err := withSecureFileMasks(ctx, job, secrets); err != nil {
 		return nil, err
 	}
 	secrets["GITHUB_TOKEN"] = task.Token

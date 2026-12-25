@@ -1,0 +1,76 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package misc
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"forgejo.org/models/actions"
+	"forgejo.org/modules/util"
+	actions_service "forgejo.org/services/actions"
+	"forgejo.org/services/context"
+)
+
+// DownloadActionsSecureFile answers the content of a secure file to the job that asks with its token
+func DownloadActionsSecureFile(ctx *context.APIContext) {
+	// swagger:operation GET /actions/secure_files/{filename} miscellaneous downloadActionsSecureFile
+	// ---
+	// summary: Download a secure file of the job's repository or of its owner
+	// description: >
+	//   Only the automatic actions token of a running job can be used
+	//   (<code>Authorization: Bearer $&#x7b;&#x7b; forgejo.token &#x7d;&#x7d;</code>). The repository's own file
+	//   of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get
+	//   none. Every download is recorded in the audit log.
+	// produces:
+	// - application/octet-stream
+	// parameters:
+	// - name: filename
+	//   in: path
+	//   description: name of the secure file
+	//   type: string
+	//   required: true
+	// responses:
+	//   "200":
+	//     description: the content of the file
+	//     schema:
+	//       type: file
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	hasTaskID, taskID := ctx.Authentication().ActionsTaskID().Get()
+	if !hasTaskID {
+		ctx.Error(http.StatusForbidden, "", "must use an automatic actions token")
+		return
+	}
+	task, err := actions.GetTaskByID(ctx, taskID)
+	if err != nil {
+		ctx.ServerError("GetTaskByID", err)
+		return
+	}
+	if !task.ActionsAvailable(ctx) {
+		ctx.NotFound()
+		return
+	}
+	f, content, err := actions_service.GetSecureFileForTask(ctx, task, ctx.Params("filename"))
+	switch {
+	case errors.Is(err, actions_service.ErrNoSecureFiles):
+		ctx.Error(http.StatusForbidden, "", err)
+		return
+	case errors.Is(err, util.ErrNotExist):
+		ctx.NotFound()
+		return
+	case err != nil:
+		ctx.ServerError("GetSecureFileForTask", err)
+		return
+	}
+	ctx.Resp.Header().Set("Content-Type", "application/octet-stream")
+	ctx.Resp.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	ctx.Resp.Header().Set("Cache-Control", "no-store")
+	ctx.Resp.Header().Set("X-Content-SHA256", f.SHA256)
+	ctx.Resp.WriteHeader(http.StatusOK)
+	_, _ = ctx.Resp.Write(content)
+}
