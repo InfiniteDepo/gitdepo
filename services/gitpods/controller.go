@@ -101,20 +101,22 @@ var shareLike = map[string]string{
 	setting.GitPodSharePersonal:  "u-%",
 }
 
-// routedCond matches the shares of col whose kind is in [git_pods] SHARE_KINDS.
-func routedCond(col string) builder.Cond {
+// shareCond matches the shares of col of any kind (gitpod.ShareKind checks the exact form).
+func shareCond(col string) builder.Cond {
 	cond := builder.NewCond()
-	for _, kind := range slices.Sorted(maps.Keys(setting.GitPods.ShareKinds)) {
+	for _, kind := range slices.Sorted(maps.Keys(shareLike)) {
 		cond = cond.Or(builder.Like{col, shareLike[kind]})
 	}
 	return cond
 }
 
-// routed keeps the shares of a kind routed to Git pods, sorted and once each.
-func routed(shares []string) []string {
-	shares = slices.DeleteFunc(shares, func(s string) bool { return !setting.GitPods.ShareKinds[gitpod.ShareKind(s)] })
+// kinds keeps the shares of a kind in kinds, sorted and once each.
+func kinds(shares []string, kinds map[string]bool) []string {
+	shares = slices.DeleteFunc(slices.Clone(shares), func(s string) bool { return !kinds[gitpod.ShareKind(s)] })
 	return slices.Compact(slices.Sorted(slices.Values(shares)))
 }
+
+var allKinds = map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true}
 
 // afterMovesRead runs between the reads of wantedShares, for tests of the order.
 var afterMovesRead = func() {}
@@ -122,25 +124,28 @@ var afterMovesRead = func() {}
 // wantedShares returns the shares of the kinds in [git_pods] SHARE_KINDS that need Git pods: every share a
 // repository is on (trashed repositories too, they can come back) and the target of every running move, so its pods
 // are ready at the switch. volumes adds the shares that only keep old copies of moved repositories: their PVC stays
-// until the copies are removed. The moves are read before the repositories: a switch between the reads then shows
-// its target in one or the other. A deleted owner's or project's share has no repository left, so its objects go.
-func wantedShares(ctx context.Context) (pods, volumes []string, err error) {
+// until the copies are removed. inUse is volumes over every kind of share: a PVC of a share that still holds data is
+// never deleted, also when its kind is no longer in SHARE_KINDS (it is used again when the kind comes back). The
+// moves are read before the repositories: a switch between the reads then shows its target in one or the other. A
+// deleted owner's or project's share has no repository left, so its objects go.
+func wantedShares(ctx context.Context) (pods, volumes, inUse []string, err error) {
 	var moving, kept []string
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(routedCond("target_share"))).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(shareCond("target_share"))).
 		Distinct("target_share").Find(&moving); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(routedCond("source_share"))).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(shareCond("source_share"))).
 		Distinct("source_share").Find(&kept); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	afterMovesRead()
-	if err := db.GetEngine(ctx).Table("repository").Where(routedCond("storage_share")).Distinct("storage_share").Find(&pods); err != nil {
-		return nil, nil, err
+	var repos []string
+	if err := db.GetEngine(ctx).Table("repository").Where(shareCond("storage_share")).Distinct("storage_share").Find(&repos); err != nil {
+		return nil, nil, nil, err
 	}
-	pods = routed(append(pods, moving...))
-	volumes = routed(append(slices.Clone(pods), kept...))
-	return pods, volumes, nil
+	all := append(append(repos, moving...), kept...)
+	pods = kinds(append(slices.Clone(repos), moving...), setting.GitPods.ShareKinds)
+	return pods, kinds(all, setting.GitPods.ShareKinds), kinds(all, allKinds), nil
 }
 
 // An object is deleted only once it was unwanted in gcRounds reconciles in a row over at least gcGrace, so a share
@@ -198,19 +203,21 @@ func due(kind Kind, names, keep []string) []string {
 // Reconcile makes the objects in the namespace match the wanted shares: it applies the PVC of each, and the key
 // Secret, Deployment and Service of each whose PVC can be used, records which shares have Git pods (git goes to them
 // only then), then deletes the pods, Services and Secrets of the other shares and the PVCs of shares that keep no data
-// any more, each after its grace. A share that fails doesn't stop the others; nothing is recorded or deleted after a
-// failure, nor when the wanted shares can't be read.
+// any more, each after its grace. A share that fails keeps its recorded state and its objects and doesn't stop the
+// others; nothing is recorded or deleted when the wanted shares can't be read.
 func Reconcile(ctx context.Context, c Client) error {
-	pods, volumes, err := wantedShares(ctx)
+	pods, volumes, inUse, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	var failed []string
 	bound := make(map[string]bool, len(volumes))
 	for _, share := range volumes {
 		stored, err := c.Apply(ctx, PVCs, gitpod.ServiceName(share), pvc(share))
 		if err != nil {
 			errs = append(errs, err)
+			failed = append(failed, share)
 			continue
 		}
 		status, _ := stored["status"].(map[string]any)
@@ -221,6 +228,9 @@ func Reconcile(ctx context.Context, c Client) error {
 	podNames := make([]string, 0, len(pods))
 	deployments := make(map[string]Object, len(pods))
 	for _, share := range pods {
+		if slices.Contains(failed, share) {
+			continue
+		}
 		if !bound[share] {
 			states[share] = repo_model.GitPodNoVolume
 			continue
@@ -228,19 +238,29 @@ func Reconcile(ctx context.Context, c Client) error {
 		stored, err := applyPods(ctx, c, share)
 		if err != nil {
 			errs = append(errs, err)
+			failed = append(failed, share)
 			continue
 		}
 		states[share] = repo_model.GitPodReady
 		podNames = append(podNames, gitpod.ServiceName(share))
 		deployments[share] = stored
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	if len(failed) > 0 {
+		// a share that failed keeps its state (and so its routing) until a reconcile gets through
+		rows, err := repo_model.FindGitPodShares(ctx)
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		for _, r := range rows {
+			if slices.Contains(failed, r.Share) && slices.Contains(pods, r.Share) {
+				states[r.Share] = r.State
+			}
+		}
 	}
 	// git leaves the pods before they are deleted
 	changed, err := repo_model.SetGitPodShares(ctx, states)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	for _, share := range changed {
 		if states[share] == repo_model.GitPodNoVolume {
@@ -249,10 +269,15 @@ func Reconcile(ctx context.Context, c Client) error {
 	}
 	hpaNames, pdbNames, err := scaleShares(ctx, c, deployments)
 	if err != nil {
-		return err
+		errs = append(errs, err)
 	}
-	volumeNames := make([]string, 0, len(volumes))
-	for _, share := range volumes {
+	for _, share := range failed {
+		podNames = append(podNames, gitpod.ServiceName(share))
+		hpaNames = append(hpaNames, gitpod.ServiceName(share))
+		pdbNames = append(pdbNames, gitpod.ServiceName(share))
+	}
+	volumeNames := make([]string, 0, len(inUse))
+	for _, share := range inUse {
 		volumeNames = append(volumeNames, gitpod.ServiceName(share))
 	}
 	// the pods before their volumes
@@ -263,7 +288,11 @@ func Reconcile(ctx context.Context, c Client) error {
 	}{{HPAs, hpaNames, true}, {PDBs, pdbNames, true}, {Deployments, podNames, false}, {Services, podNames, false}, {Secrets, podNames, false}, {PVCs, volumeNames, false}} {
 		names, err := c.List(ctx, gc.kind, selector())
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			if gc.kind == Deployments {
+				break // the volumes only after their pods are gone
+			}
+			continue
 		}
 		var gone []string
 		if gc.now {
@@ -274,11 +303,11 @@ func Reconcile(ctx context.Context, c Client) error {
 		for _, name := range gone {
 			log.Info("Git pods: delete %s %s", gc.kind.Resource, name)
 			if err := c.Delete(ctx, gc.kind, name); err != nil {
-				return err
+				errs = append(errs, err)
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // applyPods applies the share's key Secret, Deployment and Service and returns the Deployment as stored.
@@ -315,7 +344,7 @@ func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (
 		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)])
 		if err != nil {
 			errs = append(errs, err)
-			continue
+			hpaKept, pdbKept = true, true // kept until a reconcile gets through
 		}
 		if hpaKept {
 			hpas = append(hpas, gitpod.ServiceName(share))

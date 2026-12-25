@@ -386,7 +386,8 @@ spec:
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
-        variables.share.matches('^(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') && variables.obj.metadata.name == variables.name)
+        variables.share.matches(request.operation == 'DELETE' ? '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$' : '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') &&
+        variables.obj.metadata.name == variables.name)
       message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||

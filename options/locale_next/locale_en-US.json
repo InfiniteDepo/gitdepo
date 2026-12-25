@@ -842,7 +842,7 @@
 	"admin.storage.git_pods.help_no_idle": "Git over HTTP of each share listed here runs in its Git pods. Scaling to zero when idle is off.",
 	"admin.storage.git_pods.help_personal": "Personal shares are scaled to zero after %s without git traffic.",
 	"admin.storage.git_pods.help_personal_no_idle": "Personal shares are never scaled to zero.",
-	"admin.storage.git_pods.project": "Project or owner",
+	"admin.storage.git_pods.project": "Project or share owner",
 	"admin.storage.git_pods.state": "State",
 	"admin.storage.git_pods.state.ready": "Running",
 	"admin.storage.git_pods.state.scaled_to_zero": "Scaled to zero",

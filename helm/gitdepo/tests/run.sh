@@ -75,7 +75,7 @@ refused 'gitPods.shareKinds: unknown kind "projects"' "${pods[@]}" --set 'gitPod
 # every kind: the policy names each kind's shares, the instances get SHARE_KINDS
 out=$(render "${pods[@]}" --set 'gitPods.shareKinds={project,org_direct,personal}')
 for want in "-git-(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$')" \
-	"variables.share.matches('^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$')" \
+	"variables.share.matches(request.operation == 'DELETE' ? '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$' : '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$')" \
 	'value: "project,org_direct,personal"'; do
 	if ! grep -qF -- "$want" <<<"$out"; then
 		echo "FAIL: gitPods.shareKinds with every kind renders no $want"
@@ -85,6 +85,14 @@ done
 if out=$(helm template gitdepo-with-a-long-name "$chart" -n gitdepo -f "$tests/values-base.yaml" "${pods[@]}" 2>&1) ||
 	! grep -qF "needs a release name of at most 16 characters" <<<"$out"; then
 	echo "FAIL: a long release name with gitPods.enabled should be refused"
+	failed=1
+fi
+
+# project shares only: a DELETE still takes the names of every kind, so a kind taken off the list can be cleaned up
+out=$(render "${pods[@]}")
+want="variables.share.matches(request.operation == 'DELETE' ? '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)\$' : '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?)\$')"
+if ! grep -qF -- "$want" <<<"$out"; then
+	echo "FAIL: the policy should allow deletes of every kind's objects: no $want"
 	failed=1
 fi
 

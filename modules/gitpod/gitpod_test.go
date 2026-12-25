@@ -205,7 +205,8 @@ func TestShareKind(t *testing.T) {
 	for share, kind := range map[string]string{
 		"p-1": setting.GitPodShareProject, "p-12-o3": setting.GitPodShareProject,
 		"o-4-direct": setting.GitPodShareOrgDirect, "u-5": setting.GitPodSharePersonal,
-		"": "", "p-0": "", "p-1-x": "", "o-4": "", "o-4-direct-x": "", "u-": "", "u-05": "", "u-5-o1": "", "x-1": "",
+		"": "", "u-" + strings.Repeat("9", 62): "", "p-" + strings.Repeat("1", 40) + "-o" + strings.Repeat("1", 20): "",
+		"p-0": "", "p-1-x": "", "o-4": "", "o-4-direct-x": "", "u-": "", "u-05": "", "u-5-o1": "", "x-1": "",
 	} {
 		assert.Equal(t, kind, ShareKind(share), share)
 	}

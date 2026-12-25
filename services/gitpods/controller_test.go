@@ -44,6 +44,7 @@ type fakeKube struct {
 	scales   []string // name=replicas of every Scale
 	notReady bool
 	fail     string // Apply refuses objects of this name
+	noDelete string // Delete refuses the Deployment of this name
 	noScale  bool   // Scale fails
 	applies  int
 }
@@ -132,6 +133,9 @@ func (f *fakeKube) List(_ context.Context, kind Kind, selector string) ([]string
 func (f *fakeKube) Delete(_ context.Context, kind Kind, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if kind == Deployments && name == f.noDelete {
+		return errors.New("refused")
+	}
 	delete(f.objs[kind], name)
 	if kind == Deployments {
 		delete(f.replicas, name)
@@ -292,10 +296,21 @@ func TestReconcileShareKinds(t *testing.T) {
 	})
 
 	t.Run("kind turned off", func(t *testing.T) {
-		t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true}))
+		restore := test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})
 		require.NoError(t, Reconcile(ctx, kube))
-		assert.Empty(t, kube.names(Deployments))
+		for _, kind := range []Kind{Secrets, Deployments, Services} {
+			assert.Empty(t, kube.names(kind), kind.Resource)
+		}
 		assert.Empty(t, gitPodStates(t))
+		assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(PVCs), "the volume of a share with repositories stays")
+		pvcObj := kube.objs[PVCs]["gitdepo-git-o-3-direct"]
+
+		// turned on again, the same PVC is used
+		restore()
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(Deployments))
+		assert.Equal(t, pvcObj, kube.objs[PVCs]["gitdepo-git-o-3-direct"])
+		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodReady}, gitPodStates(t))
 	})
 }
 
@@ -442,7 +457,8 @@ func TestReconcileSwitchDuringRead(t *testing.T) {
 	assert.Contains(t, kube.names(PVCs), "gitdepo-git-p-1-o3")
 }
 
-// A share failing doesn't stop the others, and nothing is deleted or recorded after a failure.
+// A share failing doesn't stop the others: it keeps its recorded state and its objects, the other shares are applied,
+// recorded and deleted, and a refused delete doesn't stop the other deletes.
 func TestReconcileErrors(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	mockGitPodSettings(t)
@@ -450,13 +466,30 @@ func TestReconcileErrors(t *testing.T) {
 	ctx := t.Context()
 	setShare(t, 1, "p-1")
 	setShare(t, 3, "p-2")
+	setShare(t, 4, "p-4")
 	require.NoError(t, Reconcile(ctx, kube))
 	setShare(t, 3, "p-3")
+	setShare(t, 4, "")
 	kube.fail = "gitdepo-git-p-1"
+	kube.noDelete = "gitdepo-git-p-2"
 	require.ErrorContains(t, Reconcile(ctx, kube), "refused")
-	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-3", "the other shares are applied")
-	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-2", "nothing deleted")
-	assert.NotContains(t, gitPodStates(t), "p-3", "nothing recorded")
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-2", "gitdepo-git-p-3"}, kube.names(Deployments),
+		"the other shares are applied, the failing share keeps its pods, p-2's delete is refused")
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3"}, kube.names(Services), "the deletes go on after a refusal")
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3"}, kube.names(PVCs))
+	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "p-3": repo_model.GitPodReady}, gitPodStates(t),
+		"the failing share keeps its state")
+
+	// a share that fails before it ever had pods gets no state
+	setShare(t, 5, "p-5")
+	kube.fail = "gitdepo-git-p-5"
+	require.ErrorContains(t, Reconcile(ctx, kube), "refused")
+	assert.NotContains(t, gitPodStates(t), "p-5")
+	assert.Contains(t, gitPodStates(t), "p-1")
+
+	kube.fail, kube.noDelete = "", ""
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1", "gitdepo-git-p-3", "gitdepo-git-p-5"}, kube.names(Deployments))
 }
 
 // The Git pods get the main instances' git settings, through environment-to-ini as the image's entrypoint applies it.

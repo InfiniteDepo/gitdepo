@@ -37,7 +37,7 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if !azure && (opts.NFSServer == "" || opts.NFSPath == "") {
 		return errors.New("the local provider needs the NFS server and the exported path of the shares root")
 	}
-	_, volumes, err := wantedShares(ctx)
+	_, volumes, _, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}

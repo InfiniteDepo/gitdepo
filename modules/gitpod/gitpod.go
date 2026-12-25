@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"forgejo.org/modules/private"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -58,8 +59,12 @@ var shareKinds = []struct {
 }
 
 // ShareKind is the kind of a share that can have Git pods ([git_pods] SHARE_KINDS): a project share (p-<id> or
-// p-<id>-o<org>), an organization's direct share (o-<id>-direct) or a personal share (u-<id>); "" for any other.
+// p-<id>-o<org>), an organization's direct share (o-<id>-direct) or a personal share (u-<id>); "" for any other,
+// also one longer than a share name may be (repostorage.ValidShare).
 func ShareKind(share string) string {
+	if !repostorage.ValidShare(share) {
+		return ""
+	}
 	for _, k := range shareKinds {
 		if k.pattern.MatchString(share) {
 			return k.kind
