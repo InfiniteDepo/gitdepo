@@ -180,7 +180,7 @@
 				{{end}}
 
 				{{if .ShowSecurityTab}}
-					<a class="{{if .PageIsSecurity}}active {{end}}item" href="{{.RepoLink}}/security/{{if .ShowVulnAlerts}}alerts{{else}}secrets{{end}}">
+					<a class="{{if .PageIsSecurity}}active {{end}}item" href="{{.RepoLink}}/security/{{if .ShowVulnAlerts}}alerts{{else if .ShowSecretAlerts}}secrets{{else}}code-scanning{{end}}">
 						{{svg "octicon-shield"}} {{ctx.Locale.Tr "repo.security"}}
 						{{if .NumOpenSecurityAlerts}}
 							<span class="ui small label" id="security-open-alerts">{{CountFmt .NumOpenSecurityAlerts}}</span>

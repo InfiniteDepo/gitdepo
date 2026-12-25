@@ -1,0 +1,9 @@
+{{/* The severity label of a code scanning alert: the dot is the security severity (critical, high, medium, low) or, for a rule without one, the SARIF level (error, warning, note, none) */}}
+{{if eq . "critical"}}<span class="ui small red label vuln-severity">{{ctx.Locale.Tr "repo.security.severity.critical"}}</span>
+{{else if eq . "high"}}<span class="ui small label vuln-severity vuln-severity-high">{{ctx.Locale.Tr "repo.security.severity.high"}}</span>
+{{else if eq . "error"}}<span class="ui small label vuln-severity vuln-severity-high">{{ctx.Locale.Tr "repo.code_scanning.level.error"}}</span>
+{{else if eq . "medium"}}<span class="ui small label vuln-severity vuln-severity-moderate">{{ctx.Locale.Tr "repo.code_scanning.severity.medium"}}</span>
+{{else if eq . "warning"}}<span class="ui small label vuln-severity vuln-severity-moderate">{{ctx.Locale.Tr "repo.code_scanning.level.warning"}}</span>
+{{else if eq . "low"}}<span class="ui small label vuln-severity vuln-severity-neutral">{{ctx.Locale.Tr "repo.security.severity.low"}}</span>
+{{else if eq . "note"}}<span class="ui small label vuln-severity vuln-severity-neutral">{{ctx.Locale.Tr "repo.code_scanning.level.note"}}</span>
+{{else}}<span class="ui small label vuln-severity vuln-severity-neutral">{{ctx.Locale.Tr "repo.code_scanning.level.none"}}</span>{{end}}

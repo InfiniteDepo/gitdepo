@@ -1,0 +1,4 @@
+{{/* The text of a code scanning dismissal reason: the dot is the reason code */}}
+{{if eq . "false_positive"}}{{ctx.Locale.Tr "repo.code_scanning.reason.false_positive"}}
+{{else if eq . "wont_fix"}}{{ctx.Locale.Tr "repo.code_scanning.reason.wont_fix"}}
+{{else if eq . "used_in_tests"}}{{ctx.Locale.Tr "repo.code_scanning.reason.used_in_tests"}}{{end}}

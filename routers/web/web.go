@@ -2086,6 +2086,15 @@ func registerRoutes(m *web.Route) {
 			}, repo.MustScanSecrets)
 		}, repo.MustSeeSecretAlerts)
 
+		m.Group("/security/code-scanning", func() {
+			m.Get("", repo.CodeScanningAlerts)
+			m.Group("/{index}", func() {
+				m.Get("", repo.CodeScanningAlert)
+				m.Post("/dismiss", context.RepoMustNotBeArchived(), repo.CodeScanningAlertDismiss)
+				m.Post("/reopen", context.RepoMustNotBeArchived(), repo.CodeScanningAlertReopen)
+			})
+		}, repo.MustSeeCodeScanning)
+
 		m.Group("/activity_author_data", func() {
 			m.Get("", repo.ActivityAuthors)
 			m.Get("/{period}", repo.ActivityAuthors)

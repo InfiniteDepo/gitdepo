@@ -1,0 +1,45 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Semgrep OSS",
+          "semanticVersion": "1.90.0",
+          "rules": [
+            {
+              "id": "go.lang.security.audit.dangerous-exec-command.dangerous-exec-command",
+              "name": "go.lang.security.audit.dangerous-exec-command.dangerous-exec-command",
+              "shortDescription": {"text": "Semgrep Finding: go.lang.security.audit.dangerous-exec-command.dangerous-exec-command"},
+              "fullDescription": {"text": "Detected non-static command inside Command. Audit the input to 'exec.Command'."},
+              "defaultConfiguration": {"level": "error"},
+              "properties": {"precision": "very-high", "tags": ["CWE-78", "security"]}
+            },
+            {
+              "id": "go.lang.correctness.useless-eqeq.eqeq-is-bad",
+              "name": "go.lang.correctness.useless-eqeq.eqeq-is-bad",
+              "shortDescription": {"text": "Semgrep Finding: go.lang.correctness.useless-eqeq.eqeq-is-bad"},
+              "defaultConfiguration": {"level": "note"},
+              "properties": {"precision": "very-high", "tags": []}
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "go.lang.security.audit.dangerous-exec-command.dangerous-exec-command",
+          "message": {"text": "Detected non-static command inside Command.\nAudit the input to 'exec.Command'."},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "cmd/run.go", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 12, "startColumn": 9, "endLine": 12, "endColumn": 40}}}],
+          "fingerprints": {"matchBasedId/v1": "7d0f2bb3c0f1e5b9a4d6e8f2a1c3b5d7e9f0a2b4c6d8e0f1a3b5c7d9e1f3a5b7_0"}
+        },
+        {
+          "ruleId": "go.lang.correctness.useless-eqeq.eqeq-is-bad",
+          "message": {"text": "Useless comparison of x with itself."},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file:///home/runner/work/app/app/internal/check.go"}, "region": {"startLine": 30, "startColumn": 5}}}],
+          "fingerprints": {"matchBasedId/v1": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b_0"}
+        }
+      ]
+    }
+  ]
+}

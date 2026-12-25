@@ -1,0 +1,64 @@
+{
+  "version": "2.1.0",
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "fullName": "Trivy Vulnerability Scanner",
+          "informationUri": "https://github.com/aquasecurity/trivy",
+          "name": "Trivy",
+          "version": "0.56.2",
+          "rules": [
+            {
+              "id": "DS002",
+              "name": "Misconfiguration",
+              "shortDescription": {"text": "Image user should not be 'root'"},
+              "fullDescription": {"text": "Running containers with 'root' user can lead to a container escape situation."},
+              "defaultConfiguration": {"level": "error"},
+              "properties": {"precision": "very-high", "security-severity": "8.0", "tags": ["misconfiguration", "security", "HIGH"]}
+            },
+            {
+              "id": "DS026",
+              "name": "Misconfiguration",
+              "shortDescription": {"text": "No HEALTHCHECK defined"},
+              "defaultConfiguration": {"level": "note"},
+              "properties": {"precision": "very-high", "security-severity": "2.0", "tags": ["misconfiguration", "security", "LOW"]}
+            },
+            {
+              "id": "CVE-2026-00001",
+              "name": "LanguageSpecificPackageVulnerability",
+              "shortDescription": {"text": "example-lib: crafted input causes excessive memory use"},
+              "defaultConfiguration": {"level": "error"},
+              "properties": {"precision": "very-high", "security-severity": 9.8, "tags": ["vulnerability", "security", "CRITICAL"]}
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "DS002",
+          "ruleIndex": 0,
+          "level": "error",
+          "message": {"text": "Artifact: Dockerfile\nType: dockerfile\nSpecify at least 1 USER command in Dockerfile with non-root user as argument"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "Dockerfile", "uriBaseId": "ROOTPATH"}, "region": {"startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 1}}, "message": {"text": "Dockerfile"}}]
+        },
+        {
+          "ruleIndex": 1,
+          "level": "note",
+          "message": {"text": "Artifact: Dockerfile\nType: dockerfile\nAdd HEALTHCHECK instruction in your Dockerfile"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "Dockerfile", "uriBaseId": "ROOTPATH"}, "region": {"startLine": 1, "startColumn": 1, "endLine": 1, "endColumn": 1}}}]
+        },
+        {
+          "ruleId": "CVE-2026-00001",
+          "ruleIndex": 2,
+          "level": "error",
+          "message": {"text": "Package: example-lib\nInstalled Version: 1.2.3\nFixed Version: 1.2.4"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "go.mod", "uriBaseId": "ROOTPATH"}, "region": {"startLine": 7, "startColumn": 1, "endLine": 7, "endColumn": 1}}}]
+        }
+      ],
+      "columnKind": "utf16CodeUnits",
+      "originalUriBaseIds": {"ROOTPATH": {"uri": "file:///"}}
+    }
+  ]
+}

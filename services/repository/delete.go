@@ -15,6 +15,7 @@ import (
 	admin_model "forgejo.org/models/admin"
 	asymkey_model "forgejo.org/models/asymkey"
 	auth_model "forgejo.org/models/auth"
+	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -260,6 +261,9 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&secretscan_model.Scan{RepoID: repoID},
 			&secretscan_model.Alert{RepoID: repoID},
 			&secretscan_model.Location{RepoID: repoID},
+			&codescan_model.Analysis{RepoID: repoID},
+			&codescan_model.Alert{RepoID: repoID},
+			&codescan_model.Instance{RepoID: repoID},
 			&actions_model.ActionRunnerToken{RepoID: optional.Some(repoID)},
 			&auth_model.AccessTokenResourceRepo{RepoID: repoID},
 		); err != nil {
@@ -313,6 +317,9 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			return err
 		}
 		if err := db.DeleteResourceIndex(ctx, "secret_scanning_alert_index", repoID); err != nil {
+			return err
+		}
+		if err := db.DeleteResourceIndex(ctx, "code_scanning_alert_index", repoID); err != nil {
 			return err
 		}
 

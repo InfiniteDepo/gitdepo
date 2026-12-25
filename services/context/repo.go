@@ -17,6 +17,7 @@ import (
 
 	"forgejo.org/models"
 	"forgejo.org/models/actions"
+	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -1284,9 +1285,10 @@ func (ctx *Context) IsAlertAuditorView() bool {
 
 // setSecurityTab decides whether the repository header shows the Security tab and its count of open alerts: only for
 // someone who may see the alerts (a writer of the code, an admin, or an auditor reading). The count adds the open
-// vulnerability alerts (while the dependency graph is on) and the open secret alerts the viewer can see (while secret
-// scanning is on, or alerts are left from before it was turned off). Everyone else costs no query; the others one
-// count query for each kind, once per page view.
+// vulnerability alerts (while the dependency graph is on), the open secret alerts the viewer can see (while secret
+// scanning is on, or alerts are left from before it was turned off) and the open code scanning alerts of the default
+// branch (once something was uploaded). Everyone else costs no query; the others one count query for each kind, once
+// per page view, and code scanning one more query when something was uploaded.
 func (ctx *Context) setSecurityTab() {
 	if ctx.Repo.Repository == nil || !vulnerability_service.CanSeeAlerts(&ctx.Repo.Permission, ctx.IsAlertAuditorView()) {
 		return
@@ -1310,11 +1312,36 @@ func (ctx *Context) setSecurityTab() {
 		ctx.Data["SecretOpenCount"], ctx.Data["SecretClosedCount"] = secretOpen, secretClosed
 		open += secretOpen
 	}
-	if ctx.Data["ShowVulnAlerts"] == nil && ctx.Data["ShowSecretAlerts"] == nil {
+	if n, ok := ctx.codeScanningOpen(); ok {
+		ctx.Data["ShowCodeScanning"] = true
+		ctx.Data["NumOpenCodeScanningAlerts"] = n
+		open += n
+	}
+	if ctx.Data["ShowVulnAlerts"] == nil && ctx.Data["ShowSecretAlerts"] == nil && ctx.Data["ShowCodeScanning"] == nil {
 		return
 	}
 	ctx.Data["ShowSecurityTab"] = true
 	ctx.Data["NumOpenSecurityAlerts"] = open
+}
+
+// codeScanningOpen counts the open code scanning alerts of the default branch; ok is false while nothing was ever
+// uploaded, which costs one query.
+func (ctx *Context) codeScanningOpen() (int64, bool) {
+	has, err := codescan_model.HasAnalyses(ctx, ctx.Repo.Repository.ID)
+	if err != nil {
+		log.Error("look for code scanning analyses of repository %d: %v", ctx.Repo.Repository.ID, err)
+	}
+	if !has {
+		return 0, false
+	}
+	open, err := db.Count[codescan_model.Alert](ctx, &codescan_model.AlertSearchOptions{
+		RepoID: ctx.Repo.Repository.ID, Ref: git.BranchPrefix + ctx.Repo.Repository.DefaultBranch, State: codescan_model.StateOpen,
+	})
+	if err != nil {
+		log.Error("count the code scanning alerts of repository %d: %v", ctx.Repo.Repository.ID, err)
+		return 0, false
+	}
+	return open, true
 }
 
 // SecretScanningEnabled tells whether secret scanning is on for a repository. routers/init.go sets it: this package
