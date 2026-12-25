@@ -32,6 +32,9 @@ func getClientIP() string {
 	return strings.Fields(sshConnEnv)[0]
 }
 
+// InternalTimeout is how long an internal request may take.
+var InternalTimeout = 60 * time.Second
+
 func newInternalRequest(ctx context.Context, url, method string, body ...any) *httplib.Request {
 	url = fmt.Sprintf("http://forgejo-internal/%s", strings.TrimPrefix(url, "/"))
 	req := httplib.NewRequest(url, method).
@@ -53,6 +56,6 @@ func newInternalRequest(ctx context.Context, url, method string, body ...any) *h
 		log.Fatal("Too many arguments for newInternalRequest")
 	}
 
-	req.SetTimeout(10*time.Second, 60*time.Second)
+	req.SetTimeout(10*time.Second, InternalTimeout)
 	return req
 }

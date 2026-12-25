@@ -1,0 +1,241 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package integration
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"forgejo.org/models"
+	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
+	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/organization"
+	"forgejo.org/models/perm"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unit"
+	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/setting"
+	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
+	"forgejo.org/services/gitpods"
+	org_service "forgejo.org/services/org"
+	repo_service "forgejo.org/services/repository"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The main instance's own heavy git work for a repository in a project runs in the project's Git pod (here an
+// in-process `git-pod` handler): archive builds and raw diffs and patches give the same bytes as git run here, and a
+// request the main instance refuses never reaches the pod.
+func TestGitPodOps(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.RepoStorage.Layout, setting.RepoStorageByID)()
+		ctx := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		group, err := repo_model.CreateRepoGroup(ctx, org3, "opspod", "")
+		require.NoError(t, err)
+		repo, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+			Name: "api", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID, IsPrivate: true,
+		})
+		require.NoError(t, err)
+		share := repo.StorageShare
+		require.True(t, strings.HasPrefix(share, "p-"), share)
+
+		defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
+		var mu sync.Mutex
+		var ops []string
+		handler := gitpod.Handler(share)
+		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/op" {
+				v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
+				mu.Lock()
+				ops = append(ops, v.Get("op")+" "+v.Get("format")+v.Get("type"))
+				mu.Unlock()
+			}
+			handler.ServeHTTP(w, r)
+		}))
+		defer pod.Close()
+		defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
+		takeOps := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			got := ops
+			ops = nil
+			return got
+		}
+		_, err = repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+		require.NoError(t, err)
+
+		gitRepo, err := gitrepo.OpenRepository(ctx, repo)
+		require.NoError(t, err)
+		defer gitRepo.Close()
+		sha, err := gitRepo.GetBranchCommitID("main")
+		require.NoError(t, err)
+		local := func(f func(*bytes.Buffer) error) []byte {
+			var b bytes.Buffer
+			require.NoError(t, f(&b))
+			return b.Bytes()
+		}
+
+		session := loginUser(t, user2.Name)
+		token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeReadRepository)
+		apiRepo := "/api/v1/repos/" + org3.Name + "/opspod/api/-"
+		webRepo := "/" + org3.Name + "/opspod/api"
+
+		t.Run("permission denied makes no pod call", func(t *testing.T) {
+			takeOps()
+			MakeRequest(t, NewRequest(t, "GET", webRepo+"/archive/main.zip"), http.StatusNotFound)
+			MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+".diff"), http.StatusNotFound)
+			MakeRequest(t, NewRequest(t, "GET", apiRepo+"/archive/main.tar.gz"), http.StatusNotFound)
+			MakeRequest(t, NewRequest(t, "GET", apiRepo+"/git/commits/"+sha+".patch"), http.StatusNotFound)
+			assert.Empty(t, takeOps())
+
+			// a member who reads only the issues gets past the repository lookup, then the route refuses them
+			issues := &organization.Team{OrgID: org3.ID, Name: "opspod-issues", AccessMode: perm.AccessModeRead, Units: []*organization.TeamUnit{
+				{OrgID: org3.ID, Type: unit.TypeIssues, AccessMode: perm.AccessModeRead},
+			}}
+			require.NoError(t, models.NewTeam(ctx, issues))
+			require.NoError(t, models.AddTeamMemberByCooptation(ctx, issues, 5, user2.ID))
+			require.NoError(t, org_service.TeamAddRepository(ctx, issues, repo))
+			reader := loginUser(t, "user5")
+			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/issues"), http.StatusOK)
+			readerToken := getTokenForLoggedInUser(t, reader, auth_model.AccessTokenScopeReadRepository)
+			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/archive/main.zip"), http.StatusNotFound)
+			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+".diff"), http.StatusNotFound)
+			MakeRequest(t, NewRequest(t, "GET", apiRepo+"/archive/main.tar.gz").AddTokenAuth(readerToken), http.StatusForbidden)
+			MakeRequest(t, NewRequest(t, "GET", apiRepo+"/git/commits/"+sha+".patch").AddTokenAuth(readerToken), http.StatusForbidden)
+			assert.Empty(t, takeOps())
+		})
+
+		t.Run("archives", func(t *testing.T) {
+			for _, c := range []struct {
+				ext  string
+				want []byte
+			}{
+				{"zip", local(func(b *bytes.Buffer) error {
+					return gitRepo.CreateArchive(ctx, git.ZIP, b, setting.Repository.PrefixArchiveFiles, sha)
+				})},
+				{"tar.gz", local(func(b *bytes.Buffer) error {
+					return gitRepo.CreateArchive(ctx, git.TARGZ, b, setting.Repository.PrefixArchiveFiles, sha)
+				})},
+				{"bundle", local(func(b *bytes.Buffer) error { return gitRepo.CreateBundle(ctx, sha, b) })},
+			} {
+				resp := MakeRequest(t, NewRequest(t, "GET", apiRepo+"/archive/main."+c.ext).AddTokenAuth(token), http.StatusOK)
+				assert.Equal(t, c.want, resp.Body.Bytes(), c.ext)
+			}
+			assert.Equal(t, []string{"archive zip", "archive tar.gz", "bundle "}, takeOps())
+		})
+
+		t.Run("raw diff and patch", func(t *testing.T) {
+			for _, diffType := range []git.RawDiffType{git.RawDiffNormal, git.RawDiffPatch} {
+				want := local(func(b *bytes.Buffer) error { return git.GetRawDiff(gitRepo, sha, diffType, b) })
+				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+"."+string(diffType)), http.StatusOK)
+				assert.Equal(t, want, resp.Body.Bytes(), "web %s", diffType)
+				resp = MakeRequest(t, NewRequest(t, "GET", apiRepo+"/git/commits/"+sha+"."+string(diffType)).AddTokenAuth(token), http.StatusOK)
+				assert.Equal(t, want, resp.Body.Bytes(), "API %s", diffType)
+			}
+			assert.Equal(t, []string{"raw-diff diff", "raw-diff diff", "raw-diff patch", "raw-diff patch"}, takeOps())
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+strings.Repeat("f", 40)+".diff"), http.StatusNotFound)
+			assert.Len(t, takeOps(), 1)
+		})
+
+		t.Run("pull request diff and patch", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteIssue)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/b.txt", &api.CreateFileOptions{
+				FileOptions:   api.FileOptions{NewBranchName: "feature", Message: "b"},
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("b\n")),
+			}).AddTokenAuth(writeToken), http.StatusCreated)
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{
+				Head: "feature", Base: "main", Title: "feature",
+			}).AddTokenAuth(writeToken), http.StatusCreated)
+			pull := &api.PullRequest{}
+			DecodeJSON(t, resp, pull)
+			pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, Index: pull.Index})
+			takeOps()
+			for _, ext := range []string{"diff", "patch"} {
+				want := local(func(b *bytes.Buffer) error {
+					return gitRepo.GetDiffOrPatch(pr.MergeBase, pr.GetGitRefName(), b, ext == "patch", false)
+				})
+				link := fmt.Sprintf("/pulls/%d.%s", pull.Index, ext)
+				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+link), http.StatusOK)
+				assert.Equal(t, want, resp.Body.Bytes(), "web %s", ext)
+				resp = MakeRequest(t, NewRequest(t, "GET", apiRepo+link).AddTokenAuth(token), http.StatusOK)
+				assert.Equal(t, want, resp.Body.Bytes(), "API %s", ext)
+			}
+			assert.Equal(t, []string{"pull-diff diff", "pull-diff diff", "pull-diff patch", "pull-diff patch"}, takeOps())
+		})
+
+		t.Run("wiki raw diff", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/wiki/new", &api.CreateWikiPageOptions{
+				Title: "Home", ContentBase64: base64.StdEncoding.EncodeToString([]byte("wiki\n")),
+			}).AddTokenAuth(writeToken), http.StatusCreated)
+			wikiRepo, err := gitrepo.OpenWikiRepository(ctx, repo)
+			require.NoError(t, err)
+			defer wikiRepo.Close()
+			wikiSHA, err := wikiRepo.GetBranchCommitID(repo.GetWikiBranchName())
+			require.NoError(t, err)
+			takeOps()
+			want := local(func(b *bytes.Buffer) error { return git.GetRawDiff(wikiRepo, wikiSHA, git.RawDiffNormal, b) })
+			resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/wiki/commit/"+wikiSHA+".diff"), http.StatusOK)
+			assert.Equal(t, want, resp.Body.Bytes())
+			assert.Equal(t, []string{"raw-diff diff"}, takeOps(), "the wiki's folder on the pod")
+		})
+
+		t.Run("anonymous requests never wake the pods", func(t *testing.T) {
+			public, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+				Name: "web", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+			})
+			require.NoError(t, err)
+			require.Equal(t, share, public.StorageShare)
+			kube := &scaleKube{}
+			defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+			_, err = repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+			require.NoError(t, err)
+			defer func() {
+				_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+				require.NoError(t, err)
+			}()
+			publicAPI := "/api/v1/repos/" + org3.Name + "/opspod/web/-"
+			takeOps()
+			MakeRequest(t, NewRequest(t, "GET", publicAPI+"/archive/main.zip"), http.StatusOK)
+			MakeRequest(t, NewRequest(t, "GET", "/"+org3.Name+"/opspod/web/archive/main.tar.gz"), http.StatusOK)
+			assert.Empty(t, kube.scaled(), "not woken")
+			assert.Empty(t, takeOps(), "built in the main instance")
+
+			MakeRequest(t, NewRequest(t, "GET", publicAPI+"/archive/main.bundle").AddTokenAuth(token), http.StatusOK)
+			assert.Equal(t, []string{gitpod.ServiceName(share) + "=1"}, kube.scaled(), "a signed-in user's build wakes them")
+			assert.Equal(t, []string{"bundle "}, takeOps())
+		})
+
+		t.Run("pod down: the main instance runs it", func(t *testing.T) {
+			defer test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })()
+			want := local(func(b *bytes.Buffer) error { return git.GetRawDiff(gitRepo, sha, git.RawDiffPatch, b) })
+			resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+".patch"), http.StatusOK)
+			assert.Equal(t, want, resp.Body.Bytes())
+		})
+
+		t.Run("git pods off", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.GitPods.Enabled, false)()
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+".diff"), http.StatusOK)
+			assert.Empty(t, takeOps())
+		})
+	})
+}

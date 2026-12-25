@@ -25,12 +25,18 @@ var Backups = struct {
 	ProjectSnapshots             bool
 	ProjectSnapshotInterval      time.Duration
 	ProjectSnapshotRetentionDays int
+	// ProjectSnapshotWritePause is how long a scheduled snapshot waits to pause the writes of every repository of the
+	// project (their write locks, exclusively) so they are at one consistent point; 0 takes crash-consistent
+	// snapshots. ProjectSnapshotWritePauseMaxHold is the longest the writes stay paused.
+	ProjectSnapshotWritePause        time.Duration
+	ProjectSnapshotWritePauseMaxHold time.Duration
 }{
-	ProjectSnapshotInterval:      24 * time.Hour,
-	ProjectSnapshotRetentionDays: 14,
-	IncrementalInterval:          24 * time.Hour,
-	FullInterval:                 7 * 24 * time.Hour,
-	RetentionWeeks:               4,
+	ProjectSnapshotWritePauseMaxHold: 30 * time.Second,
+	ProjectSnapshotInterval:          24 * time.Hour,
+	ProjectSnapshotRetentionDays:     14,
+	IncrementalInterval:              24 * time.Hour,
+	FullInterval:                     7 * 24 * time.Hour,
+	RetentionWeeks:                   4,
 }
 
 // MaxProjectSnapshots is the most scheduled snapshots a project's share keeps: Azure allows 200 per share, the rest
@@ -62,6 +68,20 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 		if Backups.ProjectSnapshotInterval < time.Hour || Backups.ProjectSnapshotRetentionDays < 1 {
 			return errors.New("[backups] needs PROJECT_SNAPSHOT_INTERVAL of an hour or more and PROJECT_SNAPSHOT_RETENTION_DAYS of 1 or more")
 		}
+		if Backups.ProjectSnapshotWritePause, err = sec.Key("PROJECT_SNAPSHOT_WRITE_PAUSE").MustDuration(0); err != nil {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE: %w", err)
+		}
+		if Backups.ProjectSnapshotWritePauseMaxHold, err = sec.Key("PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD").MustDuration(30 * time.Second); err != nil {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD: %w", err)
+		}
+		// pushes wait for the pause (and are refused after [repository] STORAGE_MOVE_LOCK_TIMEOUT): keep it short
+		if Backups.ProjectSnapshotWritePause < 0 || Backups.ProjectSnapshotWritePause > time.Minute ||
+			Backups.ProjectSnapshotWritePauseMaxHold <= 0 || Backups.ProjectSnapshotWritePauseMaxHold > 5*time.Minute {
+			return errors.New("[backups] needs PROJECT_SNAPSHOT_WRITE_PAUSE between 0 and 1m and PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD above 0 and at most 5m")
+		}
+		if Backups.ProjectSnapshotWritePause > 0 && Backups.ProjectSnapshotWritePause+Backups.ProjectSnapshotWritePauseMaxHold >= RepoStorage.MoveLockTimeout {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE + PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD must be shorter than [repository] STORAGE_MOVE_LOCK_TIMEOUT (%v), or pushes are refused during a pause", RepoStorage.MoveLockTimeout)
+		}
 		// Azure keeps at most 200 snapshots per share; leave room for the operator's own
 		if kept := time.Duration(Backups.ProjectSnapshotRetentionDays) * 24 * time.Hour / Backups.ProjectSnapshotInterval; kept > MaxProjectSnapshots {
 			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_RETENTION_DAYS / PROJECT_SNAPSHOT_INTERVAL keeps %d snapshots per project, more than %d", kept, MaxProjectSnapshots)
@@ -70,7 +90,10 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 	if Backups.Storage, err = getStorage(rootCfg, "backups", "", sec); err != nil {
 		return err
 	}
-	return loadOffClusterBackupsFrom(rootCfg)
+	if err := loadOffClusterBackupsFrom(rootCfg); err != nil {
+		return err
+	}
+	return loadBackupProfilesFrom(rootCfg)
 }
 
 // OffClusterBackups is the opt-in copy of every bundle to a separate Azure Blob storage account
@@ -106,12 +129,9 @@ func loadOffClusterBackupsFrom(rootCfg ConfigProvider) (err error) {
 	return checkOffClusterStorage(c.Storage, Backups.Storage)
 }
 
-// checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
-// (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
-// allowed), or that is the storage account of the local bundles.
-// azureAccount names the storage account of an endpoint: host, port (the scheme's default if none) and path, which
+// endpointAccount names the storage account of an endpoint: host, port (the scheme's default if none) and path, which
 // holds the account on path-style endpoints such as Azurite's.
-func azureAccount(endpoint string) string {
+func endpointAccount(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return strings.ToLower(endpoint)
@@ -123,6 +143,29 @@ func azureAccount(endpoint string) string {
 	return strings.ToLower(u.Hostname() + ":" + port + "/" + strings.Trim(u.Path, "/"))
 }
 
+// Place names where an Azure Blob or S3 storage keeps its objects, however its endpoint is written: the type, the
+// account (endpointAccount) and the container or bucket. It is empty for local storage.
+func (storage *Storage) Place() string {
+	switch storage.Type {
+	case AzureBlobStorageType:
+		return "azureblob\x00" + endpointAccount(storage.AzureBlobConfig.Endpoint) + "\x00" + storage.AzureBlobConfig.Container
+	case MinioStorageType:
+		endpoint := storage.MinioConfig.Endpoint // host[:port]
+		if !strings.Contains(endpoint, "://") {
+			scheme := "http://"
+			if storage.MinioConfig.UseSSL {
+				scheme = "https://"
+			}
+			endpoint = scheme + endpoint
+		}
+		return "minio\x00" + endpointAccount(endpoint) + "\x00" + storage.MinioConfig.Bucket
+	}
+	return ""
+}
+
+// checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
+// (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
+// allowed), or that is the storage account of the local bundles.
 func checkOffClusterStorage(s, local *Storage) error {
 	if s.Type != AzureBlobStorageType {
 		return fmt.Errorf("[storage.backups_offcluster] STORAGE_TYPE must be %s, not %q", AzureBlobStorageType, s.Type)
@@ -134,7 +177,7 @@ func checkOffClusterStorage(s, local *Storage) error {
 	if strings.ContainsAny(cfg.Endpoint, "?#") {
 		return errors.New("[storage.backups_offcluster] AZURE_BLOB_ENDPOINT must not carry a query (a SAS token): it signs in with the default Azure credential, such as workload identity")
 	}
-	if local != nil && local.Type == AzureBlobStorageType && azureAccount(local.AzureBlobConfig.Endpoint) == azureAccount(cfg.Endpoint) {
+	if local != nil && local.Type == AzureBlobStorageType && endpointAccount(local.AzureBlobConfig.Endpoint) == endpointAccount(cfg.Endpoint) {
 		return errors.New("[storage.backups_offcluster] must be another storage account than the [backups] storage")
 	}
 	return nil

@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzoaIssueType struct {
+type v18zzzzmzdIssueType struct {
 	ID          int64              `xorm:"pk autoincr"`
 	OrgID       int64              `xorm:"UNIQUE(s) NOT NULL"`
 	Name        string             `xorm:"VARCHAR(50) NOT NULL"`
@@ -27,11 +27,11 @@ type v18zzzzoaIssueType struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
-func (v18zzzzoaIssueType) TableName() string {
+func (v18zzzzmzdIssueType) TableName() string {
 	return "issue_type"
 }
 
-type v18zzzzoaIssueField struct {
+type v18zzzzmzdIssueField struct {
 	ID          int64              `xorm:"pk autoincr"`
 	OrgID       int64              `xorm:"UNIQUE(s) NOT NULL"`
 	Name        string             `xorm:"VARCHAR(50) NOT NULL"`
@@ -41,11 +41,11 @@ type v18zzzzoaIssueField struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
-func (v18zzzzoaIssueField) TableName() string {
+func (v18zzzzmzdIssueField) TableName() string {
 	return "issue_field"
 }
 
-type v18zzzzoaIssueFieldOption struct {
+type v18zzzzmzdIssueFieldOption struct {
 	ID        int64  `xorm:"pk autoincr"`
 	FieldID   int64  `xorm:"UNIQUE(s) NOT NULL"`
 	Name      string `xorm:"VARCHAR(50) NOT NULL"`
@@ -53,11 +53,11 @@ type v18zzzzoaIssueFieldOption struct {
 	Sort      int    `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzoaIssueFieldOption) TableName() string {
+func (v18zzzzmzdIssueFieldOption) TableName() string {
 	return "issue_field_option"
 }
 
-type v18zzzzoaIssueFieldValue struct {
+type v18zzzzmzdIssueFieldValue struct {
 	ID       int64  `xorm:"pk autoincr"`
 	IssueID  int64  `xorm:"UNIQUE(s) NOT NULL"`
 	FieldID  int64  `xorm:"UNIQUE(s) INDEX NOT NULL"`
@@ -65,22 +65,22 @@ type v18zzzzoaIssueFieldValue struct {
 	Value    string `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
 }
 
-func (v18zzzzoaIssueFieldValue) TableName() string {
+func (v18zzzzmzdIssueFieldValue) TableName() string {
 	return "issue_field_value"
 }
 
-type v18zzzzoaIssue struct {
+type v18zzzzmzdIssue struct {
 	TypeID int64 `xorm:"INDEX NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzoaIssue) TableName() string {
+func (v18zzzzmzdIssue) TableName() string {
 	return "issue"
 }
 
 func addIssueTypesAndFields(x *xorm.Engine) error {
-	if err := x.Sync(new(v18zzzzoaIssueType), new(v18zzzzoaIssueField), new(v18zzzzoaIssueFieldOption), new(v18zzzzoaIssueFieldValue)); err != nil {
+	if err := x.Sync(new(v18zzzzmzdIssueType), new(v18zzzzmzdIssueField), new(v18zzzzmzdIssueFieldOption), new(v18zzzzmzdIssueFieldValue)); err != nil {
 		return err
 	}
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzoaIssue))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzmzdIssue))
 	return err
 }
