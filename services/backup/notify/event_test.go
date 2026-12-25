@@ -4,6 +4,7 @@
 package notify
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +162,94 @@ func TestValidateTemplate(t *testing.T) {
 	for _, c := range bad {
 		err := ValidateTemplate(c.tmpl, c.ct, []string{"key"})
 		assert.ErrorIs(t, err, util.ErrInvalidArgument, c.tmpl)
+	}
+}
+
+// doublingTemplate builds a megabyte and doubles it nine times: 293 bytes of template for half a gigabyte.
+func doublingTemplate() string {
+	return `{{$x := printf "%01000000d" 1}}` + strings.Repeat(`{{$x = printf "%s%s" $x $x}}`, 9) + `{{len $x}}`
+}
+
+// allocated is the memory f allocates, in bytes.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// A template can't build a large value in memory: no variables, no padding, no method calls with arguments, only
+// the listed functions, and every function's result is capped.
+func TestTemplateGrowth(t *testing.T) {
+	ev := failedEvent()
+	ev.normalize()
+	grow := []string{
+		doublingTemplate(),
+		`{{$x := .Policy.Name}}{{$x}}`,
+		`{{with $x := .Policy.Name}}{{$x}}{{end}}`,
+		`{{if $x := .Policy.Name}}{{$x}}{{end}}`,
+		`{{range $f := .Failures}}{{$f = $f}}{{end}}`,
+		`{{len (printf "%01000000d" 1)}}`,
+		`{{len (printf "%1000000s" "")}}`,
+		`{{len (printf "%.1000000f" 1.0)}}`,
+		`{{len (printf "%*d" 1000000 1)}}`,
+		`{{len (printf "%[1]*d" 1000000)}}`,
+		// a layout's digits are layout again: each call can double the text
+		`{{.Run.StartedAt.Format (.Run.StartedAt.Format "2006")}}`,
+		`{{"2006" | .Run.StartedAt.Format}}`,
+		`{{(.Run.StartedAt).Format "2006"}}`,
+		`{{js .Policy.Name}}`,
+		`{{html .Policy.Name}}`,
+		`{{urlquery .Policy.Name}}`,
+		`{{call .Policy.Name}}`,
+		`{{slice .Policy.Name 1}}`,
+		`{{len (print . . . . . . . . .)}}`,
+	}
+	for _, tmpl := range grow {
+		var checkErr, validateErr, sendErr error
+		got := allocated(func() {
+			checkErr = CheckTemplate(tmpl)
+			validateErr = ValidateTemplate(tmpl, "text/plain", nil)
+			_, sendErr = payload(tmpl, "text/plain", &ev, nil)
+		})
+		require.ErrorIs(t, checkErr, util.ErrInvalidArgument, tmpl)
+		require.ErrorIs(t, validateErr, util.ErrInvalidArgument, tmpl)
+		require.Error(t, sendErr, tmpl)
+		assert.Less(t, got, uint64(1<<20), tmpl)
+	}
+
+	// what passes the check is stopped when a value passes the payload limit: json doubles the backslashes of its
+	// own result, hex doubles a text
+	nested := `"` + strings.Repeat(`\`, 512) + `"`
+	for range 16 {
+		nested = `(json ` + nested + `)`
+	}
+	hex := `"0123456789abcdef"`
+	for range 20 {
+		hex = `(printf "%x" ` + hex + `)`
+	}
+	for _, tmpl := range []string{`{{len ` + nested + `}}`, `{{len ` + hex + `}}`} {
+		require.NoError(t, CheckTemplate(tmpl))
+		var err error
+		got := allocated(func() { _, err = payload(tmpl, "text/plain", &ev, nil) })
+		require.ErrorIs(t, err, errTemplate)
+		assert.Less(t, got, uint64(32*maxPayload), tmpl) // the values on the way up, and their buffers
+		require.ErrorIs(t, ValidateTemplate(tmpl, "text/plain", nil), util.ErrInvalidArgument)
+	}
+
+	// what stays allowed
+	for tmpl, want := range map[string]string{
+		`{{printf "%d of %d repos, %s" .Summary.ReposFailed .Summary.ReposTotal .Run.Status}}`:       "2 of 42 repos, failed",
+		`{{print .Summary.ReposFailed "/" .Summary.ReposTotal}}`:                                     "2/42",
+		`{{printf "100%% %v" .Policy.ID}}`:                                                           "100% 3",
+		`{{if and (gt .Summary.ReposFailed 1) (not (eq .Run.Status "ok"))}}{{len .Failures}}{{end}}`: "1",
+		`{{(index .Failures 0).Stage}} {{.Run.StartedAt.Unix}}`:                                      "upload 1791079200",
+		`{{range $i, $f := .Failures}}{{if $i}},{{end}}{{$f.Repo | json}}{{end}}`:                    `"payments/ledger"`,
+	} {
+		require.NoError(t, ValidateTemplate(tmpl, "text/plain", nil), tmpl)
+		b, err := payload(tmpl, "text/plain", &ev, nil)
+		require.NoError(t, err, tmpl)
+		assert.Equal(t, want, string(b), tmpl)
 	}
 }

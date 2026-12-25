@@ -5,6 +5,8 @@ package notify
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"maps"
 	"mime"
 	"net"
@@ -139,13 +141,58 @@ func channelOrigin(cfg *backup_model.ChannelConfig) string {
 	return audit_model.Origin(u)
 }
 
-// Save creates (id 0) or changes a channel, and records it in the audit log.
+// errRender asks Save to render the sample payload of the configuration it was about to store.
+var errRender = errors.New("render the sample")
+
+// renderSample checks the payload template of a configuration against a sample event; mockable.
+var renderSample = validateConfig
+
+func validateConfig(_ context.Context, cfg *backup_model.ChannelConfig) error {
+	names := make([]string, 0, len(cfg.Secrets))
+	for _, s := range cfg.Secrets {
+		names = append(names, s.Name)
+	}
+	return ValidateTemplate(cfg.Template, cfg.ContentType, names)
+}
+
+// renderKey names what the sample payload depends on: the template, the content type and the secret names.
+func renderKey(cfg *backup_model.ChannelConfig) string {
+	if cfg.Template == "" {
+		return ""
+	}
+	names := make([]string, 0, len(cfg.Secrets))
+	for _, s := range cfg.Secrets {
+		names = append(names, s.Name)
+	}
+	return fmt.Sprintf("%q %q %q", cfg.Template, cfg.ContentType, names)
+}
+
+// Save creates (id 0) or changes a channel, and records it in the audit log. The sample payload is rendered outside
+// the transaction: the transaction stops at a configuration not rendered yet, and runs again once it was.
 func Save(ctx context.Context, id int64, in Input) (*backup_model.Channel, error) {
 	if in.Template != nil {
 		if err := CheckTemplate(*in.Template); err != nil {
 			return nil, err
 		}
 	}
+	rendered := ""
+	for range 3 {
+		var pending backup_model.ChannelConfig
+		saved, err := save(ctx, id, in, rendered, &pending)
+		if !errors.Is(err, errRender) {
+			return saved, err
+		}
+		if err := renderSample(ctx, &pending); err != nil {
+			return nil, err
+		}
+		rendered = renderKey(&pending)
+	}
+	return nil, util.NewAlreadyExistErrorf("the channel was changed meanwhile, try again")
+}
+
+// save is the transaction of Save; it returns errRender, with the configuration in pending, unless that
+// configuration's sample was rendered.
+func save(ctx context.Context, id int64, in Input, rendered string, pending *backup_model.ChannelConfig) (*backup_model.Channel, error) {
 	var saved *backup_model.Channel
 	err := db.WithTx(ctx, func(ctx context.Context) error {
 		c := &backup_model.Channel{OwnerID: in.OwnerID, Type: in.Type, IsActive: true}
@@ -163,6 +210,10 @@ func Save(ctx context.Context, id int64, in Input) (*backup_model.Channel, error
 		cfg := *old
 		if err := apply(ctx, c, &cfg, old, in); err != nil {
 			return err
+		}
+		if renderKey(&cfg) != rendered {
+			*pending = cfg
+			return errRender
 		}
 		if used, err := backup_model.IsChannelNameUsed(ctx, c.OwnerID, c.Name, c.ID); err != nil {
 			return err
@@ -341,11 +392,7 @@ func applyHTTP(cfg, old *backup_model.ChannelConfig, in Input) error {
 	if in.Template != nil {
 		cfg.Template = *in.Template
 	}
-	names := make([]string, 0, len(cfg.Secrets))
-	for _, s := range cfg.Secrets {
-		names = append(names, s.Name)
-	}
-	return ValidateTemplate(cfg.Template, cfg.ContentType, names)
+	return nil // Save renders the template's sample, outside its transaction
 }
 
 // checkURL takes an http(s) URL without user info. An address literal the host policy refuses is refused here, a

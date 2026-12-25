@@ -27,7 +27,8 @@ type BackupNotificationChannel struct {
 	HeaderNames []string `json:"header_names"`
 	SecretNames []string `json:"secret_names"`
 	Signed      bool     `json:"signed"`
-	Template    string   `json:"template"`
+	// the payload template as stored, in plain text; a token belongs in the channel's secrets, never here
+	Template string `json:"template"`
 	// swagger:strfmt date-time
 	Created time.Time `json:"created_at"`
 	// swagger:strfmt date-time
@@ -66,9 +67,12 @@ type CreateBackupNotificationChannelOption struct {
 	// signs the body with HMAC-SHA256 in X-Hub-Signature-256, and X-Backup-Timestamp + "." + body in
 	// X-Backup-Signature-256
 	SigningSecret string `json:"signing_secret"`
-	// a Go text/template over the event; the default JSON payload if empty. range only over .Failures (not nested), no
-	// define, block or template. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or
-	// write a whole value with the json function) and the result must be valid JSON
+	// a Go text/template over the event; the default JSON payload if empty. It is stored and shown as plain text:
+	// never write a token into it, put it in secrets and use {{.Secrets.name}}. range only over .Failures (not
+	// nested), no define, block or template, no variables but those of a range, no method with arguments, and only
+	// the functions json, print, printf (without width or precision), println, and, or, not, eq, ne, lt, le, gt, ge,
+	// len and index. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or write a
+	// whole value with the json function) and the result must be valid JSON
 	Template string `json:"template"`
 }
 
@@ -89,7 +93,8 @@ type EditBackupNotificationChannelOption struct {
 	Secrets *[]*BackupNotificationValue `json:"secrets"`
 	// empty removes the signing secret
 	SigningSecret *string `json:"signing_secret"`
-	Template      *string `json:"template"`
+	// stored and shown as plain text: never write a token into it, put it in secrets and use {{.Secrets.name}}
+	Template *string `json:"template"`
 }
 
 // BackupNotificationDelivery is one event sent to a channel; it holds no response body

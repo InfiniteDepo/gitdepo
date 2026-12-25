@@ -35592,6 +35592,7 @@
           "x-go-name": "SiteAdmins"
         },
         "template": {
+          "description": "the payload template as stored, in plain text; a token belongs in the channel's secrets, never here",
           "type": "string",
           "x-go-name": "Template"
         },
@@ -36976,7 +36977,7 @@
           "x-go-name": "SiteAdmins"
         },
         "template": {
-          "description": "a Go text/template over the event; the default JSON payload if empty. range only over .Failures (not nested), no\ndefine, block or template. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or\nwrite a whole value with the json function) and the result must be valid JSON",
+          "description": "a Go text/template over the event; the default JSON payload if empty. It is stored and shown as plain text:\nnever write a token into it, put it in secrets and use {{.Secrets.name}}. range only over .Failures (not\nnested), no define, block or template, no variables but those of a range, no method with arguments, and only\nthe functions json, print, printf (without width or precision), println, and, or, not, eq, ne, lt, le, gt, ge,\nlen and index. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or write a\nwhole value with the json function) and the result must be valid JSON",
           "type": "string",
           "x-go-name": "Template"
         },
@@ -39587,6 +39588,7 @@
           "x-go-name": "SiteAdmins"
         },
         "template": {
+          "description": "stored and shown as plain text: never write a token into it, put it in secrets and use {{.Secrets.name}}",
           "type": "string",
           "x-go-name": "Template"
         },

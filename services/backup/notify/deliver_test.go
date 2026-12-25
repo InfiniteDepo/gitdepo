@@ -5,6 +5,8 @@ package notify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
 	backup_model "forgejo.org/models/backup"
 	"forgejo.org/models/db"
 	"forgejo.org/models/unittest"
@@ -419,6 +422,89 @@ func TestRecipients(t *testing.T) {
 	assert.Empty(t, to)
 }
 
+// An owner the organization's two-factor requirement blocks is no acting owner, and gets no mail.
+func TestRecipientsTwoFactor(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ch := &backup_model.Channel{OwnerID: 3, Type: backup_model.ChannelEmail}
+	cfg := &backup_model.ChannelConfig{OrgOwners: true}
+	to, err := recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user2@example.com"}, to)
+
+	_, err = db.GetEngine(t.Context()).ID(3).Cols("require_two_factor").Update(&user_model.User{RequireTwoFactor: true})
+	require.NoError(t, err)
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, to)
+
+	// with a second factor the owner acts as one again
+	require.NoError(t, db.Insert(t.Context(), &auth_model.TwoFactor{UID: 2}))
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user2@example.com"}, to)
+
+	// a site admin is mailed as a site admin, whatever an organization requires
+	cfg.SiteAdmins = true
+	_, err = db.GetEngine(t.Context()).Where("uid = 2").Delete(&auth_model.TwoFactor{})
+	require.NoError(t, err)
+	to, err = recipients(t.Context(), ch, cfg)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user1@example.com"}, to)
+}
+
+// A template that builds a large value is refused when it's saved, and one stored anyway when it's sent; the sample
+// is rendered outside the transaction of the save.
+func TestGrowingTemplate(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	t.Cleanup(test.MockVariableValue(&setting.Webhook.AllowedHostList, "loopback"))
+	srv, got := receiver(t)
+
+	var saveErr error
+	used := allocated(func() {
+		_, saveErr = Save(t.Context(), 0, Input{Type: backup_model.ChannelHTTP, Name: new("grow"), URL: new(srv.URL), Template: new(doublingTemplate())})
+	})
+	require.ErrorIs(t, saveErr, util.ErrInvalidArgument)
+	assert.Less(t, used, uint64(16<<20))
+	assert.Equal(t, 0, unittest.GetCount(t, &backup_model.Channel{}))
+
+	rendered := 0
+	defer test.MockVariableValue(&renderSample, func(ctx context.Context, cfg *backup_model.ChannelConfig) error {
+		rendered++
+		assert.False(t, db.InTransaction(ctx))
+		return validateConfig(ctx, cfg)
+	})()
+	c := httpChannel(t, "pager", srv.URL, `{"k":"{{.Secrets.routing_key}}"}`)
+	assert.Equal(t, 1, rendered)
+	// the stored secret names are what the sample is rendered with
+	_, err := Save(t.Context(), c.ID, Input{Template: new(`{"k":"{{.Secrets.other}}"}`)})
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	_, err = Save(t.Context(), c.ID, Input{Secrets: &[]NameValue{}})
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	_, err = Save(t.Context(), c.ID, Input{Template: new(`{"k":{{json .Secrets.routing_key}}}`)})
+	require.NoError(t, err)
+	assert.Equal(t, 4, rendered)
+	// every save of a channel with a template renders its sample
+	_, err = Save(t.Context(), c.ID, Input{IsActive: new(true)})
+	require.NoError(t, err)
+	assert.Equal(t, 5, rendered)
+
+	// a template stored before the check: the send refuses it
+	c, err = backup_model.GetChannel(t.Context(), c.ID)
+	require.NoError(t, err)
+	cfg, err := c.ParseConfig()
+	require.NoError(t, err)
+	cfg.Template = doublingTemplate()
+	require.NoError(t, c.SetConfig(cfg))
+	require.NoError(t, backup_model.UpdateChannel(t.Context(), c))
+	require.NoError(t, Notify(t.Context(), []int64{c.ID}, failedEvent()))
+	used = allocated(func() { require.NoError(t, deliver(t.Context(), onlyDelivery(t, c.ID).ID)) })
+	assert.Less(t, used, uint64(16<<20))
+	d := onlyDelivery(t, c.ID)
+	assert.Equal(t, backup_model.DeliveryFailed, d.Status)
+	assert.Equal(t, ClassTemplate, d.Class)
+	assert.Empty(t, got())
+}
+
 // A temporary SMTP error retries only the recipients not mailed yet.
 func TestSendEmail(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
@@ -445,6 +531,15 @@ func TestSendEmail(t *testing.T) {
 	assert.Equal(t, 451, d.StatusCode)
 	assert.NotContains(t, d.Sent, "example.com") // hashes, not addresses
 	assert.Equal(t, []string{"a@example.com"}, mailed)
+	// keyed by the instance's secret and the delivery, so that a list of addresses doesn't give the hashes back
+	plain := sha256.Sum256([]byte("a@example.com"))
+	assert.NotContains(t, d.Sent, hex.EncodeToString(plain[:8]))
+	assert.Equal(t, `["`+addressHash(id, "A@example.com")+`"]`, d.Sent)
+	assert.NotEqual(t, addressHash(id, "a@example.com"), addressHash(id+1, "a@example.com"))
+	func() {
+		defer test.MockVariableValue(&setting.SecretKey, setting.SecretKey+"x")()
+		assert.NotEqual(t, d.Sent, `["`+addressHash(id, "a@example.com")+`"]`)
+	}()
 
 	timeutil.MockSet(time.Now().Add(time.Hour))
 	defer timeutil.MockUnset()

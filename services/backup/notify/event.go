@@ -7,7 +7,10 @@ package notify
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 	"text/template/parse"
@@ -185,13 +188,72 @@ func escapedData(ev *Event, secrets map[string]string) *jsonTemplateData {
 	return d
 }
 
+// capped refuses a value longer than the largest payload, so that nested calls can't build a large one in memory.
+func capped(s string) (string, error) {
+	if len(s) > maxPayload {
+		return "", errors.New("value too large")
+	}
+	return s, nil
+}
+
+// maxPrintArgs is the most arguments print, printf and println take: each can be as long as the stored event.
+const maxPrintArgs = 8
+
+// checkFormat refuses a width or precision: "%01000000d" would make a megabyte out of ten bytes.
+func checkFormat(format string) error {
+	for i := 0; i < len(format); i++ {
+		if format[i] != '%' {
+			continue
+		}
+		for i++; i < len(format) && strings.IndexByte("+-# ", format[i]) >= 0; i++ {
+		}
+		if i < len(format) && strings.IndexByte("0123456789*.[", format[i]) >= 0 {
+			return errors.New("printf: no width, precision or argument index")
+		}
+	}
+	return nil
+}
+
+func printArgs(a []any) error {
+	if len(a) > maxPrintArgs {
+		return fmt.Errorf("at most %d arguments", maxPrintArgs)
+	}
+	return nil
+}
+
+// templateFuncs are the functions a template may call (see allowedFuncs); those that return a text cap it.
 var templateFuncs = template.FuncMap{
 	// json writes a value as JSON, so that a name with a quote can't break the payload
 	"json": func(v any) (string, error) {
 		b, err := json.Marshal(v)
-		return string(b), err
+		if err != nil {
+			return "", err
+		}
+		return capped(string(b))
+	},
+	"printf": func(format string, a ...any) (string, error) {
+		if err := cmp.Or(checkFormat(format), printArgs(a)); err != nil {
+			return "", err
+		}
+		return capped(fmt.Sprintf(format, a...))
+	},
+	"print": func(a ...any) (string, error) {
+		if err := printArgs(a); err != nil {
+			return "", err
+		}
+		return capped(fmt.Sprint(a...))
+	},
+	"println": func(a ...any) (string, error) {
+		if err := printArgs(a); err != nil {
+			return "", err
+		}
+		return capped(fmt.Sprintln(a...))
 	},
 }
+
+// allowedFuncs are templateFuncs and the built-in functions that can't make a value longer. Not allowed: html, js
+// and urlquery (each call can make its own result longer), slice and call.
+var allowedFuncs = []string{"json", "printf", "print", "println", "and", "or", "not", "eq", "ne", "lt", "le", "gt", "ge", "len", "index"}
 
 // maxTemplate is the longest payload template.
 const maxTemplate = 16 << 10
@@ -216,8 +278,8 @@ func parseTemplate(text string) (*template.Template, error) {
 	return t, nil
 }
 
-// checkNodes bounds the time a template can take: no template calls, and a range only over the event's failures
-// (at most maxFailures), never nested.
+// checkNodes bounds the time and memory a template can take: no template calls, a range only over the event's
+// failures (at most maxFailures), never nested, and what checkPipe refuses.
 func checkNodes(n parse.Node, inRange bool) error {
 	switch n := n.(type) {
 	case *parse.ListNode:
@@ -231,15 +293,66 @@ func checkNodes(n parse.Node, inRange bool) error {
 		}
 	case *parse.TemplateNode:
 		return util.NewInvalidArgumentErrorf("payload template: template calls are not allowed")
+	case *parse.ActionNode:
+		return checkPipe(n.Pipe, false)
 	case *parse.IfNode:
-		return checkBranch(&n.BranchNode, inRange)
+		return cmp.Or(checkPipe(n.Pipe, false), checkBranch(&n.BranchNode, inRange))
 	case *parse.WithNode:
-		return checkBranch(&n.BranchNode, inRange)
+		return cmp.Or(checkPipe(n.Pipe, false), checkBranch(&n.BranchNode, inRange))
 	case *parse.RangeNode:
 		if inRange || !rangesFailures(n.Pipe) {
 			return util.NewInvalidArgumentErrorf("payload template: range only over .Failures, and not nested")
 		}
-		return checkBranch(&n.BranchNode, true)
+		return cmp.Or(checkPipe(n.Pipe, true), checkBranch(&n.BranchNode, true))
+	}
+	return nil
+}
+
+// checkPipe refuses what lets a template build a value in memory, however small the template: a variable (assigned
+// to itself it doubles a text each time; only a range may declare its index and element), a function that isn't in
+// allowedFuncs, and a method call with arguments (a time's Format reads the digits of its own result as layout).
+func checkPipe(p *parse.PipeNode, rangeDecl bool) error {
+	if p == nil {
+		return nil
+	}
+	if p.IsAssign || (len(p.Decl) > 0 && !rangeDecl) {
+		return util.NewInvalidArgumentErrorf("payload template: variables are not allowed, except those of a range")
+	}
+	for i, c := range p.Cmds {
+		fn, isFunc := c.Args[0].(*parse.IdentifierNode)
+		if !isFunc && (i > 0 || len(c.Args) > 1) {
+			return util.NewInvalidArgumentErrorf("payload template: methods with arguments are not allowed")
+		}
+		// what the print functions refuse when called is refused here where it can be seen
+		if isFunc && strings.HasPrefix(fn.Ident, "print") {
+			if err := printArgs(make([]any, len(c.Args)-1)); err != nil {
+				return util.NewInvalidArgumentErrorf("payload template: %s: %v", fn.Ident, err)
+			}
+			if format, ok := c.Args[min(1, len(c.Args)-1)].(*parse.StringNode); ok && fn.Ident == "printf" {
+				if err := checkFormat(format.Text); err != nil {
+					return util.NewInvalidArgumentErrorf("payload template: %v", err)
+				}
+			}
+		}
+		for _, a := range c.Args {
+			if err := checkArg(a); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkArg(a parse.Node) error {
+	switch a := a.(type) {
+	case *parse.IdentifierNode:
+		if !slices.Contains(allowedFuncs, a.Ident) {
+			return util.NewInvalidArgumentErrorf("payload template: the function %s is not allowed", a.Ident)
+		}
+	case *parse.PipeNode:
+		return checkPipe(a, false)
+	case *parse.ChainNode:
+		return checkArg(a.Node)
 	}
 	return nil
 }

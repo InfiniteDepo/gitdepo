@@ -372,7 +372,7 @@ func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.
 		d.Sent = string(b)
 	}()
 	for _, addr := range to {
-		h := addressHash(addr)
+		h := addressHash(d.ID, addr)
 		if slices.Contains(sent, h) {
 			continue
 		}
@@ -387,10 +387,12 @@ func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.
 // sendMail mails one notification; mockable.
 var sendMail = mailer.SendBackupNotification
 
-// addressHash names a recipient in the delivery row without storing the address.
-func addressHash(addr string) string {
-	h := sha256.Sum256([]byte(strings.ToLower(addr)))
-	return hex.EncodeToString(h[:8])
+// addressHash names a recipient in the delivery row without storing the address. It is keyed by the instance's
+// secret key and the delivery, so that neither a list of addresses nor another delivery's row gives it back.
+func addressHash(deliveryID int64, addr string) string {
+	m := hmac.New(sha256.New, []byte(setting.SecretKey))
+	_, _ = fmt.Fprintf(m, "backup notification %d %s", deliveryID, strings.ToLower(addr))
+	return hex.EncodeToString(m.Sum(nil)[:8])
 }
 
 func classifyMailError(err error) result {
@@ -417,8 +419,9 @@ func usable(u *user_model.User) bool {
 	return u.IsActive && !u.ProhibitLogin && u.Email != ""
 }
 
-// recipients are the channel's addresses, and the usable site admins and owners of the channel's organization who
-// want backup mail.
+// recipients are the channel's addresses, and the usable site admins and acting owners of the channel's
+// organization who want backup mail. An owner the organization's two-factor requirement blocks can't see its
+// repositories, so gets no mail naming them.
 func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.ChannelConfig) ([]string, error) {
 	to := slices.Clone(cfg.Addresses)
 	var users []*user_model.User
@@ -437,7 +440,17 @@ func recipients(ctx context.Context, ch *backup_model.Channel, cfg *backup_model
 		if err := team.LoadMembers(ctx); err != nil {
 			return nil, err
 		}
-		users = append(users, team.Members...)
+		org, err := organization.GetOrgByID(ctx, ch.OwnerID)
+		if err != nil {
+			return nil, err
+		}
+		for _, u := range team.Members {
+			if blocked, err := u.TwoFactorBlocked(ctx, org.AsUser()); err != nil {
+				return nil, err
+			} else if !blocked {
+				users = append(users, u)
+			}
+		}
 	}
 	users = slices.DeleteFunc(users, func(u *user_model.User) bool { return !usable(u) })
 	users, err := mailer.FilterBackupRecipients(ctx, users)
