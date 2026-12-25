@@ -36,8 +36,10 @@ func TestPerformSearchSymbols(t *testing.T) {
 	for _, name := range []string{"Store", "_x", "$el", "Größe", "a1"} {
 		require.NoError(t, search(&SearchOptions{Keyword: name, Mode: SearchModeSymbol, Paginator: page}), name)
 		assert.Equal(t, SearchModeSymbol, rec.opts.Mode)
+		assert.Nil(t, rec.opts.Query, "a symbol name is never parsed as a query")
+		assert.Equal(t, name, rec.opts.Keyword)
 	}
-	for _, name := range []string{"a.b", "1a", "a b", ".*", "a\n", "Store$|x"} {
+	for _, name := range []string{"a.b", "1a", "a b", ".*", "a\n", "Store$|x", "foo lang:go", "lang:go", "repo:a"} {
 		require.ErrorIs(t, search(&SearchOptions{Keyword: name, Mode: SearchModeSymbol, Paginator: page}), ErrInvalidSymbol, name)
 	}
 
