@@ -4,7 +4,7 @@
 package secret
 
 import (
-	"strings"
+	"context"
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
@@ -18,7 +18,7 @@ import (
 func TestGrantCovers(t *testing.T) {
 	org := &ReferenceGrant{OwnerID: 3}
 	project := &ReferenceGrant{OwnerID: 3, GroupID: 7}
-	repo := &ReferenceGrant{RepoID: 5}
+	repo := &ReferenceGrant{OwnerID: 3, GroupID: 7, RepoID: 5}
 	for _, c := range []struct {
 		name                string
 		scope               Scope
@@ -30,7 +30,8 @@ func TestGrantCovers(t *testing.T) {
 		{"repository in the project", Scope{OwnerID: 3, GroupID: 7, RepoID: 5}, true, true, true},
 		{"repository at the root", Scope{OwnerID: 3, RepoID: 6}, true, false, false},
 		{"other owner", Scope{OwnerID: 4, GroupID: 7, RepoID: 9}, false, false, false},
-		{"same repository moved to another owner", Scope{OwnerID: 4, RepoID: 5}, false, false, true},
+		{"same repository moved to another owner", Scope{OwnerID: 4, GroupID: 7, RepoID: 5}, false, false, false},
+		{"same repository moved out of the project", Scope{OwnerID: 3, RepoID: 5}, true, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.org, org.Covers(c.scope))
@@ -89,12 +90,23 @@ func TestInsertSecretReference(t *testing.T) {
 		pctx, pending := WithPendingReferences(ctx)
 		secrets, err := FetchActionSecrets(pctx, 2, 0, 1)
 		require.NoError(t, err)
-		ph := secrets["DB"]
-		assert.True(t, strings.HasPrefix(ph, "GITDEPO_SECRET_REFERENCE_"))
-		found := pending.In("x" + ph + "y")
-		require.Len(t, found, 1)
-		assert.Equal(t, s.ID, found[ph].ID)
-		assert.Empty(t, pending.In("GITDEPO_SECRET_REFERENCE_00000000000000000000000000000000"), "only placeholders of this task")
+		assert.Empty(t, secrets["DB"], "no value in the pick transaction")
+		assert.True(t, pending.Found())
+
+		rctx := WithResolver(ctx, func(_ context.Context, sec *Secret) (string, error) {
+			assert.Equal(t, s.ID, sec.ID)
+			return "hunter2", nil
+		})
+		secrets, err = FetchActionSecrets(rctx, 2, 0, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "hunter2", secrets["DB"])
+
+		secrets, err = FetchActionSecrets(WithReferencedNames(rctx, []string{"OTHER"}, false), 2, 0, 1)
+		require.NoError(t, err)
+		assert.NotContains(t, secrets, "DB", "a reference the job doesn't name is left out")
+		secrets, err = FetchActionSecrets(WithReferencedNames(rctx, nil, true), 2, 0, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "hunter2", secrets["DB"])
 	})
 
 	t.Run("A value replaces the reference", func(t *testing.T) {

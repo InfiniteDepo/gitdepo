@@ -73,7 +73,10 @@ type Provider interface {
 var providers = map[string]Provider{secret_model.ProviderAzureKeyVault: azureKeyVault{}}
 
 // Session resolves the references of one task: each reference and each sign-in is done once, and nothing outlives it.
+// Past Deadline (if set) every store request fails as a timeout, so the references of a task take at most that long.
 type Session struct {
+	Deadline time.Time
+
 	tokens map[int64]string
 	values map[secret_model.Reference]Resolved
 }
@@ -109,7 +112,14 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	if p == nil {
 		return Resolved{}, fail(ReasonConnection)
 	}
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	deadline := time.Now().Add(RequestTimeout)
+	if !s.Deadline.IsZero() && s.Deadline.Before(deadline) {
+		if !s.Deadline.After(time.Now()) {
+			return Resolved{}, fail(ReasonTimeout)
+		}
+		deadline = s.Deadline
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	r, err := p.Resolve(ctx, s, ref)
 	if err != nil {
@@ -131,23 +141,37 @@ const maxResponse = 256 << 10
 // Transport replaces the transport of the outbound client (tests: a fake store).
 var Transport http.RoundTripper
 
-var defaultTransport = sync.OnceValue(func() http.RoundTripper {
-	v := setting.Webhook.AllowedHostList
-	if v == "" {
-		v = hostmatcher.MatchBuiltinExternal
-	}
-	return &http.Transport{
-		// no proxy: it would hide the target address from the host check
-		DialContext:           hostmatcher.NewDialContext("external_secret", hostmatcher.ParseHostMatchList("webhook.ALLOWED_HOST_LIST", v), nil, nil),
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout:   RequestTimeout,
-		ResponseHeaderTimeout: RequestTimeout,
-		DisableCompression:    true,
-		IdleConnTimeout:       30 * time.Second,
-	}
-})
+var (
+	transportMu   sync.Mutex
+	transportList string
+	transport     http.RoundTripper
+)
 
-// do sends req with the outbound rules of the stores: the instance's host policy (webhook ALLOWED_HOST_LIST) on the
+// defaultTransport is the transport for [actions] SECRET_STORE_ALLOWED_HOST_LIST as it is now, made again when the
+// setting changes.
+func defaultTransport() http.RoundTripper {
+	list := setting.Actions.SecretStoreAllowedHostList
+	if list == "" {
+		list = hostmatcher.MatchBuiltinExternal
+	}
+	transportMu.Lock()
+	defer transportMu.Unlock()
+	if transport == nil || transportList != list {
+		transportList = list
+		transport = &http.Transport{
+			// no proxy: it would hide the target address from the host check
+			DialContext:           hostmatcher.NewDialContext("external_secret", hostmatcher.ParseHostMatchList("actions.SECRET_STORE_ALLOWED_HOST_LIST", list), nil, nil),
+			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSHandshakeTimeout:   RequestTimeout,
+			ResponseHeaderTimeout: RequestTimeout,
+			DisableCompression:    true,
+			IdleConnTimeout:       30 * time.Second,
+		}
+	}
+	return transport
+}
+
+// do sends req with the outbound rules of the stores: the instance's host policy ([actions] SECRET_STORE_ALLOWED_HOST_LIST) on the
 // resolved address of every connection, no redirects (every request carries a credential), and at most maxResponse
 // bytes read. It returns the status and the body; a transport failure is an *Error.
 func do(req *http.Request) (int, []byte, error) {

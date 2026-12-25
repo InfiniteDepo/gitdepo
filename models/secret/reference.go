@@ -5,12 +5,11 @@ package secret
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
@@ -51,7 +50,8 @@ type AzureConnection struct {
 
 // ReferenceGrant says which secrets of a vault of a connection may be referenced where: OwnerID alone is an
 // organization (or user) with all its projects and repositories, OwnerID and GroupID a project with its repositories,
-// RepoID alone a repository. Nothing can be referenced without one.
+// RepoID a repository, with the owner and project it had when the grant was made. Nothing can be referenced without
+// one, and a grant allows nothing once its repository or project has moved to another owner.
 type ReferenceGrant struct {
 	ID            int64
 	ConnectionID  int64              `xorm:"INDEX NOT NULL"`
@@ -79,7 +79,7 @@ type Scope struct{ OwnerID, GroupID, RepoID int64 }
 func (g *ReferenceGrant) Covers(s Scope) bool {
 	switch {
 	case g.RepoID != 0:
-		return s.RepoID == g.RepoID
+		return s.RepoID == g.RepoID && s.OwnerID == g.OwnerID && s.GroupID == g.GroupID
 	case g.GroupID != 0:
 		return s.OwnerID == g.OwnerID && s.GroupID == g.GroupID
 	default:
@@ -113,7 +113,10 @@ func ValidVaultVersion(v string) bool { return v == "" || vaultVersionPattern.Ma
 
 // FindGrantsCovering returns the grants that allow references at s.
 func FindGrantsCovering(ctx context.Context, s Scope) ([]*ReferenceGrant, error) {
-	cond := builder.Or(builder.Eq{"repo_id": s.RepoID}.And(builder.Neq{"repo_id": 0}), builder.Eq{"owner_id": s.OwnerID, "repo_id": 0}.And(builder.Neq{"owner_id": 0}))
+	if s.OwnerID == 0 {
+		return nil, nil
+	}
+	cond := builder.Eq{"owner_id": s.OwnerID}.And(builder.Eq{"repo_id": 0}.Or(builder.Eq{"repo_id": s.RepoID}))
 	var rows []*ReferenceGrant
 	if err := db.GetEngine(ctx).Where(cond).OrderBy("id").Find(&rows); err != nil {
 		return nil, err
@@ -203,58 +206,63 @@ func (ref *Reference) AuditData() map[string]any {
 	return map[string]any{"provider": ref.Provider, "connection_id": ref.ConnectionID, "vault": ref.Vault, "vault_secret": ref.Name, "version": ref.Version}
 }
 
-// PendingReferences collects the references met while the secrets of a task are fetched, each under a placeholder
-// value that is replaced once the reference is resolved, after the transaction that picked the task: no lock is held
-// while an external store answers.
-type PendingReferences struct {
-	mu    sync.Mutex
-	items map[string]*Secret
+// PendingReferences notes, while the secrets of a task are fetched in the transaction that picks it, whether any is a
+// reference. A reference has no value there (no store is asked while a lock is held): the caller fetches the secrets
+// again after the transaction, with a Resolver, and only those reach the runner.
+type PendingReferences struct{ found atomic.Bool }
+
+// Found tells if a reference was met.
+func (p *PendingReferences) Found() bool { return p.found.Load() }
+
+// Resolver gives the value of a reference.
+type Resolver func(ctx context.Context, s *Secret) (string, error)
+
+type (
+	pendingReferencesKey struct{}
+	resolverKey          struct{}
+	namesKey             struct{}
+)
+
+type referencedNames struct {
+	names []string
+	all   bool
 }
 
-type pendingReferencesKey struct{}
-
-// WithPendingReferences returns a context in which FetchActionSecrets and FetchEnvironmentSecrets give references
-// as placeholders. Without it they refuse a reference.
+// WithPendingReferences returns a context in which FetchActionSecrets and FetchEnvironmentSecrets give a reference an
+// empty value and note it. Without it, or a Resolver, they refuse a reference.
 func WithPendingReferences(ctx context.Context) (context.Context, *PendingReferences) {
-	p := &PendingReferences{items: map[string]*Secret{}}
+	p := &PendingReferences{}
 	return context.WithValue(ctx, pendingReferencesKey{}, p), p
 }
 
-// placeholder returns the placeholder of s, a random text that no stored value can know.
-func (p *PendingReferences) placeholder(s *Secret) string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	ph := "GITDEPO_SECRET_REFERENCE_" + hex.EncodeToString(b)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.items[ph] = s
-	return ph
+// WithResolver returns a context in which FetchActionSecrets and FetchEnvironmentSecrets give a reference the value r
+// reads, so that every expression (a reusable workflow's secrets: mapping too) sees the real value.
+func WithResolver(ctx context.Context, r Resolver) context.Context {
+	return context.WithValue(ctx, resolverKey{}, r)
 }
 
-// In returns the placeholders that value holds, with the secret each stands for.
-func (p *PendingReferences) In(value string) map[string]*Secret {
-	if !strings.Contains(value, "GITDEPO_SECRET_REFERENCE_") {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	found := map[string]*Secret{}
-	for ph, s := range p.items {
-		if strings.Contains(value, ph) {
-			found[ph] = s
-		}
-	}
-	return found
+// WithReferencedNames returns a context in which only the references of the named secrets (upper case) are fetched,
+// unless all: the others are left out unresolved.
+func WithReferencedNames(ctx context.Context, names []string, all bool) context.Context {
+	return context.WithValue(ctx, namesKey{}, referencedNames{names, all})
 }
 
-// valueOf is the value of a fetched secret: its decrypted data, or the placeholder of its reference.
-func valueOf(ctx context.Context, s *Secret) (string, error) {
+// valueOf is the value of a fetched secret: its decrypted data, or that of its reference; skip leaves it out.
+func valueOf(ctx context.Context, s *Secret) (value string, skip bool, err error) {
 	if s.Reference == nil {
-		return s.GetDecryptedData()
+		value, err = s.GetDecryptedData()
+		return value, false, err
 	}
-	p, _ := ctx.Value(pendingReferencesKey{}).(*PendingReferences)
-	if p == nil {
-		return "", ErrInvalidReference
+	if n, ok := ctx.Value(namesKey{}).(referencedNames); ok && !n.all && !slices.Contains(n.names, s.Name) {
+		return "", true, nil
 	}
-	return p.placeholder(s), nil
+	if r, _ := ctx.Value(resolverKey{}).(Resolver); r != nil {
+		value, err = r(ctx, s)
+		return value, false, err
+	}
+	if p, _ := ctx.Value(pendingReferencesKey{}).(*PendingReferences); p != nil {
+		p.found.Store(true)
+		return "", false, nil
+	}
+	return "", false, ErrInvalidReference
 }

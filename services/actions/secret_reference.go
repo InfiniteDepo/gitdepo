@@ -7,8 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	actions_model "forgejo.org/models/actions"
@@ -38,35 +36,40 @@ func init() {
 	}
 }
 
-// resolveSecretReferences replaces the placeholders of references in the secrets of task (secret_model.
-// WithPendingReferences) with their values; it runs after the transaction that picked the task, so no lock is held
-// while a store answers. A reference the job's payload doesn't name (when it names its secrets only) is dropped
-// unresolved. Every resolution is recorded, never its value. It returns the text for the job log on a failure.
-func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask, secrets map[string]string, pending *secret_model.PendingReferences) string {
-	job := jobOfTask(task)
-	names, dynamic, err := actions_module.ReferencedSecrets(job.WorkflowPayload)
-	byName := err == nil && !dynamic
+// ResolveBudget bounds the time the references of one task take to resolve, together.
+var ResolveBudget = 20 * time.Second
+
+// resolveSecretReferences returns the secrets of task with the values of their references. It runs after the
+// transaction that picked the task (which only noted that it has references, secret_model.WithPendingReferences), so
+// no lock is held while a store answers, and it computes the secrets again from the start, so that a reusable
+// workflow's secrets: mapping is evaluated on the real values. Only the references the jobs name are resolved
+// (WithReferencedNames in getSecretsOfJob), each at most once, and every resolution is recorded, never its value. On a
+// failure it returns the text for the job log.
+func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask) (map[string]string, string) {
 	session := externalsecret.NewSession()
-	for name, value := range secrets {
-		found := pending.In(value)
-		if len(found) == 0 {
-			continue
+	session.Deadline = time.Now().Add(ResolveBudget)
+	var msg string
+	rctx := secret_model.WithResolver(ctx, func(_ context.Context, sec *secret_model.Secret) (string, error) {
+		if msg != "" {
+			return "", errSecretReference
 		}
-		if byName && !slices.Contains(names, strings.ToUpper(name)) {
-			delete(secrets, name)
-			continue
+		r, err := session.Resolve(ctx, sec)
+		recordResolution(ctx, task, sec, r.Version, err)
+		if err != nil {
+			msg = fmt.Sprintf("The secret %s could not be read from Azure Key Vault: %v.", sec.Name, err)
+			return "", err
 		}
-		for ph, sec := range found {
-			r, err := session.Resolve(ctx, sec)
-			recordResolution(ctx, task, sec, r.Version, err)
-			if err != nil {
-				return fmt.Sprintf("The secret %s could not be read from Azure Key Vault: %v.", sec.Name, err)
-			}
-			value = strings.ReplaceAll(value, ph, r.Value)
-		}
-		secrets[name] = value
+		return r.Value, nil
+	})
+	secrets, err := getSecretsOfTask(rctx, task)
+	if msg != "" {
+		return nil, msg
 	}
-	return ""
+	if err != nil {
+		log.Error("secrets of task %d: %v", task.ID, err)
+		return nil, "The secrets of the job could not be read."
+	}
+	return secrets, ""
 }
 
 func recordResolution(ctx context.Context, task *actions_model.ActionTask, sec *secret_model.Secret, version string, err error) {

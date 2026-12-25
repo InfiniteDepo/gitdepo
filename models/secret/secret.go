@@ -378,12 +378,14 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 	}
 
 	for _, secret := range slices.Concat(ownerSecrets, groupSecrets, repoSecrets) {
-		decryptedData, err := valueOf(ctx, secret)
+		decryptedData, skip, err := valueOf(ctx, secret)
 		if err != nil {
 			log.Error("%v", err)
 			return nil, err
 		}
-		secrets[secret.Name] = decryptedData
+		if !skip {
+			secrets[secret.Name] = decryptedData
+		}
 	}
 
 	return secrets, nil
@@ -399,12 +401,14 @@ func FetchEnvironmentSecrets(ctx context.Context, ownerID, repoID, environmentID
 	}
 	secrets := make(map[string]string, len(rows))
 	for _, secret := range rows {
-		decryptedData, err := valueOf(ctx, secret)
+		decryptedData, skip, err := valueOf(ctx, secret)
 		if err != nil {
 			log.Error("%v", err)
 			return nil, err
 		}
-		secrets[secret.Name] = decryptedData
+		if !skip {
+			secrets[secret.Name] = decryptedData
+		}
 	}
 	return secrets, nil
 }

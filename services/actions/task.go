@@ -159,11 +159,15 @@ func pickTask(ctx context.Context, runner *actions_model.ActionRunner, requestKe
 		return nil, job, err
 	}
 
-	if msg := resolveSecretReferences(ctx, picked, task.Secrets, pending); msg != "" {
-		if err := failTaskForSecret(ctx, picked, msg); err != nil {
-			return nil, job, err
+	if pending.Found() {
+		secrets, msg := resolveSecretReferences(ctx, picked)
+		if msg != "" {
+			if err := failTaskForSecret(ctx, picked, msg); err != nil {
+				return nil, job, err
+			}
+			return nil, job, errSecretReference
 		}
-		return nil, job, errSecretReference
+		task.Secrets = secrets
 	}
 
 	CreateCommitStatus(ctx, job)
@@ -179,9 +183,8 @@ func IsNoTaskAvailable(err error) bool {
 
 func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*runnerv1.Task, error) {
 	retval := make([]*runnerv1.Task, 0, len(tasks))
-	var failed []*actions_model.ActionTask // tasks whose environment is gone
-	var recovered []*actions_model.ActionTask
-	ctx, pending := secret_model.WithPendingReferences(ctx)
+	var failed []*actions_model.ActionTask    // tasks whose environment is gone
+	var recovered []*actions_model.ActionTask // tasks with secret references, at their index in retval (nil: none)
 
 	err := db.WithTx(ctx, func(ctx context.Context) error {
 		retval, failed, recovered = retval[:0], failed[:0], recovered[:0]
@@ -198,7 +201,8 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 			}
 			job := t.Job
 
-			secrets, err := getSecretsOfTask(ctx, t)
+			pctx, pending := secret_model.WithPendingReferences(ctx)
+			secrets, err := getSecretsOfTask(pctx, t)
 			if errors.Is(err, errEnvironmentNotReleased) {
 				failed = append(failed, t)
 				continue
@@ -237,7 +241,11 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 				return fmt.Errorf("generateTaskContext: %w", err)
 			}
 
-			recovered = append(recovered, t)
+			if pending.Found() {
+				recovered = append(recovered, t)
+			} else {
+				recovered = append(recovered, nil)
+			}
 			retval = append(retval, &runnerv1.Task{
 				Id:              t.ID,
 				WorkflowPayload: t.Job.WorkflowPayload,
@@ -255,11 +263,15 @@ func RecoverTasks(ctx context.Context, tasks []*actions_model.ActionTask) ([]*ru
 	// references are resolved again, never kept from the first pick; a task whose reference fails stops as failed
 	resolved := retval[:0]
 	for i, rt := range retval {
-		if msg := resolveSecretReferences(ctx, recovered[i], rt.Secrets, pending); msg != "" {
-			if err := failTaskForSecret(ctx, recovered[i], msg); err != nil {
-				log.Error("stop task %d whose secret reference failed: %v", recovered[i].ID, err)
+		if t := recovered[i]; t != nil {
+			secrets, msg := resolveSecretReferences(ctx, t)
+			if msg != "" {
+				if err := failTaskForSecret(ctx, t, msg); err != nil {
+					log.Error("stop task %d whose secret reference failed: %v", t.ID, err)
+				}
+				continue
 			}
-			continue
+			rt.Secrets = secrets
 		}
 		resolved = append(resolved, rt)
 	}

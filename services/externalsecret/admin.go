@@ -54,7 +54,7 @@ func ParseScope(ctx context.Context, text string) (secret_model.Scope, error) {
 	case 2:
 		// a project and a root repository never share a name
 		if repo, err := repo_model.GetRepositoryByName(ctx, owner.ID, parts[1]); err == nil {
-			return secret_model.Scope{RepoID: repo.ID}, nil
+			return secret_model.Scope{OwnerID: repo.OwnerID, RepoID: repo.ID}, nil
 		} else if !errors.Is(err, util.ErrNotExist) {
 			return secret_model.Scope{}, err
 		}
@@ -68,7 +68,7 @@ func ParseScope(ctx context.Context, text string) (secret_model.Scope, error) {
 		if err != nil {
 			return secret_model.Scope{}, unknownScope(err)
 		}
-		return secret_model.Scope{RepoID: repo.ID}, nil
+		return secret_model.Scope{OwnerID: repo.OwnerID, GroupID: repo.GroupID, RepoID: repo.ID}, nil
 	}
 	return secret_model.Scope{}, ErrUnknownScope
 }

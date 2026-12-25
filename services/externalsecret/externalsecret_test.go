@@ -49,7 +49,7 @@ func TestParseScope(t *testing.T) {
 	assert.Equal(t, secret_model.Scope{OwnerID: 2}, s)
 	s, err = externalsecret.ParseScope(t.Context(), "user2/repo1")
 	require.NoError(t, err)
-	assert.Equal(t, secret_model.Scope{RepoID: 1}, s)
+	assert.Equal(t, secret_model.Scope{OwnerID: 2, RepoID: 1}, s)
 	_, err = externalsecret.ParseScope(t.Context(), "user2/no-such-thing")
 	require.ErrorIs(t, err, externalsecret.ErrUnknownScope)
 	_, err = externalsecret.ParseScope(t.Context(), "no-such-user")

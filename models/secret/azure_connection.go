@@ -117,7 +117,7 @@ func (g *ReferenceGrant) auditData() map[string]any {
 
 // InsertGrant adds a grant of a vault of its connection, which must list the vault.
 func InsertGrant(ctx context.Context, g *ReferenceGrant) error {
-	if !ValidVaultSecretPattern(g.SecretPattern) || (g.OwnerID == 0 && g.RepoID == 0) || (g.RepoID != 0 && (g.OwnerID != 0 || g.GroupID != 0)) || (g.GroupID != 0 && g.OwnerID == 0) {
+	if !ValidVaultSecretPattern(g.SecretPattern) || g.OwnerID == 0 {
 		return ErrInvalidReference
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
