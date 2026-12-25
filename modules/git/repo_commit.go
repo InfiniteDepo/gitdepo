@@ -226,7 +226,7 @@ func (repo *Repository) CommitsByFileAndRange(opts CommitsByFileAndRangeOptions)
 		opts.PageSize = setting.Git.CommitsRangeSize
 	}
 
-	skip := (opts.Page - 1) * setting.Git.CommitsRangeSize
+	skip := (opts.Page - 1) * opts.PageSize
 
 	stdoutReader, stdoutWriter := io.Pipe()
 	defer func() {

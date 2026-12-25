@@ -746,6 +746,11 @@ var heavyRoutes = []struct{ path, contentType string }{
 	{"/api/v1/repos/user2/repo1/compare/master...master", "application/json"},
 	{"/api/v1/repos/user2/repo1/git/commits/65f1bf27bc3bf70f64657658635e66094edbcb4d.diff", "application/json"},
 	{"/api/v1/repos/user2/repo1/pulls/2.diff", "application/json"},
+	{"/api/v1/repos/user2/repo1/blame/README.md", "application/json"},
+	{"/api/v1/repos/user2/repo1/file-contents?path=README.md", "application/json"},
+	{"/api/v1/repos/user2/repo1/git/is-ancestor?ancestor=master&descendant=master", "application/json"},
+	{"/api/v1/repos/user2/repo1/git/merge-base?base=master&head=master", "application/json"},
+	{"/api/v1/repos/user2/repo1/commits?path=README.md&follow=true", "application/json"},
 }
 
 func TestRateLimitHeavy(t *testing.T) {

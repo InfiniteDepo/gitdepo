@@ -43,6 +43,10 @@ func GetSingleCommit(ctx *context.APIContext) {
 	//   description: a git ref or commit sha
 	//   type: string
 	//   required: true
+	// - name: follow
+	//   in: query
+	//   description: with path, follow the file across renames (git log --follow); the answer then has X-HasMore but no total, and `not` can't be used
+	//   type: boolean
 	// - name: stat
 	//   in: query
 	//   description: include diff stats for every commit (disable for speedup, default 'true')
@@ -175,6 +179,11 @@ func GetAllCommits(ctx *context.APIContext) {
 		commits           []*git.Commit
 		err               error
 	)
+
+	if path != "" && ctx.FormBool("follow") {
+		getFollowedCommits(ctx, sha, path, not, listOptions.Page, listOptions.PageSize)
+		return
+	}
 
 	if len(path) == 0 {
 		var baseCommit *git.Commit

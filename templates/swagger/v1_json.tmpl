@@ -14657,6 +14657,74 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/blame/{filepath}": {
+      "get": {
+        "description": "Pages by line range, at most 1000 lines per request. `.git-blame-ignore-revs` is not applied.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get the blame of a range of lines of a file",
+        "operationId": "repoGetBlame",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "path of the file",
+            "name": "filepath",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "The name of the commit/branch/tag. Default the repository’s default branch",
+            "name": "ref",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "first line (1-based, default 1)",
+            "name": "from",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "last line, inclusive (default and at most from + 999, cut at the end of the file)",
+            "name": "to",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/Blame"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/EmptyRepository"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/branch-workflow": {
       "get": {
         "produces": [
@@ -16514,6 +16582,66 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/file-contents": {
+      "get": {
+        "description": "All paths are read at the commit the ref points to when the request starts. File contents are returned until their total size reaches the API's maximum blob size; later files come without content (`content_omitted`). A directory lists its entries, at most the API's tree page size.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Read many files and directories at one commit",
+        "operationId": "repoGetFileContentsBatch",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "The name of the commit/branch/tag. Default the repository’s default branch",
+            "name": "ref",
+            "in": "query"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "collectionFormat": "multi",
+            "description": "paths to read, at most the API's maximum page size (mind the URL length)",
+            "name": "path",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/FileContentsBatch"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/EmptyRepository"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/flags": {
       "get": {
         "produces": [
@@ -16992,6 +17120,12 @@
           },
           {
             "type": "boolean",
+            "description": "with path, follow the file across renames (git log --follow); the answer then has X-HasMore but no total, and `not` can't be used",
+            "name": "follow",
+            "in": "query"
+          },
+          {
+            "type": "boolean",
             "description": "include diff stats for every commit (disable for speedup, default 'true')",
             "name": "stat",
             "in": "query"
@@ -17072,6 +17206,118 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/git/is-ancestor": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Tell whether a commit is an ancestor of another (a commit is its own ancestor)",
+        "operationId": "repoGetCommitAncestry",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "the possible ancestor (commit, branch or tag)",
+            "name": "ancestor",
+            "in": "query",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "the possible descendant (commit, branch or tag)",
+            "name": "descendant",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CommitAncestry"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/EmptyRepository"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/git/merge-base": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get the best common ancestor of two commits",
+        "operationId": "repoGetMergeBase",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "commit, branch or tag",
+            "name": "base",
+            "in": "query",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "commit, branch or tag",
+            "name": "head",
+            "in": "query",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/MergeBase"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/EmptyRepository"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
           }
         }
       }
@@ -35277,6 +35523,124 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "Blame": {
+      "description": "Blame is the blame of a range of lines of a file at one commit",
+      "type": "object",
+      "properties": {
+        "commits": {
+          "description": "the commits the ranges name, in the order they first appear",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BlameCommit"
+          },
+          "x-go-name": "Commits"
+        },
+        "from": {
+          "description": "first line of this page (1-based)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "From"
+        },
+        "path": {
+          "type": "string",
+          "x-go-name": "Path"
+        },
+        "ranges": {
+          "description": "consecutive lines that come from the same commit",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BlameRange"
+          },
+          "x-go-name": "Ranges"
+        },
+        "sha": {
+          "description": "the commit the file was blamed at",
+          "type": "string",
+          "x-go-name": "SHA"
+        },
+        "to": {
+          "description": "last line of this page (inclusive), 0 when the file is empty",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "To"
+        },
+        "total_lines": {
+          "description": "number of lines of the whole file",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TotalLines"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BlameCommit": {
+      "description": "BlameCommit is a commit named by a blame",
+      "type": "object",
+      "properties": {
+        "author": {
+          "$ref": "#/definitions/CommitUser"
+        },
+        "boundary": {
+          "description": "the commit is the oldest one blame looked at",
+          "type": "boolean",
+          "x-go-name": "Boundary"
+        },
+        "committer": {
+          "$ref": "#/definitions/CommitUser"
+        },
+        "path": {
+          "description": "path of the file in this commit (differs from the blamed path after a rename)",
+          "type": "string",
+          "x-go-name": "Path"
+        },
+        "previous_path": {
+          "type": "string",
+          "x-go-name": "PreviousPath"
+        },
+        "previous_sha": {
+          "description": "the commit before this one that touched the file, and its path there",
+          "type": "string",
+          "x-go-name": "PreviousSHA"
+        },
+        "sha": {
+          "type": "string",
+          "x-go-name": "SHA"
+        },
+        "summary": {
+          "type": "string",
+          "x-go-name": "Summary"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BlameRange": {
+      "description": "BlameRange is a run of consecutive lines that come from one commit",
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "From"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Lines"
+        },
+        "sha": {
+          "type": "string",
+          "x-go-name": "SHA"
+        },
+        "to": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "To"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "BlockedUser": {
       "description": "BlockedUser represents a blocked user",
       "type": "object",
@@ -36172,6 +36536,25 @@
         "status": {
           "type": "string",
           "x-go-name": "Status"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CommitAncestry": {
+      "description": "CommitAncestry tells whether one commit is an ancestor of another",
+      "type": "object",
+      "properties": {
+        "ancestor": {
+          "type": "string",
+          "x-go-name": "Ancestor"
+        },
+        "descendant": {
+          "type": "string",
+          "x-go-name": "Descendant"
+        },
+        "is_ancestor": {
+          "type": "boolean",
+          "x-go-name": "IsAncestor"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -40839,6 +41222,62 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "FileContentsBatch": {
+      "description": "FileContentsBatch is a read of many paths at one commit",
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FileContentsItem"
+          },
+          "x-go-name": "Files"
+        },
+        "sha": {
+          "description": "the commit every path was read at",
+          "type": "string",
+          "x-go-name": "SHA"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "FileContentsItem": {
+      "description": "FileContentsItem is one path of a FileContentsBatch",
+      "type": "object",
+      "properties": {
+        "content_omitted": {
+          "description": "the file's content was left out because the response reached its size budget; read it on its own",
+          "type": "boolean",
+          "x-go-name": "ContentOmitted"
+        },
+        "contents": {
+          "$ref": "#/definitions/ContentsResponse"
+        },
+        "entries": {
+          "description": "for a directory: its entries",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/GitEntry"
+          },
+          "x-go-name": "Entries"
+        },
+        "entries_truncated": {
+          "description": "the directory has more entries than were returned",
+          "type": "boolean",
+          "x-go-name": "EntriesTruncated"
+        },
+        "error": {
+          "description": "\"not_found\" or \"invalid_path\"",
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "path": {
+          "type": "string",
+          "x-go-name": "Path"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "FileDeleteResponse": {
       "description": "FileDeleteResponse contains information about a repo's file that was deleted",
       "type": "object",
@@ -42323,6 +42762,26 @@
         "Wiki": {
           "description": "Is it a wiki page ?",
           "type": "boolean"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "MergeBase": {
+      "description": "MergeBase is the best common ancestor of two commits",
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string",
+          "x-go-name": "Base"
+        },
+        "head": {
+          "type": "string",
+          "x-go-name": "Head"
+        },
+        "merge_base": {
+          "description": "empty when the commits share no history",
+          "type": "string",
+          "x-go-name": "MergeBase"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48540,6 +48999,12 @@
         }
       }
     },
+    "Blame": {
+      "description": "Blame",
+      "schema": {
+        "$ref": "#/definitions/Blame"
+      }
+    },
     "BlockedUserList": {
       "description": "BlockedUserList",
       "schema": {
@@ -48694,6 +49159,12 @@
       "description": "Commit",
       "schema": {
         "$ref": "#/definitions/Commit"
+      }
+    },
+    "CommitAncestry": {
+      "description": "CommitAncestry",
+      "schema": {
+        "$ref": "#/definitions/CommitAncestry"
       }
     },
     "CommitList": {
@@ -48855,6 +49326,12 @@
       "description": "EmptyRepository",
       "schema": {
         "$ref": "#/definitions/APIError"
+      }
+    },
+    "FileContentsBatch": {
+      "description": "FileContentsBatch",
+      "schema": {
+        "$ref": "#/definitions/FileContentsBatch"
       }
     },
     "FileDeleteResponse": {
@@ -49158,6 +49635,12 @@
       "description": "MarkupRender is a rendered markup document",
       "schema": {
         "type": "string"
+      }
+    },
+    "MergeBase": {
+      "description": "MergeBase",
+      "schema": {
+        "$ref": "#/definitions/MergeBase"
       }
     },
     "MergeQueueEntry": {
