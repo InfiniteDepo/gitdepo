@@ -44,7 +44,9 @@ func SearchCode(ctx *context.APIContext) {
 	//   required: true
 	// - name: q
 	//   in: query
-	//   description: the search term, at most 256 characters
+	//   description: 'the query, at most 256 characters: words, "quoted text", /regex/, AND, OR, NOT, parentheses
+	//     and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that
+	//     can''t search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).'
 	//   type: string
 	//   required: true
 	// - name: branch
@@ -121,12 +123,14 @@ func SearchCode(ctx *context.APIContext) {
 	}
 
 	listOptions := utils.GetListOptions(ctx)
+	report := &code_indexer.SearchReport{}
 	total, results, _, err := code_indexer.PerformSearch(ctx, &code_indexer.SearchOptions{
 		RepoIDs:     []int64{repo.ID},
 		Keyword:     keyword,
 		Mode:        mode,
 		Branch:      branch,
 		AllBranches: allBranches,
+		Report:      report,
 		Paginator:   &listOptions,
 	})
 	if errors.Is(err, code_indexer.ErrInvalidQuery) {
@@ -163,9 +167,18 @@ func SearchCode(ctx *context.APIContext) {
 		})
 	}
 
+	setIgnoredHeader(ctx, report)
 	ctx.SetTotalCountHeader(int64(total))
 	ctx.SetLinkHeader(total, listOptions.PageSize)
 	ctx.JSON(http.StatusOK, apiResults)
+}
+
+// setIgnoredHeader names the parts of the query the indexer left out.
+func setIgnoredHeader(ctx *context.APIContext, report *code_indexer.SearchReport) {
+	if len(report.Ignored) > 0 {
+		ctx.RespHeader().Set("X-Search-Ignored", strings.Join(report.Ignored, " "))
+		ctx.AppendAccessControlExposeHeaders("X-Search-Ignored")
+	}
 }
 
 // indexerSearchMode reads the mode of an indexer search; false when it answered the request.
@@ -206,7 +219,9 @@ func SearchCodeAll(ctx *context.APIContext) {
 	// parameters:
 	// - name: q
 	//   in: query
-	//   description: the search term, at most 256 characters
+	//   description: 'the query, at most 256 characters: words, "quoted text", /regex/, AND, OR, NOT, parentheses
+	//     and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that
+	//     can''t search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).'
 	//   type: string
 	//   required: true
 	// - name: mode
@@ -265,10 +280,12 @@ func SearchCodeAll(ctx *context.APIContext) {
 	}
 	listOptions := utils.GetListOptions(ctx)
 	// the engine searches only the repositories the caller can read, so the total counts no other one
+	report := &code_indexer.SearchReport{}
 	total, results, _, repos, err := codesearch.Search(ctx, ctx.Doer(), 0, reducer, &code_indexer.SearchOptions{
 		Keyword:   keyword,
 		Mode:      mode,
 		Language:  ctx.FormString("language"),
+		Report:    report,
 		Paginator: &listOptions,
 	})
 	if errors.Is(err, code_indexer.ErrInvalidQuery) {
@@ -307,6 +324,7 @@ func SearchCodeAll(ctx *context.APIContext) {
 		})
 	}
 
+	setIgnoredHeader(ctx, report)
 	ctx.SetTotalCountHeader(int64(total))
 	ctx.SetLinkHeader(total, listOptions.PageSize)
 	ctx.JSON(http.StatusOK, apiResults)

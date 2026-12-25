@@ -25,12 +25,18 @@ var Backups = struct {
 	ProjectSnapshots             bool
 	ProjectSnapshotInterval      time.Duration
 	ProjectSnapshotRetentionDays int
+	// ProjectSnapshotWritePause is how long a scheduled snapshot waits to pause the writes of every repository of the
+	// project (their write locks, exclusively) so they are at one consistent point; 0 takes crash-consistent
+	// snapshots. ProjectSnapshotWritePauseMaxHold is the longest the writes stay paused.
+	ProjectSnapshotWritePause        time.Duration
+	ProjectSnapshotWritePauseMaxHold time.Duration
 }{
-	ProjectSnapshotInterval:      24 * time.Hour,
-	ProjectSnapshotRetentionDays: 14,
-	IncrementalInterval:          24 * time.Hour,
-	FullInterval:                 7 * 24 * time.Hour,
-	RetentionWeeks:               4,
+	ProjectSnapshotWritePauseMaxHold: 30 * time.Second,
+	ProjectSnapshotInterval:          24 * time.Hour,
+	ProjectSnapshotRetentionDays:     14,
+	IncrementalInterval:              24 * time.Hour,
+	FullInterval:                     7 * 24 * time.Hour,
+	RetentionWeeks:                   4,
 }
 
 // MaxProjectSnapshots is the most scheduled snapshots a project's share keeps: Azure allows 200 per share, the rest
@@ -61,6 +67,20 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 		Backups.ProjectSnapshotRetentionDays = sec.Key("PROJECT_SNAPSHOT_RETENTION_DAYS").MustInt(14)
 		if Backups.ProjectSnapshotInterval < time.Hour || Backups.ProjectSnapshotRetentionDays < 1 {
 			return errors.New("[backups] needs PROJECT_SNAPSHOT_INTERVAL of an hour or more and PROJECT_SNAPSHOT_RETENTION_DAYS of 1 or more")
+		}
+		if Backups.ProjectSnapshotWritePause, err = sec.Key("PROJECT_SNAPSHOT_WRITE_PAUSE").MustDuration(0); err != nil {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE: %w", err)
+		}
+		if Backups.ProjectSnapshotWritePauseMaxHold, err = sec.Key("PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD").MustDuration(30 * time.Second); err != nil {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD: %w", err)
+		}
+		// pushes wait for the pause (and are refused after [repository] STORAGE_MOVE_LOCK_TIMEOUT): keep it short
+		if Backups.ProjectSnapshotWritePause < 0 || Backups.ProjectSnapshotWritePause > time.Minute ||
+			Backups.ProjectSnapshotWritePauseMaxHold <= 0 || Backups.ProjectSnapshotWritePauseMaxHold > 5*time.Minute {
+			return errors.New("[backups] needs PROJECT_SNAPSHOT_WRITE_PAUSE between 0 and 1m and PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD above 0 and at most 5m")
+		}
+		if Backups.ProjectSnapshotWritePause > 0 && Backups.ProjectSnapshotWritePause+Backups.ProjectSnapshotWritePauseMaxHold >= RepoStorage.MoveLockTimeout {
+			return fmt.Errorf("[backups] PROJECT_SNAPSHOT_WRITE_PAUSE + PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD must be shorter than [repository] STORAGE_MOVE_LOCK_TIMEOUT (%v), or pushes are refused during a pause", RepoStorage.MoveLockTimeout)
 		}
 		// Azure keeps at most 200 snapshots per share; leave room for the operator's own
 		if kept := time.Duration(Backups.ProjectSnapshotRetentionDays) * 24 * time.Hour / Backups.ProjectSnapshotInterval; kept > MaxProjectSnapshots {

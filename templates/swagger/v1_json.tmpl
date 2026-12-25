@@ -1293,6 +1293,134 @@
         }
       }
     },
+    "/admin/code_search/sets": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the index sets of the code search pods",
+        "operationId": "adminListCodeSearchIndexSets",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSets"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "description": "code search is not enabled"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/empty": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active",
+        "operationId": "adminCodeSearchIndexSetEmpty",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/rebuild": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active and index every repository into it",
+        "operationId": "adminCodeSearchIndexSetRebuild",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/switch": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Make code search answer from an index set, once it is complete",
+        "operationId": "adminCodeSearchIndexSetSwitch",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
     "/admin/cron": {
       "get": {
         "produces": [
@@ -3127,6 +3255,45 @@
           },
           "409": {
             "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repo-bundles/restore-project": {
+      "post": {
+        "description": "Each repository goes back into its current project. An existing one is restored only if it is still in the project (one that moved elsewhere is never moved back); a deleted one is created again (private) in the project, or in target_project_id when the project is gone or the bundle doesn't record it. Every chosen chain is checked (checksum and git bundle verify) before any repository is changed. An existing repository with branches or tags is skipped unless force is set. With dry_run, the report shows what would happen and nothing changes. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore every repository of a project from its backup bundles, deleted ones too",
+        "operationId": "adminRestoreProjectRepoBundles",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreProjectRepoBundlesOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRepoBundleRestoreReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
           },
           "422": {
             "$ref": "#/responses/validationError"
@@ -26155,7 +26322,7 @@
           },
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -29242,7 +29409,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -36517,6 +36684,69 @@
         "status": {
           "type": "string",
           "x-go-name": "Status"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet is the state of an index set of the search pods",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "description": "whether no action is possible on the set until its background work is done",
+          "type": "boolean",
+          "x-go-name": "Busy"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "pending": {
+          "description": "repositories still to index into the set while it is rebuilding or on standby",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pending"
+        },
+        "pods": {
+          "description": "the number of search pods of the set",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pods"
+        },
+        "queueing": {
+          "description": "whether a rebuild is still queueing repositories",
+          "type": "boolean",
+          "x-go-name": "Queueing"
+        },
+        "ready": {
+          "description": "whether search can switch to the set",
+          "type": "boolean",
+          "x-go-name": "Ready"
+        },
+        "state": {
+          "description": "idle (empty), active (searched), clearing (being emptied), rebuilding or standby (complete, not searched)",
+          "type": "string",
+          "x-go-name": "State"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets are the index sets of the search pods",
+      "type": "object",
+      "properties": {
+        "no_active_set": {
+          "description": "search pods are configured but none of their sets is active, so nothing can be searched",
+          "type": "boolean",
+          "x-go-name": "NoActiveSet"
+        },
+        "sets": {
+          "description": "the sets, empty unless two are configured",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CodeSearchIndexSet"
+          },
+          "x-go-name": "Sets"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -44604,6 +44834,88 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ProjectRepoBundleRestore": {
+      "description": "ProjectRepoBundleRestore is what a project restore did, or would do, with one repository",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "\"replace refs\" (an existing repository), \"create\" (a deleted one, private) or \"skip\"",
+          "type": "string",
+          "x-go-name": "Action"
+        },
+        "bundle_created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "BundleCreated"
+        },
+        "bundle_id": {
+          "description": "the bundle chosen, absent when the repository has none at that time",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "done": {
+          "description": "whether the restore applied the action",
+          "type": "boolean",
+          "x-go-name": "Done"
+        },
+        "new_repo_id": {
+          "description": "the repository a created one is",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "NewRepoID"
+        },
+        "reason": {
+          "description": "why the repository is skipped",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "refuses_run": {
+          "description": "a deleted repository the restore can't place as asked: a real run with one is refused whole",
+          "type": "boolean",
+          "x-go-name": "RefusesRun"
+        },
+        "repo_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the chosen bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "target": {
+          "type": "string",
+          "x-go-name": "Target"
+        },
+        "target_project_id": {
+          "description": "the project and the full name the branches and tags go to",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport is the result of a project restore from backup bundles",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectRepoBundleRestore"
+          },
+          "x-go-name": "Repos"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ProjectRestoreOutcome": {
       "description": "ProjectRestoreOutcome is what a project restore did with one repository",
       "type": "object",
@@ -44775,6 +45087,11 @@
           "description": "the storage provider's name of the snapshot",
           "type": "string",
           "x-go-name": "Snapshot"
+        },
+        "writes_paused": {
+          "description": "the writes of its repositories were paused, so they are at one consistent point; else it is crash-consistent",
+          "type": "boolean",
+          "x-go-name": "WritesPaused"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -46944,6 +47261,44 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreProjectRepoBundlesOption": {
+      "description": "RestoreProjectRepoBundlesOption names the project to restore from its repositories' backup bundles",
+      "type": "object",
+      "required": [
+        "project_id"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore each repository to its newest bundle written at or before this time; its newest bundle when not set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "dry_run": {
+          "description": "report what the restore would do, change nothing",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "force": {
+          "description": "replace the branches and tags of existing repositories that have some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "project_id": {
+          "description": "the project; every repository with a bundle written while it was in it is restored, deleted ones too (the\nproject may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "target_project_id": {
+          "description": "the project deleted repositories are created in when their project is gone or not recorded in the bundle;\nexisting repositories are never moved",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -49602,6 +49957,18 @@
         }
       }
     },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSet"
+      }
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSets"
+      }
+    },
     "CodeSearchIndexStatus": {
       "description": "CodeSearchIndexStatus",
       "schema": {
@@ -50412,6 +50779,12 @@
         "items": {
           "$ref": "#/definitions/Project"
         }
+      }
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport",
+      "schema": {
+        "$ref": "#/definitions/ProjectRepoBundleRestoreReport"
       }
     },
     "ProjectRestoreRun": {

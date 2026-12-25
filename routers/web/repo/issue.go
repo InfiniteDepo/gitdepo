@@ -883,17 +883,15 @@ func RetrieveRepoMetas(ctx *context.Context, repo *repo_model.Repository, isPull
 // Tries to load and set an issue template, from the repo or its fallback source. The first return value indicates if a template was loaded.
 func setTemplateIfExists(ctx *context.Context, ctxDataKey string, possibleFiles []string) (bool, map[string]error) {
 	t := ctx.FormString("template")
-	has := issue_service.HasIssueTemplates
+	var commit *git.Commit
+	var own bool
+	var closer func()
 	if ctxDataKey == pullRequestTemplateKey {
-		has = func(c *git.Commit) bool {
-			// ?template= names a file of the repo itself (compare requires code access), so it never falls back.
-			return t != "" || slices.ContainsFunc(possibleFiles, func(name string) bool {
-				ok, _ := c.HasFile(name)
-				return ok
-			})
-		}
+		// ?template= names a file of the repo itself (compare requires code access), so it never falls back.
+		commit, own, closer = issue_service.PullRequestTemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, t != "")
+	} else {
+		commit, own, closer = issue_service.TemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, issue_service.HasIssueTemplates)
 	}
-	commit, own, closer := issue_service.TemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, has)
 	defer closer()
 	if commit == nil {
 		return false, nil

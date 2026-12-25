@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzjbBackupPolicy struct {
+type v18zzzzmzcBackupPolicy struct {
 	ID          int64              `xorm:"pk autoincr"`
 	Name        string             `xorm:"VARCHAR(64) UNIQUE NOT NULL"`
 	RepoIDs     []int64            `xorm:"'repo_ids' JSON TEXT"`
@@ -33,9 +33,9 @@ type v18zzzzjbBackupPolicy struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzjbBackupPolicy) TableName() string { return "backup_policy" }
+func (v18zzzzmzcBackupPolicy) TableName() string { return "backup_policy" }
 
-type v18zzzzjbBackupRun struct {
+type v18zzzzmzcBackupRun struct {
 	ID            int64              `xorm:"pk autoincr"`
 	PolicyID      int64              `xorm:"INDEX NOT NULL"`
 	TriggeredBy   string             `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
@@ -50,9 +50,9 @@ type v18zzzzjbBackupRun struct {
 	Catalog       string             `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
 }
 
-func (v18zzzzjbBackupRun) TableName() string { return "backup_run" }
+func (v18zzzzmzcBackupRun) TableName() string { return "backup_run" }
 
-type v18zzzzjbBackupRunRepo struct {
+type v18zzzzmzcBackupRunRepo struct {
 	ID            int64  `xorm:"pk autoincr"`
 	RunID         int64  `xorm:"INDEX NOT NULL"`
 	PolicyID      int64  `xorm:"INDEX(chain) NOT NULL"`
@@ -66,9 +66,9 @@ type v18zzzzjbBackupRunRepo struct {
 	Failed        bool   `xorm:"NOT NULL DEFAULT false"`
 }
 
-func (v18zzzzjbBackupRunRepo) TableName() string { return "backup_run_repo" }
+func (v18zzzzmzcBackupRunRepo) TableName() string { return "backup_run_repo" }
 
-type v18zzzzjbBackupObject struct {
+type v18zzzzmzcBackupObject struct {
 	ID          int64              `xorm:"pk autoincr"`
 	PolicyID    int64              `xorm:"UNIQUE(bundle) INDEX(chain) NOT NULL"`
 	RepoID      int64              `xorm:"NOT NULL"`
@@ -82,8 +82,8 @@ type v18zzzzjbBackupObject struct {
 	CreatedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzjbBackupObject) TableName() string { return "backup_object" }
+func (v18zzzzmzcBackupObject) TableName() string { return "backup_object" }
 
 func addBackupPolicies(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzjbBackupPolicy), new(v18zzzzjbBackupRun), new(v18zzzzjbBackupRunRepo), new(v18zzzzjbBackupObject))
+	return x.Sync(new(v18zzzzmzcBackupPolicy), new(v18zzzzmzcBackupRun), new(v18zzzzmzcBackupRunRepo), new(v18zzzzmzcBackupObject))
 }

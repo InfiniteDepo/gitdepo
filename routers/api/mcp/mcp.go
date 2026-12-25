@@ -403,6 +403,9 @@ func (c *caller) list(path string, q url.Values, p page) (any, error) {
 	if header.Get("X-Search-Incomplete") == "true" { // a code search at a ref stopped at a limit
 		out["incomplete"] = true
 	}
+	if ignored := header.Get("X-Search-Ignored"); ignored != "" { // parts of the query the code indexer left out
+		out["ignored"] = strings.Fields(ignored)
+	}
 	return out, nil
 }
 

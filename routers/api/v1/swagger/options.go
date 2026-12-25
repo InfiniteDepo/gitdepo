@@ -111,6 +111,8 @@ type swaggerParameterBodies struct {
 
 	// in:body
 	RestoreRepoBundleOption api.RestoreRepoBundleOption
+	// in:body
+	RestoreProjectRepoBundlesOption api.RestoreProjectRepoBundlesOption
 
 	// in:body
 	CreateBackupPolicyOption api.CreateBackupPolicyOption
