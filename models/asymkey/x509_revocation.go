@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -40,6 +41,9 @@ const (
 	// crlClockSkew is how far in the future a CRL's this-update time may be
 	crlClockSkew = 5 * time.Minute
 )
+
+// weakCRLSignatures are refused; CheckSignatureFrom accepts SHA-1 on CRLs
+var weakCRLSignatures = []x509.SignatureAlgorithm{x509.MD5WithRSA, x509.SHA1WithRSA, x509.ECDSAWithSHA1, x509.DSAWithSHA1}
 
 // oidExpiredCertsOnCRL is the CRL extension ExpiredCertsOnCRL (X.509, 2.5.29.60): certificates that expire on or
 // after its date stay on the CRL
@@ -92,7 +96,8 @@ func checkRevocation(ctx context.Context, cert, issuer *x509.Certificate) error 
 			}
 		}
 		if expired && !keepsExpired(crl, cert) {
-			return errExpiredNotOnCRL
+			lastErr = errExpiredNotOnCRL // another distribution point may keep expired certificates
+			continue
 		}
 		return nil
 	}
@@ -126,9 +131,13 @@ func getCRL(ctx context.Context, u string, issuer *x509.Certificate) (*x509.Revo
 	c, ok := crlCache.m[u]
 	crlCache.Unlock()
 	if !ok || now.After(c.expires) {
+		if err := ctx.Err(); err != nil { // the budget is used up: start no more downloads
+			return nil, fmt.Errorf("CRL %s: %w", u, err)
+		}
+		timeout := setting.X509Signatures.CRLTimeout
 		ch := crlFetches.DoChan(u, func() (any, error) {
 			// detached from the caller, so a caller that gives up doesn't fail the others
-			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setting.X509Signatures.CRLTimeout)
+			fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 			defer cancel()
 			return fetchAndCacheCRL(fetchCtx, u), nil
 		})
@@ -158,6 +167,8 @@ func fetchAndCacheCRL(ctx context.Context, u string) cachedCRL {
 	c.crl, c.err = fetchCRL(ctx, u)
 	switch {
 	case c.err != nil:
+	case slices.Contains(weakCRLSignatures, c.crl.SignatureAlgorithm):
+		c.crl, c.err = nil, fmt.Errorf("CRL %s is signed with %s", u, c.crl.SignatureAlgorithm)
 	case !c.crl.NextUpdate.IsZero() && !now.Before(c.crl.NextUpdate):
 		c.crl, c.err = nil, fmt.Errorf("CRL %s is out of date", u) // remembered as a failure, not fetched again at once
 	case c.crl.ThisUpdate.After(now.Add(crlClockSkew)):

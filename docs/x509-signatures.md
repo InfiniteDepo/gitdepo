@@ -45,7 +45,11 @@ itself (as for GPG and SSH signatures) and CAs drop expired certificates from th
 expired by now is only accepted when its CRL carries the ExpiredCertsOnCRL extension (2.5.29.60) with a date no later
 than the certificate's expiry, so the CRL still lists it if it was revoked. Otherwise a commit signed with it shows
 "has expired, and its CRL no longer shows whether it was revoked", also with `CRL_FAIL_OPEN`. This applies to
-certificates with CRL distribution points; one without them can't be revoked-checked at any time.
+certificates with CRL distribution points; one without them can't be revoked-checked at any time, so its expired
+certificate still verifies on a commit backdated into its validity: a leaked key of such a certificate keeps working
+after the certificate has expired. Where that matters, issue signing certificates with CRL distribution points. When
+the first CRL of an expired certificate doesn't keep expired certificates, the next distribution point is tried. CRLs
+signed with MD5 or SHA-1 are refused.
 
 Not checked yet:
 

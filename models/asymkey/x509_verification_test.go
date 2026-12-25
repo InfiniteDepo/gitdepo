@@ -429,6 +429,8 @@ func TestX509Revocation(t *testing.T) {
 		switch {
 		case r.URL.Path == "/ca.crl":
 			_, _ = w.Write(ca.crl(t, opts...))
+		case r.URL.Path == "/plain.crl":
+			_, _ = w.Write(ca.crl(t))
 		case r.URL.Path == "/redirect.crl":
 			http.Redirect(w, r, "http://10.0.0.1/ca.crl", http.StatusFound)
 		case strings.HasPrefix(r.URL.Path, "/slow"):
@@ -482,16 +484,7 @@ func TestX509Revocation(t *testing.T) {
 		// expired an hour ago; the CA has dropped its serial from the CRL since. Signed without signed attributes,
 		// so there is no signingTime (which the signer could backdate as well).
 		l, k := ca.leaf(t, "user2@example.com", now.Add(-time.Hour), srv.URL+"/ca.crl")
-		signNoAttr := func(l *x509.Certificate, k *ecdsa.PrivateKey) string {
-			sd, err := pkcs7.NewSignedData([]byte(payload))
-			require.NoError(t, err)
-			sd.SetDigestAlgorithm(pkcs7.OIDDigestAlgorithmSHA256)
-			require.NoError(t, sd.SignWithoutAttr(l, k, pkcs7.SignerInfoConfig{}))
-			sd.Detach()
-			der, err := sd.Finish()
-			require.NoError(t, err)
-			return string(pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: der}))
-		}
+		signNoAttr := func(l *x509.Certificate, k *ecdsa.PrivateKey) string { return signNoAttrFor(t, payload, l, k) }
 		sig := signNoAttr(l, k)
 		backdated := now.Add(-2 * time.Hour)
 		setCRL()
@@ -528,6 +521,24 @@ func TestX509Revocation(t *testing.T) {
 		assert.Equal(t, x509RevocationUnknown, verify(sig, now).Reason)
 		assert.Equal(t, x509RevocationUnknown, verify(sig, now).Reason)
 		assert.Equal(t, before+1, count("/ca.crl"))
+	})
+
+	t.Run("SHA-1 signed CRL", func(t *testing.T) {
+		setCRL(func(l *x509.RevocationList) { l.SignatureAlgorithm = x509.ECDSAWithSHA1 })
+		assert.Equal(t, x509RevocationUnknown, verify(leafAt(srv.URL+"/ca.crl"), now).Reason)
+		setCRL()
+		assert.True(t, verify(leafAt(srv.URL+"/ca.crl"), now).Verified)
+	})
+
+	t.Run("Next distribution point keeps expired certificates", func(t *testing.T) {
+		// the first CRL doesn't keep expired certificates, the second does
+		setCRL(expiredCertsOnCRL(now.Add(-48 * time.Hour)))
+		l, k := ca.leaf(t, "user2@example.com", now.Add(-time.Hour), "", func(c *x509.Certificate) {
+			c.CRLDistributionPoints = []string{srv.URL + "/plain.crl", srv.URL + "/ca.crl"}
+		})
+		sig := signNoAttrFor(t, payload, l, k)
+		assert.True(t, verify(sig, now.Add(-2*time.Hour)).Verified)
+		assert.Equal(t, 1, count("/plain.crl"))
 	})
 
 	t.Run("CRL from the future", func(t *testing.T) {
@@ -612,6 +623,18 @@ func TestX509Revocation(t *testing.T) {
 		assert.Contains(t, crlCache.m, "ftp://old/1")
 		assert.Contains(t, crlCache.m, "ftp://newer")
 	})
+}
+
+// signNoAttrFor signs without signed attributes, so there is no signingTime (which the signer could backdate too).
+func signNoAttrFor(t *testing.T, payload string, l *x509.Certificate, k *ecdsa.PrivateKey) string {
+	sd, err := pkcs7.NewSignedData([]byte(payload))
+	require.NoError(t, err)
+	sd.SetDigestAlgorithm(pkcs7.OIDDigestAlgorithmSHA256)
+	require.NoError(t, sd.SignWithoutAttr(l, k, pkcs7.SignerInfoConfig{}))
+	sd.Detach()
+	der, err := sd.Finish()
+	require.NoError(t, err)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "SIGNED MESSAGE", Bytes: der}))
 }
 
 // TestX509GoldenGpgsm verifies a commit signed by gpgsm (GnuPG 2.4, `git -c gpg.format=x509 commit -S`): a BER
