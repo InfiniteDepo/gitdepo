@@ -286,6 +286,9 @@ forgejo.org/routers/web/org
 forgejo.org/services/auth
 	RegisterInternalIssuerForTesting
 
+forgejo.org/services/codesearch
+	FindDefinitions
+
 forgejo.org/services/context
 	GetPrivateContext
 

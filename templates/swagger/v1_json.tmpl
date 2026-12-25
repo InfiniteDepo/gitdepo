@@ -41,6 +41,41 @@
         }
       }
     },
+    "/actions/run/test_results": {
+      "post": {
+        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e, never \u003ccode\u003eapplication/x-www-form-urlencoded\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and 50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.\n",
+        "consumes": [
+          "application/xml"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Upload a test result file (JUnit XML) for the job of a token",
+        "operationId": "uploadActionsTestResults",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the file, shown with its results",
+            "name": "name",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ActionTestReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/activitypub/actor": {
       "get": {
         "produces": [
@@ -34834,6 +34869,48 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport is a test result file stored with a job",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "description": "sum of the test durations, in milliseconds",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Duration"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Failed"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "passed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Passed"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Skipped"
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Total"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionUsage": {
       "description": "ActionUsage is the Actions usage of the instance in a period",
       "type": "object",
@@ -48885,6 +48962,12 @@
           "format": "int64",
           "description": "Total number of runners matching the search criteria (excluding page and limit)"
         }
+      }
+    },
+    "ActionTestReport": {
+      "description": "ActionTestReport",
+      "schema": {
+        "$ref": "#/definitions/ActionTestReport"
       }
     },
     "ActionUsage": {

@@ -6,22 +6,37 @@ package gitpod
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 )
 
 // errorTrailer is sent after git's output when git failed: the status is already 200 by then.
 const errorTrailer = "Gitdepo-Git-Error"
+
+// ExitTrailer and StderrTrailer end the answer of POST /ssh (and of the main instances' internal call that serv
+// makes for it): git's exit code and the end of its stderr, URL-encoded.
+const (
+	ExitTrailer   = private.GitPodExitTrailer
+	StderrTrailer = private.GitPodStderrTrailer
+)
+
+// maxSSHStderr is how much of git's stderr POST /ssh sends back: its end, where git says why it failed. Over SSH,
+// receive-pack sends the hooks' output on the side band of stdout, as it comes.
+const maxSSHStderr = 16 << 10
 
 var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$`)
 
@@ -39,6 +54,7 @@ func Handler(share string) http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share, used) })
+	mux.HandleFunc("POST /ssh", func(w http.ResponseWriter, r *http.Request) { serveSSH(w, r, share, used) })
 	return mux
 }
 
@@ -53,37 +69,13 @@ func gitEnv() []string {
 func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
 	q := r.URL.Query()
 	folder, service := q.Get("folder"), q.Get("service")
-	if (service != "upload-pack" && service != "receive-pack") || !repostorage.ValidFolder(folder) {
+	if service != "upload-pack" && service != "receive-pack" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	encoded := r.Header.Get(envHeader)
-	now := time.Now()
-	id, expires, err := VerifyToken(token, share, folder, service, encoded, now)
-	if err == nil && !used.use(id, expires, now) {
-		err = errors.New("token used before")
-	}
-	if err != nil {
-		log.Warn("Git pod %s: refused a request for %s %s: %v", share, service, folder, err)
-		http.Error(w, "invalid token", http.StatusUnauthorized)
+	dir, env, ok := authorize(w, r, share, used, service)
+	if !ok {
 		return
-	}
-	dir := repostorage.Path(share, folder)
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		http.Error(w, "repository not found", http.StatusNotFound)
-		return
-	}
-	vars, err := url.ParseQuery(encoded)
-	if err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	env := gitEnv()
-	for k, v := range vars {
-		if forwardedEnv[k] && len(v) == 1 && (k != "GIT_PROTOCOL" || safeGitProtocol.MatchString(v[0])) {
-			env = append(env, k+"="+v[0])
-		}
 	}
 
 	var cmd *git.Command
@@ -109,3 +101,136 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 		w.Header().Set(errorTrailer, "git failed")
 	}
 }
+
+// authorize checks the request's folder and its token for tokenService (valid for this share and the forwarded
+// variables, not used before) and returns the repository's directory and git's environment, or answers the refusal.
+func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, tokenService string) (dir string, env []string, ok bool) {
+	folder := r.URL.Query().Get("folder")
+	if !repostorage.ValidFolder(folder) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return "", nil, false
+	}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	encoded := r.Header.Get(envHeader)
+	now := time.Now()
+	id, expires, err := VerifyToken(token, share, folder, tokenService, encoded, now)
+	if err == nil && !used.use(id, expires, now) {
+		err = errors.New("token used before")
+	}
+	if err != nil {
+		log.Warn("Git pod %s: refused a request for %s %s: %v", share, tokenService, folder, err)
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return "", nil, false
+	}
+	dir = repostorage.Path(share, folder)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		http.Error(w, "repository not found", http.StatusNotFound)
+		return "", nil, false
+	}
+	vars, err := url.ParseQuery(encoded)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return "", nil, false
+	}
+	env = gitEnv()
+	for k, v := range vars {
+		if forwardedEnv[k] && len(v) == 1 && (k != "GIT_PROTOCOL" || safeGitProtocol.MatchString(v[0])) {
+			env = append(env, k+"="+v[0])
+		}
+	}
+	return dir, env, true
+}
+
+// serveSSH runs git as over SSH (StartSSH): git reads the request body while its output streams back, and the answer
+// ends with git's exit code and the end of its stderr as trailers. The request's end (the main instance's SSH
+// session ended) kills git.
+func serveSSH(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
+	// first: else a refusal would wait for the body, which the main instance sends only after the answer
+	rc := http.NewResponseController(w)
+	if err := rc.EnableFullDuplex(); err != nil {
+		log.Error("Git pod %s: full duplex: %v", share, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	service := r.URL.Query().Get("service")
+	if !slices.Contains(SSHServices, service) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	dir, env, ok := authorize(w, r, share, used, sshTokenService(service))
+	if !ok {
+		return
+	}
+	var cmd *git.Command
+	switch service {
+	case "upload-pack":
+		cmd = git.NewCommand(r.Context(), "upload-pack") // no --timeout: local serv passes none either
+	case "receive-pack":
+		cmd = git.NewCommand(r.Context(), "receive-pack")
+	default:
+		cmd = git.NewCommand(r.Context(), "upload-archive")
+	}
+	cmd.AddDynamicArguments(dir)
+
+	// git's stdin is a pipe of our own, so git's end doesn't wait for the client to close the request body
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		log.Error("Git pod %s: pipe: %v", share, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	defer stdinR.Close()
+	defer stdinW.Close()
+	go func() {
+		_, _ = io.Copy(stdinW, r.Body)
+		stdinW.Close()
+	}()
+
+	w.Header().Set("Trailer", ExitTrailer+", "+StderrTrailer)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_ = rc.Flush()
+	stderr := &tailBuffer{max: maxSSHStderr}
+	err = cmd.Run(&git.RunOpts{Dir: dir, Env: env, Stdin: stdinR, Stdout: FlushWriter{w, rc}, Stderr: stderr, UseContextTimeout: true})
+	code := 0
+	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+		code = exitErr.ExitCode()
+	} else if err != nil {
+		code = 1
+	}
+	if err != nil && !git.IsErrCanceledOrKilled(err) {
+		log.Debug("Git pod %s: %s in %s: %v", share, service, dir, err)
+	}
+	w.Header().Set(ExitTrailer, strconv.Itoa(code))
+	w.Header().Set(StderrTrailer, url.QueryEscape(stderr.String()))
+}
+
+// FlushWriter sends every write to an HTTP answer at once: over SSH, git and its client take turns.
+type FlushWriter struct {
+	W  io.Writer
+	RC *http.ResponseController
+}
+
+func (f FlushWriter) Write(p []byte) (int, error) {
+	n, err := f.W.Write(p)
+	if err == nil {
+		err = f.RC.Flush()
+	}
+	return n, err
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = t.b[len(t.b)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }

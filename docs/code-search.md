@@ -5,6 +5,28 @@ gitdepo indexes the code of repositories with one of three indexers, chosen with
 several branches). Search is on the explore page, a user's or organization's profile, each repository, the API
 (`GET /repos/{owner}/{repo}/search/code`) and the MCP server.
 
+## Symbols (zoekt)
+
+With zoekt, indexing also records the definitions of each file: functions, methods, types, structs, classes,
+interfaces, enums and constants (variables at the top level) for Go, TypeScript, JavaScript (with JSX/TSX), Python and Java.
+They are what "Go to definition" will look up; for now the lookup is a service function
+(`codesearch.FindDefinitions`), not yet a query keyword or a page. bleve and Elasticsearch store no symbols, and a
+lookup with them is refused.
+
+- **How symbols are found.** A pure-Go extractor (`modules/indexer/code/symbols`) reads the indexed file: Go with
+  the standard Go parser, the other languages line by line with regular expressions, taking the enclosing class from
+  the indentation. It needs no external program, and zoekt never runs a `universal-ctags` it finds on the `PATH`.
+  The line-based extractors find definitions in conventionally formatted code and can miss or mistake one in unusual
+  code (for example a `/*` that opens a comment mid-line, or a definition-like line inside a multi-line template
+  literal), so lookups are marked **search-based**, as opposed to precise answers from an uploaded code index (later).
+- **Limits.** Files over 1 MiB, files with a NUL byte and lines over 1,000 bytes (minified code) get no symbols, a
+  file keeps at most 5,000, and one repository index run extracts from at most 256 MiB or for 5 minutes of extraction
+  time; past that, files are still searchable but without symbols.
+- **Lookup.** A name is an identifier and is matched whole and case-sensitively, on the default branch. It goes through
+  the same readable set and live permission check as code search, in one repository or across every repository the
+  viewer may read the code of; a name shorter than 3 characters is refused over more than 100 repositories, as a
+  regular expression without a literal is.
+
 ## Deleted, trashed and moved repositories
 
 Index entries belong to a repository ID, never to its name.

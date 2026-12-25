@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -228,7 +229,7 @@ var forwardedEnv = map[string]bool{
 }
 
 // envHeader carries the forwarded variables, URL-encoded.
-const envHeader = "Gitdepo-Env"
+const envHeader = private.GitPodEnvHeader
 
 var transport = func() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
@@ -240,45 +241,15 @@ var transport = func() *http.Transport {
 // on a repository folder of share in its Git pod: stdin is sent to git, git's output is copied to stdout. Only the
 // variables of forwardedEnv in env reach git. A pod that can't be reached is ErrUnavailable.
 func Run(ctx context.Context, share, folder, service string, advertise bool, env []string, stdin io.Reader, stdout io.Writer) error {
-	vars := url.Values{}
-	for _, kv := range env {
-		if k, v, ok := strings.Cut(kv, "="); ok && forwardedEnv[k] {
-			vars.Set(k, v)
-		}
-	}
-	encoded := vars.Encode()
-	token, err := NewToken(share, folder, service, encoded, time.Now())
-	if err != nil {
-		return err
-	}
 	q := url.Values{"folder": {folder}, "service": {service}}
 	if advertise {
 		q.Set("advertise", "1")
 	}
-	if stdin == nil {
-		stdin = http.NoBody
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Address(share)+"/git?"+q.Encode(), stdin)
+	resp, err := post(ctx, share, "/git", service, q, env, stdin)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set(envHeader, encoded)
-	resp, err := transport.RoundTrip(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", ErrUnavailable, err)
-	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		if resp.StatusCode == http.StatusServiceUnavailable {
-			return fmt.Errorf("%w: %s", ErrUnavailable, msg)
-		}
-		return fmt.Errorf("git pod %s answered %d: %s", share, resp.StatusCode, msg)
-	}
 	if _, err := io.Copy(stdout, resp.Body); err != nil {
 		return err
 	}
@@ -287,6 +258,124 @@ func Run(ctx context.Context, share, folder, service string, advertise bool, env
 		return fmt.Errorf("git %s in pod %s: %s", service, share, e)
 	}
 	return nil
+}
+
+// SSHServices are the git services StartSSH runs: what an SSH client may ask for (cmd/serv's git verbs).
+var SSHServices = []string{"upload-pack", "receive-pack", "upload-archive"}
+
+// sshTokenService is the service a token of StartSSH names: never one of Run's, so neither takes the other's token.
+func sshTokenService(service string) string {
+	return "ssh-" + service
+}
+
+// SSHSession is git running as over SSH in a Git pod (StartSSH).
+type SSHSession struct {
+	share, service string
+	resp           *http.Response
+	cancel         context.CancelFunc
+}
+
+// sshAnswerTimeout is how long StartSSH waits for the pod's answer, which its handler sends before git starts: an
+// HTTP/1 server that refuses before reading the body (something other than the pod's handler) first waits for the
+// body, which StartSSH sends only after the answer.
+var sshAnswerTimeout = 30 * time.Second
+
+// StartSSH starts a git service of SSHServices on a repository folder of share in its Git pod as over SSH (not
+// stateless: both directions stream at once). stdin is sent to git as it comes; only the variables of
+// forwardedEnv in env reach git. A pod that can't be reached is ErrUnavailable; ctx ending stops git in the pod.
+func StartSSH(ctx context.Context, share, folder, service string, env []string, stdin io.Reader) (*SSHSession, error) {
+	// stdin goes once the pod took the request: a refusal must not take any of it
+	gate := private.NewGatedReader(stdin)
+	ctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(sshAnswerTimeout, cancel)
+	context.AfterFunc(ctx, func() { gate.Decide(false) }) // a cancelled request waits for its body to end
+	resp, err := post(ctx, share, "/ssh", sshTokenService(service), url.Values{"folder": {folder}, "service": {service}}, env, gate)
+	if !timer.Stop() { // the timeout cancelled the request, also one whose answer came at that moment
+		if err == nil {
+			resp.Body.Close()
+		}
+		err = fmt.Errorf("%w: no answer within %s", ErrUnavailable, sshAnswerTimeout)
+	}
+	gate.Decide(err == nil)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &SSHSession{share: share, service: service, resp: resp, cancel: cancel}, nil
+}
+
+// Wait copies git's output to stdout as it comes and returns git's exit code and the end of its stderr (at most
+// maxSSHStderr bytes) once git ended.
+func (s *SSHSession) Wait(stdout io.Writer) (exit int, stderr string, err error) {
+	defer s.cancel()
+	defer s.resp.Body.Close()
+	if _, err := io.Copy(stdout, s.resp.Body); err != nil {
+		return 0, "", err
+	}
+	code, err := strconv.Atoi(s.resp.Trailer.Get(ExitTrailer))
+	if err != nil {
+		return 0, "", fmt.Errorf("git %s in pod %s ended without an exit code", s.service, s.share)
+	}
+	stderr, _ = url.QueryUnescape(s.resp.Trailer.Get(StderrTrailer))
+	return code, stderr, nil
+}
+
+// EncodeEnv encodes the variables of env that a Git pod takes (forwardedEnv), for a request.
+func EncodeEnv(env []string) string {
+	vars := url.Values{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && forwardedEnv[k] {
+			vars.Set(k, v)
+		}
+	}
+	return vars.Encode()
+}
+
+// DecodeEnv is the environment EncodeEnv encoded: only the variables a Git pod takes.
+func DecodeEnv(encoded string) []string {
+	vars, _ := url.ParseQuery(encoded)
+	env := make([]string, 0, len(vars))
+	for k, v := range vars {
+		if forwardedEnv[k] && len(v) == 1 {
+			env = append(env, k+"="+v[0])
+		}
+	}
+	return env
+}
+
+// post sends a git request to share's Git pod at path, with a token for tokenService on q's folder and the
+// forwarded variables of env, and returns its answer once it is 200.
+func post(ctx context.Context, share, path, tokenService string, q url.Values, env []string, stdin io.Reader) (*http.Response, error) {
+	encoded := EncodeEnv(env)
+	token, err := NewToken(share, q.Get("folder"), tokenService, encoded, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if stdin == nil {
+		stdin = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Address(share)+path+"?"+q.Encode(), stdin)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(envHeader, encoded)
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return nil, fmt.Errorf("%w: %s", ErrUnavailable, msg)
+		}
+		return nil, fmt.Errorf("git pod %s answered %d: %s", share, resp.StatusCode, msg)
+	}
+	return resp, nil
 }
 
 // Healthy reports whether a ready Git pod of share answers: the Service sends a request only to ready pods, so this

@@ -5,15 +5,19 @@ package private
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"forgejo.org/models/perm"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 )
 
@@ -53,6 +57,7 @@ type ServCommandResults struct {
 	ExpiresUnix     timeutil.TimeStamp // expiry of the key (deploy key or public key) used, 0 = never
 	AuditCredential string             // "type:id" of the credential, for the LFS token's cred claim
 	RequestID       string             // of the audit entries of this command, passed on to the hooks
+	GitPod          bool               // git runs in the Git pod of the repository's project share (ServGitPod)
 }
 
 // ServCommand preps for a serv call
@@ -92,6 +97,10 @@ func servCommand(ctx context.Context, keyID int64, ownerName, repoName string, m
 		reqURL.WriteString("&bitbucket=true")
 	}
 	req := newInternalRequest(ctx, reqURL.String(), "GET")
+	if setting.GitPods.Enabled {
+		// the server wakes a Git pod scaled to zero before it answers
+		req.SetTimeout(10*time.Second, max(InternalTimeout, setting.GitPods.WakeTimeout+30*time.Second))
+	}
 	return requestJSONResp(req, &ServCommandResults{})
 }
 
@@ -180,4 +189,94 @@ func ServWriteLock(ctx context.Context, repoID int64) (loc *WriteLockLocation, l
 		_, _ = io.Copy(io.Discard, resp.Body) // returns when the server ends the hold, or on release
 	}()
 	return loc, done, release, extra
+}
+
+// GitPodEnvHeader carries git's environment to ServGitPod, as gitpod.EncodeEnv encodes it; GitPodExitTrailer and
+// GitPodStderrTrailer end ServGitPod's answer and a Git pod's: git's exit code and the end of its stderr, URL-encoded.
+const (
+	GitPodEnvHeader     = "Gitdepo-Env"
+	GitPodExitTrailer   = "Gitdepo-Git-Exit"
+	GitPodStderrTrailer = "Gitdepo-Git-Stderr"
+)
+
+// ServGitPod runs serv's git command (verb, on the repository or its wiki) in the Git pod of the repository's project
+// share: stdin is sent to git and git's output copied to stdout as they come, and the end of git's stderr is written
+// to stderr once git ended. ran is false when git must run in serv as before (the share has no Git pods now), and
+// exit is git's exit code. A pod that can't be reached answers status 503 with a message for the user.
+func ServGitPod(ctx context.Context, repoID int64, isWiki bool, verb, env string, stdin io.Reader, stdout, stderr io.Writer) (ran bool, exit int, extra ResponseExtra) {
+	// nothing of stdin is sent before the server takes the command, so serv can still run git itself
+	gate := NewGatedReader(stdin)
+	defer gate.Decide(false)
+	stop := context.AfterFunc(ctx, func() { gate.Decide(false) }) // a cancelled request waits for its body to end
+	defer stop()
+	req := newInternalRequest(ctx, fmt.Sprintf("/api/internal/serv/git-pod/%d?verb=%s&wiki=%t", repoID, url.QueryEscape(verb), isWiki), "POST").
+		SetTimeout(10*time.Second, 0).Header(GitPodEnvHeader, env).Body(gate)
+	resp, err := req.Response()
+	if err != nil {
+		extra.UserMsg = "Internal Server Connection Error"
+		extra.Error = fmt.Errorf("unable to contact gitea %q: %w", req.GoString(), err)
+		return false, 0, extra
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNoContent:
+		return false, 0, extra
+	case http.StatusOK:
+		gate.Decide(true)
+	default:
+		var respErr Response
+		_ = json.NewDecoder(resp.Body).Decode(&respErr)
+		extra.StatusCode = resp.StatusCode
+		extra.UserMsg = respErr.UserMsg
+		if extra.UserMsg == "" {
+			extra.UserMsg = "Internal Server Error (no message for end users)"
+		}
+		extra.Error = responseError{statusCode: resp.StatusCode, errorString: respErr.Err}
+		return false, 0, extra
+	}
+	if _, err := io.Copy(stdout, resp.Body); err != nil {
+		extra.UserMsg = "Internal Server Connection Error"
+		extra.Error = fmt.Errorf("copy git's output: %w", err)
+		return true, 0, extra
+	}
+	exit, err = strconv.Atoi(resp.Trailer.Get(GitPodExitTrailer))
+	if err != nil {
+		extra.UserMsg = "Internal Server Error (no message for end users)"
+		extra.Error = errors.New("git in the Git pod ended without an exit code")
+		return true, 0, extra
+	}
+	msg, _ := url.QueryUnescape(resp.Trailer.Get(GitPodStderrTrailer))
+	_, _ = io.WriteString(stderr, msg)
+	return true, exit, extra
+}
+
+// GatedReader holds reads back until Decide: then they go to the reader it was made for, or end at once. A streamed
+// request body that must not be sent before the answer's status is known (an HTTP/1 server that answers before it
+// read the body may wait for all of it first).
+type GatedReader struct {
+	r       io.Reader
+	once    sync.Once
+	ok      bool
+	decided chan struct{}
+}
+
+// NewGatedReader returns a GatedReader of r.
+func NewGatedReader(r io.Reader) *GatedReader {
+	return &GatedReader{r: r, decided: make(chan struct{})}
+}
+
+// Decide lets reads go to the reader (ok) or end them; only the first call counts.
+func (g *GatedReader) Decide(ok bool) {
+	g.once.Do(func() {
+		g.ok = ok
+		close(g.decided)
+	})
+}
+
+func (g *GatedReader) Read(p []byte) (int, error) {
+	<-g.decided
+	if !g.ok {
+		return 0, io.EOF
+	}
+	return g.r.Read(p)
 }
