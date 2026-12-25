@@ -23,8 +23,8 @@ const (
 	WarningCodePermissions PreExecutionWarning = iota + 1
 	// WarningCodePermissionsIgnored: details are the job ID and the ignored `permissions:` keys, comma-separated.
 	WarningCodePermissionsIgnored
-	// WarningCodeStickyRunnerLost: details are the job ID that could no longer run on the run's sticky runner; the
-	// waiting sticky jobs failed.
+	// WarningCodeStickyRunnerLost: details are why the run's sticky runner was lost (deleted, offline, scope, labels)
+	// and the ID of the job it could no longer run; the waiting sticky jobs failed.
 	WarningCodeStickyRunnerLost
 	// WarningCodeStickyRunnerReleased: as WarningCodeStickyRunnerLost, but the jobs went on to another runner.
 	WarningCodeStickyRunnerReleased
@@ -53,9 +53,9 @@ func TranslatePreExecutionWarning(lang translation.Locale, run *ActionRun) []tem
 		case WarningCodePermissionsIgnored:
 			warnings[i] = lang.Tr("actions.workflow.permissions_ignored_warning", run.PreExecutionWarningDetails[i]...)
 		case WarningCodeStickyRunnerLost:
-			warnings[i] = lang.Tr("actions.workflow.sticky_runner_lost", run.PreExecutionWarningDetails[i]...)
+			warnings[i] = lang.Tr("actions.workflow.sticky_runner_lost", stickyLostReason(lang, run.PreExecutionWarningDetails[i]))
 		case WarningCodeStickyRunnerReleased:
-			warnings[i] = lang.Tr("actions.workflow.sticky_runner_released", run.PreExecutionWarningDetails[i]...)
+			warnings[i] = lang.Tr("actions.workflow.sticky_runner_released", stickyLostReason(lang, run.PreExecutionWarningDetails[i]))
 		default:
 			warnings[i] = template.HTML(html.EscapeString(fmt.Sprintf("unsupported warning: code=%v details=%#v", code, run.PreExecutionWarningDetails[i])))
 		}
@@ -64,4 +64,23 @@ func TranslatePreExecutionWarning(lang translation.Locale, run *ActionRun) []tem
 		return nil
 	}
 	return warnings
+}
+
+// stickyLostReason is the sentence that says why a run's sticky runner was lost, from the details of its warning.
+func stickyLostReason(lang translation.Locale, details []any) template.HTML {
+	var reason, jobID any = "", ""
+	if len(details) == 2 {
+		reason, jobID = details[0], details[1]
+	}
+	switch reason {
+	case "deleted":
+		return lang.Tr("actions.workflow.sticky_runner.deleted")
+	case "offline":
+		return lang.Tr("actions.workflow.sticky_runner.offline")
+	case "scope":
+		return lang.Tr("actions.workflow.sticky_runner.scope")
+	case "labels":
+		return lang.Tr("actions.workflow.sticky_runner.labels", jobID)
+	}
+	return lang.Tr("actions.workflow.sticky_runner.unknown")
 }

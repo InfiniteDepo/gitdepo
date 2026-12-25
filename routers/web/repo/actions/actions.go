@@ -4,7 +4,6 @@
 package actions
 
 import (
-	"bytes"
 	stdCtx "context"
 	"fmt"
 	"net/http"
@@ -28,8 +27,6 @@ import (
 	"forgejo.org/routers/web/repo"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
-
-	"code.forgejo.org/forgejo/runner/v13/act/model"
 )
 
 const (
@@ -126,7 +123,7 @@ func List(ctx *context.Context) {
 				ctx.ServerError("GetContentFromEntry", err)
 				return
 			}
-			wf, err := model.ReadWorkflow(bytes.NewReader(content), true)
+			wf, err := actions.ReadWorkflowStrict(content)
 			if err != nil {
 				workflow.ErrMsg = ctx.Locale.TrString("actions.runs.invalid_workflow_helper", err.Error())
 				workflows = append(workflows, workflow)

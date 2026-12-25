@@ -89,3 +89,33 @@ func TestJobParserRefusesBadSticky(t *testing.T) {
 		require.ErrorIs(t, err, util.ErrInvalidArgument)
 	})
 }
+
+func TestReadWorkflowStrictSticky(t *testing.T) {
+	_, err := ReadWorkflowStrict([]byte(`on: push
+jobs:
+  build:
+    runs-on: docker
+    sticky: {fallback: any}
+    steps: [{run: echo}]
+`))
+	require.NoError(t, err)
+
+	_, err = ReadWorkflowStrict([]byte(`on: push
+jobs:
+  build:
+    runs-on: docker
+    sticky: sometimes
+    steps: [{run: echo}]
+`))
+	require.ErrorContains(t, err, "sticky must be")
+
+	// other schema errors are still found
+	_, err = ReadWorkflowStrict([]byte(`on: push
+jobs:
+  build:
+    runs-on: docker
+    sticky: true
+    stepz: [{run: echo}]
+`))
+	require.Error(t, err)
+}

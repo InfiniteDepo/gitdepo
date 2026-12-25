@@ -87,3 +87,38 @@ jobs:
 		}
 	})
 }
+
+// The runner's strict schema doesn't know `sticky:`: a workflow with it is still listed as valid, offers its dispatch
+// form and shows no error on its file page.
+func TestActionsStickyWorkflowValid(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		session := loginUser(t, user2.Name)
+		token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteUser)
+		apiRepo := createActionsTestRepo(t, token, "actions-sticky-valid", false)
+		defer doAPIDeleteRepository(NewAPITestContext(t, user2.Name, apiRepo.Name, auth_model.AccessTokenScopeWriteUser))(t)
+
+		treePath := ".forgejo/workflows/sticky.yml"
+		opts := getWorkflowCreateFileOptions(user2, apiRepo.DefaultBranch, "create "+treePath, `on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    sticky: true
+    steps: [{run: echo build}]
+  test:
+    runs-on: ubuntu-latest
+    needs: build
+    sticky: {fallback: any}
+    steps: [{run: echo test}]
+`)
+		createWorkflowFile(t, token, user2.Name, apiRepo.Name, treePath, opts)
+
+		resp := session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/%s/%s/actions?workflow=sticky.yml", user2.Name, apiRepo.Name)), http.StatusOK)
+		body := resp.Body.String()
+		assert.NotContains(t, body, "Workflow config file is invalid")
+		assert.Contains(t, body, `id="workflow_dispatch_dropdown"`)
+
+		resp = session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/%s/%s/src/branch/%s/%s", user2.Name, apiRepo.Name, apiRepo.DefaultBranch, treePath)), http.StatusOK)
+		assert.NotContains(t, resp.Body.String(), "Workflow config file is invalid")
+	})
+}

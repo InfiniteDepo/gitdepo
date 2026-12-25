@@ -4,9 +4,12 @@
 package actions
 
 import (
+	"bytes"
+
 	"forgejo.org/modules/util"
 
 	"code.forgejo.org/forgejo/runner/v13/act/jobparser"
+	"code.forgejo.org/forgejo/runner/v13/act/model"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -107,4 +110,39 @@ func GetJobSticky(sw *jobparser.SingleWorkflow) (*JobSticky, error) {
 		}
 	}
 	return nil, nil //nolint:nilnil // not sticky
+}
+
+// ReadWorkflowStrict is model.ReadWorkflow with the runner's strict schema, which doesn't know `sticky:`: the key is
+// checked like JobParser does and taken out of the jobs first. A workflow without it is read as it is, so the line
+// numbers of a schema error stay those of the file.
+func ReadWorkflowStrict(content []byte) (*model.Workflow, error) {
+	var doc yaml.Node
+	if yaml.Unmarshal(content, &doc) != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
+		return model.ReadWorkflow(bytes.NewReader(content), true)
+	}
+	if err := attachJobSticky(content, nil); err != nil {
+		return nil, err
+	}
+	found := false
+	root := doc.Content[0]
+	for i := 0; root.Kind == yaml.MappingNode && i+1 < len(root.Content); i += 2 {
+		if jobs := root.Content[i+1]; root.Content[i].Value == "jobs" && jobs.Kind == yaml.MappingNode {
+			for j := 1; j < len(jobs.Content); j += 2 {
+				job := jobs.Content[j]
+				for k := 0; job.Kind == yaml.MappingNode && k+1 < len(job.Content); k += 2 {
+					if job.Content[k].Value == stickyKey {
+						job.Content = append(job.Content[:k:k], job.Content[k+2:]...)
+						found = true
+						break
+					}
+				}
+			}
+		}
+	}
+	if found {
+		if stripped, err := yaml.Marshal(&doc); err == nil {
+			content = stripped
+		}
+	}
+	return model.ReadWorkflow(bytes.NewReader(content), true)
 }

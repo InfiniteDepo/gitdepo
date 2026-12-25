@@ -122,31 +122,63 @@ func TestStickyRunners(t *testing.T) {
 		assert.Empty(t, stickyRun(t).PreExecutionWarningCodes)
 	})
 
-	lost := map[string]func(t *testing.T){
-		"deleted": func(t *testing.T) {
+	t.Run("a runner offline for less than STICKY_RUNNER_LOST_AFTER keeps its jobs", func(t *testing.T) {
+		prepareSticky(t)
+		assert.EqualValues(t, stickyBuild, pick(t, stickyRunnerA))
+		// offline by RunnerOfflineTime, but not for long
+		setOnline(t, stickyRunnerA, timeutil.TimeStampNow().AddDuration(-actions_model.RunnerOfflineTime-time.Minute))
+
+		require.NoError(t, ReleaseLostStickyRuns(t.Context()))
+		assert.Equal(t, actions_model.StatusWaiting, jobStatus(t, stickyTest))
+		assert.Empty(t, stickyRun(t).PreExecutionWarningCodes)
+	})
+
+	t.Run("a restart doesn't count as offline", func(t *testing.T) {
+		prepareSticky(t)
+		assert.EqualValues(t, stickyBuild, pick(t, stickyRunnerA))
+		// the runner was last seen long ago, but this instance only just started: it may not have reconnected yet
+		setOnline(t, stickyRunnerA, timeutil.TimeStampNow().AddDuration(-time.Hour))
+		defer test.MockVariableValue(&setting.AppStartTime, time.Now().Add(-time.Minute))()
+
+		require.NoError(t, ReleaseLostStickyRuns(t.Context()))
+		assert.Equal(t, actions_model.StatusWaiting, jobStatus(t, stickyTest))
+		assert.Empty(t, stickyRun(t).PreExecutionWarningCodes)
+	})
+
+	lost := map[string]struct {
+		reason string
+		lose   func(t *testing.T)
+	}{
+		"deleted": {"deleted", func(t *testing.T) {
 			require.NoError(t, actions_model.DeleteRunner(t.Context(), stickyRunner(t, stickyRunnerA)))
-		},
-		"offline": func(t *testing.T) {
-			setOnline(t, stickyRunnerA, timeutil.TimeStampNow().AddDuration(-actions_model.RunnerOfflineTime-time.Second))
-		},
-		"without the labels": func(t *testing.T) {
+		}},
+		"offline": {"offline", func(t *testing.T) {
+			setOnline(t, stickyRunnerA, timeutil.TimeStampNow().AddDuration(-setting.Actions.StickyRunnerLostAfter-time.Second))
+		}},
+		"after a transfer": {"scope", func(t *testing.T) {
+			// the organization runner no longer serves the repository of the run
+			setOnline(t, stickyRunnerA, timeutil.TimeStampNow())
+			_, err := db.GetEngine(t.Context()).Exec("UPDATE repository SET owner_id = 3 WHERE id = 62")
+			require.NoError(t, err)
+		}},
+		"without the labels": {"labels", func(t *testing.T) {
 			setOnline(t, stickyRunnerA, timeutil.TimeStampNow())
 			_, err := db.GetEngine(t.Context()).Exec(`UPDATE action_run_job SET runs_on = '["arm64"]' WHERE id = ?`, stickyTest)
 			require.NoError(t, err)
-		},
+		}},
 	}
-	for name, lose := range lost {
+	for name, tc := range lost {
 		t.Run("runner "+name+": the waiting sticky jobs fail", func(t *testing.T) {
 			prepareSticky(t)
 			assert.EqualValues(t, stickyBuild, pick(t, stickyRunnerA))
-			lose(t)
+			tc.lose(t)
 
 			require.NoError(t, ReleaseLostStickyRuns(t.Context()))
 			assert.Equal(t, actions_model.StatusFailure, jobStatus(t, stickyTest))
 			assert.Equal(t, actions_model.StatusWaiting, jobStatus(t, stickyLint), "a job that isn't sticky is left alone")
 			run := stickyRun(t)
 			assert.Equal(t, []actions_model.PreExecutionWarning{actions_model.WarningCodeStickyRunnerLost}, run.PreExecutionWarningCodes)
-			assert.Equal(t, [][]any{{"test"}}, run.PreExecutionWarningDetails)
+			assert.Equal(t, [][]any{{tc.reason, "test"}}, run.PreExecutionWarningDetails)
 			assert.True(t, run.IsValid(), "the run can be rerun")
 
 			// a second pass changes nothing
@@ -168,8 +200,30 @@ func TestStickyRunners(t *testing.T) {
 		assert.Equal(t, []actions_model.PreExecutionWarning{actions_model.WarningCodeStickyRunnerReleased}, run.PreExecutionWarningCodes)
 		assert.Equal(t, actions_model.StatusWaiting, jobStatus(t, stickyTest))
 
+		assert.Equal(t, [][]any{{"offline", "test"}}, run.PreExecutionWarningDetails)
+		assert.Equal(t, actions_model.StatusWaiting, jobStatus(t, stickyTest))
+
 		assert.EqualValues(t, stickyTest, pick(t, stickyRunnerB))
-		assert.EqualValues(t, stickyRunnerB, stickyRun(t).StickyRunnerID, "the remaining sticky jobs stay together on the new runner")
+		assert.Zero(t, stickyRun(t).StickyRunnerID, "a run is pinned once per attempt, so it doesn't move from runner to runner")
+	})
+
+	t.Run("a runner that read the run before another pinned it can't take a sticky job", func(t *testing.T) {
+		prepareSticky(t)
+		// the pin of runner A commits after B and the ephemeral pod read the run unpinned
+		ok, err := actions_model.ClaimStickyRun(t.Context(), stickyRunID, stickyRunnerA, true)
+		require.NoError(t, err)
+		assert.True(t, ok)
+
+		ok, err = actions_model.ClaimStickyRun(t.Context(), stickyRunID, stickyRunnerB, true)
+		require.NoError(t, err)
+		assert.False(t, ok, "another runner can't pin it")
+		ok, err = actions_model.ClaimStickyRun(t.Context(), stickyRunID, stickyPod, false)
+		require.NoError(t, err)
+		assert.False(t, ok, "an ephemeral runner can't take a sticky job of a pinned run")
+		ok, err = actions_model.ClaimStickyRun(t.Context(), stickyRunID, stickyRunnerA, true)
+		require.NoError(t, err)
+		assert.True(t, ok, "the pinned runner can")
+		assert.EqualValues(t, stickyRunnerA, stickyRun(t).StickyRunnerID)
 	})
 }
 

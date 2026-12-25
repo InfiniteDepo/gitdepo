@@ -38,10 +38,10 @@ func registerStopZombieTasks() {
 }
 
 func registerReleaseLostStickyRunners() {
+	// not at start: runners need a moment to reconnect after a restart
 	RegisterTaskFatal("release_lost_sticky_runners", &BaseConfig{
-		Enabled:    true,
-		RunAtStart: true,
-		Schedule:   "@every 1m",
+		Enabled:  true,
+		Schedule: "@every 1m",
 	}, func(ctx context.Context, _ *user_model.User, cfg Config) error {
 		return actions_service.ReleaseLostStickyRuns(ctx)
 	})

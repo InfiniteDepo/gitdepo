@@ -25,9 +25,13 @@ jobs:
 
 - `sticky: true` is the same as `sticky: {fallback: fail}`; `sticky: false` or no key is an ordinary job.
 - Only the jobs marked `sticky` are pinned; the other jobs of the run go to any matching runner. All the jobs of a
-  sticky matrix are sticky. Each sticky job still needs a runner whose labels cover its `runs-on`.
+  sticky matrix are sticky.
+- **The sticky jobs of a run must be able to run on one runner**: give them the same `runs-on` (or labels one runner
+  has). The runner that takes the first of them gets all of them; if it lacks the labels of another sticky job, that
+  job can't run there and the runner counts as lost (see below).
 - A job that calls a reusable workflow (`uses:`) can't be sticky, and the jobs of a reusable workflow are not.
-- An ephemeral runner takes one job only, so it pins nothing: a sticky job it takes runs as an ordinary job.
+- An ephemeral runner takes one job only, so it pins nothing: it can take a sticky job of a run that isn't pinned yet,
+  which then runs as an ordinary job.
 - The run view shows the runner a waiting sticky job is pinned to. A rerun picks a runner anew.
 - The key is a gitdepo extension: GitHub refuses workflow files with unknown job keys, so a workflow that uses it is
   for gitdepo only.
@@ -35,15 +39,25 @@ jobs:
 ## When the runner is lost
 
 Every minute (the `release_lost_sticky_runners` cron task), gitdepo checks the runs whose sticky jobs wait for their
-runner. The runner is lost when it was deleted, has been offline for longer than a minute (`RunnerOfflineTime`), or
-its labels don't cover the `runs-on` of a waiting sticky job. Then:
+runner. The runner is lost when:
 
-- if any waiting sticky job has `fallback: fail` (the default), the waiting sticky jobs fail and the run shows the
-  warning "The runner this run is pinned to … was deleted, went offline or can't run job …". The run can be rerun.
-- if they all have `fallback: any`, the run is unpinned and shows a warning; the next matching runner takes the jobs
-  and the remaining sticky jobs are pinned to it.
+- it was deleted;
+- it has been offline for `[actions] STICKY_RUNNER_LOST_AFTER` (default `10m`, at least `1m`), counted from its last
+  contact or from the start of the gitdepo instance, whichever is later, so a restart or a short network problem
+  doesn't count;
+- it no longer serves the run's repository, for example a repository or organization runner after the repository
+  was transferred to another owner;
+- its labels don't cover the `runs-on` of a waiting sticky job (the warning names that job).
 
-Jobs never wait for a lost runner for longer than about two minutes.
+Then:
+
+- if any waiting sticky job has `fallback: fail` (the default), the waiting sticky jobs fail and the run shows a
+  warning that says why. The run can be rerun, and the rerun picks a runner anew.
+- if they all have `fallback: any`, the run is unpinned and shows a warning; any matching runner takes the remaining
+  sticky jobs. The run is pinned once per attempt: it is not pinned again to the next runner, so it can't move from
+  runner to runner.
+
+Sticky jobs wait for a lost runner for at most `STICKY_RUNNER_LOST_AFTER` plus about a minute.
 
 ## Not done yet
 

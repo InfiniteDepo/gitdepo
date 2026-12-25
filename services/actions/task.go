@@ -660,24 +660,28 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 		return nil, actions_model.ErrNoJobUpdated
 	}
 
-	// the first sticky job pins the run to its runner; an ephemeral runner takes a single job, so it pins nothing
-	sticky := job.Sticky != actions_model.StickyNone && !runner.Ephemeral
-	pin := sticky && job.Run.StickyRunnerID == 0
-	if job.Run.Started.IsZero() || pin {
-		if job.Run.Started.IsZero() {
-			job.Run.Started = job.Started
+	// the first sticky job pins the run to its runner, unless MayPin says no
+	sticky := job.Sticky != actions_model.StickyNone
+	pin := sticky && job.Run.MayPin(runner)
+	if sticky {
+		if ok, err := actions_model.ClaimStickyRun(ctx, job.RunID, runner.ID, pin); err != nil {
+			return nil, fmt.Errorf("could not claim run %d of job %d: %w", job.RunID, job.ID, err)
+		} else if !ok {
+			return nil, actions_model.ErrNoJobUpdated // another runner pinned the run since it was read
 		}
 		if pin {
 			job.Run.StickyRunnerID = runner.ID
 		}
-		// the version check of UpdateRun refuses the pin when another runner pinned the run meanwhile
+	}
+	if job.Run.Started.IsZero() {
+		job.Run.Started = job.Started
 		if err = actions_model.UpdateRun(ctx, job.Run); errors.Is(err, actions_model.ErrActionRunOutOfDate) {
 			return nil, actions_model.ErrNoJobUpdated
 		} else if err != nil {
 			return nil, fmt.Errorf("could not update run %d of job %d: %w", job.RunID, job.ID, err)
 		}
 	}
-	if sticky {
+	if pin {
 		// the other waiting sticky jobs of the run are now only this runner's: make it ask again, it would otherwise
 		// see an unchanged tasks version when it has room for them
 		if err := actions_model.IncreaseTaskVersion(ctx, job.OwnerID, job.RepoID); err != nil {

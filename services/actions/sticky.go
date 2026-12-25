@@ -10,6 +10,7 @@ import (
 	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 
@@ -17,8 +18,7 @@ import (
 )
 
 // ReleaseLostStickyRuns looks at the runs that are pinned to a runner and have sticky jobs waiting for it. When that
-// runner can't take them any more (it was deleted, is offline past RunnerOfflineTime, or lacks the labels of a waiting
-// job), the waiting sticky jobs fail, or, when they all have `fallback: any`, the run is unpinned so that the next
+// runner can't take them any more (see stickyRunnerLost), the waiting sticky jobs fail, or, when they all have `fallback: any`, the run is unpinned so that the next
 // matching runner takes them. Either way the run gets a warning that says so.
 func ReleaseLostStickyRuns(ctx context.Context) error {
 	var runIDs []int64
@@ -51,7 +51,7 @@ func releaseLostStickyRun(ctx context.Context, runID int64) error {
 			And(builder.Neq{"sticky": actions_model.StickyNone}).Asc("id").Find(&jobs); err != nil {
 			return err
 		}
-		lost := stickyRunnerLost(ctx, run, jobs)
+		lost, reason := stickyRunnerLost(ctx, run, jobs)
 		if lost == nil {
 			return nil
 		}
@@ -61,7 +61,7 @@ func releaseLostStickyRun(ctx context.Context, runID int64) error {
 		}
 		if !fail {
 			run.StickyRunnerID = 0
-			run.AddAttemptWarning(actions_model.WarningCodeStickyRunnerReleased, string(lost.JobID))
+			run.AddAttemptWarning(actions_model.WarningCodeStickyRunnerReleased, reason, string(lost.JobID))
 			released = true
 			if err := actions_model.UpdateRun(ctx, run, "sticky_runner_id", "pre_execution_warning_codes", "pre_execution_warning_details"); err != nil {
 				return err
@@ -69,7 +69,7 @@ func releaseLostStickyRun(ctx context.Context, runID int64) error {
 			// the jobs are any matching runner's again: let the runners ask
 			return actions_model.IncreaseTaskVersion(ctx, run.OwnerID, run.RepoID)
 		}
-		run.AddAttemptWarning(actions_model.WarningCodeStickyRunnerLost, string(lost.JobID))
+		run.AddAttemptWarning(actions_model.WarningCodeStickyRunnerLost, reason, string(lost.JobID))
 		if err := actions_model.UpdateRun(ctx, run, "pre_execution_warning_codes", "pre_execution_warning_details"); err != nil {
 			return err
 		}
@@ -98,23 +98,49 @@ func releaseLostStickyRun(ctx context.Context, runID int64) error {
 	return nil
 }
 
-// stickyRunnerLost returns the first of the waiting sticky jobs of run that its sticky runner can't take: all of them
-// when the runner was deleted or is offline. nil means the runner can still take them all.
-func stickyRunnerLost(ctx context.Context, run *actions_model.ActionRun, jobs []*actions_model.ActionRunJob) *actions_model.ActionRunJob {
+// Reasons why a run's sticky runner can't take its waiting sticky jobs, stored with the warning.
+const (
+	stickyLostDeleted = "deleted" // the runner was deleted
+	stickyLostOffline = "offline" // offline for STICKY_RUNNER_LOST_AFTER
+	stickyLostScope   = "scope"   // it no longer serves the run's repository (e.g. after a transfer)
+	stickyLostLabels  = "labels"  // it lacks the labels of a waiting job
+)
+
+// stickyRunnerLost returns the first of the waiting sticky jobs of run that its sticky runner can't take, and why: the
+// first job when the runner was deleted, has been offline for STICKY_RUNNER_LOST_AFTER (counted from the start of this
+// process at the earliest, so that a restart doesn't count as offline) or no longer serves the run's repository by the
+// dispatcher's rule. nil means the runner can still take them all.
+func stickyRunnerLost(ctx context.Context, run *actions_model.ActionRun, jobs []*actions_model.ActionRunJob) (*actions_model.ActionRunJob, string) {
 	if len(jobs) == 0 {
-		return nil
+		return nil, ""
 	}
 	runner, err := actions_model.GetRunnerByID(ctx, run.StickyRunnerID)
-	if errors.Is(err, util.ErrNotExist) || err == nil && runner.LastOnline < timeutil.TimeStampNow().AddDuration(-actions_model.RunnerOfflineTime) {
-		return jobs[0]
+	if errors.Is(err, util.ErrNotExist) {
+		return jobs[0], stickyLostDeleted
 	} else if err != nil {
 		log.Error("sticky runner %d of run %d: %v", run.StickyRunnerID, run.ID, err)
-		return nil
+		return nil, ""
+	}
+	seen := max(runner.LastOnline, timeutil.TimeStamp(setting.AppStartTime.Unix()))
+	if seen < timeutil.TimeStampNow().AddDuration(-setting.Actions.StickyRunnerLostAfter) {
+		return jobs[0], stickyLostOffline
+	}
+	if runner.RepoID != 0 && runner.RepoID != run.RepoID {
+		return jobs[0], stickyLostScope
+	} else if runner.RepoID == 0 && runner.OwnerID != 0 {
+		var ownerID int64
+		has, err := db.GetEngine(ctx).Table("repository").Where("id = ?", run.RepoID).Cols("owner_id").Get(&ownerID)
+		if err != nil {
+			log.Error("owner of the repository of run %d: %v", run.ID, err)
+			return nil, ""
+		} else if !has || ownerID != runner.OwnerID {
+			return jobs[0], stickyLostScope
+		}
 	}
 	for _, job := range jobs {
 		if !job.ItRunsOn(runner.AgentLabels) {
-			return job
+			return job, stickyLostLabels
 		}
 	}
-	return nil
+	return nil, ""
 }
