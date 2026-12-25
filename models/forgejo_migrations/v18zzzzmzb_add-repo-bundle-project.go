@@ -14,15 +14,15 @@ func init() {
 	})
 }
 
-type v18zzzzjaRepoBundle struct {
+type v18zzzzmzbRepoBundle struct {
 	OwnerID int64 `xorm:"NOT NULL DEFAULT 0"`
 	GroupID int64 `xorm:"INDEX NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzjaRepoBundle) TableName() string {
+func (v18zzzzmzbRepoBundle) TableName() string {
 	return "repo_bundle"
 }
 
 func addRepoBundleProject(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzjaRepoBundle))
+	return x.Sync(new(v18zzzzmzbRepoBundle))
 }
