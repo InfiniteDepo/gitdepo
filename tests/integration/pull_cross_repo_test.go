@@ -214,6 +214,20 @@ func TestPullCrossRepo(t *testing.T) {
 			assert.Contains(t, body, hidden.FullName()+":main")
 		})
 
+		t.Run("picker queries don't grow with the organization's repositories", func(t *testing.T) {
+			picker := func() {
+				session.MakeRequest(t, NewRequest(t, "GET", "/"+base.FullName()+"/compare/main...main"), http.StatusOK)
+			}
+			before := stableQueryCount(t, picker)
+			for i := range 5 {
+				r := forgery.CreateRepository(t, org, &forgery.CreateRepositoryOptions{Name: fmt.Sprintf("cross-count-%d", i)})
+				_, err := db.Exec(t.Context(), "UPDATE repository SET is_empty = ? WHERE id = ?", false, r.ID)
+				require.NoError(t, err)
+			}
+			assert.Contains(t, session.MakeRequest(t, NewRequest(t, "GET", "/"+base.FullName()+"/compare/main...main"), http.StatusOK).Body.String(), org.Name+"/cross-count-4:")
+			assert.Equal(t, before, stableQueryCount(t, picker))
+		})
+
 		t.Run("a hidden head repository answers like a missing one", func(t *testing.T) {
 			stranger := forgery.CreateUser(t, nil)
 			strangerToken := getTokenForLoggedInUser(t, loginUser(t, stranger.Name), auth_model.AccessTokenScopeWriteRepository)

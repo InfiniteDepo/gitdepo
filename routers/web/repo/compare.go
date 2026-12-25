@@ -43,6 +43,8 @@ import (
 	"forgejo.org/services/context/upload"
 	"forgejo.org/services/gitdiff"
 	pull_service "forgejo.org/services/pull"
+
+	"xorm.io/builder"
 )
 
 const (
@@ -609,21 +611,22 @@ func crossRepoHeads(ctx *context.Context, baseRepo, headRepo *repo_model.Reposit
 	if ctx.Doer == nil || !setting.Repository.PullRequest.AllowCrossRepoInOrg || !ctx.Repo.Owner.IsOrganization() {
 		return nil, nil
 	}
-	if ok, err := pull_service.OrgAllowsCrossRepoPulls(ctx, baseRepo.OwnerID); err != nil || !ok {
+	check, err := pull_service.NewCrossRepoBase(ctx, baseRepo)
+	if err != nil || !check.Allowed() {
 		return nil, err
 	}
-	// the search finds repositories the doer can see, not necessarily their code: read pages until the list is full
+	// repositories of the base's organization whose code the doer can read (as GetUserRepoPermission decides);
+	// the cross-repository rules may still refuse some, so read pages until the list is full
+	cond := repo_model.OrgUnitRepoCond(ctx, baseRepo.OwnerID, ctx.Doer, ctx.Doer.IsAdmin, unit.TypeCode).And(
+		builder.NotIn("`repository`.id", []int64{baseRepo.ID, headRepo.ID}), builder.Eq{"`repository`.is_empty": false},
+	)
 	const limit, maxPages = 50, 10
 	heads := make([]*repo_model.Repository, 0, limit)
 	for page := 1; page <= maxPages && len(heads) < limit; page++ {
-		repos, _, err := repo_model.SearchRepository(ctx, &repo_model.SearchRepoOptions{
+		repos, _, err := repo_model.SearchRepositoryByCondition(ctx, &repo_model.SearchRepoOptions{
 			ListOptions: db.ListOptions{PageSize: limit, Page: page},
-			Actor:       ctx.Doer,
-			OwnerID:     baseRepo.OwnerID,
-			Collaborate: optional.Some(false),
-			Private:     true,
 			OrderBy:     db.SearchOrderByAlphabetically,
-		})
+		}, cond, true)
 		if err != nil {
 			return nil, err
 		}
@@ -631,25 +634,21 @@ func crossRepoHeads(ctx *context.Context, baseRepo, headRepo *repo_model.Reposit
 			if len(heads) == limit {
 				break
 			}
-			if r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty {
-				continue
-			}
-			perm, err := access_model.GetUserRepoPermission(ctx, r, ctx.Doer)
-			if err != nil {
-				return nil, err
-			}
-			if !perm.CanRead(unit.TypeCode) {
-				continue
-			}
-			if ok, err := pull_service.AllowsPullBetween(ctx, r, baseRepo, perm); err != nil {
-				return nil, err
-			} else if ok {
+			err := check.Check(ctx, r, true, func() (access_model.Permission, error) {
+				return access_model.GetUserRepoPermission(ctx, r, ctx.Doer)
+			})
+			if err == nil {
 				heads = append(heads, r)
+			} else if !errors.Is(err, pull_service.ErrCrossRepoNotAllowed) && !errors.Is(err, pull_service.ErrCrossRepoExposes) {
+				return nil, err
 			}
 		}
 		if len(repos) < limit {
-			break
+			return heads, nil
 		}
+	}
+	if len(heads) < limit {
+		log.Info("crossRepoHeads: %s lists %d heads, stopped after %d pages of repositories; more may exist", baseRepo.FullName(), len(heads), maxPages)
 	}
 	return heads, nil
 }
