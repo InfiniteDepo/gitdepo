@@ -1,6 +1,9 @@
 {{- if .Values.standby.enabled }}
 gitdepo {{ .Chart.AppVersion }} is installed as a warm standby: no instance runs until failover
-(helm upgrade ... --set standby.enabled=false, see docs/disaster-recovery.md).
+(helm upgrade ... --set standby.enabled=false, see docs/disaster-recovery.md). Git pods are not the chart's: if this
+release ran as the primary, scale them to 0 as well and check that none runs:
+  kubectl -n {{ .Release.Namespace }} scale deployment -l app.kubernetes.io/name=gitdepo-git-pod,app.kubernetes.io/instance={{ .Release.Name }} --replicas=0
+  kubectl -n {{ .Release.Namespace }} get deployment
 {{- else }}
 gitdepo {{ .Chart.AppVersion }} is starting (the first start can take a minute while the database is set up).
 

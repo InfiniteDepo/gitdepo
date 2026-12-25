@@ -38,6 +38,8 @@ replicaCount: 1
 
 # Warm standby in a second region (docs/disaster-recovery.md): everything is installed, but the instances and search
 # pods run 0 replicas, so nothing writes to the replicated database or storage. Failover sets it back to false.
+# Git pods (gitPods) are not the chart's: the instances' controller makes them, so a standby starts none, but the
+# Deployments <release>-git-* of a primary turned standby (failback) keep running until you scale them to 0.
 standby:
   enabled: false
 

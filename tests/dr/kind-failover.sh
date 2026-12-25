@@ -5,16 +5,18 @@
 # streaming replica (pg_basebackup -R) and the chart installed with standby.enabled (no instance). The volumes are host
 # directories of the node; "replicating the share" is a copy of A's directory to B's, taken once, which stands in for
 # an Azure Files snapshot or a storage replica: repositories, LFS and attachments are on that volume. The test:
-#   - creates a repository (push), an issue with an attachment in region A, then copies the volume;
+#   - creates a repository (push), an issue with an attachment in region A, then copies the volume (without the
+#     queues and indexes, as the runbook says for one instance without ha.enabled);
 #   - after the copy pushes a branch and opens a second issue: the database replica gets them, the copy doesn't;
 #   - deletes region A (the region is lost and fenced: nothing of it can come back), promotes the replica and starts
 #     region B in read-only maintenance mode: writes are refused, both issues and the attachment are there, the branch
 #     pushed after the copy is missing and contrib/dr/missing-refs.sh names exactly it;
 #   - opens writes, pushes the lost branch again from the client's clone, opens a third issue and checks git fsck, the
-#     branches, missing-refs (none) and the audit log chain (`gitea admin audit verify`).
+#     branches, missing-refs (none) and the audit log chain against the head the replica had (`audit verify --anchor`).
 #
-# Needs docker, kind, kubectl and helm; exits 2 (skipped, never a pass) when one is missing or docker doesn't run.
-# Not run by CI. Usage: tests/dr/kind-failover.sh
+# Needs docker, kind, kubectl and helm; exits 2 (skipped, never a pass) only when one is missing or docker doesn't run.
+# Any other failure exits 1, also one of a command that itself exits 2. It refuses to run when a kind cluster of that
+# name exists already, and deletes only the cluster it created. Not run by CI. Usage: tests/dr/kind-failover.sh
 #   IMAGE=repo:tag   use this image (already built) instead of building Dockerfile.rootless from the checkout
 #   KEEP=1           keep the cluster afterwards (delete it with: kind delete cluster --name "$CLUSTER")
 #   CLUSTER=name     kind cluster name (default gitdepo-dr)
@@ -33,8 +35,10 @@ fail() {
 	printf '\nFAIL: %s\n' "$*" >&2
 	exit 1
 }
+skipped=""
 skip() {
 	printf 'SKIPPED (not a pass): %s\n' "$*" >&2
+	skipped=1
 	exit 2
 }
 
@@ -46,7 +50,11 @@ docker info >/dev/null 2>&1 || skip "docker is installed but not running (docker
 cluster_up=""
 cleanup() {
 	status=$?
-	if [ "$status" != 0 ] && [ "$status" != 2 ] && [ -n "$cluster_up" ]; then
+	# 2 means skipped only when skip() said so: a failing command (grep, missing-refs, kubectl) can exit 2 too
+	if [ "$status" = 2 ] && [ -z "$skipped" ]; then
+		status=1
+	fi
+	if [ "$status" != 0 ] && [ -z "$skipped" ] && [ -n "$cluster_up" ]; then
 		echo "exit status $status" >&2
 		for ns in region-a region-b; do
 			kubectl -n "$ns" get pods -o wide >&2 2>/dev/null || true
@@ -55,10 +63,11 @@ cleanup() {
 		done
 	fi
 	if [ "${KEEP:-}" = 1 ]; then
-		echo "Cluster $CLUSTER kept"
-		return
+		[ -z "$cluster_up" ] || echo "Cluster $CLUSTER kept"
+	elif [ -n "$cluster_up" ]; then
+		kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
 	fi
-	[ -z "$cluster_up" ] || kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+	exit "$status"
 }
 trap cleanup EXIT
 
@@ -77,7 +86,11 @@ if [ -z "${IMAGE:-}" ]; then
 fi
 
 log "Creating kind cluster $CLUSTER"
-kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+# never delete a cluster this run didn't create: refuse one that exists
+clusters=$(kind get clusters 2>/dev/null) || fail "kind get clusters failed"
+if grep -qxF "$CLUSTER" <<<"$clusters"; then
+	fail "a kind cluster named $CLUSTER exists already; delete it yourself or set CLUSTER to another name"
+fi
 cluster_up=1
 kind create cluster --name "$CLUSTER" --wait 120s
 kind load docker-image "$IMAGE" --name "$CLUSTER"
@@ -265,6 +278,8 @@ replicated "select count(*) from issue" 1
 
 log "Replicating the share: one copy of region A's volume to region B"
 docker exec "$NODE" sh -c 'cp -a /regions/a/. /regions/b/'
+# one instance without ha.enabled: its LevelDB queues and bleve indexes were copied mid-write; the runbook deletes them
+docker exec "$NODE" sh -c 'rm -rf /regions/b/queues /regions/b/indexers'
 
 log "Region A after the copy: a branch push and a second issue (the database replica gets them, the copy doesn't)"
 client region-a <<'EOF' || fail "writing to region A after the copy"
@@ -279,11 +294,15 @@ replicated "select count(*) from issue" 2
 # the branch row is written by the push queue after the push
 replicated "select count(*) from branch where name = 'late' and not is_deleted" 1
 late=$(kubectl -n dr-client exec client -- git -C demo rev-parse late)
+# the sealed audit chain head that reached the replica: once promoted, its chain must hold exactly this row
+replicated "select count(*) from audit_chain_head where seq > 0" 1
 
 log "Losing region A (deleted: it is fenced, nothing of it comes back) and promoting the replica"
 kubectl delete namespace region-a --grace-period=0 --wait=true --timeout=180s
 [ "$(sql region-b -c 'select pg_promote(true, 60)')" = t ] || fail "promoting the replica"
 [ "$(sql region-b -c 'select pg_is_in_recovery()')" = f ] || fail "the promoted database is still in recovery"
+head=$(sql region-b -c "select seq || ':' || hash from audit_chain_head")
+[ -n "$head" ] || fail "no audit chain head in the promoted database"
 
 log "Region B: first start in read-only maintenance mode"
 helm upgrade gitdepo "$ROOT/helm/gitdepo" -n region-b -f "$values" --set config.maintenance.MODE=read-only --wait \
@@ -302,17 +321,22 @@ git -C check ls-remote --heads origin | grep -q refs/heads/late && { echo "the b
 echo "issues 1 and 2, the attachment and main are there; writes are refused"
 EOF
 
-# contrib/dr/missing-refs.sh in region B's instance, fed by the promoted database
+# contrib/dr/missing-refs.sh in region B's instance, fed by the promoted database. The query runs in this shell (not in
+# the $(missing) subshell, where fail would only end the subshell with 1, the "found" status), so a failed psql stops
+# the test; the script also refuses an answer without its trailer row (exit 2). missing prints the report and returns
+# the script's exit status.
+refs=
+missing_query() {
+	refs=$(sql region-b -v ON_ERROR_STOP=1 -F "$(printf '\t')" -c "$(sh "$ROOT/contrib/dr/missing-refs.sh" --query)") ||
+		fail "the missing-refs query failed"
+}
 missing() {
-	sql region-b -F "$(printf '\t')" -c "$(sh "$ROOT/contrib/dr/missing-refs.sh" --query)" |
-		kubectl -n region-b exec -i deploy/gitdepo -- sh -c "$(cat "$ROOT/contrib/dr/missing-refs.sh")" missing-refs \
-			/var/lib/gitea/git/repositories
+	printf '%s\n' "$refs" | kubectl -n region-b exec -i deploy/gitdepo -- sh -c "$(cat "$ROOT/contrib/dr/missing-refs.sh")" \
+		missing-refs /var/lib/gitea/git/repositories
 }
 log "Refs the database knows that the copied git data lacks"
-set +e
-report=$(missing)
-status=$?
-set -e
+missing_query
+report=$(missing) && status=0 || status=$?
 echo "$report"
 [ "$status" = 1 ] || fail "missing-refs exited $status, expected 1"
 [ "$report" = "1 $ADMIN/demo refs/heads/late $late missing" ] || fail "missing-refs should name exactly the late branch"
@@ -323,7 +347,9 @@ client region-b <<'EOF' || fail "pushing the lost branch"
 set -euo pipefail
 git -C demo push -q "http://$ADMIN:$PASS@${B#http://}/$ADMIN/demo.git" late
 EOF
-missing >/dev/null || fail "missing-refs still reports refs after the push"
+missing_query
+report=$(missing) && status=0 || status=$?
+[ "$status" = 0 ] || fail "missing-refs exited $status after the push, expected 0: $report"
 client region-b <<'EOF' || fail "checking region B after the failover"
 set -euo pipefail
 api() { curl -fsS -u "$ADMIN:$PASS" "$@"; }
@@ -333,7 +359,9 @@ rm -rf check && git clone -q "$B/$ADMIN/demo.git" check && git -C check fsck --n
 [ "$(git -C check ls-remote --heads origin | wc -l)" = 2 ] || { echo "expected the branches main and late" >&2; exit 1; }
 echo "issue 3 created, main and late cloned"
 EOF
-kubectl -n region-b exec deploy/gitdepo -- gitea admin audit verify || fail "the audit log chain is broken in region B"
+# the chain verifies, and holds the head the replica had at promotion (--anchor)
+kubectl -n region-b exec deploy/gitdepo -- gitea admin audit verify --anchor "$head" ||
+	fail "the audit log chain is broken in region B, or doesn't hold the replicated head $head"
 rm -f "$values"
 
 log "PASS: region B serves everything region A had, the one ref the copy missed was found and pushed again"
