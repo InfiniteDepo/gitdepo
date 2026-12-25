@@ -55,9 +55,9 @@ test('Button visuals', async ({browser}) => {
 
   const transparent = 'rgba(0, 0, 0, 0)';
 
-  const primary = await getButtonProperties(page, 'button.primary:not(.disabled)');
-  const secondary = await getButtonProperties(page, 'button.secondary:not(.disabled)');
-  const danger = await getButtonProperties(page, 'button.danger:not(.disabled)');
+  const primary = await getButtonProperties(page, '.page-content button.primary:not(.disabled)');
+  const secondary = await getButtonProperties(page, '.page-content button.secondary:not(.disabled)');
+  const danger = await getButtonProperties(page, '.page-content button.danger:not(.disabled)');
 
   for (const item of [primary, secondary, danger]) {
     // Evaluate that all buttons have background-color specified
@@ -74,9 +74,9 @@ test('Button visuals', async ({browser}) => {
   expect(primary.backgroundColor).not.toBe(secondary.backgroundColor);
   expect(primary.backgroundColor).not.toBe(danger.backgroundColor);
 
-  const primaryDisabled = await getButtonProperties(page, '.button.primary.disabled');
-  const secondaryDisabled = await getButtonProperties(page, '.button.secondary.disabled');
-  const dangerDisabled = await getButtonProperties(page, '.button.danger.disabled');
+  const primaryDisabled = await getButtonProperties(page, '.page-content .button.primary.disabled');
+  const secondaryDisabled = await getButtonProperties(page, '.page-content .button.secondary.disabled');
+  const dangerDisabled = await getButtonProperties(page, '.page-content .button.danger.disabled');
 
   // Evaluate properties specific to disabled buttons
   for (const item of [primaryDisabled, secondaryDisabled, dangerDisabled]) {
