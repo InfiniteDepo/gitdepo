@@ -143,6 +143,13 @@
 								</a>
 							</li>
 						{{end}}
+						{{if SnippetsEnabled}}
+							<li>
+								<a href="{{AppSubUrl}}/-/snippets/new">
+									{{svg "octicon-file-code"}} {{ctx.Locale.Tr "snippets.new"}}
+								</a>
+							</li>
+						{{end}}
 						{{if .SignedUser.CanCreateOrganization}}
 							<li>
 								<a href="{{AppSubUrl}}/org/create">

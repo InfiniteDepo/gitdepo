@@ -1,0 +1,79 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content snippet form">
+	<div class="ui container">
+		{{if .IsEdit}}
+			{{template "snippet/header" .}}
+		{{else}}
+			<h2>{{ctx.Locale.Tr "snippets.new"}}</h2>
+			{{template "base/alert" .}}
+		{{end}}
+		<form class="ui form" method="post">
+			{{if not .IsEdit}}
+				<div class="required field">
+					<label for="owner">{{ctx.Locale.Tr "snippets.owner"}}</label>
+					<select id="owner" name="owner" required>
+						{{range .Owners}}
+							<option value="{{.ID}}" {{if eq .ID $.OwnerID}}selected{{end}}>{{.Name}}</option>
+						{{end}}
+					</select>
+				</div>
+			{{end}}
+			<div class="required field">
+				<label for="title">{{ctx.Locale.Tr "snippets.form.title"}}</label>
+				<input id="title" name="title" value="{{.SnippetTitle}}" required maxlength="255">
+			</div>
+			<div class="field">
+				<label for="description">{{ctx.Locale.Tr "snippets.form.description"}}</label>
+				<textarea id="description" name="description" rows="2">{{.SnippetDescription}}</textarea>
+			</div>
+			<div class="field">
+				<label>{{ctx.Locale.Tr "snippets.form.visibility"}}</label>
+				<div class="inline-grouped-list">
+					<label class="tw-block"><input type="radio" name="visibility" value="private" {{if eq .SnippetVisibility "private"}}checked{{end}}> {{ctx.Locale.Tr "snippets.visibility.private"}} <span class="help">{{ctx.Locale.Tr "snippets.visibility.private_help"}}</span></label>
+					<label class="tw-block"><input type="radio" name="visibility" value="internal" {{if eq .SnippetVisibility "internal"}}checked{{end}}> {{ctx.Locale.Tr "snippets.visibility.internal"}} <span class="help">{{ctx.Locale.Tr "snippets.visibility.internal_help"}}</span></label>
+					{{if or .AllowPublic (eq .SnippetVisibility "public")}}
+						<label class="tw-block"><input type="radio" name="visibility" value="public" {{if eq .SnippetVisibility "public"}}checked{{end}}> {{ctx.Locale.Tr "snippets.visibility.public"}} <span class="help">{{ctx.Locale.Tr "snippets.visibility.public_help"}}</span></label>
+					{{end}}
+				</div>
+			</div>
+			<h4>{{ctx.Locale.Tr "snippets.files"}}</h4>
+			<p class="help">{{ctx.Locale.Tr "snippets.form.files_help"}}</p>
+			{{range $i, $f := .Files}}
+				<div class="ui segment snippet-file">
+					<div class="field">
+						<label for="file_name_{{$i}}">{{ctx.Locale.Tr "snippets.form.file_name"}}</label>
+						<input id="file_name_{{$i}}" name="file_name" value="{{$f.Name}}" maxlength="255" placeholder="example.sh">
+					</div>
+					<div class="field">
+						<label for="file_content_{{$i}}">{{ctx.Locale.Tr "snippets.form.file_content"}}</label>
+						<textarea id="file_content_{{$i}}" name="file_content" class="tw-font-mono" rows="12" spellcheck="false">{{$f.Content}}</textarea>
+					</div>
+				</div>
+			{{end}}
+			{{if lt (len .Files) .MaxFiles}}
+				<button class="ui basic button" name="add_file" value="1" formnovalidate>{{svg "octicon-plus"}} {{ctx.Locale.Tr "snippets.form.add_file"}}</button>
+			{{end}}
+			{{if .IsEdit}}
+				<div class="field tw-mt-4">
+					<label for="message">{{ctx.Locale.Tr "snippets.form.message"}}</label>
+					<input id="message" name="message" maxlength="255" placeholder="Update snippet">
+				</div>
+			{{end}}
+			<div class="field tw-mt-4">
+				<button class="ui primary button">{{if .IsEdit}}{{ctx.Locale.Tr "snippets.form.save"}}{{else}}{{ctx.Locale.Tr "snippets.form.create"}}{{end}}</button>
+			</div>
+		</form>
+		{{if .IsEdit}}
+			<h4 class="ui top attached error header tw-mt-8">{{ctx.Locale.Tr "repo.settings.danger_zone"}}</h4>
+			<div class="ui attached error segment">
+				<form class="ui form" method="post" action="{{.Snippet.Link}}/delete">
+					<div class="inline field">
+						<label><input type="checkbox" name="confirm" required> {{ctx.Locale.Tr "snippets.delete_confirm"}}</label>
+					</div>
+					<button class="ui red button" id="snippet-delete">{{ctx.Locale.Tr "snippets.delete"}}</button>
+				</form>
+			</div>
+		{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

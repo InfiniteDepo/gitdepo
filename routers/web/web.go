@@ -49,6 +49,7 @@ import (
 	shared_actions "forgejo.org/routers/web/shared/actions"
 	"forgejo.org/routers/web/shared/project"
 	shared_security "forgejo.org/routers/web/shared/security"
+	"forgejo.org/routers/web/snippet"
 	"forgejo.org/routers/web/user"
 	user_setting "forgejo.org/routers/web/user/setting"
 	"forgejo.org/routers/web/user/setting/security"
@@ -721,7 +722,9 @@ func registerRoutes(m *web.Route) {
 			}
 		}, explore.Code)
 		m.Get("/topics/search", explore.TopicSearch)
+		m.Get("/snippets", snippet.Enabled, snippet.Explore)
 	}, ignExploreSignIn)
+	m.Combo("/-/snippets/new", reqSignIn, snippet.Enabled).Get(snippet.New).Post(snippet.NewPost)
 	m.Group("/issues", func() {
 		m.Get("", user.Issues)
 		m.Get("/search", repo.SearchIssues)
@@ -1555,7 +1558,21 @@ func registerRoutes(m *web.Route) {
 		m.Group("", func() {
 			m.Get("/code", user.CodeSearch)
 		}, reqUnitAccess(unit.TypeCode, perm.AccessModeRead, false), individualPermsChecker)
-	}, ignSignIn, context.UserAssignmentWeb(), context.OrgAssignment()) // for "/{username}/-" (packages, projects, code)
+
+		m.Group("/snippets", func() {
+			m.Get("", snippet.List)
+			m.Group("/{id}", func() {
+				m.Get("", snippet.View)
+				m.Get("/raw/{sha}/{filename}", snippet.Raw)
+				m.Get("/revisions", snippet.History)
+				m.Get("/revisions/{sha}", snippet.Revision)
+				m.Group("", func() {
+					m.Combo("/edit").Get(snippet.Edit).Post(snippet.EditPost)
+					m.Post("/delete", snippet.DeletePost)
+				}, reqSignIn, snippet.MustWrite)
+			}, snippet.Assignment)
+		}, snippet.Enabled, individualPermsChecker)
+	}, ignSignIn, context.UserAssignmentWeb(), context.OrgAssignment()) // for "/{username}/-" (packages, projects, code, snippets)
 
 	m.Group("/{username}/{reponame}", func() {
 		m.Group("/settings", func() {
@@ -2323,6 +2340,12 @@ func registerGitRoutes(m *web.Route) {
 	m.Group("/{username}/{groupname}/{reponame}", func() {
 		gitHTTPRouters(m, context.UserAssignmentWeb())
 	})
+	// a snippet (smart HTTP only)
+	m.Group("/{username}/-/snippets/{id}.git", func() {
+		m.Methods("POST,OPTIONS", "/git-upload-pack", repo.SnippetUploadPack)
+		m.Methods("POST,OPTIONS", "/git-receive-pack", repo.SnippetReceivePack)
+		m.Methods("GET,OPTIONS", "/info/refs", repo.SnippetInfoRefs)
+	}, ignoreCSRF, requireSignIn, repo.HTTPGitEnabledHandler, repo.CorsHandler(), context.UserAssignmentWeb())
 	// a repository imported from Bitbucket, at its Bitbucket clone path
 	m.Group("/scm/{bitbucketkey}/{reponame}", func() {
 		gitHTTPRouters(m)

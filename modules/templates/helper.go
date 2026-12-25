@@ -200,6 +200,9 @@ func NewFuncMap() template.FuncMap {
 		"FederationEnabled": func() bool {
 			return setting.Federation.Enabled
 		},
+		"SnippetsEnabled": func() bool {
+			return setting.Snippets.Enabled
+		},
 
 		// -----------------------------------------------------------------
 		// render

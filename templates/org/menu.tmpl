@@ -34,6 +34,11 @@
 				<span hidden test-name="package-count">{{.PackageCount}}</span>
 			</a>
 			{{end}}
+			{{if SnippetsEnabled}}
+			<a class="{{if .IsSnippetsPage}}active {{end}}item" href="{{$.Org.HomeLink}}/-/snippets">
+				{{svg "octicon-file-code"}} {{ctx.Locale.Tr "snippets.title"}}
+			</a>
+			{{end}}
 			{{if and .IsRepoIndexerEnabled .CanReadCode}}
 			<a class="{{if .IsCodePage}}active {{end}}item" href="{{$.Org.HomeLink}}/-/code">
 				{{svg "octicon-code"}} {{ctx.Locale.Tr "org.code"}}

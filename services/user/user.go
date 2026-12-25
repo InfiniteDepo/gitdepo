@@ -33,6 +33,7 @@ import (
 	"forgejo.org/services/packages"
 	container_service "forgejo.org/services/packages/container"
 	repo_service "forgejo.org/services/repository"
+	snippet_service "forgejo.org/services/snippet"
 )
 
 // RenameUser renames a user
@@ -420,6 +421,10 @@ func deleteUserAccount(ctx context.Context, u *user_model.User, purge, trash boo
 		return models.ErrUserOwnPackages{UID: u.ID}
 	}
 
+	if err := snippet_service.DeleteOwnerSnippets(ctx, u); err != nil {
+		return fmt.Errorf("DeleteOwnerSnippets: %w", err)
+	}
+
 	if err := deleteUser(ctx, u, purge, keepRow); err != nil {
 		return fmt.Errorf("DeleteUser: %w", err)
 	}
@@ -443,6 +448,10 @@ func deleteUserAccount(ctx context.Context, u *user_model.User, purge, trash boo
 
 	// Note: There are something just cannot be roll back,
 	//	so just keep error logs of those operations.
+	if err := snippet_service.RemoveOwnerSnippets(u.ID); err != nil {
+		_ = system_model.CreateNotice(ctx, system_model.NoticeTask, fmt.Sprintf("delete snippets of user '%s': %v", u.Name, err))
+		return err
+	}
 	if !keepRow { // the directory holds the trashed repositories of a tombstone
 		path := user_model.UserPath(u.Name)
 		if err := util.RemoveAll(path); err != nil {
