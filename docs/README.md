@@ -4,6 +4,7 @@
 - [`branding.md`](branding.md): every place the rename from Forgejo touches, and how to keep it across upstream merges.
 - [`design-tokens.md`](design-tokens.md): the company design tokens and themes.
 - [`actions-projects.md`](actions-projects.md): secrets, variables, context names and OIDC claims for repositories in projects.
+- [`actions-test-results.md`](actions-test-results.md): uploading JUnit test results from a job, the Tests tab of a run, flaky tests and test history.
 - [`actions-id-tokens.md`](actions-id-tokens.md): Actions ID token claims (`ref_protected`, `jti`), the recommended lifetime and rotating the signing key.
 - [`projects.md`](projects.md): web, git, LFS and API URLs of repositories in projects, redirects, and moving from Bitbucket Data Center.
 - [`bitbucket-rest-api.md`](bitbucket-rest-api.md): the Bitbucket Data Center REST API subset under `/rest/`, its endpoints, keys, paging and errors.

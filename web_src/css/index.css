@@ -55,6 +55,7 @@
 @import "./markup/codecopy.css";
 @import "./markup/asciicast.css";
 @import "./markup/filepreview.css";
+@import "./markup/drawio.css";
 
 @import "./chroma/base.css";
 @import "./codemirror/base.css";

@@ -7,6 +7,7 @@ import {initDiffCommitSelect} from './repo-diff-commitselect.js';
 import {validateTextareaNonEmpty} from './comp/ComboMarkdownEditor.js';
 import {initViewedCheckboxListenerFor, countAndUpdateViewedFiles, initExpandAndCollapseFilesButton} from './pull-view-file.js';
 import {initImageDiff} from './imagediff.js';
+import {renderExternal} from '../markup/external.js';
 import {showErrorToast} from '../modules/toast.js';
 import {submitEventSubmitter, queryElemSiblings, hideElem, showElem} from '../utils/dom.js';
 import {POST, GET} from '../modules/fetch.js';
@@ -194,6 +195,7 @@ function onShowMoreFiles() {
   initViewedCheckboxListenerFor();
   countAndUpdateViewedFiles();
   initImageDiff();
+  renderExternal(); // size the iframes of draw.io diffs in lazily-loaded files
   renderSuggestions(); // render ```suggestion blocks in lazily-loaded diff files
   syncSuggestionBatchUI(); // re-apply batch state to buttons in lazily-loaded files
   htmx.process(document.body);

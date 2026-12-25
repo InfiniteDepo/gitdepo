@@ -11,13 +11,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
-	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 
 	"github.com/urfave/cli/v3"
@@ -26,10 +24,10 @@ import (
 func cmdGitPod() *cli.Command {
 	return &cli.Command{
 		Name:        "git-pod",
-		Usage:       "Serve git for the repositories of one project share (a project Git pod)",
+		Usage:       "Serve git for the repositories of one share (a Git pod)",
 		Description: "Runs git upload-pack and receive-pack for the main instances, on the share mounted at STORAGE_SHARES_ROOT/<share>, and relays its hooks' internal API calls to [git_pods] MAIN_URL. See docs/git-pods.md.",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "share", Usage: "The project share (p-<project id>...)", Required: true},
+			&cli.StringFlag{Name: "share", Usage: "The share (p-<project id>..., o-<org id>-direct or u-<user id>)", Required: true},
 			&cli.StringFlag{Name: "listen", Usage: "HTTP address for the main instances", Value: ":3000"},
 		},
 		Action: runGitPod,
@@ -54,8 +52,8 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 	setting.MustInstalled()
 
 	share := c.String("share")
-	if !strings.HasPrefix(share, "p-") || !repostorage.ValidShare(share) {
-		return fmt.Errorf("--share %q is not a project share", share)
+	if gitpod.ShareKind(share) == "" {
+		return fmt.Errorf("--share %q is not a project, organization direct or personal share", share)
 	}
 	if len(setting.GitPods.ShareKey) < 32 || setting.GitPods.MainURL == "" {
 		return fmt.Errorf("a Git pod needs %s (at least 32 characters) and [git_pods] MAIN_URL", gitpod.ShareKeyEnv)

@@ -79,4 +79,6 @@ IDs and `dry_run`): a purge that can't be recorded doesn't run. A real run also 
 (`repo.objects.purge_finished`, with `complete`).
 
 The wiki repository, forks and copies outside gitdepo (clones, mirrors, earlier pull request exports) are not
-covered.
+covered. Project snapshots of a purged repository are flagged and never restore it, but its wiki is not purged: a project
+restore with wikis (see [restoring a project](backups.md#restore-a-project-from-a-snapshot)) can bring back wiki history removed since, which is why it
+restores wikis only when asked to.

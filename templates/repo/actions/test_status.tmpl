@@ -1,0 +1,4 @@
+{{if eq .Status 1}}<span class="ui red label test-status">{{svg "octicon-x" 14}} {{ctx.Locale.Tr "actions.tests.status.failed"}}</span>
+{{- else if eq .Status 2}}<span class="ui red label test-status">{{svg "octicon-alert" 14}} {{ctx.Locale.Tr "actions.tests.status.error"}}</span>
+{{- else if eq .Status 3}}<span class="ui label test-status">{{svg "octicon-skip" 14}} {{ctx.Locale.Tr "actions.tests.status.skipped"}}</span>
+{{- else}}<span class="ui green label test-status">{{svg "octicon-check" 14}} {{ctx.Locale.Tr "actions.tests.status.passed"}}</span>{{end}}
