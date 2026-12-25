@@ -848,6 +848,7 @@
 	"admin.storage.git_pods.state.scaled_to_zero": "Scaled to zero",
 	"admin.storage.git_pods.state.waking": "Waking",
 	"admin.storage.git_pods.state.no_volume": "No volume",
+	"admin.storage.git_pods.state.volume_kept": "Volume kept (kind off)",
 	"admin.storage.git_pods.last_activity": "Last git activity",
 	"admin.storage.git_pods.warm": "Keep running",
 	"admin.storage.git_pods.pin": "Keep running",

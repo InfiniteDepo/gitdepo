@@ -245,6 +245,25 @@ func Reconcile(ctx context.Context, c Client) error {
 		podNames = append(podNames, gitpod.ServiceName(share))
 		deployments[share] = stored
 	}
+	// a share of a kind that is off and holds data keeps its PVC; its row says so, for pv-manifests
+	var off []string
+	for _, share := range inUse {
+		if !slices.Contains(volumes, share) {
+			off = append(off, share)
+		}
+	}
+	var pvcs []string
+	if len(off) > 0 {
+		if pvcs, err = c.List(ctx, PVCs, selector()); err != nil {
+			errs = append(errs, err)
+			failed = append(failed, off...)
+		}
+	}
+	for _, share := range off {
+		if slices.Contains(pvcs, gitpod.ServiceName(share)) {
+			states[share] = repo_model.GitPodVolumeKept
+		}
+	}
 	if len(failed) > 0 {
 		// a share that failed keeps its state (and so its routing) until a reconcile gets through
 		rows, err := repo_model.FindGitPodShares(ctx)
@@ -252,7 +271,7 @@ func Reconcile(ctx context.Context, c Client) error {
 			return errors.Join(append(errs, err)...)
 		}
 		for _, r := range rows {
-			if slices.Contains(failed, r.Share) && slices.Contains(pods, r.Share) {
+			if slices.Contains(failed, r.Share) && (slices.Contains(pods, r.Share) || slices.Contains(off, r.Share)) {
 				states[r.Share] = r.State
 			}
 		}

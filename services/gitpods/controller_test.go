@@ -301,7 +301,8 @@ func TestReconcileShareKinds(t *testing.T) {
 		for _, kind := range []Kind{Secrets, Deployments, Services} {
 			assert.Empty(t, kube.names(kind), kind.Resource)
 		}
-		assert.Empty(t, gitPodStates(t))
+		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodVolumeKept}, gitPodStates(t), "no Git pods, the volume is kept")
+		assert.False(t, repo_model.GitPodHasPods(repo_model.GitPodVolumeKept))
 		assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(PVCs), "the volume of a share with repositories stays")
 		pvcObj := kube.objs[PVCs]["gitdepo-git-o-3-direct"]
 

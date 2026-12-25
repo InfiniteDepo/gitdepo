@@ -25,6 +25,9 @@ const (
 	GitPodScaledToZero = "scaled_to_zero"
 	// GitPodWaking: a git request scaled the share's Git pods back up and waits for them to be ready.
 	GitPodWaking = "waking"
+	// GitPodVolumeKept: the share's kind is no longer in [git_pods] SHARE_KINDS, but it still holds data, so the
+	// controller keeps its PVC (and pv-manifests its PersistentVolume); it has no Git pods.
+	GitPodVolumeKept = "volume_kept"
 )
 
 // GitPodHasPods reports whether a share in state has Git pods (running or scaled to zero), so git goes to them.

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/azurestorage"
@@ -26,8 +28,8 @@ type PVOptions struct {
 // (docs/storage-layout.md#git-on-nfs).
 var nfsMountOptions = []string{"nfsvers=4.1", "hard", "lookupcache=positive", "nconnect=4", "noresvport", "sec=sys"}
 
-// PVManifests writes the PersistentVolume of every share that holds data, of any kind (also one not in SHARE_KINDS,
-// whose PVC is kept), for [git_pods] PERSISTENT_VOLUMES, as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
+// PVManifests writes the PersistentVolume of every share of a kind in SHARE_KINDS that has a PVC, and of every share of
+// another kind whose PVC the controller keeps (GitPodVolumeKept), for [git_pods] PERSISTENT_VOLUMES, as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
 // database. A share not ready in Azure yet is named in a comment and left out.
 func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if gitpod.Namespace() == "" {
@@ -37,12 +39,22 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if !azure && (opts.NFSServer == "" || opts.NFSPath == "") {
 		return errors.New("the local provider needs the NFS server and the exported path of the shares root")
 	}
-	// every share that holds data, whatever its kind: a PV left out would be pruned while its kind is off
-	_, _, inUse, err := wantedShares(ctx)
+	// a share of a kind that is off keeps its PV while the controller keeps its PVC: one left out would be pruned
+	_, volumes, inUse, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}
-	for _, share := range inUse {
+	rows, err := repo_model.FindGitPodShares(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.State == repo_model.GitPodVolumeKept && slices.Contains(inUse, r.Share) {
+			volumes = append(volumes, r.Share)
+		}
+	}
+	slices.Sort(volumes)
+	for _, share := range slices.Compact(volumes) {
 		var csi map[string]any
 		if azure {
 			account, name, err := azurestorage.Location(ctx, share)

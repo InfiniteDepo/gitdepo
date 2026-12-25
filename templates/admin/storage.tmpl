@@ -100,6 +100,7 @@
 								{{else if eq .State "scaled_to_zero"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.scaled_to_zero"}}
 								{{else if eq .State "waking"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.waking"}}
 								{{else if eq .State "no_volume"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.no_volume"}}
+								{{else if eq .State "volume_kept"}}{{ctx.Locale.Tr "admin.storage.git_pods.state.volume_kept"}}
 								{{else}}{{.State}}{{end}}
 							</td>
 							<td>{{if .LastActivity}}{{DateUtils.TimeSince .LastActivity}}{{else}}-{{end}}</td>
