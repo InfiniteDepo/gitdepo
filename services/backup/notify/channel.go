@@ -384,7 +384,7 @@ func namedValues(in []NameValue, stored []backup_model.NamedValue, keep bool, li
 	return out, nil
 }
 
-// channelFields are the audited fields of a channel: never a value, and of the URL only scheme, host and path.
+// channelFields are the audited fields of a channel: never a value, and of the URL only scheme and host (a path can hold a token).
 func channelFields(c *backup_model.Channel, cfg *backup_model.ChannelConfig) map[string]any {
 	f := map[string]any{"id": c.ID, "owner_id": c.OwnerID, "name": c.Name, "type": c.Type, "is_active": c.IsActive}
 	if c.Type == backup_model.ChannelEmail {
@@ -398,7 +398,7 @@ func channelFields(c *backup_model.Channel, cfg *backup_model.ChannelConfig) map
 	for _, s := range cfg.Secrets {
 		secrets = append(secrets, s.Name)
 	}
-	f["url"], f["content_type"], f["header_names"], f["secret_names"] = audit_model.URL(cfg.URL), cfg.ContentType, headers, secrets
+	f["endpoint"], f["content_type"], f["header_names"], f["secret_names"] = audit_model.Origin(cfg.URL), cfg.ContentType, headers, secrets
 	f["signed"], f["templated"] = cfg.SigningSecretEnc != "", cfg.Template != ""
 	return f
 }

@@ -22,8 +22,8 @@ const maxBackupFailuresListed = 20
 // BackupMail is what a backup notification mail says (services/backup/notify fills it from its event).
 type BackupMail struct {
 	Event, Instance, Policy, Status, RunURL, StartedAt, FinishedAt string
-	ReposTotal, ReposSucceeded, ReposFailed                       int64
-	Failures                                                      []BackupMailFailure
+	ReposTotal, ReposSucceeded, ReposFailed                        int64
+	Failures                                                       []BackupMailFailure
 }
 
 // BackupMailFailure is one repository that failed.

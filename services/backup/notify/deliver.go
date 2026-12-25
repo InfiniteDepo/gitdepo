@@ -342,8 +342,7 @@ func sendEmail(ctx context.Context, ch *backup_model.Channel, cfg *backup_model.
 }
 
 func classifyMailError(err error) result {
-	var tpErr *textproto.Error
-	if errors.As(err, &tpErr) {
+	if tpErr, ok := errors.AsType[*textproto.Error](err); ok {
 		if tpErr.Code >= 400 && tpErr.Code < 500 {
 			return result{class: ClassSMTPTemporary, code: tpErr.Code, retry: true}
 		}

@@ -90,7 +90,9 @@ func (c *Channel) SetConfig(cfg *ChannelConfig) error {
 // ErrChannelNotExist is returned for a channel that doesn't exist.
 type ErrChannelNotExist struct{ ID int64 }
 
-func (e ErrChannelNotExist) Error() string { return fmt.Sprintf("backup notification channel %d does not exist", e.ID) }
+func (e ErrChannelNotExist) Error() string {
+	return fmt.Sprintf("backup notification channel %d does not exist", e.ID)
+}
 
 func (ErrChannelNotExist) Unwrap() error { return util.ErrNotExist }
 

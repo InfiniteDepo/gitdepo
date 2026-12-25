@@ -155,7 +155,7 @@ var Fields = map[string][]string{
 		"secret_scanning.enabled", "secret_scanning.config",
 	},
 	"backup_channel": {
-		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "url", "content_type",
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
 		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
 		"template_changed",
 	},
