@@ -68,6 +68,23 @@ func TouchGitPodShare(ctx context.Context, share string) error {
 	return err
 }
 
+// SetGitPodActivityKnown sets an unknown (0) last activity of the share to now, and reports whether it did: the
+// controller never scales a share down whose activity it doesn't know.
+func SetGitPodActivityKnown(ctx context.Context, share string) (bool, error) {
+	n, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET last_activity = ? WHERE share = ? AND last_activity = 0", timeutil.TimeStampNow(), share)
+	if err != nil {
+		return false, err
+	}
+	rows, err := n.RowsAffected()
+	return rows > 0, err
+}
+
+// HasActiveRepoMoveOnShare reports whether a move copies from or to the share.
+func HasActiveRepoMoveOnShare(ctx context.Context, share string) (bool, error) {
+	return db.GetEngine(ctx).Where(builder.Gt{"active": 0}.And(builder.Eq{"source_share": share}.Or(builder.Eq{"target_share": share}))).
+		Exist(new(RepoMove))
+}
+
 // SetGitPodState moves the share from one of the states from to state to, and reports whether it did.
 func SetGitPodState(ctx context.Context, share, to string, from ...string) (bool, error) {
 	n, err := db.GetEngine(ctx).Where(builder.Eq{"share": share}.And(builder.In("state", from))).Cols("state", "since").
@@ -76,10 +93,10 @@ func SetGitPodState(ctx context.Context, share, to string, from ...string) (bool
 }
 
 // SetGitPodIdle moves the share to GitPodScaledToZero if it has run (ready or waking) with no git activity since
-// before cutoff, and reports whether it did.
+// before cutoff (an unknown, 0, activity is never idle), and reports whether it did.
 func SetGitPodIdle(ctx context.Context, share string, cutoff timeutil.TimeStamp) (bool, error) {
 	n, err := db.GetEngine(ctx).Where(builder.Eq{"share": share}.And(builder.In("state", GitPodReady, GitPodWaking)).
-		And(builder.Lt{"last_activity": cutoff}).And(builder.Lt{"since": cutoff})).Cols("state", "since").
+		And(builder.Gt{"last_activity": 0}).And(builder.Lt{"last_activity": cutoff}).And(builder.Lt{"since": cutoff})).Cols("state", "since").
 		Update(&GitPodShare{State: GitPodScaledToZero, Since: timeutil.TimeStampNow()})
 	return n > 0, err
 }

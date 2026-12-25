@@ -288,18 +288,9 @@ func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (
 	if err != nil {
 		return nil, nil, err
 	}
-	var moving []string
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}).Cols("source_share").Find(&moving); err != nil {
-		return nil, nil, err
-	}
-	var targets []string
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}).Cols("target_share").Find(&targets); err != nil {
-		return nil, nil, err
-	}
-	moving = append(moving, targets...)
 	var errs []error
 	for _, share := range slices.Sorted(maps.Keys(deployments)) {
-		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)], slices.Contains(moving, share))
+		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)])
 		if err != nil {
 			errs = append(errs, err)
 			continue

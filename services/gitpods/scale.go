@@ -33,37 +33,67 @@ var (
 	touchEvery = time.Minute
 	// wakePoll is how often a wake asks whether the share's pods are ready.
 	wakePoll = 500 * time.Millisecond
+	// wakeEvery is how often, across instances, a share that is waking is scaled up again: requests in between wait
+	// for the pod the first wake started.
+	wakeEvery = time.Minute
+	// maxWakeWaiters is how many requests of this instance may wait for wakes at once; more answer 503 at once.
+	maxWakeWaiters = 256
 )
 
-// activity counts this instance's git requests in flight per share and when it last wrote each share's activity.
+// touchShare writes a share's activity; tests replace it.
+var touchShare = repo_model.TouchGitPodShare
+
+// activity counts this instance's git requests in flight per share, when it last wrote each share's activity, and
+// the writes running now.
 var activity = struct {
 	sync.Mutex
 	inFlight map[string]int
 	written  map[string]time.Time
-}{inFlight: map[string]int{}, written: map[string]time.Time{}}
+	writing  map[string]chan struct{}
+}{inFlight: map[string]int{}, written: map[string]time.Time{}, writing: map[string]chan struct{}{}}
 
-// touch writes the share's activity unless this instance did within touchEvery.
+// touch makes sure the share's activity was written within touchEvery: it writes it, or waits for the write another
+// request of this instance runs. A write counts only once it succeeded, so no request goes on before its activity is
+// stored (else the controller could scale the share down under it).
 func touch(ctx context.Context, share string) {
-	activity.Lock()
-	t := now()
-	due := t.Sub(activity.written[share]) >= touchEvery
-	if due {
-		activity.written[share] = t
-	}
-	activity.Unlock()
-	if !due {
-		return
-	}
-	if err := repo_model.TouchGitPodShare(ctx, share); err != nil {
-		log.Error("Git pods: record activity of %s: %v", share, err)
+	for {
 		activity.Lock()
-		delete(activity.written, share) // the next request tries again
+		if now().Sub(activity.written[share]) < touchEvery {
+			activity.Unlock()
+			return
+		}
+		if ch := activity.writing[share]; ch != nil {
+			activity.Unlock()
+			select {
+			case <-ch:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		ch := make(chan struct{})
+		activity.writing[share] = ch
 		activity.Unlock()
+
+		t := now()
+		err := touchShare(ctx, share)
+		activity.Lock()
+		delete(activity.writing, share)
+		if err == nil {
+			activity.written[share] = t
+		}
+		activity.Unlock()
+		close(ch)
+		if err != nil {
+			log.Error("Git pods: record activity of %s: %v", share, err)
+		}
+		return
 	}
 }
 
 // touchInFlight keeps the activity of shares with git requests in flight in this instance recent, so a long clone or
 // push is never scaled down under it: every share's last activity is at most about touchEvery old while it has one.
+// It forgets the writes of shares without requests.
 func touchInFlight(ctx context.Context) {
 	t := time.NewTicker(touchEvery / 2)
 	defer t.Stop()
@@ -77,6 +107,11 @@ func touchInFlight(ctx context.Context) {
 		shares := make([]string, 0, len(activity.inFlight))
 		for share := range activity.inFlight {
 			shares = append(shares, share)
+		}
+		for share, at := range activity.written {
+			if activity.inFlight[share] == 0 && now().Sub(at) >= touchEvery {
+				delete(activity.written, share)
+			}
 		}
 		activity.Unlock()
 		for _, share := range shares {
@@ -130,15 +165,27 @@ type wakeCall struct {
 	err  error
 }
 
-// wakes are the wakes running in this instance: concurrent requests for a share share one.
+// wakes are the wakes running in this instance (concurrent requests for a share share one) and the requests
+// waiting for them.
 var wakes = struct {
 	sync.Mutex
-	calls map[string]*wakeCall
+	calls   map[string]*wakeCall
+	waiters int
 }{calls: map[string]*wakeCall{}}
 
 // wake scales the share's Git pods back up and waits for them to be ready, at most WAKE_TIMEOUT, or until ctx ends.
 func wake(ctx context.Context, share string) error {
 	wakes.Lock()
+	if wakes.waiters >= maxWakeWaiters {
+		wakes.Unlock()
+		return fmt.Errorf("%w: too many requests waiting for Git pods", gitpod.ErrUnavailable)
+	}
+	wakes.waiters++
+	defer func() {
+		wakes.Lock()
+		wakes.waiters--
+		wakes.Unlock()
+	}()
 	call := wakes.calls[share]
 	if call == nil {
 		call = &wakeCall{done: make(chan struct{})}
@@ -181,8 +228,9 @@ func doWake(ctx context.Context, share string) error {
 	return nil
 }
 
-// scaleUp moves a share that is scaled to zero to waking and scales its Deployment to one pod; a share already
-// waking is scaled again, in case the instance that woke it stopped before it could.
+// scaleUp moves a share that is scaled to zero to waking and scales its Deployment to one pod. A share already
+// waking is scaled again (in case the instance that woke it stopped before it could) only once its state is
+// wakeEvery old, so a share gets at most one scale-up a minute however many requests arrive.
 func scaleUp(ctx context.Context, share string) error {
 	held, release, err := globallock.Lock(ctx, scaleLock(share))
 	if err != nil {
@@ -197,11 +245,14 @@ func scaleUp(ctx context.Context, share string) error {
 		return errNoPods
 	case row.State == repo_model.GitPodReady:
 		return nil
+	case row.State == repo_model.GitPodWaking && now().Sub(row.Since.AsTime()) < wakeEvery:
+		return nil // woken a moment ago: wait for that pod
 	case row.State == repo_model.GitPodScaledToZero:
-		if _, err := repo_model.SetGitPodState(held, share, repo_model.GitPodWaking, repo_model.GitPodScaledToZero); err != nil {
-			return err
-		}
 		log.Info("Git pods: wake %s", share)
+	}
+	// since moves: the next scale-up waits wakeEvery
+	if _, err := repo_model.SetGitPodState(held, share, repo_model.GitPodWaking, repo_model.GitPodScaledToZero, repo_model.GitPodWaking); err != nil {
+		return err
 	}
 	if Kube == nil {
 		return fmt.Errorf("%w: no Kubernetes client", gitpod.ErrUnavailable)
@@ -217,7 +268,7 @@ func scaleUp(ctx context.Context, share string) error {
 // activity recent), wakes a pinned one, repairs replicas that differ from the state, records a waking share whose
 // pods are ready, and applies the share's HorizontalPodAutoscaler and PodDisruptionBudget. It returns whether the
 // share keeps them. stored is the share's Deployment as last applied.
-func scaleShare(ctx context.Context, c Client, share string, stored Object, warm, moving bool) (hpaKept, pdbKept bool, err error) {
+func scaleShare(ctx context.Context, c Client, share string, stored Object, warm bool) (hpaKept, pdbKept bool, err error) {
 	held, release, err := globallock.Lock(ctx, scaleLock(share))
 	if err != nil {
 		return false, false, err
@@ -229,13 +280,24 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 	}
 	name := gitpod.ServiceName(share)
 	spec, _ := stored["spec"].(map[string]any)
-	status, _ := stored["status"].(map[string]any)
-	replicas, ready := number(spec["replicas"]), number(status["readyReplicas"])
+	replicas := number(spec["replicas"])
 
-	if idle := setting.GitPods.IdleTimeout; idle > 0 && !warm && !moving && row.State != repo_model.GitPodScaledToZero {
-		scaled, err := repo_model.SetGitPodIdle(held, share, timeutil.TimeStamp(now().Add(-idle).Unix()))
+	// a share whose activity is unknown (from before the upgrade) is active now, not idle
+	if row.LastActivity == 0 {
+		if _, err := repo_model.SetGitPodActivityKnown(held, share); err != nil {
+			return false, false, err
+		}
+	} else if idle := setting.GitPods.IdleTimeout; idle > 0 && !warm && row.State != repo_model.GitPodScaledToZero {
+		// read under the lock: a move that started during the reconcile keeps the share running too
+		moving, err := repo_model.HasActiveRepoMoveOnShare(held, share)
 		if err != nil {
 			return false, false, err
+		}
+		scaled := false
+		if !moving {
+			if scaled, err = repo_model.SetGitPodIdle(held, share, timeutil.TimeStamp(now().Add(-idle).Unix())); err != nil {
+				return false, false, err
+			}
 		}
 		if scaled {
 			log.Info("Git pods: %s idle for %s, scale to zero", share, idle)
@@ -266,7 +328,8 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 		if replicas == 0 {
 			return false, false, c.Scale(held, name, 1)
 		}
-		if ready > 0 {
+		// the Deployment's ready count may be older than the wake: ask the pod itself
+		if gitpod.Healthy(held, share) {
 			_, err := repo_model.SetGitPodState(held, share, repo_model.GitPodReady, repo_model.GitPodWaking)
 			return false, false, err
 		}

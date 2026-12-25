@@ -304,13 +304,43 @@ func TestGitPodWake(t *testing.T) {
 			}
 		})
 
+		t.Run("a push that times out at the request", func(t *testing.T) {
+			// the ref advertisement found the pod; the pod was scaled down before the POST: a 503, not a refusal
+			defer test.MockVariableValue(&setting.GitPods.WakeTimeout, time.Second)()
+			_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ?, since = ? WHERE share = ?", repo_model.GitPodScaledToZero, 1, share)
+			require.NoError(t, err)
+			req := NewRequestWithBody(t, "POST", "/"+org3.Name+"/sleepy/api.git/git-receive-pack", strings.NewReader("0000")).AddBasicAuth(user2.Name)
+			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			resp := MakeRequest(t, req, http.StatusServiceUnavailable)
+			assert.Equal(t, strconv.Itoa(gitpod.UnavailableRetryAfter), resp.Header().Get("Retry-After"))
+		})
+
+		t.Run("anonymous request to a private repository wakes nothing", func(t *testing.T) {
+			_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = ?", true, repo.ID)
+			require.NoError(t, err)
+			defer func() {
+				_, err := db.GetEngine(ctx).Exec("UPDATE repository SET is_private = ? WHERE id = ?", false, repo.ID)
+				require.NoError(t, err)
+			}()
+			_, err = db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ?, since = ? WHERE share = ?", repo_model.GitPodScaledToZero, 1, share)
+			require.NoError(t, err)
+			scales := len(kube.scaled())
+			for _, service := range []string{"git-upload-pack", "git-receive-pack"} {
+				MakeRequest(t, NewRequest(t, "GET", "/"+org3.Name+"/sleepy/api.git/info/refs?service="+service), http.StatusUnauthorized)
+			}
+			assert.Len(t, kube.scaled(), scales)
+			row, err := repo_model.GetGitPodShare(ctx, share)
+			require.NoError(t, err)
+			assert.Equal(t, repo_model.GitPodScaledToZero, row.State)
+		})
+
 		t.Run("admin", func(t *testing.T) {
 			since := auditSinceID(t)
 			session := loginUser(t, "user1")
 			resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
 			row := NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"]`)
 			assert.Contains(t, row.Text(), "sleepy")
-			assert.Contains(t, row.Find(".git-pod-state").Text(), "Waking")
+			assert.Contains(t, row.Find(".git-pod-state").Text(), "Scaled to zero")
 
 			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/pin", map[string]string{
 				"project": strconv.FormatInt(group.ID, 10), "warm": "true",

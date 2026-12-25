@@ -33,6 +33,10 @@ func (v18zzzzcRepoGroup) TableName() string {
 }
 
 func addGitPodIdle(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzcGitPodShare), new(v18zzzzcRepoGroup))
+	if _, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzcGitPodShare), new(v18zzzzcRepoGroup)); err != nil {
+		return err
+	}
+	// shares with Git pods before the upgrade count as active now, so the first reconcile doesn't scale them all down
+	_, err := x.Exec("UPDATE git_pod_share SET last_activity = ? WHERE last_activity = 0", timeutil.TimeStampNow())
 	return err
 }

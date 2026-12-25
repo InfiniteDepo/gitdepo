@@ -530,7 +530,8 @@ func (h *serviceHandler) gitPod(ctx gocontext.Context) (inPod bool, done func(),
 // refuseGitPod answers a git request whose project Git pod can't be reached, so that git shows why.
 func refuseGitPod(ctx *context.Context, service string) {
 	ctx.Resp.Header().Set("Retry-After", strconv.Itoa(gitpod.UnavailableRetryAfter))
-	if service == "receive-pack" {
+	// at the ref advertisement git shows the text of a push refusal only as an ERR line; later it is a plain 503
+	if service == "receive-pack" && ctx.Req.Method == http.MethodGet {
 		refuseGitPush(ctx, gitpod.UnavailableMessage)
 		return
 	}

@@ -5,6 +5,7 @@ package gitpods
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -35,6 +36,66 @@ func mockScaleSettings(t *testing.T, kube *fakeKube) {
 	clear(activity.written)
 	clear(activity.inFlight)
 	activity.Unlock()
+}
+
+// The first reconcile after the upgrade: shares whose activity is unknown are active now, never idle.
+func TestIdleUnknownActivity(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	require.NoError(t, Reconcile(ctx, kube))
+	idleFor(t, "p-1", 3*time.Hour)
+	_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET last_activity = 0 WHERE share = ?", "p-1")
+	require.NoError(t, err)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"))
+	assert.Empty(t, kube.scaled())
+	row, err := repo_model.GetGitPodShare(ctx, "p-1")
+	require.NoError(t, err)
+	assert.Less(t, time.Since(row.LastActivity.AsTime()), time.Minute, "counted from now")
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "and idle only after IDLE_TIMEOUT from now")
+}
+
+// A request waits for the activity write another request of the instance runs, and a failed write counts for
+// nothing: no request is routed before its share's activity is stored.
+func TestTouchWaitsForWrite(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	fail := atomic.Bool{}
+	t.Cleanup(test.MockVariableValue(&touchShare, func(ctx context.Context, share string) error {
+		calls.Add(1)
+		<-release
+		if fail.Load() {
+			return errors.New("database gone")
+		}
+		return nil
+	}))
+	ctx := t.Context()
+	first, second := make(chan struct{}), make(chan struct{})
+	go func() { touch(ctx, "p-1"); close(first) }()
+	assert.Eventually(t, func() bool { return calls.Load() == 1 }, 5*time.Second, time.Millisecond)
+	go func() { touch(ctx, "p-1"); close(second) }()
+	select {
+	case <-second:
+		t.Fatal("the second request went on before the write was stored")
+	case <-time.After(100 * time.Millisecond):
+	}
+	fail.Store(true)
+	release <- struct{}{}
+	<-first
+	// the write failed: the second request writes itself
+	assert.Eventually(t, func() bool { return calls.Load() == 2 }, 5*time.Second, time.Millisecond)
+	fail.Store(false)
+	release <- struct{}{}
+	<-second
+	touch(ctx, "p-1")
+	assert.EqualValues(t, 2, calls.Load(), "written within touchEvery")
 }
 
 // idleFor makes the share's last activity and state that old.
@@ -107,6 +168,9 @@ func TestIdleScaleDown(t *testing.T) {
 	})
 
 	t.Run("pinned warm", func(t *testing.T) {
+		var ready atomic.Bool
+		ready.Store(true)
+		podServer(t, &ready)
 		group := &repo_model.RepoGroup{ID: 1, OwnerID: 3, Name: "p", LowerName: "p"}
 		require.NoError(t, db.Insert(ctx, group))
 		require.NoError(t, repo_model.SetRepoGroupGitPodWarm(ctx, group, true))
@@ -203,13 +267,48 @@ func TestWake(t *testing.T) {
 		assert.Less(t, time.Since(start), 5*time.Second)
 		assert.Equal(t, repo_model.GitPodWaking, podState(t, "p-1"), "the pod keeps starting")
 
-		// the next request waits for the same pod, scaled up again in case its waker stopped
+		// the next request within a minute waits for the same pod: no second scale-up
+		scales := len(kube.scaled())
 		ready.Store(true)
 		inPod, done, err = Use(ctx, "p-1")
 		done()
 		require.NoError(t, err)
 		assert.True(t, inPod)
 		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"))
+		assert.Len(t, kube.scaled(), scales, "at most one scale-up a minute")
+	})
+
+	t.Run("waking for a minute is scaled up again", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.GitPods.WakeTimeout, 200*time.Millisecond)()
+		ready.Store(false)
+		idleFor(t, "p-1", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		_, done, err := Use(ctx, "p-1")
+		done()
+		require.ErrorIs(t, err, gitpod.ErrUnavailable)
+		scales := len(kube.scaled())
+		// in case the instance that woke it stopped before scaling: once the wake is a minute old
+		_, err = db.GetEngine(ctx).Exec("UPDATE git_pod_share SET since = ? WHERE share = ?", time.Now().Add(-2*time.Minute).Unix(), "p-1")
+		require.NoError(t, err)
+		ready.Store(true)
+		_, done, err = Use(ctx, "p-1")
+		done()
+		require.NoError(t, err)
+		assert.Equal(t, append(kube.scaled()[:scales:scales], "gitdepo-git-p-1=1"), kube.scaled())
+	})
+
+	t.Run("too many waiters", func(t *testing.T) {
+		defer test.MockVariableValue(&maxWakeWaiters, 0)()
+		ready.Store(false)
+		idleFor(t, "p-1", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		scales := len(kube.scaled())
+		start := time.Now()
+		_, done, err := Use(ctx, "p-1")
+		done()
+		require.ErrorIs(t, err, gitpod.ErrUnavailable)
+		assert.Less(t, time.Since(start), time.Second, "answered at once")
+		assert.Len(t, kube.scaled(), scales, "nothing scaled")
 	})
 
 	t.Run("a share without pods runs on the main instances", func(t *testing.T) {
