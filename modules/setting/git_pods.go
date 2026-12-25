@@ -31,6 +31,13 @@ var GitPods = struct {
 	TokenKey          string // main instances only: the keys of every share's Git pods derive from it (modules/gitpod)
 	ShareKey          string // a Git pod only: the key of its own share, from gitpod.ShareKeyEnv (never from an ini file)
 	ReconcileInterval time.Duration
+	// IdleTimeout scales a share's Git pods to zero after this long without git traffic (0: never)
+	IdleTimeout time.Duration
+	// WakeTimeout is how long a git request waits for a share's Git pods scaled to zero to be ready
+	WakeTimeout time.Duration
+	// AutoscaleMaxReplicas > 1 adds a HorizontalPodAutoscaler per share, from 1 to this many pods on CPU (0: none)
+	AutoscaleMaxReplicas int
+	AutoscaleCPUPercent  int
 	// Resources of a Git pod's container, as Kubernetes takes them: {"requests": {"cpu": "100m"}, "limits": {...}}
 	Resources map[string]map[string]string
 }{
@@ -59,6 +66,14 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	if GitPods.ReconcileInterval, err = sec.Key("RECONCILE_INTERVAL").MustDuration(30 * time.Second); err != nil {
 		return fmt.Errorf("[git_pods] RECONCILE_INTERVAL: %w", err)
 	}
+	if GitPods.IdleTimeout, err = sec.Key("IDLE_TIMEOUT").MustDuration(2 * time.Hour); err != nil {
+		return fmt.Errorf("[git_pods] IDLE_TIMEOUT: %w", err)
+	}
+	if GitPods.WakeTimeout, err = sec.Key("WAKE_TIMEOUT").MustDuration(time.Minute); err != nil {
+		return fmt.Errorf("[git_pods] WAKE_TIMEOUT: %w", err)
+	}
+	GitPods.AutoscaleMaxReplicas = sec.Key("AUTOSCALE_MAX_REPLICAS").MustInt(0)
+	GitPods.AutoscaleCPUPercent = sec.Key("AUTOSCALE_CPU_PERCENT").MustInt(80)
 	GitPods.Resources = map[string]map[string]string{"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
 	if raw := sec.Key("RESOURCES").String(); raw != "" {
 		GitPods.Resources = nil
@@ -86,6 +101,14 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[git_pods] NAMESPACE and STORAGE_CLASS must be Kubernetes names")
 	case GitPods.Port < 1 || GitPods.Port > 65535, GitPods.ReconcileInterval < time.Second:
 		return errors.New("[git_pods] PORT must be a port and RECONCILE_INTERVAL at least 1s")
+	case GitPods.IdleTimeout != 0 && GitPods.IdleTimeout < 10*time.Minute:
+		// git requests in flight touch their share about once a minute: the idle timeout must be well above that
+		return errors.New("[git_pods] IDLE_TIMEOUT must be 0 (never) or at least 10m")
+	case GitPods.WakeTimeout < time.Second || GitPods.WakeTimeout > 10*time.Minute:
+		return errors.New("[git_pods] WAKE_TIMEOUT must be between 1s and 10m")
+	case GitPods.AutoscaleMaxReplicas < 0 || GitPods.AutoscaleMaxReplicas == 1 || GitPods.AutoscaleMaxReplicas > 100,
+		GitPods.AutoscaleCPUPercent < 1 || GitPods.AutoscaleCPUPercent > 100:
+		return errors.New("[git_pods] AUTOSCALE_MAX_REPLICAS must be 0 (off) or 2 to 100, AUTOSCALE_CPU_PERCENT 1 to 100")
 	}
 	return nil
 }

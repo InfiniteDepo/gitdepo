@@ -1115,6 +1115,7 @@ func registerRoutes(m *web.Route) {
 		m.Get("/storage", admin.Storage)
 		m.Get("/storage/moves", admin.RepoMoves)
 		m.Post("/storage/recalculate", admin.StorageRecalculate)
+		m.Post("/storage/git-pods/pin", admin.GitPodPin)
 		m.Get("/access-reports", admin.AccessReports)
 
 		m.Group("/packages", func() {

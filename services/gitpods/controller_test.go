@@ -34,16 +34,38 @@ func TestMain(m *testing.M) {
 
 // fakeKube keeps objects in memory and selects them by their labels like the API server. A PVC is bound when it
 // names no volume (a StorageClass provisions one) or names one of pvs.
+// A Deployment keeps its replicas across applies (1 when created), like one applied without them; Scale sets them,
+// and its pods are ready unless notReady.
 type fakeKube struct {
-	mu      sync.Mutex
-	objs    map[Kind]map[string]Object
-	pvs     map[string]bool
-	fail    string // Apply refuses objects of this name
-	applies int
+	mu       sync.Mutex
+	objs     map[Kind]map[string]Object
+	pvs      map[string]bool
+	replicas map[string]int
+	scales   []string // name=replicas of every Scale
+	notReady bool
+	fail     string // Apply refuses objects of this name
+	applies  int
 }
 
 func newFakeKube() *fakeKube {
-	return &fakeKube{objs: map[Kind]map[string]Object{}, pvs: map[string]bool{}}
+	return &fakeKube{objs: map[Kind]map[string]Object{}, pvs: map[string]bool{}, replicas: map[string]int{}}
+}
+
+func (f *fakeKube) Scale(_ context.Context, name string, replicas int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.objs[Deployments][name]; !ok {
+		return fmt.Errorf("scale deployment %s: not found", name)
+	}
+	f.replicas[name] = replicas
+	f.scales = append(f.scales, fmt.Sprintf("%s=%d", name, replicas))
+	return nil
+}
+
+func (f *fakeKube) scaled() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.scales)
 }
 
 func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) (Object, error) {
@@ -65,6 +87,19 @@ func (f *fakeKube) Apply(_ context.Context, kind Kind, name string, obj Object) 
 			phase = "Bound"
 		}
 		stored["status"] = map[string]any{"phase": phase}
+	}
+	if kind == Deployments {
+		if _, ok := f.replicas[name]; !ok {
+			f.replicas[name] = 1
+		}
+		spec := maps.Clone(obj["spec"].(map[string]any))
+		spec["replicas"] = float64(f.replicas[name])
+		stored["spec"] = spec
+		ready := f.replicas[name]
+		if f.notReady {
+			ready = 0
+		}
+		stored["status"] = map[string]any{"readyReplicas": float64(ready)}
 	}
 	return stored, nil
 }
@@ -97,6 +132,9 @@ func (f *fakeKube) Delete(_ context.Context, kind Kind, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.objs[kind], name)
+	if kind == Deployments {
+		delete(f.replicas, name)
+	}
 	return nil
 }
 
@@ -226,9 +264,10 @@ func TestReconcilePersistentVolumes(t *testing.T) {
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Deployments), "no Git pod without a bound volume")
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(Services))
 	assert.Equal(t, map[string]string{"p-1": repo_model.GitPodReady, "p-2": repo_model.GitPodNoVolume}, gitPodStates(t))
-	has, err := repo_model.HasGitPod(ctx, "p-2")
+	inPod, done, err := Use(ctx, "p-2")
+	done()
 	require.NoError(t, err)
-	assert.False(t, has, "git for p-2 stays on the main instances")
+	assert.False(t, inPod, "git for p-2 stays on the main instances")
 
 	// the missing PV is logged when the state changes, not on every reconcile
 	changed, err := repo_model.SetGitPodShares(ctx, gitPodStates(t))

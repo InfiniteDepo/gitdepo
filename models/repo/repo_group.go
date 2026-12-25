@@ -33,7 +33,9 @@ type RepoGroup struct { //revive:disable-line:exported
 	Avatar      string `xorm:"VARCHAR(64)"`
 	// Share is the storage share of the project's repositories in the by-id layout; "" is p-<ID>. It changes when the
 	// project moves to another organization and the storage provider keeps every organization's shares apart.
-	Share       string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
+	Share string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
+	// GitPodWarm keeps the Git pods of the project's shares running when idle (docs/git-pods.md); set by a site admin.
+	GitPodWarm  bool               `xorm:"NOT NULL DEFAULT false"`
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }

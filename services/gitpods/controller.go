@@ -52,7 +52,9 @@ func Init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	Kube = c
 	go Run(graceful.GetManager().ShutdownContext(), c)
+	go touchInFlight(graceful.GetManager().ShutdownContext())
 	return nil
 }
 
@@ -195,17 +197,20 @@ func Reconcile(ctx context.Context, c Client) error {
 	}
 	states := make(map[string]string, len(pods))
 	podNames := make([]string, 0, len(pods))
+	deployments := make(map[string]Object, len(pods))
 	for _, share := range pods {
 		if !bound[share] {
 			states[share] = repo_model.GitPodNoVolume
 			continue
 		}
-		if err := applyPods(ctx, c, share); err != nil {
+		stored, err := applyPods(ctx, c, share)
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		states[share] = repo_model.GitPodReady
 		podNames = append(podNames, gitpod.ServiceName(share))
+		deployments[share] = stored
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
@@ -220,6 +225,10 @@ func Reconcile(ctx context.Context, c Client) error {
 			log.Warn("Git pods: the PVC %s is not bound to the PersistentVolume %s: git for the share runs on the main instances", gitpod.ServiceName(share), PVName(share))
 		}
 	}
+	hpaNames, pdbNames, err := scaleShares(ctx, c, deployments)
+	if err != nil {
+		return err
+	}
 	volumeNames := make([]string, 0, len(volumes))
 	for _, share := range volumes {
 		volumeNames = append(volumeNames, gitpod.ServiceName(share))
@@ -228,12 +237,19 @@ func Reconcile(ctx context.Context, c Client) error {
 	for _, gc := range []struct {
 		kind Kind
 		keep []string
-	}{{Deployments, podNames}, {Services, podNames}, {Secrets, podNames}, {PVCs, volumeNames}} {
+		now  bool // no grace: an autoscaler or budget is made again in the next reconcile
+	}{{HPAs, hpaNames, true}, {PDBs, pdbNames, true}, {Deployments, podNames, false}, {Services, podNames, false}, {Secrets, podNames, false}, {PVCs, volumeNames, false}} {
 		names, err := c.List(ctx, gc.kind, selector())
 		if err != nil {
 			return err
 		}
-		for _, name := range due(gc.kind, names, gc.keep) {
+		var gone []string
+		if gc.now {
+			gone = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(gc.keep, name) })
+		} else {
+			gone = due(gc.kind, names, gc.keep)
+		}
+		for _, name := range gone {
 			log.Info("Git pods: delete %s %s", gc.kind.Resource, name)
 			if err := c.Delete(ctx, gc.kind, name); err != nil {
 				return err
@@ -243,21 +259,59 @@ func Reconcile(ctx context.Context, c Client) error {
 	return nil
 }
 
-func applyPods(ctx context.Context, c Client, share string) error {
+// applyPods applies the share's key Secret, Deployment and Service and returns the Deployment as stored.
+func applyPods(ctx context.Context, c Client, share string) (Object, error) {
 	key, err := gitpod.ShareKey(share)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	name := gitpod.ServiceName(share)
+	var stored Object
 	for _, o := range []struct {
 		kind Kind
 		obj  Object
 	}{{Secrets, secret(share, key)}, {Deployments, deployment(share)}, {Services, service(share)}} {
-		if _, err := c.Apply(ctx, o.kind, name, o.obj); err != nil {
-			return err
+		applied, err := c.Apply(ctx, o.kind, name, o.obj)
+		if err != nil {
+			return nil, err
+		}
+		if o.kind == Deployments {
+			stored = applied
 		}
 	}
-	return nil
+	return stored, nil
+}
+
+// scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep.
+func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, err error) {
+	warm, err := repo_model.GitPodWarmProjects(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	var moving []string
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}).Cols("source_share").Find(&moving); err != nil {
+		return nil, nil, err
+	}
+	var targets []string
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}).Cols("target_share").Find(&targets); err != nil {
+		return nil, nil, err
+	}
+	moving = append(moving, targets...)
+	var errs []error
+	for _, share := range slices.Sorted(maps.Keys(deployments)) {
+		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)], slices.Contains(moving, share))
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if hpaKept {
+			hpas = append(hpas, gitpod.ServiceName(share))
+		}
+		if pdbKept {
+			pdbs = append(pdbs, gitpod.ServiceName(share))
+		}
+	}
+	return hpas, pdbs, errors.Join(errs...)
 }
 
 // PVName is the PersistentVolume a share's PVC is bound to with [git_pods] PERSISTENT_VOLUMES: the operator creates
@@ -356,7 +410,7 @@ func deployment(share string) Object {
 	return Object{
 		"apiVersion": "apps/v1", "kind": "Deployment", "metadata": meta(gitpod.ServiceName(share), share),
 		"spec": map[string]any{
-			"replicas": 1,
+			// no replicas: they are the scale subresource's (scaleShare, wake, the autoscaler), never the apply's
 			"selector": map[string]any{"matchLabels": podLabels},
 			// the volume is ReadWriteMany: the new pod is ready before the old one stops
 			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxUnavailable": 0, "maxSurge": 1}},

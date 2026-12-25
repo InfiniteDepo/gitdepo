@@ -48,11 +48,14 @@ func TestRESTClient(t *testing.T) {
 	require.NoError(t, c.Delete(t.Context(), PVCs, "p-1"))
 	_, err = c.Apply(t.Context(), Services, "forbidden", Object{})
 	require.ErrorContains(t, err, "403")
+	require.NoError(t, c.Scale(t.Context(), "git-p-1", 0))
 
 	assert.Equal(t, []call{
 		{"PATCH", "/apis/apps/v1/namespaces/ns/deployments/git-p-1?fieldManager=gitdepo&force=true", "application/apply-patch+yaml", "Bearer sa-token", `{"kind":"Deployment"}`},
 		{"GET", "/apis/apps/v1/namespaces/ns/deployments?labelSelector=a%3Db%2Cc%3Dd", "", "Bearer sa-token", ""},
 		{"DELETE", "/api/v1/namespaces/ns/persistentvolumeclaims/p-1?propagationPolicy=Background", "", "Bearer sa-token", ""},
 		{"PATCH", "/api/v1/namespaces/ns/services/forbidden?fieldManager=gitdepo&force=true", "application/apply-patch+yaml", "Bearer sa-token", `{}`},
+		// the replicas only through the scale subresource, as another field manager than the apply
+		{"PATCH", "/apis/apps/v1/namespaces/ns/deployments/git-p-1/scale?fieldManager=gitdepo-scale", "application/merge-patch+json", "Bearer sa-token", `{"spec":{"replicas":0}}`},
 	}, calls)
 }

@@ -120,6 +120,8 @@ var Actions = map[string]string{
 	"account.user.updated":                     CategoryAccount,
 
 	"admin.cron.run":                                CategoryAdmin,
+	"admin.git_pod.pinned":                          CategoryAdmin,
+	"admin.git_pod.unpinned":                        CategoryAdmin,
 	"admin.code_search.reindexed":                   CategoryAdmin,
 	"admin.code_search.orphans_purged":              CategoryAdmin,
 	"admin.dependency_graph.exported":               CategoryAdmin,

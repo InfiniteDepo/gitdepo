@@ -6,6 +6,7 @@ package setting
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/test"
 
@@ -35,4 +36,26 @@ func TestLoadGitPodsVolumes(t *testing.T) {
 	require.NoError(t, load("local", "PERSISTENT_VOLUMES = true\nRESOURCES = {\"limits\": {\"memory\": \"1Gi\"}}"))
 	assert.Equal(t, map[string]map[string]string{"limits": {"memory": "1Gi"}}, GitPods.Resources)
 	require.ErrorContains(t, load("local", "PERSISTENT_VOLUMES = true\nRESOURCES = 1Gi"), "RESOURCES must be JSON")
+}
+
+func TestLoadGitPodsScale(t *testing.T) {
+	defer test.MockVariableValue(&GitPods, GitPods)()
+	load := func(extra string) error {
+		cfg, err := NewConfigProviderFromData("[git_pods]\nENABLED = true\nIMAGE = img\nMAIN_URL = http://gitdepo/\nSTORAGE_CLASS = c\nTOKEN_KEY = " +
+			strings.Repeat("k", 32) + "\n" + extra)
+		require.NoError(t, err)
+		return loadGitPodsFrom(cfg)
+	}
+	require.NoError(t, load(""))
+	assert.Equal(t, 2*time.Hour, GitPods.IdleTimeout)
+	assert.Equal(t, time.Minute, GitPods.WakeTimeout)
+	assert.Zero(t, GitPods.AutoscaleMaxReplicas, "no autoscaler by default")
+	require.NoError(t, load("IDLE_TIMEOUT = 0\nAUTOSCALE_MAX_REPLICAS = 5"))
+	assert.Zero(t, GitPods.IdleTimeout)
+	assert.Equal(t, 5, GitPods.AutoscaleMaxReplicas)
+	// requests in flight touch their share about once a minute
+	require.ErrorContains(t, load("IDLE_TIMEOUT = 5m"), "IDLE_TIMEOUT")
+	require.ErrorContains(t, load("WAKE_TIMEOUT = 0"), "WAKE_TIMEOUT")
+	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 1"), "AUTOSCALE_MAX_REPLICAS")
+	require.ErrorContains(t, load("AUTOSCALE_MAX_REPLICAS = 4\nAUTOSCALE_CPU_PERCENT = 0"), "AUTOSCALE_CPU_PERCENT")
 }

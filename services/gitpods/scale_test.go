@@ -1,0 +1,276 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package gitpods
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/setting"
+	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func mockScaleSettings(t *testing.T, kube *fakeKube) {
+	mockGitPodSettings(t)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.IdleTimeout, 2*time.Hour))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.WakeTimeout, 5*time.Second))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 0))
+	t.Cleanup(test.MockVariableValue(&wakePoll, 10*time.Millisecond))
+	t.Cleanup(test.MockVariableValue(&Kube, Client(kube)))
+	activity.Lock()
+	clear(activity.written)
+	clear(activity.inFlight)
+	activity.Unlock()
+}
+
+// idleFor makes the share's last activity and state that old.
+func idleFor(t *testing.T, share string, d time.Duration) {
+	at := timeutil.TimeStamp(time.Now().Add(-d).Unix())
+	_, err := db.GetEngine(t.Context()).Exec("UPDATE git_pod_share SET last_activity = ?, since = ? WHERE share = ?", at, at, share)
+	require.NoError(t, err)
+}
+
+func podState(t *testing.T, share string) string {
+	row, err := repo_model.GetGitPodShare(t.Context(), share)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	return row.State
+}
+
+func TestIdleScaleDown(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"))
+	assert.NotContains(t, deployment("p-1")["spec"], "replicas", "the apply never owns the replicas")
+
+	idleFor(t, "p-1", time.Hour)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "an hour is not idle")
+	assert.Empty(t, kube.scaled())
+
+	idleFor(t, "p-1", 3*time.Hour)
+	idleFor(t, "p-2", 3*time.Hour)
+	t.Run("not during a move", func(t *testing.T) {
+		move := &repo_model.RepoMove{RepoID: 3, Active: 1, State: "copying", SourceShare: "p-3", SourceFolder: "x.git", TargetShare: "p-2", TargetFolder: "3.git"}
+		require.NoError(t, db.Insert(ctx, move))
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-2"), "a move copies to the share")
+		_, err := db.GetEngine(ctx).Exec("UPDATE repo_move SET active = ? WHERE id = ?", -move.ID, move.ID)
+		require.NoError(t, err)
+	})
+	assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"))
+	assert.Equal(t, []string{"gitdepo-git-p-1=0"}, kube.scaled())
+	assert.Equal(t, 0, kube.replicas["gitdepo-git-p-1"])
+	assert.Contains(t, kube.names(Deployments), "gitdepo-git-p-1", "scaled to zero, not deleted")
+
+	t.Run("not with a request in flight", func(t *testing.T) {
+		_, done, err := Use(ctx, "p-2")
+		require.NoError(t, err)
+		defer done()
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-2"), "the request touched the share")
+
+		// a long request: the loop keeps touching it while the request runs
+		idleFor(t, "p-2", 3*time.Hour)
+		activity.Lock()
+		clear(activity.written)
+		activity.Unlock()
+		defer test.MockVariableValue(&touchEvery, 20*time.Millisecond)()
+		loopCtx, stop := context.WithCancel(ctx)
+		go touchInFlight(loopCtx)
+		assert.Eventually(t, func() bool {
+			row, err := repo_model.GetGitPodShare(db.DefaultContext, "p-2")
+			return err == nil && time.Since(row.LastActivity.AsTime()) < time.Minute
+		}, 5*time.Second, 10*time.Millisecond)
+		stop()
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-2"))
+	})
+
+	t.Run("pinned warm", func(t *testing.T) {
+		group := &repo_model.RepoGroup{ID: 1, OwnerID: 3, Name: "p", LowerName: "p"}
+		require.NoError(t, db.Insert(ctx, group))
+		require.NoError(t, repo_model.SetRepoGroupGitPodWarm(ctx, group, true))
+		defer func() {
+			require.NoError(t, repo_model.SetRepoGroupGitPodWarm(ctx, group, false))
+		}()
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodWaking, podState(t, "p-1"), "a pinned project is woken")
+		assert.Equal(t, 1, kube.replicas["gitdepo-git-p-1"])
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "its pods are ready")
+		idleFor(t, "p-1", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "never scaled down")
+	})
+
+	t.Run("repair", func(t *testing.T) {
+		// replicas changed by hand: the state decides
+		idleFor(t, "p-1", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		require.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"))
+		kube.replicas["gitdepo-git-p-1"] = 2
+		kube.replicas["gitdepo-git-p-2"] = 0
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, 0, kube.replicas["gitdepo-git-p-1"])
+		assert.Equal(t, 1, kube.replicas["gitdepo-git-p-2"])
+	})
+}
+
+// podServer is an in-process Git pod answering /healthz once ready is set.
+func podServer(t *testing.T, ready *atomic.Bool) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" && ready.Load() {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
+		http.Error(w, "starting", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(test.MockVariableValue(&gitpod.Address, func(string) string { return srv.URL }))
+}
+
+func TestWake(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	require.NoError(t, Reconcile(ctx, kube))
+	idleFor(t, "p-1", 3*time.Hour)
+	require.NoError(t, Reconcile(ctx, kube))
+	require.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"))
+	var ready atomic.Bool
+	podServer(t, &ready)
+
+	t.Run("concurrent requests share one wake", func(t *testing.T) {
+		const n = 8
+		var wg sync.WaitGroup
+		results := make([]bool, n)
+		errs := make([]error, n)
+		for i := range n {
+			wg.Go(func() {
+				var done func()
+				results[i], done, errs[i] = Use(ctx, "p-1")
+				done()
+			})
+		}
+		assert.Eventually(t, func() bool { return len(kube.scaled()) > 1 }, 5*time.Second, 5*time.Millisecond)
+		assert.Equal(t, repo_model.GitPodWaking, podState(t, "p-1"))
+		ready.Store(true) // the pod started
+		wg.Wait()
+		for i := range n {
+			require.NoError(t, errs[i])
+			assert.True(t, results[i], "git goes to the woken pod")
+		}
+		assert.Equal(t, []string{"gitdepo-git-p-1=0", "gitdepo-git-p-1=1"}, kube.scaled(), "scaled up once")
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"))
+		row, err := repo_model.GetGitPodShare(ctx, "p-1")
+		require.NoError(t, err)
+		assert.Less(t, time.Since(row.LastActivity.AsTime()), time.Minute, "the requests are activity")
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.GitPods.WakeTimeout, 200*time.Millisecond)()
+		ready.Store(false)
+		idleFor(t, "p-1", 3*time.Hour)
+		require.NoError(t, Reconcile(ctx, kube))
+		require.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"))
+		start := time.Now()
+		inPod, done, err := Use(ctx, "p-1")
+		done()
+		assert.True(t, inPod)
+		require.ErrorIs(t, err, gitpod.ErrUnavailable)
+		assert.Less(t, time.Since(start), 5*time.Second)
+		assert.Equal(t, repo_model.GitPodWaking, podState(t, "p-1"), "the pod keeps starting")
+
+		// the next request waits for the same pod, scaled up again in case its waker stopped
+		ready.Store(true)
+		inPod, done, err = Use(ctx, "p-1")
+		done()
+		require.NoError(t, err)
+		assert.True(t, inPod)
+		assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"))
+	})
+
+	t.Run("a share without pods runs on the main instances", func(t *testing.T) {
+		inPod, done, err := Use(ctx, "p-404")
+		done()
+		require.NoError(t, err)
+		assert.False(t, inPod)
+	})
+}
+
+func TestAutoscaleLifecycle(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 4))
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
+	spec := kube.objs[HPAs]["gitdepo-git-p-1"]["spec"].(map[string]any)
+	assert.Equal(t, 1, spec["minReplicas"])
+	assert.Equal(t, 4, spec["maxReplicas"])
+	assert.Equal(t, "gitdepo-git-p-1", spec["scaleTargetRef"].(map[string]any)["name"])
+	assert.Empty(t, kube.names(PDBs), "no budget for one pod")
+
+	// the autoscaler added pods: a budget keeps all but one through a drain, and the replicas are left to it
+	kube.replicas["gitdepo-git-p-1"] = 3
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
+	assert.Equal(t, 1, kube.objs[PDBs]["gitdepo-git-p-1"]["spec"].(map[string]any)["maxUnavailable"])
+	assert.Equal(t, 3, kube.replicas["gitdepo-git-p-1"])
+	kube.replicas["gitdepo-git-p-1"] = 1
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Empty(t, kube.names(PDBs))
+	kube.replicas["gitdepo-git-p-1"] = 3
+	require.NoError(t, Reconcile(ctx, kube))
+
+	// idle: the autoscaler and budget go before the scale to zero, so the autoscaler's minimum can't bring it back
+	idleFor(t, "p-1", 3*time.Hour)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"))
+	assert.Empty(t, kube.names(HPAs))
+	assert.Empty(t, kube.names(PDBs))
+	assert.Equal(t, 0, kube.replicas["gitdepo-git-p-1"])
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Empty(t, kube.names(HPAs), "none while scaled to zero")
+
+	// woken: the autoscaler comes back once the share is ready
+	var ready atomic.Bool
+	ready.Store(true)
+	podServer(t, &ready)
+	_, done, err := Use(ctx, "p-1")
+	done()
+	require.NoError(t, err)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
+
+	// autoscaling turned off: the autoscaler goes at once and the share is back at one pod
+	kube.replicas["gitdepo-git-p-1"] = 3
+	defer test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 0)()
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Empty(t, kube.names(HPAs))
+	assert.Equal(t, 1, kube.replicas["gitdepo-git-p-1"])
+}

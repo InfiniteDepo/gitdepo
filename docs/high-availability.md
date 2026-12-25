@@ -94,6 +94,7 @@ Some changes must never run twice at once for the same object, because they work
 | `saml_assertion_<source ID>_<hash>`, `saml_logout_<source ID>_<hash>` | a SAML assertion or logout request ID is checked and marked as used (a concurrent second use is refused as a replay) |
 | `secret_poster_notices_<user ID>_<day>` | the daily count of secret alert mails to a poster is read and raised |
 | `git_pods_controller` | an instance is the [Git pods](git-pods.md) controller (the others try again every 5 seconds) |
+| `git_pod_scale_<share>` | a change of a share's Git pod replicas and state: a wake, the controller's idle scale-down and repairs ([Git pods](git-pods.md#scale-to-zero-and-wake)) |
 
 ```ini
 [global_lock]

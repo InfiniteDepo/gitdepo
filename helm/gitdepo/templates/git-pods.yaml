@@ -1,6 +1,7 @@
 {{- if .Values.gitPods.enabled }}
 {{- /* What the controller in the instances needs (docs/git-pods.md): in the release namespace only, and only the
-four kinds it makes for each project share (the Secret holds that share's key only). */}}
+kinds it makes for each project share (the Secret holds that share's key only), plus the scale subresource of the
+Deployments (scale to zero when idle, wake on a git request). */}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -13,6 +14,15 @@ rules:
     verbs: [get, list, create, patch, delete]
   - apiGroups: [apps]
     resources: [deployments]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [patch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, create, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
     verbs: [get, list, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -38,7 +48,8 @@ subjects:
 # namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
 # ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
 # non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
-# volumes only.
+# volumes only. The controller scales a Deployment only to 0 or 1 pods (the autoscaler, which adds more, runs as the
+# controller manager); autoscalers only of their own share's Deployment, budgets only of their own share's pods.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -56,7 +67,15 @@ spec:
       - apiGroups: [apps]
         apiVersions: [v1]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [deployments]
+        resources: [deployments, deployments/scale]
+      - apiGroups: [autoscaling]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [horizontalpodautoscalers]
+      - apiGroups: [policy]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [poddisruptionbudgets]
   matchConditions:
     - name: the-controller
       expression: request.userInfo.username == {{ $sa | quote }}
@@ -73,13 +92,18 @@ spec:
     - name: pod
       # evaluated only for Deployments: variables are lazy
       expression: object.spec.template.spec
+    # a Scale object has the Deployment's name but none of its labels (and no replicas when it scales to zero)
+    - name: scale
+      expression: "request.subResource == 'scale'"
   validations:
     - expression: >-
+        variables.scale ? (object.metadata.name.matches('^{{ .Release.Name }}-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
+        (!has(object.spec.replicas) || object.spec.replicas <= 1)) : (
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == {{ .Release.Name | quote }} &&
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
-        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name
-      message: only labelled Git pod objects of this release, named after their share
+        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name)
+      message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
     {{- if .Values.gitPods.persistentVolumes }}
@@ -101,7 +125,7 @@ spec:
     - expression: "request.operation == 'DELETE' || request.resource.resource != 'secrets' || object.type == 'Opaque'"
       message: Secrets only of type Opaque
     - expression: >-
-        request.operation == 'DELETE' || request.resource.resource != 'deployments' || (
+        request.operation == 'DELETE' || request.resource.resource != 'deployments' || variables.scale || (
         variables.pod.automountServiceAccountToken == false &&
         (!has(variables.pod.serviceAccountName) || variables.pod.serviceAccountName == 'default') &&
         !has(variables.pod.serviceAccount) &&
@@ -119,6 +143,16 @@ spec:
       message: >-
         Git pods only of the release image with their own share's PVC and Secret, non-root, without host access or
         ports, privileges, a service account or workload identity, or other volume types
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'horizontalpodautoscalers' || (
+        object.spec.scaleTargetRef.kind == 'Deployment' && object.spec.scaleTargetRef.name == variables.name &&
+        object.spec.minReplicas >= 1 && object.spec.maxReplicas <= {{ max 1 .Values.gitPods.autoscale.maxReplicas }})
+      message: autoscalers only of their own share's Deployment, from 1 up to {{ max 1 .Values.gitPods.autoscale.maxReplicas }} pods
+    - expression: >-
+        request.operation == 'DELETE' || request.resource.resource != 'poddisruptionbudgets' || (
+        !has(object.spec.minAvailable) && !has(object.spec.selector.matchExpressions) &&
+        object.spec.selector.matchLabels == {'app.kubernetes.io/name': 'gitdepo-git-pod', 'app.kubernetes.io/instance': {{ .Release.Name | quote }}, 'gitdepo.io/share': variables.share})
+      message: budgets only of their own share's Git pods, with maxUnavailable
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

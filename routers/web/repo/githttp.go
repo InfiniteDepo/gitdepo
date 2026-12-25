@@ -42,6 +42,7 @@ import (
 	"forgejo.org/routers/common"
 	"forgejo.org/services/auth"
 	"forgejo.org/services/context"
+	"forgejo.org/services/gitpods"
 	redirect_service "forgejo.org/services/redirect"
 	repo_service "forgejo.org/services/repository"
 
@@ -516,18 +517,14 @@ func (h *serviceHandler) getStorageFolder() string {
 	return h.repo.StorageFolder
 }
 
-// inGitPod reports whether git for the repository runs in its project's Git pod: only once the controller made the
-// pod (a share without a bound volume has none). Otherwise, and when the state can't be read, git runs here on the
-// share's own mount, as with Git pods off.
-func (h *serviceHandler) inGitPod(ctx gocontext.Context) bool {
+// gitPod reports whether git for the repository runs in its project's Git pod (gitpods.Use: once the controller made
+// it, woken first when it was scaled to zero); otherwise git runs here on the share's own mount, as with Git pods off.
+// done ends the request's activity on the share. An error is a Git pod that couldn't be woken.
+func (h *serviceHandler) gitPod(ctx gocontext.Context) (inPod bool, done func(), err error) {
 	if !gitpod.Routed(h.repo.StorageShare) {
-		return false
+		return false, func() {}, nil
 	}
-	has, err := repo_model.HasGitPod(ctx, h.repo.StorageShare)
-	if err != nil {
-		log.Error("Git pod state of %s: %v", h.repo.StorageShare, err)
-	}
-	return has
+	return gitpods.Use(ctx, h.repo.StorageShare)
 }
 
 // refuseGitPod answers a git request whose project Git pod can't be reached, so that git shows why.
@@ -619,6 +616,17 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 		return
 	}
 
+	// before the slot and the locks: waking a Git pod scaled to zero can take a while, and reads nothing of the body
+	inPod, done, err := h.gitPod(ctx)
+	defer done()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn("Git pod of %s: %v", h.repo.StorageShare, err)
+			refuseGitPod(ctx, service)
+		}
+		return
+	}
+
 	release := acquireGitOperation(ctx)
 	if release == nil {
 		return
@@ -671,7 +679,7 @@ func serviceRPC(ctx *context.Context, h *serviceHandler, service string) {
 	if service == "upload-pack" {
 		stdout = counter // only the git command's output is wrapped, never the response writer in middleware
 	}
-	if h.inGitPod(ctx) {
+	if inPod {
 		err := gitpod.Run(runCtx, h.repo.StorageShare, h.getStorageFolder(), service, false, h.environ, reqBody, stdout)
 		if errors.Is(err, gitpod.ErrUnavailable) && counter.n == 0 {
 			refuseGitPod(ctx, service)
@@ -841,7 +849,16 @@ func GetInfoRefs(ctx *context.Context) {
 			h.environ = append(h.environ, "GIT_PROTOCOL="+protocol)
 		}
 		var refs []byte
-		if h.inGitPod(ctx) {
+		inPod, done, err := h.gitPod(ctx)
+		defer done()
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn("Git pod of %s: %v", h.repo.StorageShare, err)
+				refuseGitPod(ctx, service)
+			}
+			return
+		}
+		if inPod {
 			var out bytes.Buffer
 			err = gitpod.Run(ctx, h.repo.StorageShare, h.getStorageFolder(), service, true, h.environ, nil, &out)
 			if errors.Is(err, gitpod.ErrUnavailable) {
