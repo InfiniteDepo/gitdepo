@@ -166,6 +166,9 @@
 			{{ctx.Locale.Tr "admin.webhook_types"}}
 		</a>
 		{{end}}
+		<a class="{{if .PageIsAdminAI}}active {{end}}item" href="{{AppSubUrl}}/admin/ai">
+			{{ctx.Locale.Tr "admin.ai"}}
+		</a>
 		<details class="item toggleable-item" {{if or .PageIsAdminIPAllowlist .PageIsAdminAudit .PageIsAdminSecretAlerts .PageIsAdminSecretPatterns}}open{{end}}>
 			<summary>{{ctx.Locale.Tr "admin.security"}}</summary>
 			<div class="menu">
