@@ -808,6 +808,9 @@
 	"admin.code_search.sets.switched": "Search now answers from index set %s.",
 	"admin.code_search.sets.emptying": "Index set %s is being emptied.",
 	"admin.code_search.sets.not_ready": "Index set %s can't do that now: it is the active set, or its rebuild isn't complete.",
+	"admin.code_search.sets.busy": "Index set %s is busy: it is being emptied or its rebuild is still queueing repositories. Try again once that is done.",
+	"admin.code_search.sets.queueing": "queueing",
+	"admin.code_search.sets.no_active": "None of the configured index sets is active, so code search answers nothing. Configure the active set's pods again, or switch to a complete set.",
 	"admin.code_search.purge_queued": {
 		"one": "%d deleted repository was queued to be dropped from the index.",
 		"other": "%d deleted repositories were queued to be dropped from the index."

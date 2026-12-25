@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 
 	repo_model "forgejo.org/models/repo"
@@ -33,6 +34,9 @@ const (
 	// contentMaxTree bounds the `git ls-tree -r -l` listing of one commit (a few million files)
 	contentMaxTree = 512 << 20
 )
+
+// contentMaxBlobs is the most blobs one request asks for; a pod asks for more in several requests.
+var contentMaxBlobs = 10000
 
 var (
 	errContentNotFound = errors.New("not found by the instances")
@@ -159,15 +163,51 @@ func remoteBlobBatch(ctx context.Context, repo *repo_model.Repository, commit st
 			w.want = append(w.want, f.BlobSha)
 		}
 	}
-	if len(w.want) == 0 {
-		return fn(w, bufio.NewReader(strings.NewReader("")))
-	}
-	body, err := fetchContent(ctx, "blobs", contentRequest{RepoID: repo.ID, Commit: commit, Blobs: w.want})
-	if err != nil {
-		return err
-	}
+	body := &chainedBlobs{ctx: ctx, req: contentRequest{RepoID: repo.ID, Commit: commit}, rest: w.want}
 	defer body.Close()
 	return fn(w, bufio.NewReader(body))
+}
+
+// chainedBlobs reads the blobs in requests of contentMaxBlobs each, one after the other as the indexer reads on.
+type chainedBlobs struct {
+	ctx  context.Context
+	req  contentRequest
+	rest []string
+	body io.ReadCloser
+}
+
+func (c *chainedBlobs) Read(p []byte) (int, error) {
+	for {
+		if c.body == nil {
+			if len(c.rest) == 0 {
+				return 0, io.EOF
+			}
+			c.req.Blobs = c.rest[:min(len(c.rest), contentMaxBlobs)]
+			body, err := fetchContent(c.ctx, "blobs", c.req)
+			if err != nil {
+				return 0, err
+			}
+			c.body, c.rest = body, c.rest[len(c.req.Blobs):]
+		}
+		n, err := c.body.Read(p)
+		if errors.Is(err, io.EOF) {
+			c.Close()
+			if n == 0 {
+				continue
+			}
+			err = nil
+		}
+		return n, err
+	}
+}
+
+func (c *chainedBlobs) Close() error {
+	if c.body == nil {
+		return nil
+	}
+	err := c.body.Close()
+	c.body = nil
+	return err
 }
 
 // blobOrder takes the blob IDs an indexer writes to its batch and checks they are the ones streamed, in order.
@@ -254,35 +294,38 @@ func serveContent(ctx context.Context, w http.ResponseWriter, action string, req
 		return fmt.Errorf("%w: not a commit ID", internal.ErrInvalidQuery)
 	}
 	dir := repo.RepoPath()
-	if kind, _, err := git.NewCommand(ctx, "cat-file", "-t").AddDynamicArguments(req.Commit).RunStdString(&git.RunOpts{Dir: dir}); err != nil || strings.TrimSpace(kind) != "commit" {
+	// only a missing commit is "not found": any other failure is worth a retry
+	kind, _, err := git.NewCommand(ctx, "cat-file", "--batch-check").RunStdString(&git.RunOpts{Dir: dir, Stdin: strings.NewReader(req.Commit + "\n")})
+	if err != nil {
+		return err
+	} else if f := strings.Fields(kind); len(f) < 2 || f[1] != "commit" {
 		return errContentNotFound
 	}
-	tree, _, err := git.NewCommand(ctx, "ls-tree", "--full-tree", "-l", "-r").AddDynamicArguments(req.Commit).RunStdBytes(&git.RunOpts{Dir: dir})
-	if err != nil {
-		return err
-	}
+	lsTree := git.NewCommand(ctx, "ls-tree", "--full-tree", "-l", "-r").AddDynamicArguments(req.Commit)
 	if action == "tree" {
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, err := w.Write(tree)
-		return err
+		if err := lsTree.Run(&git.RunOpts{Dir: dir, Stdout: &treeFiles{out: w}}); err != nil {
+			return fmt.Errorf("%w: %w", errContentWritten, err)
+		}
+		return nil
 	}
 
-	// only blobs of the commit's tree, each one the indexer would read
-	entries, err := git.ParseTreeEntries(tree)
-	if err != nil {
-		return err
+	// only blobs of the commit's tree, each one the indexer would read: the listing is read once and only the
+	// requested blobs are kept of it
+	if len(req.Blobs) > contentMaxBlobs {
+		return fmt.Errorf("%w: over %d blobs", internal.ErrInvalidQuery, contentMaxBlobs)
 	}
-	sizes := make(map[string]int64, len(entries))
-	for _, e := range entries {
-		if e.IsRegular() || e.IsExecutable() {
-			sizes[e.ID.String()] = e.Size()
-		}
+	files := &treeFiles{sizes: make(map[string]int64, len(req.Blobs))}
+	for _, blob := range req.Blobs {
+		files.sizes[blob] = -1
+	}
+	if err := lsTree.Run(&git.RunOpts{Dir: dir, Stdout: files}); err != nil {
+		return err
 	}
 	// a blob asked twice (two files with the same content) is streamed twice
 	var stdin bytes.Buffer
 	for _, blob := range req.Blobs {
-		size, ok := sizes[blob]
-		if !ok {
+		if size := files.sizes[blob]; size < 0 {
 			return fmt.Errorf("%w: blob %q is not a file of %s", internal.ErrInvalidQuery, blob, req.Commit)
 		} else if size > setting.Indexer.MaxIndexerFileSize {
 			return fmt.Errorf("%w: blob %q is over MAX_FILE_SIZE", internal.ErrInvalidQuery, blob)
@@ -294,4 +337,42 @@ func serveContent(ctx context.Context, w http.ResponseWriter, action string, req
 		return fmt.Errorf("%w: %w", errContentWritten, err)
 	}
 	return nil
+}
+
+// treeFiles takes a `git ls-tree -r -l` listing of at most contentMaxTree bytes: it copies it to out, or keeps the
+// size of each regular or executable file whose blob is a key of sizes.
+type treeFiles struct {
+	out     io.Writer
+	sizes   map[string]int64
+	n       int
+	partial []byte
+}
+
+func (t *treeFiles) Write(p []byte) (int, error) {
+	if t.n += len(p); t.n > contentMaxTree {
+		return 0, fmt.Errorf("the tree is over %d bytes", contentMaxTree)
+	}
+	if t.out != nil {
+		return t.out.Write(p)
+	}
+	t.partial = append(t.partial, p...)
+	data := t.partial
+	for {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break
+		}
+		// <mode> SP <type> SP <object> SP <size> TAB <path>
+		head, _, _ := bytes.Cut(data[:i], []byte{'\t'})
+		if f := strings.Fields(string(head)); len(f) == 4 && (f[0] == "100644" || f[0] == "100755") {
+			if _, ok := t.sizes[f[2]]; ok {
+				if size, err := strconv.ParseInt(f[3], 10, 64); err == nil {
+					t.sizes[f[2]] = size
+				}
+			}
+		}
+		data = data[i+1:]
+	}
+	t.partial = append(t.partial[:0], data...)
+	return len(p), nil
 }

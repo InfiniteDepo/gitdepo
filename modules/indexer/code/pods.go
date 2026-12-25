@@ -459,11 +459,15 @@ func ServePod(w http.ResponseWriter, r *http.Request) {
 	idx := *globalIndexer.Load()
 	served := servedPod.Load()
 	if served == nil || served.idx != idx {
-		served = &struct {
+		next := &struct {
 			idx internal.Indexer
 			h   http.Handler
 		}{idx, PodHandler(idx)}
-		servedPod.Store(served)
+		if servedPod.CompareAndSwap(served, next) {
+			served = next
+		} else if served = servedPod.Load(); served.idx != idx {
+			served = next // the index changed again meanwhile: answer with this one, the next request settles it
+		}
 	}
 	served.h.ServeHTTP(w, r)
 }

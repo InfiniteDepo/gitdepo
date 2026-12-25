@@ -58,6 +58,14 @@ for sets in 1 2; do
 	fi
 done
 
+# the content API the search pods read through has its own Service, which no Ingress routes to
+out=$(render -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set ingress.enabled=true --set 'ingress.hosts[0].host=git.example.com')
+ingress=$(awk 'BEGIN { RS = "\n---" } /\nkind: Ingress/' <<<"$out")
+if ! grep -q "name: gitdepo-http" <<<"$ingress" || ! grep -q "name: gitdepo-content" <<<"$out" || grep -q -- "-content" <<<"$ingress"; then
+	echo "FAIL: the content Service is missing or an Ingress routes to it"
+	failed=1
+fi
+
 ha=(-f "$tests/values-ha.yaml")
 refused "ha.enabled needs replicaCount >= 2" "${ha[@]}" --set replicaCount=1
 refused "replicaCount > 1 needs ha.enabled" --set replicaCount=2

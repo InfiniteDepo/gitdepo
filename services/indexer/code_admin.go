@@ -6,7 +6,6 @@ package indexer
 import (
 	"context"
 	"errors"
-	"slices"
 
 	audit_model "forgejo.org/models/audit"
 	repo_model "forgejo.org/models/repo"
@@ -26,6 +25,8 @@ type CodeIndexStatus struct {
 	Queued int
 	// Sets are the index sets of the search pods, with two of them (blue/green).
 	Sets []*code_indexer.IndexSetStatus
+	// NoActiveSet: search pods are configured but none of their sets is active, so nothing can be searched.
+	NoActiveSet bool
 }
 
 // GetCodeIndexStatus returns the state of the code index; it fails with ErrCodeSearchDisabled while it is off.
@@ -47,6 +48,7 @@ func GetCodeIndexStatus(ctx context.Context) (*CodeIndexStatus, error) {
 		CodeIndexStats: *stats,
 		Queued:         code_indexer.QueueLength(),
 		Sets:           sets,
+		NoActiveSet:    code_indexer.NoActiveSet(ctx),
 	}, nil
 }
 
@@ -58,7 +60,7 @@ func ChangeCodeIndexSet(ctx context.Context, set, action string) error {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return ErrCodeSearchDisabled
 	}
-	run, record := map[string]func(context.Context, string) error{
+	run, record := map[string]func(context.Context, string, func(context.Context) error) error{
 		"rebuild": code_indexer.StartRebuild,
 		"switch":  code_indexer.SwitchSet,
 		"empty":   code_indexer.EmptySet,
@@ -70,21 +72,8 @@ func ChangeCodeIndexSet(ctx context.Context, set, action string) error {
 	if run == nil {
 		return code_indexer.ErrUnknownIndexSet
 	}
-	// refuse what the set's state already rules out before recording, so a refusal leaves no entry
-	sets, err := code_indexer.IndexSets(ctx)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(sets, func(s *code_indexer.IndexSetStatus) bool { return s.Name == set })
-	if i < 0 {
-		return code_indexer.ErrUnknownIndexSet
-	} else if sets[i].State == repo_model.CodeIndexSetActive || (action == "switch" && !sets[i].Ready()) {
-		return code_indexer.ErrIndexSetNotReady
-	}
-	if err := recordCodeIndex(ctx, record, set, nil); err != nil {
-		return err
-	}
-	return run(ctx, set)
+	// recorded in the transaction that changes the set's state, so only an action that happens is recorded
+	return run(ctx, set, func(ctx context.Context) error { return recordCodeIndex(ctx, record, set, nil) })
 }
 
 // ReindexCode queues repo (nil: every repository) to be dropped from the code index and indexed again, and

@@ -76,6 +76,7 @@ without Kubernetes should use. On a large installation the index can live on ded
 REPO_INDEXER_ENABLED     = true
 REPO_INDEXER_TYPE        = zoekt
 REPO_INDEXER_SEARCH_PODS = http://search-0.search:3000,http://search-1.search:3000
+REPO_INDEXER_CONTENT_PORT = 3001 ; the default
 
 ; on each search pod
 [indexer]
@@ -83,7 +84,7 @@ REPO_INDEXER_ENABLED    = true
 REPO_INDEXER_TYPE       = zoekt
 REPO_INDEXER_SEARCH_POD = true
 REPO_INDEXER_PATH       = /var/lib/gitdepo-index/zoekt
-REPO_INDEXER_CONTENT_URL = http://gitdepo-http:3000
+REPO_INDEXER_CONTENT_URL = http://gitdepo-content:3001
 ```
 
 A search pod is a gitdepo instance with the same database, `SECRET_KEY` and `[queue]` as the others; the Helm chart
@@ -91,19 +92,25 @@ runs them as a StatefulSet with an index volume each (`ha.indexer.searchPods`; t
 take down one pod at a time. An instance or pod with an empty or the built-in default `SECRET_KEY` refuses to start.
 
 - **Who holds what.** A repository is on the pod at position `ID % n` of `REPO_INDEXER_SEARCH_PODS`. The order of the
-  list matters, and so does its length. When the list changes, the repositories that now belong to another pod are
-  queued again, and a pod that starts with an empty index (a new pod, a replaced volume) gets all of its
-  repositories queued: one instance checks every pod each minute (lock `code_search_pod_watch`) and keeps the pod
-  lists and each pod's start ID in `code_index_set`.
+  list matters, and so does its length. Each instance reports its list every minute (in turn, lock
+  `code_search_pod_watch`; kept in `code_index_set`). Once one list has been the only one reported for 3 minutes
+  (so not while a rolling upgrade runs instances with the old and the new list side by side), the repositories that
+  belong to another pod under it are queued for their new pod, once per list. A pod that starts with an empty index
+  (a new pod, a replaced volume) gets all of its repositories queued, once per start of the pod.
 - **Indexing.** The instances run the `code_indexer` queue and hand each repository to its pod, which indexes it
   and writes the index state (`repo_indexer_status`, `repo_indexer_branch`) in the database. A pod doesn't consume
   the queue itself.
 - **Content.** A pod never reads the repository volume: it fetches a repository's tree and files at one commit from
-  the instances' internal route `POST /api/code_search/content/{head,tree,blobs}` (at `REPO_INDEXER_CONTENT_URL`,
-  required on a pod). The instances serve it from their own mount, so indexing never wakes a scaled-to-zero Git pod
-  (#651). The route exists only where search pods are configured, takes requests signed like the pod requests
-  (bound to its host and path), names one repository and a full commit ID per request, and serves only regular
-  files of that commit up to `MAX_FILE_SIZE`; anything else is refused.
+  the instances, `POST /api/code_search/content/{head,tree,blobs}` at `REPO_INDEXER_CONTENT_URL` (required on a
+  pod, no path). The instances serve it from their own mount, so indexing never wakes a scaled-to-zero Git pod
+  (#651), and only on their **content port** (`REPO_INDEXER_CONTENT_PORT`, default 3001, on the web listener's
+  address; it needs a TCP web listener), never on the web port, and only where search pods are configured. Keep
+  that port out of any ingress: the Helm chart gives it its own Service (`<release>-content`), which no Ingress
+  routes to, and with `ha.indexer.searchPods.networkPolicy.enabled` a NetworkPolicy that lets only the search pods
+  reach it. A request is signed like the pod requests (bound to its host and path), names one repository and a full
+  commit ID, and gets only regular files of that commit up to `MAX_FILE_SIZE`, at most 10,000 blobs per request (a
+  pod asks for more one request after another); anything else is refused. Set the same `MAX_FILE_SIZE` on the pods
+  and the instances: a pod that asks for a larger file is refused.
 - **Searching.** An instance decides which repositories the searcher may read, exactly as without pods, and sends
   each pod only its own of them. A pod with none of them isn't asked (an empty list never means "every
   repository"). The answers are merged: totals and language counts add up, results are ordered by score (equal scores by
@@ -137,8 +144,19 @@ lacks, and offers:
   stays on standby and is still indexed into, so a switch back is possible at once.
 - **Empty** (not the active set): deletes its index; it is no longer indexed into.
 
-Each action is recorded in the audit log. With one set nothing of this applies. A repository whose index run keeps
-failing keeps the rebuild from completing: it shows in the count, and the log names it.
+Each action that happens is recorded in the audit log, in the transaction that changes the set's state. While a
+set is being emptied or a rebuild is still queueing repositories, every action on it is refused ("busy"); the
+work holds the set's lock (`code_search_set_work_<set>`), and an emptying waits a few seconds first, until every
+instance has seen the set is no longer searched or indexed into. If an instance stops part way (a rolling
+deploy), the next pod check, on any instance, resumes the emptying or the queueing where it stopped. A queue item
+that fails in one set is retried in that set only.
+
+With one set configured the set's state is read too: if it isn't active (the active set was removed from the
+configuration), search answers nothing, and the admin page and the log say so. Configure the active set again, or
+switch to a complete one.
+
+A repository whose index run keeps failing keeps the rebuild from completing: it shows in the count, and the log
+names it.
 
 ### Sizing
 
@@ -153,4 +171,4 @@ failing keeps the rebuild from completing: it shows in the count, and the log na
 ### Not done yet
 
 - A load test at the target size.
-- An API for the index sets (they are on the admin page only).
+- An API for the index sets (they are on the admin page only), and a confirmation step for **Empty**.

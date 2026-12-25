@@ -334,13 +334,14 @@ func Init() {
 			for _, indexerData := range items {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
 				var err error
+				retry := indexerData
 				if onPods {
-					err = indexOnSets(batchCtx, indexerData)
+					retry, err = indexOnSets(batchCtx, indexerData) // retries only the sets that failed
 				} else {
 					err = index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex)
 				}
 				if err != nil {
-					unhandled = append(unhandled, indexerData)
+					unhandled = append(unhandled, retry)
 					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
 					}
@@ -516,7 +517,7 @@ func push(data *internal.IndexerData) error {
 // ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and the repositories the index
 // still holds documents of that are gone or trashed (IndexLeftovers) to be dropped, and returns how many.
 func ReindexAll(ctx context.Context) (int, error) {
-	n, err := reindexRepos(ctx, "", func(int64) bool { return true })
+	n, err := reindexRepos(ctx, "", 0, func(int64) bool { return true }, nil)
 	if err != nil {
 		return n, err
 	}

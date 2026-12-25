@@ -134,12 +134,13 @@ func (r *indexerNotifier) deleteBranch(ctx context.Context, repo *repo_model.Rep
 	if !setting.Indexer.RepoIndexerEnabled || !refFullName.IsBranch() {
 		return
 	}
-	branches, err := repo_model.GetIndexerBranches(code_indexer.ActiveSetContext(ctx), repo.ID)
+	// the set searched and the one being rebuilt can hold different branches
+	indexed, err := code_indexer.BranchIndexed(ctx, repo.ID, refFullName.BranchName())
 	if err != nil {
-		log.Error("GetIndexerBranches(%d) failed: %v", repo.ID, err)
+		log.Error("BranchIndexed(%d) failed: %v", repo.ID, err)
 		return
 	}
-	if _, ok := branches[refFullName.BranchName()]; ok {
+	if indexed {
 		code_indexer.UpdateRepoIndexer(repo)
 	}
 }

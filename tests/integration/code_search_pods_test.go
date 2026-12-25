@@ -132,20 +132,24 @@ func TestCodeSearchPodRoute(t *testing.T) {
 	MakeRequest(t, req, http.StatusUnauthorized)
 }
 
-// The content route exists only where search pods are configured, and there it refuses an unsigned request.
+// The content API is never on the web router, search pods or not: the instances serve it on their own content
+// port (cmd/web.go), and there only signed requests.
 func TestCodeSearchContentRoute(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
-	body := `{"repo_id":1,"commit":"65f1bf27bc3bf70f64657658635e66094edbcb4d"}`
+	body := `{"RepoID":1,"Commit":"65f1bf27bc3bf70f64657658635e66094edbcb4d"}`
 
 	MakeRequest(t, NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body)), http.StatusNotFound)
-
 	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{"http://search-0:3000"})()
 	defer test.MockVariableValue(&testWebRoutes, routers.NormalRoutes())()
-	MakeRequest(t, NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body)), http.StatusUnauthorized)
-	req := NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body))
-	req.Header.Set("X-Gitdepo-Search-Pod", strconv.FormatInt(time.Now().Unix(), 10)+":00")
-	MakeRequest(t, req, http.StatusUnauthorized)
+	MakeRequest(t, NewRequestWithBody(t, "POST", "/api/code_search/content/tree", strings.NewReader(body)), http.StatusNotFound)
+
+	content := httptest.NewServer(code_indexer.ContentHandler())
+	defer content.Close()
+	resp, err := http.Post(content.URL+"/api/code_search/content/tree", "application/json", strings.NewReader(body))
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode, "unsigned")
 }
 
 // With two index sets, an admin rebuilds the inactive one, switches to it once it is complete and empties the

@@ -7,6 +7,9 @@
 		{{if not .Status}}
 			<p>{{ctx.Locale.Tr "admin.code_search.disabled"}}</p>
 		{{else}}
+			{{if .Status.NoActiveSet}}
+				<div class="ui error message" id="code-search-no-active-set">{{ctx.Locale.Tr "admin.code_search.sets.no_active"}}</div>
+			{{end}}
 			{{if not .Status.Available}}
 				<div class="ui warning message">{{ctx.Locale.Tr "admin.code_search.unavailable"}}</div>
 			{{end}}
@@ -52,9 +55,9 @@
 						{{else}}{{ctx.Locale.Tr "admin.code_search.sets.state.idle"}}{{end}}
 					</td>
 					<td>{{.Pods}}</td>
-					<td class="set-pending">{{if or (eq .State "rebuilding") (eq .State "standby")}}{{.Pending}}{{else}}-{{end}}</td>
+					<td class="set-pending">{{if or (eq .State "rebuilding") (eq .State "standby")}}{{.Pending}}{{if .Queueing}} ({{ctx.Locale.Tr "admin.code_search.sets.queueing"}}){{end}}{{else}}-{{end}}</td>
 					<td>
-						{{if ne .State "active"}}
+						{{if and (ne .State "active") (not .Busy)}}
 						<form class="tw-inline" method="post" action="{{AppSubUrl}}/admin/monitor/code_search/sets/{{.Name}}/rebuild">
 							<button class="ui small button">{{ctx.Locale.Tr "admin.code_search.sets.rebuild"}}</button>
 						</form>

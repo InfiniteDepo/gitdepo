@@ -86,6 +86,8 @@ func CodeSearchSet(ctx *context.Context) {
 		return
 	case errors.Is(err, code_indexer.ErrIndexSetNotReady):
 		ctx.Flash.Error(ctx.Tr("admin.code_search.sets.not_ready", set))
+	case errors.Is(err, code_indexer.ErrIndexSetBusy):
+		ctx.Flash.Error(ctx.Tr("admin.code_search.sets.busy", set))
 	case err != nil:
 		ctx.ServerError("ChangeCodeIndexSet", err)
 		return

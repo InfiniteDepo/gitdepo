@@ -156,8 +156,8 @@ order (a pod holds the repositories whose ID modulo the number of pods is its or
 {{- if .searchPod }}
 - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
 - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
-# the repositories are read through the instances, from their volume
-- {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}"}
+# the repositories are read through the instances' content port, from their volume
+- {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://{{ include "gitdepo.fullname" . }}-content.{{ .Release.Namespace }}.svc:3001"}
 {{- else }}
 - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_PODS, value: {{ include "gitdepo.searchPodURLs" (dict "root" . "set" "blue") | quote }}}
 {{- if eq (int .Values.ha.indexer.searchPods.sets) 2 }}

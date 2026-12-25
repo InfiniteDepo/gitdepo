@@ -42,7 +42,10 @@ var Indexer = struct {
 	RepoSearchPod bool
 	// RepoContentURL is the base URL of the instances a search pod reads the repositories through
 	// (/api/code_search/content), never from the repository volume.
-	RepoContentURL     string
+	RepoContentURL string
+	// RepoContentPort is the port the instances that list search pods serve the content API on, beside the web
+	// port and on its address: keep it out of the public ingress (docs/code-search.md).
+	RepoContentPort    string
 	MaxIndexerFileSize int64
 	// MaxIndexedBranchesPerRepo caps the branches code search indexes per repo, the default branch included
 	MaxIndexedBranchesPerRepo int
@@ -190,6 +193,7 @@ func loadIndexerFrom(rootCfg ConfigProvider) {
 		}
 		Indexer.RepoContentURL = urls[0]
 	}
+	Indexer.RepoContentPort = sec.Key("REPO_INDEXER_CONTENT_PORT").MustString("3001")
 	if err := searchPodsSecretError(); err != nil {
 		log.Fatal("%v", err)
 	}
@@ -229,8 +233,8 @@ func searchPodURLs(sec ConfigSection, key string) []string {
 		if pod = strings.TrimSpace(pod); pod == "" {
 			continue
 		}
-		if u, err := url.Parse(pod); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" {
-			log.Fatal("[indexer] %s: %q is not an http(s) URL", key, pod)
+		if u, err := url.Parse(pod); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || strings.Trim(u.Path, "/") != "" {
+			log.Fatal("[indexer] %s: %q is not an http(s) URL without a path", key, pod)
 		}
 		urls = append(urls, strings.TrimSuffix(pod, "/"))
 	}

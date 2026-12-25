@@ -101,12 +101,14 @@ func TestIndexThroughContentAPI(t *testing.T) {
 	require.NoError(t, repo_model.DeleteCodeIndexerRows(db.DefaultContext, repoID))
 
 	actions := contentServer(t)
+	// three blobs (b.txt and c.txt share one) in requests of two at most
+	defer test.MockVariableValue(&contentMaxBlobs, 2)()
 	pod := bleve.NewIndexer(t.TempDir())
 	_, err = pod.Init(t.Context())
 	require.NoError(t, err)
 	defer pod.Close()
 	require.NoError(t, index(git.DefaultContext, pod, repoID, false))
-	assert.Equal(t, []string{"head", "tree", "blobs"}, actions())
+	assert.Equal(t, []string{"head", "tree", "blobs", "blobs"}, actions())
 	assert.NotEmpty(t, searchFiles(t, pod, repoID, "contentmarker"))
 	assert.Equal(t, searchFiles(t, local, repoID, "contentmarker"), searchFiles(t, pod, repoID, "contentmarker"))
 
@@ -219,8 +221,11 @@ func TestContentAPIRefusals(t *testing.T) {
 	status, data = post("blobs", host, contentRequest{RepoID: repoID, Commit: first, Blobs: []string{oldBlob}}, true)
 	assert.Equal(t, http.StatusOK, status)
 	assert.Equal(t, oldBlob+" blob 17\nrefusalmarker old\n", string(data))
+	defer test.MockVariableValue(&contentMaxBlobs, 1)()
+	status, _ = post("blobs", host, contentRequest{RepoID: repoID, Commit: first, Blobs: []string{oldBlob, oldBlob}}, true)
+	assert.Equal(t, http.StatusUnprocessableEntity, status, "more blobs than one request may ask for")
 
-	// only the instances that list search pods have the route (routers/init.go); the pods' own route is apart
+	// the instances that list search pods serve it on their content port (cmd/web.go); the pods' own route is apart
 	status, _ = post("list", host, in, true)
 	assert.Equal(t, http.StatusUnprocessableEntity, status, "a pod action is no content action")
 }

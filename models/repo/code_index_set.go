@@ -31,10 +31,16 @@ type CodeIndexSet struct {
 	ID    int64  `xorm:"pk autoincr"`
 	Name  string `xorm:"UNIQUE VARCHAR(32) NOT NULL"`
 	State string `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
-	// Pods is the pod list last seen (JSON), and Generations the start of each pod last seen with an empty index
-	// (JSON, pod URL → generation): a change of either queues the repositories of the pods concerned.
+	// Rebuild is what a clearing set becomes once emptied: rebuilding (true) or idle. QueuedThrough is the last
+	// repository ID a rebuild has queued, -1 once it has queued them all.
+	Rebuild       bool  `xorm:"NOT NULL DEFAULT false"`
+	QueuedThrough int64 `xorm:"NOT NULL DEFAULT 0"`
+	// Pods is the pod list the repositories were last queued for (JSON), Generations the start of each pod last
+	// seen with an empty index (JSON, pod URL → generation), PodReports the pod lists the instances use (JSON,
+	// list → first and last minute reported): a list is acted on once no instance reports another one.
 	Pods        string             `xorm:"TEXT"`
 	Generations string             `xorm:"TEXT"`
+	PodReports  string             `xorm:"TEXT"`
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated NOT NULL DEFAULT 0"`
 }
 
@@ -104,9 +110,10 @@ func SetCodeIndexSetState(ctx context.Context, name string, from []string, state
 	return n == 1, err
 }
 
-// SwitchCodeIndexSet makes set the searched one, if it is rebuilding or on standby, and puts the set searched until
-// now on standby; false if set was in neither state.
-func SwitchCodeIndexSet(ctx context.Context, name string, others []string) (bool, error) {
+// SwitchCodeIndexSet makes set the searched one, if it is on standby or rebuilding with every repository queued,
+// puts the set searched until now on standby and calls record in the same transaction; false if set was in
+// neither state.
+func SwitchCodeIndexSet(ctx context.Context, name string, others []string, record func(context.Context) error) (bool, error) {
 	if err := ensureCodeIndexSet(ctx, name); err != nil {
 		return false, err
 	}
@@ -117,7 +124,8 @@ func SwitchCodeIndexSet(ctx context.Context, name string, others []string) (bool
 	}
 	switched := false
 	err := db.WithTx(ctx, func(ctx context.Context) error {
-		n, err := db.GetEngine(ctx).Where(builder.Eq{"name": name}.And(builder.In("state", CodeIndexSetRebuilding, CodeIndexSetStandby))).
+		n, err := db.GetEngine(ctx).Where(builder.Eq{"name": name}.And(builder.Or(builder.Eq{"state": CodeIndexSetStandby},
+			builder.Eq{"state": CodeIndexSetRebuilding, "queued_through": -1}))).
 			Cols("state").Update(&CodeIndexSet{State: CodeIndexSetActive})
 		if err != nil || n != 1 {
 			return err
@@ -127,18 +135,45 @@ func SwitchCodeIndexSet(ctx context.Context, name string, others []string) (bool
 			return err
 		}
 		switched = true
-		return nil
+		return record(ctx)
 	})
-	return switched, err
+	return switched && err == nil, err
 }
 
-// SetCodeIndexSetPods stores the pod list and generations last seen of set.
-func SetCodeIndexSetPods(ctx context.Context, name, pods, generations string) error {
+// StartCodeIndexSetClear marks set as being emptied, then rebuilt or left idle, if it is neither active nor already
+// being emptied, and calls record in the same transaction; false if it was in another state.
+func StartCodeIndexSetClear(ctx context.Context, name string, rebuild bool, record func(context.Context) error) (bool, error) {
+	if err := ensureCodeIndexSet(ctx, name); err != nil {
+		return false, err
+	}
+	started := false
+	err := db.WithTx(ctx, func(ctx context.Context) error {
+		n, err := db.GetEngine(ctx).Where(builder.Eq{"name": name}.And(builder.In("state", CodeIndexSetIdle, CodeIndexSetRebuilding, CodeIndexSetStandby))).
+			Cols("state", "rebuild", "queued_through").Update(&CodeIndexSet{State: CodeIndexSetClearing, Rebuild: rebuild})
+		if err != nil || n != 1 {
+			return err
+		}
+		started = true
+		return record(ctx)
+	})
+	return started && err == nil, err
+}
+
+// SetCodeIndexSetQueued stores how far a rebuild of set has queued the repositories (-1: all of them); false if
+// set is no longer rebuilding.
+func SetCodeIndexSetQueued(ctx context.Context, name string, through int64) (bool, error) {
+	n, err := db.GetEngine(ctx).Where(builder.Eq{"name": name, "state": CodeIndexSetRebuilding}).Cols("queued_through").
+		Update(&CodeIndexSet{QueuedThrough: through})
+	return n == 1, err
+}
+
+// SetCodeIndexSetPods stores the pod list queued for, the generations and the pod list reports of set.
+func SetCodeIndexSetPods(ctx context.Context, name, pods, generations, reports string) error {
 	if err := ensureCodeIndexSet(ctx, name); err != nil {
 		return err
 	}
-	_, err := db.GetEngine(ctx).Where("name = ?", name).Cols("pods", "generations").
-		Update(&CodeIndexSet{Pods: pods, Generations: generations})
+	_, err := db.GetEngine(ctx).Where("name = ?", name).Cols("pods", "generations", "pod_reports").
+		Update(&CodeIndexSet{Pods: pods, Generations: generations, PodReports: reports})
 	return err
 }
 

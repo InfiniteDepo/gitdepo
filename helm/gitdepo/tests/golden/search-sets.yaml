@@ -26,6 +26,36 @@ spec:
       ports:
         - {port: http, protocol: TCP}
 ---
+# Source: gitdepo/templates/search.yaml
+# The instances' web and SSH ports stay open; their content port (what the search pods index) only to the search pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo-content
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - {port: http, protocol: TCP}
+        - {port: ssh, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-search
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: content, protocol: TCP}
+---
 # Source: gitdepo/templates/pdb.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
@@ -183,6 +213,28 @@ spec:
     app.kubernetes.io/instance: gitdepo
     gitdepo.io/index-set: green
 ---
+# Source: gitdepo/templates/search.yaml
+# The search pods read the repositories through the instances on this port, which no Ingress routes to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitdepo-content
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  type: ClusterIP
+  ports:
+    - name: content
+      port: 3001
+      targetPort: content
+  selector:
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+---
 # Source: gitdepo/templates/service.yaml
 apiVersion: v1
 kind: Service
@@ -292,6 +344,7 @@ spec:
           ports:
             - {name: http, containerPort: 3000}
             - {name: ssh, containerPort: 2222}
+            - {name: content, containerPort: 3001}
           startupProbe:
             httpGet: {path: /api/healthz, port: http}
             periodSeconds: 5
@@ -460,8 +513,8 @@ spec:
             - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
             - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
             - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
-            # the repositories are read through the instances, from their volume
-            - {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://gitdepo-http.gitdepo.svc:3000"}
+            # the repositories are read through the instances' content port, from their volume
+            - {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://gitdepo-content.gitdepo.svc:3001"}
             - {name: GITEA__STORAGE__SHARED, value: "true"}
           ports:
             - {name: http, containerPort: 3000}
@@ -589,8 +642,8 @@ spec:
             - {name: GITEA__INDEXER__REPO_INDEXER_TYPE, value: zoekt}
             - {name: GITEA__INDEXER__REPO_INDEXER_SEARCH_POD, value: "true"}
             - {name: GITEA__INDEXER__REPO_INDEXER_PATH, value: /var/lib/gitdepo-index/zoekt}
-            # the repositories are read through the instances, from their volume
-            - {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://gitdepo-http.gitdepo.svc:3000"}
+            # the repositories are read through the instances' content port, from their volume
+            - {name: GITEA__INDEXER__REPO_INDEXER_CONTENT_URL, value: "http://gitdepo-content.gitdepo.svc:3001"}
             - {name: GITEA__STORAGE__SHARED, value: "true"}
           ports:
             - {name: http, containerPort: 3000}

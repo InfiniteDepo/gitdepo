@@ -155,6 +155,7 @@ func TestRepoSearchPods(t *testing.T) {
 	loadIndexerFrom(cfg)
 	assert.Equal(t, []string{"http://search-0.search:3000", "https://search-1.search"}, Indexer.RepoSearchPods)
 	assert.False(t, Indexer.RepoSearchPod)
+	assert.Equal(t, "3001", Indexer.RepoContentPort, "the content API's own port")
 
 	assert.Empty(t, Indexer.RepoSearchPodsGreen)
 

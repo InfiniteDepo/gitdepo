@@ -37,12 +37,15 @@ type v18zzzzdRepoIndexerBranch struct {
 func (v18zzzzdRepoIndexerBranch) TableName() string { return "repo_indexer_branch" }
 
 type v18zzzzdCodeIndexSet struct {
-	ID          int64              `xorm:"pk autoincr"`
-	Name        string             `xorm:"UNIQUE VARCHAR(32) NOT NULL"`
-	State       string             `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
-	Pods        string             `xorm:"TEXT"`
-	Generations string             `xorm:"TEXT"`
-	UpdatedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
+	ID            int64              `xorm:"pk autoincr"`
+	Name          string             `xorm:"UNIQUE VARCHAR(32) NOT NULL"`
+	State         string             `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
+	Rebuild       bool               `xorm:"NOT NULL DEFAULT false"`
+	QueuedThrough int64              `xorm:"NOT NULL DEFAULT 0"`
+	Pods          string             `xorm:"TEXT"`
+	Generations   string             `xorm:"TEXT"`
+	PodReports    string             `xorm:"TEXT"`
+	UpdatedUnix   timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 }
 
 func (v18zzzzdCodeIndexSet) TableName() string { return "code_index_set" }
