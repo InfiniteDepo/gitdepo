@@ -49,3 +49,13 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 func (b *Indexer) Formatter() internal.ResultFormatter {
 	return nil
 }
+
+// SupportsRegex implements internal.RegexSearcher.
+func (b *Indexer) SupportsRegex() bool {
+	return false
+}
+
+// SupportsSymbols implements internal.SymbolSearcher.
+func (b *Indexer) SupportsSymbols() bool {
+	return false
+}

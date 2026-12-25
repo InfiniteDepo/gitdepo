@@ -656,6 +656,7 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 
 	ctx.Repo.RepoLink = repo.Link()
 	ctx.Data["RepoLink"] = ctx.Repo.RepoLink
+	ctx.PageData["repoLink"] = ctx.Repo.RepoLink // the only repository whose draw.io diagrams Markdown embeds (web_src/js/markup/drawio.js)
 	ctx.Data["RepoRelPath"] = ctx.Repo.Repository.FullName()
 
 	if setting.Other.EnableFeed {
