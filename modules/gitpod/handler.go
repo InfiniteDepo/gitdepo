@@ -26,7 +26,8 @@ const errorTrailer = "Gitdepo-Git-Error"
 var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z]+=[0-9a-zA-Z]+)*$`)
 
 // Handler serves git for the repositories of one share, the only one this Git pod mounts: POST /git runs git on a
-// folder of share for a request with a valid token not used before (see Run), GET /healthz answers once the share is
+// folder of share for a request with a valid token not used before (see Run), POST /op runs one typed
+// operation (see Open) the same way, GET /healthz answers once the share is
 // mounted.
 func Handler(share string) http.Handler {
 	used := &usedTokens{ids: map[string]time.Time{}}
@@ -39,6 +40,7 @@ func Handler(share string) http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share, used) })
+	mux.HandleFunc("POST /op", func(w http.ResponseWriter, r *http.Request) { serveOp(w, r, share, used) })
 	return mux
 }
 

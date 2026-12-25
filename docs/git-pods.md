@@ -1,6 +1,6 @@
 # Project Git pods (Kubernetes)
 
-With project Git pods, git over HTTP of a repository in a project runs in a pod of its own for that project's share, instead of in the main instances ([#651](https://github.com/InfiniteDepo/gitdepo/issues/651)). The first slice made the pods, how the main instances route to them, and the controller that keeps them; the second scales idle pods to zero, wakes them on demand and adds an optional autoscaler. Everything is off by default; with it off, git runs in the main instances as before.
+With project Git pods, git over HTTP of a repository in a project, and the heaviest git work of the main instances for it, run in a pod of its own for that project's share, instead of in the main instances ([#651](https://github.com/InfiniteDepo/gitdepo/issues/651)). The first slice made the pods, how the main instances route to them, and the controller that keeps them; the second scales idle pods to zero, wakes them on demand and adds an optional autoscaler. Everything is off by default; with it off, git runs in the main instances as before.
 
 ## What runs where
 
@@ -38,6 +38,41 @@ A share's Git pods are scaled to zero replicas after `[git_pods] IDLE_TIMEOUT` (
 With `[git_pods] AUTOSCALE_MAX_REPLICAS` of 2 or more (off by default; Helm `gitPods.autoscale.maxReplicas`), each running share gets a HorizontalPodAutoscaler `<INSTANCE>-git-<share>` (`autoscaling/v2`, from 1 to that many pods at `AUTOSCALE_CPU_PERCENT`, default 80, of the container's CPU request; it needs the metrics API, e.g. metrics-server, and a CPU request in `RESOURCES`), and, while the Deployment has more than one replica, a PodDisruptionBudget with `maxUnavailable: 1`, so a drain keeps all but one pod.
 
 An autoscaler with `minReplicas: 1` leaves a Deployment that is at 0 replicas alone (Kubernetes disables autoscaling for a target scaled to zero), but it could race the scale-down: it reads the replicas, the controller scales to 0, the autoscaler writes its own count back. So the controller deletes a share's autoscaler and budget before it scales the share to zero, keeps none while the share is scaled to zero or waking, and creates them again in the first reconcile after the share is ready. They are deleted at once (no grace) when they are no longer wanted, including when autoscaling is turned off; the share is then scaled back to one pod.
+
+## The main instances' git work
+
+Besides git over HTTP, the main instances run git themselves for every page, download and change. This is where the work for a repository on a routed project share goes, and what is moved to its Git pod so far.
+
+### What the main instances run
+
+| Work | Cost | Writes | Where |
+| --- | --- | --- | --- |
+| Archive builds (zip, tar.gz, bundle) | very high: compresses a whole tree, a bundle packs the whole history | no (only the archive storage) | **Git pod** |
+| Raw `.diff`/`.patch` of a commit (web and API) and of a pull request (web and API) | high on large commits and pull requests, unbounded output | no | **Git pod** |
+| Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | next |
+| Compare, commit lists, history of a file, language stats, code search indexing | medium to high (`git log`/`rev-list` over long histories) | no | next |
+| File, tree and README views, raw files, last-commit info | low per request (`cat-file --batch`), many requests | no | main instance (a round trip would cost more than it saves) |
+| Merges, rebases, squashes, conflict checks (`TestPullRequest`) | high: temporary clones, `merge-tree` | yes | later |
+| Web edits, uploads, branch and tag changes, wiki edits, cherry-picks | low to medium | yes | later |
+| Mirror syncs, push mirrors, gc/repack, fsck, moves between shares | high | yes | later |
+
+Reads come first: a read that fails in the pod can be run again in the main instance, so routing them needs no new consistency rule. Writes need the repository's locks to be held across the RPC and the pod to run the same hooks and checks as a push, so they come after, together with the merge path.
+
+### The RPC
+
+Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
+
+The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-pod-op`), so a git token is no operation token and the other way round: signed with the share's key, naming the share, the repository folder, the operation and a hash of its arguments (the canonical encoding in the `Gitdepo-Op` header, which the pod decodes and re-encodes before it compares), valid once for a minute.
+
+The main instance checks permissions before it calls anything: the operations are called from the same handlers and the same archive queue as before, after their permission checks, so a refused request never reaches a pod.
+
+### Wake
+
+Building an archive wakes a share that is scaled to zero (the build runs in the archive queue, the user already waits for it, and the build is heavier than starting a pod). A page view or a raw diff never wakes one: it runs in the pod only while the share's pods are ready, and else in the main instance, at the old cost. Waking for every view would make the first view after `IDLE_TIMEOUT` wait up to `WAKE_TIMEOUT` and, for a public repository, let any visitor start pods; running locally keeps the main instance's cost bounded by what it was before Git pods. An operation that runs in a pod counts as git activity of the share, so a project in use keeps its pods.
+
+### Streaming, timeouts and fallback
+
+The pod streams git's output as it comes; the main instance copies it to the response or to the archive storage, without buffering it. The pod answers its status with the first byte: an operation that fails before (an unknown commit: 404, mapped to `git.ErrNotExist`) gets its own status, a failure after it is a trailer, which the reader returns as an error at its end, so a cut-off archive is never stored. The caller's context (the request, or the archive build) bounds the operation in both: a client that goes away cancels the request to the pod, which kills git there. A pod that can't be reached, or answers 503, before any output makes the main instance run the operation itself, with the same function, so with Git pods off, for shares that aren't routed and while a share has no ready pod nothing changes. Both run the same image with the same `[git.config]`, so the output is the same bytes.
 
 ## Tokens
 
@@ -110,7 +145,7 @@ The Git pods meet the Restricted Pod Security Standard: non-root (UID 1000), `Ru
 
 ## Not yet
 
-- Git over SSH, and the main instances' own git work (pages, diffs, merges, web edits, moves) still run in the main instances on their mount of the shares; only git over HTTP is routed.
+- Git over SSH, and most of the main instances' own git work (rendered diffs, compare, history, blame, merges, web edits, moves) still run in the main instances on their mount of the shares; only git over HTTP, archive builds and raw diffs and patches are routed (see [the main instances' git work](#the-main-instances-git-work)).
 - The organization's direct share and personal shares have no pods.
 - No drain hand-over for a share with one Git pod (a drain stops it; git answers 503 until the new pod is ready), no PgBouncer.
 - The operator guides (sizing, idle timeouts per workload, alerting on wakes that time out).
