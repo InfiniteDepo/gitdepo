@@ -124,10 +124,72 @@ take down one pod at a time. An instance or pod with an empty or the built-in de
 - **Memory and CPU:** zoekt maps the shards into memory; give each pod memory for the hot part of its index and the
   CPUs its searches need (2 searches per CPU at once).
 
+### Load test
+
+`tests/loadtest/codesearch` is a load test behind the `loadtest` build tag, so `go test ./...` and CI never run it.
+It builds an instance of synthetic repositories with real users, organizations, teams and collaborators (SQLite, no
+fixtures), indexes them through the `code_indexer` queue with the configured indexer, and then searches as four users
+at once: one who reads few repositories (62 of 200 at the default size), one who reads most (172), a site admin and
+an anonymous visitor. Searches go through `services/codesearch.Search` (explore and profile pages, API) and, for one
+repository, through the repository page's own path (permission check, then the engine), so the numbers include the
+readable set, the live permission check and the search slots.
+
+```sh
+GITEA_I_AM_BEING_UNSAFE_RUNNING_AS_ROOT=true \
+go test -tags 'sqlite sqlite_unlock_notify loadtest' ./tests/loadtest/codesearch -run TestCodeSearchLoad -v -timeout 0 \
+  -args -loadtest.repos=200 -loadtest.json=report.json
+```
+
+| Flag | Default | |
+| --- | --- | --- |
+| `-loadtest.repos` | 200 | repositories: a tenth personal, the rest in `-loadtest.orgs` organizations (default one per 40, at least 3) |
+| `-loadtest.files` | 40 | average files per repository (log-normal; files of about 2.5 KiB median, 256 KiB at most) |
+| `-loadtest.private` | 0.75 | share of private repositories |
+| `-loadtest.seed` | 1 | the same seed gives the same corpus and query mix |
+| `-loadtest.indexer` | `zoekt` | or `bleve` (no regular expressions) |
+| `-loadtest.index-workers` | CPUs | repositories created and indexed at once |
+| `-loadtest.concurrency` | 4 × CPUs | searches sent at once |
+| `-loadtest.duration` | 1m | length of the search phase |
+| `-loadtest.churn` | 200ms | a repository of the "few" user's team is taken away or given back this often (0: never) |
+| `-loadtest.json` | | file for the JSON report (it is also printed) |
+
+The mix: one word (exact), two words (union), a misspelled word (fuzzy), a regular expression with a literal, one
+without (refused over more than `MaxRegexRepos` repositories), a repository's token on its own page, an owner's
+token on the owner's page. The report gives the index time and size against the source, and per kind and per user
+the busy, refused and denied answers and the p50/p95/p99 latency. The test **fails** on any result the searcher
+can't read (checked against the harness's own record of the grants, which must equal the readable sets before the
+load starts; a churned repository counts as readable only if it was at some time during that search), and on wrong
+answers: an owner search whose total isn't the number of that owner's repositories the searcher reads, a
+repository's token found other than once, a regex guard that refuses or lets through the wrong set, or an error.
+
+A run at the default size, zoekt, on 4 CPUs (`-loadtest.duration=60s` except where noted): setup 2.9 s, indexing of
+8,077 files (34.6 MiB) 2.9 s with 4 workers (70 repositories/s), index 106 MiB on disk (3.07× the source). With 16
+searches at once about 76 searches/s, p50 194 ms, p95 443 ms, p99 604 ms (single-repository searches p50 79 ms); with
+4 at once (30 s) 72/s at p50 41 ms, p99 266 ms; with 128 at once (30 s) still 77/s, p50 1.8 s and p99 3.5 s with no
+busy answer: the slots (8) queue searches for up to 5 s, so busy answers start only past about five seconds of
+backlog. 299 permission changes during the run, no leak, no wrong answer. bleve (30 s): indexing 14 s, index 7.7× the
+source, 38 searches/s at p50 377 ms.
+
+**At the target size** (20,000–60,000 repositories), run it on a machine like one search pod and set
+`-loadtest.repos` to one pod's share (`total / pods`): a pod searches only its own repositories, and the instance
+adds one request per pod and the merge, which this test doesn't measure. Set `-loadtest.files` to the installation's
+average (from its repository sizes) so that the source matches. Put `TMPDIR` on a disk with room for the git
+repositories (about the source again), the index (about 3.1× the source with zoekt) and the database; the test
+removes them at the end. Use about 16 CPUs and memory for the index, `-loadtest.index-workers` = CPUs,
+`-loadtest.concurrency` at the expected peak (or higher, to find where busy answers start), and
+`-loadtest.duration=10m`. At the measured rates (about 3 MiB of source indexed per second per CPU, setup about 70
+repositories/s on 4 CPUs) 60,000 repositories at the default 40 files (about 10 GiB of source) take about 30 minutes
+to build and index on 4 CPUs before the search phase starts; larger files scale the indexing time with the source.
+The readable set, though, is computed on the instance over every repository, whatever the number of pods: run once
+more with the full count to measure it. Above 10,000 repositories the site admin's set is larger than
+`maxCachedIDs` and is computed on every search, a path the reduced size doesn't reach. The database is SQLite, so readable-set queries are slower or faster than on the
+installation's PostgreSQL or MySQL.
+
 ### Not done yet
 
 - A pod reads the repositories from the repository volume, which it mounts. Fetching through the instances'
   internal API, so that indexing never wakes a scaled-to-zero project (#651), is still to do.
 - Two index sets (blue/green), so that a full rebuild doesn't take search down, are still to do: the index state in
   the database is shared by all pods of one set.
-- A load test at the target size.
+- The load test has run only at the reduced size above: a run at the target size, and a mode that searches a
+  running instance with search pods over the HTTP API, are still to do.
