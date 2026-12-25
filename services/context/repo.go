@@ -1312,11 +1312,10 @@ func (ctx *Context) setSecurityTab() {
 		ctx.Data["SecretOpenCount"], ctx.Data["SecretClosedCount"] = secretOpen, secretClosed
 		open += secretOpen
 	}
-	if counts, ok := ctx.codeScanningCounts(); ok {
+	if n, ok := ctx.codeScanningOpen(); ok {
 		ctx.Data["ShowCodeScanning"] = true
-		ctx.Data["CodeScanningCounts"] = counts
-		ctx.Data["NumOpenCodeScanningAlerts"] = counts[codescan_model.StateOpen]
-		open += counts[codescan_model.StateOpen]
+		ctx.Data["NumOpenCodeScanningAlerts"] = n
+		open += n
 	}
 	if ctx.Data["ShowVulnAlerts"] == nil && ctx.Data["ShowSecretAlerts"] == nil && ctx.Data["ShowCodeScanning"] == nil {
 		return
@@ -1325,22 +1324,24 @@ func (ctx *Context) setSecurityTab() {
 	ctx.Data["NumOpenSecurityAlerts"] = open
 }
 
-// codeScanningCounts counts the code scanning alerts of the default branch by state; ok is false while nothing was
-// ever uploaded, which costs one query.
-func (ctx *Context) codeScanningCounts() (map[string]int64, bool) {
+// codeScanningOpen counts the open code scanning alerts of the default branch; ok is false while nothing was ever
+// uploaded, which costs one query.
+func (ctx *Context) codeScanningOpen() (int64, bool) {
 	has, err := codescan_model.HasAnalyses(ctx, ctx.Repo.Repository.ID)
 	if err != nil {
 		log.Error("look for code scanning analyses of repository %d: %v", ctx.Repo.Repository.ID, err)
 	}
 	if !has {
-		return nil, false
+		return 0, false
 	}
-	counts, err := codescan_model.CountAlertsByState(ctx, ctx.Repo.Repository.ID, git.BranchPrefix+ctx.Repo.Repository.DefaultBranch)
+	open, err := db.Count[codescan_model.Alert](ctx, &codescan_model.AlertSearchOptions{
+		RepoID: ctx.Repo.Repository.ID, Ref: git.BranchPrefix + ctx.Repo.Repository.DefaultBranch, State: codescan_model.StateOpen,
+	})
 	if err != nil {
 		log.Error("count the code scanning alerts of repository %d: %v", ctx.Repo.Repository.ID, err)
-		return nil, false
+		return 0, false
 	}
-	return counts, true
+	return open, true
 }
 
 // SecretScanningEnabled tells whether secret scanning is on for a repository. routers/init.go sets it: this package

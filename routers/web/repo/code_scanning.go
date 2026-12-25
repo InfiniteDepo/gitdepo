@@ -4,7 +4,6 @@
 package repo
 
 import (
-	"cmp"
 	"errors"
 	"net/http"
 	"net/url"
@@ -93,7 +92,15 @@ func CodeScanningAlerts(ctx *context.Context) {
 	}
 	// the default branch's alerts unless another ref is chosen, as the counts of the Security tab
 	defaultRef := git.BranchPrefix + repo.DefaultBranch
-	ref := cmp.Or(formChoice(ctx, "ref", refs), defaultRef)
+	ref := ctx.FormString("ref") // any ref, also one past the 100 refs of the filter
+	if len(ref) > 255 || !strings.HasPrefix(ref, "refs/") {
+		ref = defaultRef
+	}
+	for _, r := range []string{defaultRef, ref} {
+		if !slices.Contains(refs, r) {
+			refs = append([]string{r}, refs...)
+		}
+	}
 	state := formChoice(ctx, "state", codescan_model.States)
 	if state == "" {
 		state = codescan_model.StateOpen
@@ -109,6 +116,10 @@ func CodeScanningAlerts(ctx *context.Context) {
 	alerts, total, err := db.FindAndCount[codescan_model.Alert](ctx, opts)
 	if err != nil {
 		ctx.ServerError("FindAndCount", err)
+		return
+	}
+	if err := codescan_model.SetRefState(ctx, alerts, ref); err != nil {
+		ctx.ServerError("SetRefState", err)
 		return
 	}
 	rows, err := buildCodeScanningRows(ctx, alerts)

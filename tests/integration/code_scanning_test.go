@@ -164,6 +164,23 @@ func TestCodeScanning(t *testing.T) {
 		assert.Equal(t, "open", alert.State)
 		assert.Nil(t, alert.FixedCommitSHA)
 
+		// open on develop, fixed there by the next analysis of develop, still open on the default branch
+		b := body(trivy)
+		b["ref"] = "refs/heads/develop"
+		upload(t, owner, b, http.StatusAccepted)
+		b["sarif"] = sarifUpload(t, []byte(fixedTrivy))
+		upload(t, owner, b, http.StatusAccepted)
+		DecodeJSON(t, do(t, "GET", api1+"/alerts?ref=refs/heads/develop&state=fixed", owner, nil, http.StatusOK), &list)
+		require.Len(t, list, 1)
+		assert.Equal(t, number, list[0].Number)
+		assert.Equal(t, "fixed", list[0].State)
+		// on the default branch only the renamed rule's alert is fixed
+		DecodeJSON(t, do(t, "GET", api1+"/alerts?state=fixed", owner, nil, http.StatusOK), &list)
+		require.Len(t, list, 1)
+		assert.Equal(t, "CVE-2026-00002", list[0].Rule.ID)
+		DecodeJSON(t, do(t, "GET", api1+"/alerts?tool_name=Trivy&state=open", owner, nil, http.StatusOK), &list)
+		assert.Len(t, list, 3)
+
 		path := fmt.Sprintf("%s/alerts/%d", api1, number)
 		for _, bad := range []map[string]string{
 			{"state": "fixed"},

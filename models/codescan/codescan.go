@@ -162,21 +162,67 @@ func GetAlert(ctx context.Context, repoID, index int64) (*Alert, error) {
 	return a, nil
 }
 
-// CountAlertsByState counts the alerts of a repository by state (one GROUP BY query); with a ref, only the alerts an
-// analysis of that ref reported.
+// CountAlertsByState counts the alerts of a repository by state; with a ref, the alerts an analysis of that ref
+// reported, by their state on that ref (one query per state).
 func CountAlertsByState(ctx context.Context, repoID int64, ref string) (map[string]int64, error) {
+	counts := make(map[string]int64, len(States))
+	if ref != "" {
+		for _, state := range States {
+			n, err := db.Count[Alert](ctx, &AlertSearchOptions{RepoID: repoID, Ref: ref, State: state})
+			if err != nil {
+				return nil, err
+			}
+			counts[state] = n
+		}
+		return counts, nil
+	}
 	var rows []struct {
 		State string
 		N     int64
 	}
-	if err := db.GetEngine(ctx).Table("code_scanning_alert").Select("state, COUNT(*) AS n").Where((&AlertSearchOptions{RepoID: repoID, Ref: ref}).ToConds()).GroupBy("state").Find(&rows); err != nil {
+	if err := db.GetEngine(ctx).Table("code_scanning_alert").Select("state, COUNT(*) AS n").Where("repo_id = ?", repoID).GroupBy("state").Find(&rows); err != nil {
 		return nil, err
 	}
-	counts := make(map[string]int64, len(States))
 	for _, r := range rows {
 		counts[r.State] = r.N
 	}
 	return counts, nil
+}
+
+// SetRefState sets on alerts that are not dismissed their state on ref (open if an instance there is open, else
+// fixed, with that instance's commit and time), as AlertSearchOptions.Ref selects them (one query).
+func SetRefState(ctx context.Context, alerts []*Alert, ref string) error {
+	ids := make([]int64, 0, len(alerts))
+	for _, a := range alerts {
+		if a.State != StateDismissed {
+			ids = append(ids, a.ID)
+		}
+	}
+	if ref == "" || len(ids) == 0 {
+		return nil
+	}
+	var instances []*Instance
+	if err := db.GetEngine(ctx).In("alert_id", ids).And("ref = ?", ref).Find(&instances); err != nil {
+		return err
+	}
+	byAlert := make(map[int64][]*Instance, len(instances))
+	for _, in := range instances {
+		byAlert[in.AlertID] = append(byAlert[in.AlertID], in)
+	}
+	for _, a := range alerts {
+		ins := byAlert[a.ID]
+		if a.State == StateDismissed || len(ins) == 0 {
+			continue
+		}
+		a.State, a.FixedCommit, a.FixedUnix = StateFixed, ins[0].FixedCommit, ins[0].UpdatedUnix
+		for _, in := range ins {
+			if in.State == StateOpen {
+				a.State, a.FixedCommit, a.FixedUnix = StateOpen, "", 0
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // Tools are the tool names of the repository's alerts, for the filter.
@@ -198,13 +244,27 @@ type AlertSearchOptions struct {
 	State    string // a state, or "" for every state
 	ToolName string
 	Severity string // a security severity or a SARIF level, as Alert.Severity
-	Ref      string // only alerts with an instance on this ref
+	Ref      string // only alerts with an instance on this ref, in their state on that ref (RefState)
+}
+
+// onRef is "the alert has an instance on ref", with the instance conditions given.
+func onRef(ref string, conds ...builder.Cond) builder.Cond {
+	return builder.Exists(builder.Select("1").From("code_scanning_alert_instance").Where(builder.And(append([]builder.Cond{
+		builder.Expr("code_scanning_alert_instance.alert_id = code_scanning_alert.id"), builder.Eq{"code_scanning_alert_instance.ref": ref},
+	}, conds...)...)))
 }
 
 func (o *AlertSearchOptions) ToConds() builder.Cond {
 	cond := builder.NewCond().And(builder.Eq{"repo_id": o.RepoID})
-	if o.State != "" {
+	openOnRef := onRef(o.Ref, builder.Eq{"code_scanning_alert_instance.state": StateOpen})
+	switch {
+	case o.State == "":
+	case o.Ref == "" || o.State == StateDismissed: // a dismissal is of the alert, on every ref
 		cond = cond.And(builder.Eq{"state": o.State})
+	case o.State == StateOpen:
+		cond = cond.And(builder.Neq{"state": StateDismissed}, openOnRef)
+	default: // fixed on the ref: reported there, open there no more
+		cond = cond.And(builder.Neq{"state": StateDismissed}, builder.Not{openOnRef})
 	}
 	if o.ToolName != "" {
 		cond = cond.And(builder.Eq{"tool_name": o.ToolName})
@@ -217,9 +277,7 @@ func (o *AlertSearchOptions) ToConds() builder.Cond {
 		cond = cond.And(builder.Eq{"security_severity": "", "level": o.Severity})
 	}
 	if o.Ref != "" {
-		cond = cond.And(builder.Exists(builder.Select("1").From("code_scanning_alert_instance").Where(builder.And(
-			builder.Expr("code_scanning_alert_instance.alert_id = code_scanning_alert.id"), builder.Eq{"code_scanning_alert_instance.ref": o.Ref},
-		))))
+		cond = cond.And(onRef(o.Ref))
 	}
 	return cond
 }

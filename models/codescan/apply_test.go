@@ -189,3 +189,46 @@ func TestApplyBatches(t *testing.T) {
 	upload(t, "batch", main, "", commit3, finding("r", "fp-new", 1))
 	assert.Equal(t, "fp-new", alertOf(t, 251).Fingerprint)
 }
+
+// With a ref, an alert is in its state on that ref: fixed on main while still open on a feature branch.
+func TestAlertStateOnRef(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	const main, feature = "refs/heads/main", "refs/heads/feature"
+	upload(t, "refs", main, "", commit1, finding("r", "fa", 1), finding("r", "fb", 2))
+	upload(t, "refs", feature, "", commit1, finding("r", "fa", 1))
+	upload(t, "refs", main, "", commit2, finding("r", "fb", 2))
+
+	find := func(ref, state string) []int64 {
+		alerts, err := db.Find[codescan_model.Alert](t.Context(), &codescan_model.AlertSearchOptions{RepoID: 1, Ref: ref, State: state})
+		require.NoError(t, err)
+		var idx []int64
+		for _, a := range alerts {
+			idx = append(idx, a.Index)
+		}
+		return idx
+	}
+	assert.Equal(t, []int64{2}, find(main, codescan_model.StateOpen))
+	assert.Equal(t, []int64{1}, find(main, codescan_model.StateFixed))
+	assert.Equal(t, []int64{1}, find(feature, codescan_model.StateOpen))
+	assert.Empty(t, find(feature, codescan_model.StateFixed))
+	assert.Equal(t, codescan_model.StateOpen, alertOf(t, 1).State, "open on a ref, so open")
+	counts, err := codescan_model.CountAlertsByState(t.Context(), 1, main)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int64{"open": 1, "fixed": 1, "dismissed": 0}, counts)
+
+	alerts, err := db.Find[codescan_model.Alert](t.Context(), &codescan_model.AlertSearchOptions{RepoID: 1, Ref: main})
+	require.NoError(t, err)
+	require.NoError(t, codescan_model.SetRefState(t.Context(), alerts, main))
+	require.Len(t, alerts, 2)
+	assert.Equal(t, codescan_model.StateOpen, alerts[0].State)
+	assert.Equal(t, codescan_model.StateFixed, alerts[1].State)
+	assert.Equal(t, commit2, alerts[1].FixedCommit)
+
+	// a dismissal is on every ref
+	_, err = codescan_model.DismissAlert(t.Context(), 1, 1, "wont_fix", "", 2)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{1}, find(main, codescan_model.StateDismissed))
+	assert.Equal(t, []int64{1}, find(feature, codescan_model.StateDismissed))
+	assert.Empty(t, find(main, codescan_model.StateFixed))
+	assert.Empty(t, find(feature, codescan_model.StateOpen))
+}

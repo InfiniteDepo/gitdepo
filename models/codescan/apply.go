@@ -5,6 +5,7 @@ package codescan
 
 import (
 	"context"
+	"fmt"
 
 	"forgejo.org/models/db"
 	"forgejo.org/modules/container"
@@ -139,6 +140,9 @@ func ApplyAnalysis(ctx context.Context, a *Analysis, findings []*Finding) (*Appl
 		}
 		if err := e.Table("code_scanning_alert").Cols("id", "`index`").Where("repo_id = ? AND `index` >= ? AND `index` < ?", a.RepoID, first, first+int64(len(created))).Find(&ids); err != nil {
 			return nil, err
+		}
+		if len(ids) != len(created) {
+			return nil, fmt.Errorf("code scanning: %d of %d new alerts read back", len(ids), len(created))
 		}
 		for _, r := range ids {
 			created[r.Index-first].ID = r.ID

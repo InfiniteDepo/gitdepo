@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {"name": "CodeQL", "semanticVersion": "2.20.0", "rules": []},
+        "extensions": [
+          {
+            "name": "codeql/go-queries",
+            "semanticVersion": "1.1.0",
+            "rules": [
+              {
+                "id": "go/log-injection",
+                "name": "go/log-injection",
+                "shortDescription": {"text": "Log entries created from user input"},
+                "defaultConfiguration": {"level": "error"},
+                "properties": {"security-severity": "7.8", "tags": ["security", "external/cwe/cwe-117"]}
+              },
+              {
+                "id": "go/sql-injection",
+                "name": "go/sql-injection",
+                "shortDescription": {"text": "Database query built from user-controlled sources"},
+                "defaultConfiguration": {"level": "error"},
+                "properties": {"security-severity": "8.8"}
+              }
+            ]
+          }
+        ]
+      },
+      "automationDetails": {"id": "/language:go/"},
+      "results": [
+        {
+          "ruleId": "go/sql-injection",
+          "rule": {"id": "go/sql-injection", "index": 1, "toolComponent": {"index": 0}},
+          "message": {"text": "This query depends on a [user-provided value](1)."},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "internal/store/query.go", "uriBaseId": "%SRCROOT%"}, "region": {"startLine": 42, "startColumn": 18, "endColumn": 40}}}],
+          "partialFingerprints": {"primaryLocationLineHash": "4f2c2a8e1b6d9c01:1", "primaryLocationStartColumnFingerprint": "13"}
+        }
+      ]
+    }
+  ]
+}

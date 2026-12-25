@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/base64"
+	"maps"
 	"os"
 	"runtime"
 	"strings"
@@ -137,6 +138,9 @@ func TestDecodeSARIFLimits(t *testing.T) {
 	require.ErrorIs(t, err, util.ErrInvalidArgument)
 
 	// a small file that inflates past the limit is refused without being read whole
+	_, err = DecodeSARIF(strings.Repeat("A", base64.StdEncoding.EncodedLen(MaxCompressedBytes)+4))
+	require.ErrorIs(t, err, util.ErrInvalidArgument, "too large before decoding")
+
 	bomb := encode(t, make([]byte, MaxUncompressedBytes+1))
 	assert.Less(t, len(bomb), 1<<20)
 	_, err = DecodeSARIF(bomb)
@@ -171,7 +175,7 @@ func TestText(t *testing.T) {
 	assert.True(t, strings.HasSuffix(cut, "…"))
 	assert.Equal(t, "\uFFFD", text("\xff", 10))
 	assert.Equal(t, []string{"critical", "high", "medium", "low", "", ""}, []string{
-		securitySeverity("9.0"), securitySeverity(7.0), securitySeverity("4"), securitySeverity("0.1"), securitySeverity("0"), securitySeverity(true),
+		securitySeverity("9.0"), securitySeverity("7.0"), securitySeverity("4"), securitySeverity("0.1"), securitySeverity("0"), securitySeverity("true"),
 	})
 }
 
@@ -182,11 +186,24 @@ func TestParseSARIFBoundedMemory(t *testing.T) {
 		return []byte(prefix + strings.TrimSuffix(strings.Repeat("{},", n), ",") + suffix)
 	}
 	head := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"}},"results":[`
-	for name, data := range map[string][]byte{
-		"results":   fill(head, `]}]}`),
-		"locations": fill(head+`{"ruleId":"r","locations":[`, `]}]}]}`),
-		"rules":     fill(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[`, `]}}}]}`),
-	} {
+	cases := map[string][]byte{
+		"results":    fill(head, `]}]}`),
+		"locations":  fill(head+`{"ruleId":"r","locations":[`, `]}]}]}`),
+		"rules":      fill(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[`, `]}}}]}`),
+		"extensions": fill(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"},"extensions":[`, `]}}]}`),
+		"runs":       fill(`{"version":"2.1.0","runs":[`, `]}`),
+	}
+	// the decoder matches field names without regard to case, so the counts must too
+	for name, data := range maps.Clone(cases) {
+		for _, variant := range []string{strings.ToUpper(name[:1]) + name[1:], strings.ToUpper(name)} {
+			cases[variant] = bytes.Replace(data, []byte(`"`+name+`"`), []byte(`"`+variant+`"`), 1)
+		}
+	}
+	fp := strings.TrimSuffix(strings.Repeat(`"k":"",`, (MaxUncompressedBytes-200)/7), ",")
+	for _, key := range []string{"partialFingerprints", "PartialFingerprints", "FINGERPRINTS"} {
+		cases[key] = []byte(head + `{"ruleId":"r","` + key + `":{` + fp + `}}]}]}`)
+	}
+	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
@@ -197,4 +214,40 @@ func TestParseSARIFBoundedMemory(t *testing.T) {
 			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "allocated bytes")
 		})
 	}
+}
+
+func TestParseCodeQL(t *testing.T) {
+	runs := parseFile(t, "codeql.sarif", "")
+	require.Len(t, runs, 1)
+	assert.Equal(t, "CodeQL", runs[0].ToolName)
+	require.Len(t, runs[0].Findings, 1)
+	f := runs[0].Findings[0]
+	// the rule is in an extension, named by rule.toolComponent
+	assert.Equal(t, "go/sql-injection", f.RuleID)
+	assert.Equal(t, "Database query built from user-controlled sources", f.RuleDescription)
+	assert.Equal(t, "error", f.Level)
+	assert.Equal(t, "high", f.SecuritySeverity)
+	assert.Equal(t, "internal/store/query.go", f.Path)
+	assert.Equal(t, 42, f.StartLine)
+}
+
+// A security-severity that is no number is no severity, and costs no more memory than its bytes.
+func TestParseSecuritySeverity(t *testing.T) {
+	rule := func(sev string) string {
+		return `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t","rules":[{"id":"r","properties":{"security-severity":` + sev + `}}]}},"results":[{"ruleId":"r"}]}]}`
+	}
+	for sev, want := range map[string]string{`"9.1"`: "critical", `" 7.0 "`: "high", `4`: "medium", `0.5`: "low", `"NaN"`: "", `"high"`: "", `{}`: "", `null`: "", `11`: ""} {
+		runs, err := ParseSARIF([]byte(rule(sev)), "")
+		require.NoError(t, err, sev)
+		assert.Equal(t, want, runs[0].Findings[0].SecuritySeverity, sev)
+	}
+	big := rule("[" + strings.TrimSuffix(strings.Repeat("0,", (MaxUncompressedBytes-200)/2), ",") + "]")
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	runs, err := ParseSARIF([]byte(big), "")
+	runtime.ReadMemStats(&after)
+	require.NoError(t, err)
+	assert.Empty(t, runs[0].Findings[0].SecuritySeverity)
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(96<<20), "allocated bytes")
 }

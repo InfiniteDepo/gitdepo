@@ -140,7 +140,7 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 	//   required: true
 	// - name: state
 	//   in: query
-	//   description: only alerts in this state
+	//   description: only alerts in this state on the ref (dismissed is on every ref)
 	//   type: string
 	//   enum: [open, fixed, dismissed]
 	// - name: tool_name
@@ -195,6 +195,10 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 	alerts, total, err := db.FindAndCount[codescan_model.Alert](ctx, opts)
 	if err != nil {
 		ctx.Error(http.StatusInternalServerError, "FindAndCount", err)
+		return
+	}
+	if err := codescan_model.SetRefState(ctx, alerts, opts.Ref); err != nil {
+		ctx.Error(http.StatusInternalServerError, "SetRefState", err)
 		return
 	}
 	list, err := convert.ToCodeScanningAlerts(ctx, ctx.Doer(), ctx.Repo().Repository, alerts)

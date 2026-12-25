@@ -28,13 +28,14 @@ import (
 
 // The limits of an upload. A larger upload is refused whole (never cut short: a result left out would fix its alert).
 const (
-	MaxCompressedBytes   = 10 << 20 // the gzip file, as GitHub; the API's body limit enforces it
+	MaxCompressedBytes   = 10 << 20 // the gzip file, as GitHub
 	MaxUncompressedBytes = 16 << 20
 	MaxRuns              = 20
 	MaxResults           = 25000          // over all runs
 	MaxRules             = 25000          // over all runs
 	MaxLocations         = 4 * MaxResults // over all results; only the first of a result is used
 	maxFingerprints      = 32             // per result, of each kind
+	maxExtensions        = 100            // over all runs
 
 	maxToolName    = 128
 	maxRuleID      = 255
@@ -64,16 +65,41 @@ type sarifRule struct {
 		Level string `json:"level"`
 	} `json:"defaultConfiguration"`
 	Properties struct {
-		SecuritySeverity any `json:"security-severity"`
+		SecuritySeverity severityValue `json:"security-severity"`
 	} `json:"properties"`
+}
+
+type sarifComponent struct {
+	Name            string      `json:"name"`
+	Version         string      `json:"version"`
+	SemanticVersion string      `json:"semanticVersion"`
+	Rules           []sarifRule `json:"rules"`
+}
+
+// severityValue is a rule's security-severity, a number or a numeric string; any other JSON (an array, an object,
+// a long string) is no severity.
+type severityValue string
+
+func (v *severityValue) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) > 0 && b[0] == '"' {
+		b = bytes.Trim(b, `"`)
+	}
+	if len(b) <= 16 {
+		*v = severityValue(b)
+	}
+	return nil
 }
 
 type sarifResult struct {
 	RuleID    string `json:"ruleId"`
 	RuleIndex *int   `json:"ruleIndex"`
 	Rule      *struct {
-		ID    string `json:"id"`
-		Index *int   `json:"index"`
+		ID            string `json:"id"`
+		Index         *int   `json:"index"`
+		ToolComponent *struct {
+			Index *int `json:"index"`
+		} `json:"toolComponent"`
 	} `json:"rule"`
 	Level     string    `json:"level"`
 	Message   sarifText `json:"message"`
@@ -98,12 +124,8 @@ type sarifLog struct {
 	Version string `json:"version"`
 	Runs    []struct {
 		Tool struct {
-			Driver struct {
-				Name            string      `json:"name"`
-				Version         string      `json:"version"`
-				SemanticVersion string      `json:"semanticVersion"`
-				Rules           []sarifRule `json:"rules"`
-			} `json:"driver"`
+			Driver     sarifComponent   `json:"driver"`
+			Extensions []sarifComponent `json:"extensions"` // CodeQL keeps its rules here
 		} `json:"tool"`
 		AutomationDetails *struct {
 			ID string `json:"id"`
@@ -116,9 +138,12 @@ func invalid(format string, args ...any) error {
 	return util.NewInvalidArgumentErrorf("SARIF: "+format, args...)
 }
 
-// DecodeSARIF decodes the sarif field of an upload: a gzip file in base64 (as GitHub's API) that inflates to at most
-// MaxUncompressedBytes. The size of the gzip file is limited by the API's request body limit.
+// DecodeSARIF decodes the sarif field of an upload: a gzip file in base64 (as GitHub's API), at most
+// MaxCompressedBytes, that inflates to at most MaxUncompressedBytes.
 func DecodeSARIF(encoded string) ([]byte, error) {
+	if len(encoded) > base64.StdEncoding.EncodedLen(MaxCompressedBytes) {
+		return nil, invalid("the file is larger than %d bytes", MaxCompressedBytes)
+	}
 	compressed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
 	if err != nil {
 		return nil, invalid("not base64")
@@ -178,14 +203,17 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 		}
 		seen[k] = true
 
-		rules := make(map[string]*sarifRule, len(driver.Rules))
-		for j := range driver.Rules {
-			if _, ok := rules[driver.Rules[j].ID]; !ok {
-				rules[driver.Rules[j].ID] = &driver.Rules[j]
+		comps := append([]sarifComponent{*driver}, r.Tool.Extensions...) // the counts of checkShape bound them
+		rules := map[string]*sarifRule{}
+		for c := range comps {
+			for j := range comps[c].Rules {
+				if _, ok := rules[comps[c].Rules[j].ID]; !ok {
+					rules[comps[c].Rules[j].ID] = &comps[c].Rules[j]
+				}
 			}
 		}
 		for j := range r.Results {
-			f, err := finding(&r.Results[j], driver.Rules, rules, base)
+			f, err := finding(&r.Results[j], comps, rules, base)
 			if err != nil {
 				return nil, invalid("run %d result %d: %v", i, j, err)
 			}
@@ -198,7 +226,18 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 
 // shapeLimits are the most elements of the arrays (and members of the objects) that ParseSARIF decodes, by key,
 // over the whole log.
-var shapeLimits = map[string]int{"runs": MaxRuns, "results": MaxResults, "rules": MaxRules, "locations": MaxLocations}
+var shapeLimits = map[string]int{"runs": MaxRuns, "extensions": maxExtensions, "results": MaxResults, "rules": MaxRules, "locations": MaxLocations, "partialFingerprints": maxFingerprints, "fingerprints": maxFingerprints}
+
+// countedKey is the shapeLimits key a member name is decoded as: the JSON decoder matches field names without
+// regard to case, so the count does too (EqualFold folds at least as much as the decoder).
+func countedKey(name string) string {
+	for k := range shapeLimits {
+		if strings.EqualFold(name, k) {
+			return k
+		}
+	}
+	return ""
+}
 
 // checkShape counts the elements of the arrays and objects ParseSARIF decodes, refusing the log at the first one
 // over its limit, so memory never depends on how many elements a log holds.
@@ -226,7 +265,7 @@ func checkShape(data []byte) error {
 			continue
 		}
 		if wantKey { // a member name
-			key, wantKey = tok.(string), false
+			key, wantKey = countedKey(tok.(string)), false
 			top := &stack[len(stack)-1]
 			if top.n++; (top.key == "partialFingerprints" || top.key == "fingerprints") && top.n > maxFingerprints {
 				return invalid("a result has more than %d fingerprints", maxFingerprints)
@@ -256,20 +295,25 @@ func checkShape(data []byte) error {
 	return nil
 }
 
-func finding(res *sarifResult, driverRules []sarifRule, rules map[string]*sarifRule, base string) (*codescan_model.Finding, error) {
+func finding(res *sarifResult, comps []sarifComponent, rules map[string]*sarifRule, base string) (*codescan_model.Finding, error) {
 	id := res.RuleID
 	if id == "" && res.Rule != nil {
 		id = res.Rule.ID
 	}
-	idx := res.RuleIndex
-	if idx == nil && res.Rule != nil {
-		idx = res.Rule.Index
+	idx, comp := res.RuleIndex, 0 // a rule index is in the driver unless rule.toolComponent names an extension
+	if res.Rule != nil {
+		idx = cmp.Or(idx, res.Rule.Index)
+		if tc := res.Rule.ToolComponent; tc != nil && tc.Index != nil {
+			comp = *tc.Index + 1
+		}
 	}
 	var rule *sarifRule
-	if id == "" && idx != nil && *idx >= 0 && *idx < len(driverRules) {
-		rule = &driverRules[*idx]
-		id = rule.ID
-	} else if id != "" {
+	if idx != nil && comp >= 0 && comp < len(comps) && *idx >= 0 && *idx < len(comps[comp].Rules) {
+		if r := &comps[comp].Rules[*idx]; id == "" || r.ID == id {
+			rule, id = r, r.ID
+		}
+	}
+	if rule == nil && id != "" {
 		rule = rules[id]
 	}
 	if id == "" || !utf8.ValidString(id) || len(id) > maxRuleID || strings.ContainsFunc(id, unicode.IsControl) {
@@ -286,7 +330,7 @@ func finding(res *sarifResult, driverRules []sarifRule, rules map[string]*sarifR
 		if f.Level == "" && rule.DefaultConfiguration != nil {
 			f.Level = rule.DefaultConfiguration.Level
 		}
-		f.SecuritySeverity = securitySeverity(rule.Properties.SecuritySeverity)
+		f.SecuritySeverity = securitySeverity(string(rule.Properties.SecuritySeverity))
 	}
 	if !slices.Contains(codescan_model.Levels, f.Level) {
 		f.Level = "warning" // the SARIF default
@@ -327,19 +371,10 @@ func fingerprint(res *sarifResult, f *codescan_model.Finding) string {
 }
 
 // securitySeverity maps a rule's security-severity (a CVSS-like score, as text or number) to GitHub's levels.
-func securitySeverity(raw any) string {
-	var score float64
-	var err error
-	switch v := raw.(type) {
-	case string:
-		score, err = strconv.ParseFloat(strings.TrimSpace(v), 64)
-	case float64:
-		score = v
-	default:
-		return ""
-	}
+func securitySeverity(raw string) string {
+	score, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	switch {
-	case err != nil || score <= 0 || score > 10:
+	case err != nil || !(score > 0 && score <= 10): // NaN too
 		return ""
 	case score >= 9:
 		return "critical"
