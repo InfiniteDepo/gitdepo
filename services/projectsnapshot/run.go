@@ -58,9 +58,10 @@ func Start(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*re
 	if opts.DryRun {
 		what = "dry run"
 	}
-	held, _, finished := process.GetManager().AddContext(held, fmt.Sprintf("Project %d: %s of snapshot %d", s.GroupID, what, s.ID))
+	held, cancel, finished := process.GetManager().AddContext(held, fmt.Sprintf("Project %d: %s of snapshot %d", s.GroupID, what, s.ID))
 	go func() {
 		defer release()
+		defer cancel()
 		defer finished()
 		save := func(status string, report *Report, runErr error) {
 			copied := *run

@@ -106,11 +106,11 @@ func (r *Report) Lines() []string {
 
 // checked is a repository of the snapshot that passed the checks, with what the restore does with it.
 type checked struct {
-	entry  repo_model.ProjectSnapshotRepo
-	src    string
+	entry repo_model.ProjectSnapshotRepo
+	src   string
 	// wikiSrc is the wiki's copy in the snapshot, "" when the snapshot holds no wiki of the repository
 	wikiSrc string
-	target *repo_model.Repository // nil: create it
+	target  *repo_model.Repository // nil: create it
 	// live is the repository a restore into a new project copies, while it exists: its write lock is held shared, so
 	// a secret purge of it doesn't run meanwhile
 	live *repo_model.Repository
@@ -214,7 +214,7 @@ func restore(ctx context.Context, doer *user_model.User, s *repo_model.ProjectSn
 			}
 		}
 	} else if opts.DryRun {
-		if _, err := existingNewProject(ctx, s, owner, opts.NewProject); err != nil {
+		if _, err := existingNewProject(ctx, s, owner, opts.NewProject); err != nil && !errors.Is(err, repo_model.ErrRepoGroupNotExist) {
 			return nil, err
 		}
 	} else if group, err = newProject(ctx, s, owner, opts.NewProject); err != nil {
@@ -344,7 +344,7 @@ func inside(dir, path string) bool {
 // with the same name.
 func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
 	group, err := existingNewProject(ctx, s, owner, name)
-	if err != nil || group != nil {
+	if !errors.Is(err, repo_model.ErrRepoGroupNotExist) {
 		return group, err
 	}
 	err = db.WithTx(ctx, func(ctx context.Context) error {
@@ -356,13 +356,11 @@ func newProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_
 	return group, err
 }
 
-// existingNewProject returns the project of that name a restore may go on in, nil if there is none, and refuses one
-// it may not use.
+// existingNewProject returns the project of that name a restore may go on in, ErrRepoGroupNotExist if there is none,
+// and refuses one it may not use.
 func existingNewProject(ctx context.Context, s *repo_model.ProjectSnapshot, owner *user_model.User, name string) (*repo_model.RepoGroup, error) {
 	group, err := repo_model.GetRepoGroupByName(ctx, owner.ID, name)
-	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
-		return nil, nil
-	} else if err != nil {
+	if err != nil {
 		return nil, err
 	}
 	if !slices.Contains(s.RestoredGroupIDs, group.ID) {
@@ -618,7 +616,7 @@ func snapshotPullRefs(ctx context.Context, src string, repoID int64) ([]string, 
 		return nil, git.ConcatenateError(err, stderr)
 	}
 	var refs []string
-	for _, ref := range strings.Fields(out) {
+	for ref := range strings.FieldsSeq(out) {
 		n, ok := strings.CutSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head")
 		if index, err := strconv.ParseInt(n, 10, 64); ok && err == nil && slices.Contains(indexes, index) {
 			refs = append(refs, ref)

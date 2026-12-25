@@ -42,12 +42,13 @@ func subcmdProjectSnapshot() *cli.Command {
 		}, {
 			Name: "restore",
 			Usage: "Restore the repositories of a project from a snapshot, in place or into a new project. The repositories " +
-				"are read-only meanwhile; the wiki, LFS objects, issues and pull requests are not restored",
+				"are read-only meanwhile; each comes back with its wiki and the refs of its pull requests that still exist (LFS objects, issues and pull requests are not restored)",
 			Before: noDanglingArgs,
 			Action: runProjectSnapshot("restore"),
 			Flags: []cli.Flag{
 				&cli.Int64Flag{Name: "id", Usage: "The snapshot's ID (see list)", Required: true},
 				&cli.StringFlag{Name: "new-project", Usage: "Restore into a new project of this name in the snapshot's organization, not in place"},
+				&cli.BoolFlag{Name: "dry-run", Usage: "Run every check and show what a restore would do, changing nothing"},
 				doer,
 			},
 		}},
@@ -84,7 +85,7 @@ func runProjectSnapshot(action string) cli.ActionFunc {
 		setting.MustInstalled()
 		text, extra := private.ProjectSnapshot(ctx, private.ProjectSnapshotParams{
 			Action: action, Doer: c.String("doer"), ProjectID: c.Int64("project-id"), SnapshotID: c.Int64("id"),
-			NewProject: c.String("new-project"),
+			NewProject: c.String("new-project"), DryRun: c.Bool("dry-run"),
 		})
 		if extra.HasError() {
 			return errors.New(extra.UserMsg)

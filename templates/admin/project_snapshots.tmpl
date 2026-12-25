@@ -1,0 +1,105 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "admin.project_snapshots"}}
+		</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.project_snapshots.desc"}}</p>
+			{{if not .CanSnapshot}}<p class="ui warning message">{{ctx.Locale.Tr "admin.project_snapshots.unavailable"}}</p>{{end}}
+			{{if not .ProjectID}}
+				<form class="ui form" method="get" action="{{AppSubUrl}}/admin/storage/snapshots">
+					<div class="inline field">
+						<label for="project">{{ctx.Locale.Tr "admin.project_snapshots.project_id"}}</label>
+						<input id="project" name="project" type="number" min="1" required>
+						<button class="ui primary button">{{ctx.Locale.Tr "admin.project_snapshots.open"}}</button>
+					</div>
+				</form>
+				{{if .Projects}}
+					<table class="ui very basic table" id="project-snapshot-projects">
+						<thead>
+							<tr>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.project_id"}}</th>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.count"}}</th>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.latest"}}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{{range .Projects}}
+								<tr>
+									<td><a href="{{AppSubUrl}}/admin/storage/snapshots/{{.GroupID}}">{{.GroupID}}</a></td>
+									<td>{{.Count}}</td>
+									<td>{{DateUtils.TimeSince .Latest}}</td>
+								</tr>
+							{{end}}
+						</tbody>
+					</table>
+				{{else}}
+					<p>{{ctx.Locale.Tr "admin.project_snapshots.none"}}</p>
+				{{end}}
+			{{else}}
+				<p id="project-snapshot-project">
+					{{if .Project}}
+						{{ctx.Locale.Tr "admin.project_snapshots.project"}} <a href="{{.ProjectLink}}">{{.Project}}</a>
+					{{else}}
+						{{ctx.Locale.Tr "admin.project_snapshots.project_gone" .ProjectID}}
+					{{end}}
+					<a href="{{AppSubUrl}}/admin/storage/snapshots">{{ctx.Locale.Tr "admin.project_snapshots.all"}}</a>
+				</p>
+				{{if and .Project .CanSnapshot}}
+					<form class="ui form" method="post" action="{{.Link}}/take" id="project-snapshot-take">
+						<button class="ui primary button">{{ctx.Locale.Tr "admin.project_snapshots.take"}}</button>
+					</form>
+				{{end}}
+			{{end}}
+		</div>
+		{{if .ProjectID}}
+			<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.project_snapshots.snapshots"}}</h4>
+			<div class="ui attached segment">
+				{{if .Snapshots}}
+					<table class="ui very basic table" id="project-snapshots">
+						<thead>
+							<tr>
+								<th>ID</th>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.created"}}</th>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.repos"}}</th>
+								<th>{{ctx.Locale.Tr "admin.project_snapshots.restore"}}</th>
+							</tr>
+						</thead>
+						<tbody>
+							{{range .Snapshots}}
+								<tr>
+									<td>{{.ID}}</td>
+									<td>{{DateUtils.AbsoluteShort .CreatedUnix}}<br><span class="text grey">{{.Share}} {{.SnapshotID}}</span></td>
+									<td>
+										{{$s := .}}
+										{{range .Repos}}
+											<div>{{.Name}} ({{.ID}}){{if $s.IsPurged .ID}} <span class="ui small red label">{{ctx.Locale.Tr "admin.project_snapshots.purged"}}</span>{{end}}</div>
+										{{end}}
+									</td>
+									<td>
+										<form class="ui form" method="post" action="{{$.Link}}/restore">
+											<input type="hidden" name="snapshot_id" value="{{.ID}}">
+											<div class="field">
+												<label for="new_project_{{.ID}}">{{ctx.Locale.Tr "admin.project_snapshots.new_project"}}</label>
+												<input id="new_project_{{.ID}}" name="new_project" maxlength="255" placeholder="{{if not $.Project}}{{ctx.Locale.Tr "admin.project_snapshots.new_project_required"}}{{end}}" {{if not $.Project}}required{{end}}>
+												<p class="help">{{ctx.Locale.Tr "admin.project_snapshots.new_project_help"}}</p>
+											</div>
+											<button class="ui button" name="dry_run" value="true">{{ctx.Locale.Tr "admin.project_snapshots.preview"}}</button>
+											<button class="ui red button" name="dry_run" value="false">{{ctx.Locale.Tr "admin.project_snapshots.restore"}}</button>
+										</form>
+									</td>
+								</tr>
+							{{end}}
+						</tbody>
+					</table>
+				{{else}}
+					<p>{{ctx.Locale.Tr "admin.project_snapshots.no_snapshots"}}</p>
+				{{end}}
+			</div>
+			<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.project_snapshots.runs"}}</h4>
+			<div class="ui attached segment" id="project-snapshot-runs"{{if .RunActive}} hx-get="{{.Link}}?runs_only=true" hx-swap="morph:innerHTML" hx-trigger="every 5s"{{end}}>
+				{{template "admin/project_snapshot_runs" .}}
+			</div>
+		{{end}}
+	</div>
+{{template "admin/layout_footer" .}}

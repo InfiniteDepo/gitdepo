@@ -1,0 +1,41 @@
+{{if .Runs}}
+	{{range .Runs}}
+		<div class="project-snapshot-run" id="project-snapshot-run-{{.ID}}">
+			<p>
+				<strong>{{if .DryRun}}{{ctx.Locale.Tr "admin.project_snapshots.preview"}}{{else}}{{ctx.Locale.Tr "admin.project_snapshots.restore"}}{{end}}</strong>
+				{{ctx.Locale.Tr "admin.project_snapshots.of_snapshot" .SnapshotID}},
+				{{if .NewProject}}{{ctx.Locale.Tr "admin.project_snapshots.into" .NewProject}}{{else}}{{ctx.Locale.Tr "admin.project_snapshots.in_place"}}{{end}},
+				{{DateUtils.TimeSince .CreatedUnix}}:
+				{{if eq .Status "running"}}<span class="ui small yellow label">{{ctx.Locale.Tr "admin.project_snapshots.status.running"}}</span>
+				{{else if eq .Status "done"}}<span class="ui small green label">{{ctx.Locale.Tr "admin.project_snapshots.status.done"}}</span>
+				{{else}}<span class="ui small red label">{{ctx.Locale.Tr "admin.project_snapshots.status.failed"}}</span>{{end}}
+			</p>
+			{{if .Error}}<pre class="tw-whitespace-pre-wrap">{{.Error}}</pre>{{end}}
+			{{with .Report}}
+				<table class="ui very basic compact table">
+					<thead>
+						<tr>
+							<th>{{ctx.Locale.Tr "admin.project_snapshots.repo"}}</th>
+							<th>{{ctx.Locale.Tr "admin.project_snapshots.result"}}</th>
+							<th>{{ctx.Locale.Tr "admin.project_snapshots.restored_with"}}</th>
+						</tr>
+					</thead>
+					<tbody>
+						{{range .Repos}}
+							<tr>
+								<td>{{.Name}}{{if .RepoID}} ({{.RepoID}}){{end}}{{if and .NewRepoID (ne .NewRepoID .RepoID)}} → {{.NewRepoID}}{{end}}</td>
+								<td><code>{{or .Result "not restored"}}</code>{{if .Reason}}: {{.Reason}}{{end}}</td>
+								<td>
+									{{if .Wiki}}<span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.wiki"}}</span>{{end}}
+									{{if .PullRefs}}<span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.pull_refs" .PullRefs}}</span>{{end}}
+								</td>
+							</tr>
+						{{end}}
+					</tbody>
+				</table>
+			{{end}}
+		</div>
+	{{end}}
+{{else}}
+	<p>{{ctx.Locale.Tr "admin.project_snapshots.no_runs"}}</p>
+{{end}}
