@@ -234,11 +234,12 @@ func hookRepoID() (int64, error) {
 }
 
 func runHookPreReceive(ctx context.Context, c *cli.Command) error {
-	if limits := os.Getenv(private.EnvSnippetLimits); limits != "" {
+	// decided by where the repository is, never by the environment, which a client may set for a repository push
+	if inSnippetRepo() {
 		ctx, cancel := InstallSignals(ctx)
 		defer cancel()
 		Setup(ctx, c.Bool("debug"), true)
-		return snippetPreReceive(ctx, limits, os.Stdin)
+		return snippetPreReceive(ctx, os.Getenv(private.EnvSnippetLimits), os.Stdin)
 	}
 	if isInternal, _ := strconv.ParseBool(os.Getenv(private.EnvIsInternal)); isInternal {
 		return nil

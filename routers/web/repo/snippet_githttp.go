@@ -6,6 +6,7 @@ package repo
 import (
 	"bytes"
 	"compress/gzip"
+	gocontext "context"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
+	snippet_service "forgejo.org/services/snippet"
 )
 
 // snippetGit finds the snippet {id} of the context user and checks that the request may read it, or write it for
@@ -200,7 +202,8 @@ func snippetRPC(ctx *context.Context, service string) {
 	if protocol := ctx.Req.Header.Get("Git-Protocol"); protocol != "" && safeGitProtocolHeader.MatchString(protocol) {
 		env = append(env, "GIT_PROTOCOL="+protocol)
 	}
-	cmd := git.NewCommand(ctx, "upload-pack")
+	var gitCtx gocontext.Context = ctx
+	cmd := git.NewCommand(gitCtx, "upload-pack")
 	oldID := ""
 	if push {
 		if ok, err := quota_model.EvaluateForUser(ctx, s.OwnerID, quota_model.LimitSubjectSizeReposAll); err != nil {
@@ -210,10 +213,22 @@ func snippetRPC(ctx *context.Context, service string) {
 			ctx.PlainText(http.StatusRequestEntityTooLarge, "The owner's storage is full")
 			return
 		}
+		lockCtx, release, err := snippet_service.LockRepo(ctx, s.ID)
+		if err != nil {
+			ctx.ServerError("LockRepo", err)
+			return
+		}
+		defer release()
+		gitCtx = lockCtx
+		// the branch reaches at most MAX_SIZE bytes, so more on disk is what a rewritten history left behind
+		if _, err := snippet_service.CompactIfOver(gitCtx, s.RepoPath(), setting.Snippets.MaxSize); err != nil {
+			ctx.ServerError("CompactIfOver", err)
+			return
+		}
 		oldID = snippetHead(ctx, s)
 		// the pre-receive hook checks the refs and the sizes before the ref moves (snippet.go in cmd/hook)
 		env = append(env, fmt.Sprintf("%s=%d:%d", private.EnvSnippetLimits, setting.Snippets.MaxSize, setting.Snippets.MaxFiles))
-		cmd = git.NewCommand(ctx, "-c").AddDynamicArguments("receive.maxInputSize="+strconv.FormatInt(setting.Snippets.MaxSize, 10)).
+		cmd = git.NewCommand(gitCtx, "-c").AddDynamicArguments("receive.maxInputSize="+strconv.FormatInt(setting.Snippets.MaxSize, 10)).
 			AddArguments("-c", "receive.denyDeletes=true", "-c", "receive.fsckObjects=true", "receive-pack")
 	} else if setting.Git.Timeout.Clone > 0 {
 		cmd.AddOptionFormat("--timeout=%d", setting.Git.Timeout.Clone)
@@ -234,7 +249,12 @@ func snippetRPC(ctx *context.Context, service string) {
 		if err := snippet_model.Touch(ctx, s.ID); err != nil {
 			log.Error("Touch snippet %d: %v", s.ID, err)
 		}
-		recordSnippetPush(ctx, s, oldID, newID)
+		if recordSnippetPush(ctx, s, oldID, newID) {
+			// a rewritten history leaves objects behind that nothing reaches any more
+			if err := snippet_service.Compact(gitCtx, s.RepoPath()); err != nil {
+				log.Error("Compact snippet %d: %v", s.ID, err)
+			}
+		}
 	}
 }
 
@@ -276,16 +296,17 @@ func recordSnippetGitRead(ctx *context.Context, s *snippet_model.Snippet, n int6
 	}, "|"))
 }
 
-// recordSnippetPush records a push that moved the snippet's branch, as a push to a repository is recorded.
-func recordSnippetPush(ctx *context.Context, s *snippet_model.Snippet, oldID, newID string) {
-	a := audit_model.ActorFromContext(ctx)
-	if a == nil {
-		return
-	}
+// recordSnippetPush records a push that moved the snippet's branch, as a push to a repository is recorded, and
+// reports whether it was forced.
+func recordSnippetPush(ctx *context.Context, s *snippet_model.Snippet, oldID, newID string) bool {
 	forced := false
 	if oldID != "" {
 		_, _, err := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(oldID, newID).RunStdString(&git.RunOpts{Dir: s.RepoPath()})
 		forced = err != nil
+	}
+	a := audit_model.ActorFromContext(ctx)
+	if a == nil {
+		return forced
 	}
 	forcedCount := 0
 	if forced {
@@ -295,4 +316,5 @@ func recordSnippetPush(ctx *context.Context, s *snippet_model.Snippet, oldID, ne
 		"refs":         []map[string]any{{"ref": "refs/heads/main", "old": oldID, "new": newID, "forced": forced}},
 		"forced_count": forcedCount,
 	}, a))
+	return forced
 }

@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -390,6 +392,70 @@ func TestSnippetGit(t *testing.T) {
 				defer test.MockVariableValue(&setting.Snippets.MaxSize, 4000)()
 				assert.Contains(t, push(t, 10, strings.Repeat("a", 1000)), "at most 4000 bytes together")
 			})
+		})
+
+		t.Run("every new commit is checked", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Snippets.MaxSize, 4000)()
+			fresh := createSnippet(t, owner, 2, "Every commit", "private", "a.txt", "a\n")
+			v := snippetGitURL(u, fresh, "user2", userPassword)
+			clone := func(t *testing.T) string {
+				dir := t.TempDir()
+				require.NoError(t, git.Clone(t.Context(), v.String(), dir, git.CloneRepoOptions{}))
+				doGitSetRemoteURL(dir, "origin", v)(t)
+				return dir
+			}
+			t.Run("an earlier commit above the limits", func(t *testing.T) {
+				dir := clone(t)
+				commitSnippetFile(t, dir, "big.txt", strings.Repeat("a", 5000))
+				require.NoError(t, os.Remove(filepath.Join(dir, "big.txt")))
+				commitSnippetFile(t, dir, "a.txt", "small again\n")
+				assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "main"), "at most 4000 bytes together")
+			})
+			t.Run("the new objects together above the limit", func(t *testing.T) {
+				dir := clone(t)
+				for i := range 5 {
+					commitSnippetFile(t, dir, "a.txt", strings.Repeat(strconv.Itoa(i), 1000))
+				}
+				assert.Contains(t, doGitPushTestRepositoryFail(t, dir, "origin", "main"), "may bring at most 4000 bytes")
+			})
+		})
+
+		t.Run("a rewritten history frees its space", func(t *testing.T) {
+			// the repository may take 80000 bytes on disk, the branch 40000
+			defer test.MockVariableValue(&setting.Snippets.MaxSize, 40000)()
+			fresh := createSnippet(t, owner, 2, "Rewritten", "private", "a.txt", "a\n")
+			v := snippetGitURL(u, fresh, "user2", userPassword)
+			dir := t.TempDir()
+			require.NoError(t, git.Clone(t.Context(), v.String(), dir, git.CloneRepoOptions{}))
+			doGitSetRemoteURL(dir, "origin", v)(t)
+			random := func() string {
+				b := make([]byte, 30000) // doesn't compress
+				_, err := rand.Read(b)
+				require.NoError(t, err)
+				return string(b)
+			}
+			commitSnippetFile(t, dir, "big.txt", random())
+			doGitPushTestRepository(dir, "origin", "main")(t)
+			// each push needs room for the old and the new file until the server prunes the old one
+			for range 3 {
+				_, _, err := git.NewCommand(t.Context(), "reset", "--hard", "HEAD~1").RunStdString(&git.RunOpts{Dir: dir})
+				require.NoError(t, err)
+				commitSnippetFile(t, dir, "big.txt", random())
+				doGitPushTestRepository(dir, "origin", "+main")(t)
+			}
+			resp := owner.MakeRequest(t, NewRequest(t, "GET", fresh+"/raw/main/big.txt"), http.StatusOK)
+			assert.Len(t, resp.Body.String(), 30000)
+		})
+
+		t.Run("a repository push never takes the snippet checks", func(t *testing.T) {
+			t.Setenv(private.EnvSnippetLimits, "1:1")
+			r := *u
+			r.Path, r.User = "/user2/repo1.git", url.UserPassword("user2", userPassword)
+			dir := t.TempDir()
+			require.NoError(t, git.Clone(t.Context(), r.String(), dir, git.CloneRepoOptions{}))
+			doGitSetRemoteURL(dir, "origin", &r)(t)
+			commitSnippetFile(t, dir, "env.txt", "not a snippet\n")
+			doGitPushTestRepository(dir, "origin", "HEAD:refs/heads/snippet-env")(t)
 		})
 
 		t.Run("a private snippet is not found for others", func(t *testing.T) {

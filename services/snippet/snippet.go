@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -23,6 +24,7 @@ import (
 	snippet_model "forgejo.org/models/snippet"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
@@ -144,14 +146,49 @@ func Create(ctx context.Context, doer, owner *user_model.User, s *snippet_model.
 		if err := db.WithTx(ctx, func(ctx context.Context) error { return snippet_model.Delete(ctx, s) }); err != nil {
 			log.Error("Delete snippet %d after a failed creation: %v", s.ID, err)
 		}
+		removeEmptyOwnerDir(path)
 		return err
 	}
 	// the owner was deleted meanwhile and took the row: its directory went before this one was made
 	if _, err := snippet_model.GetSnippet(ctx, s.OwnerID, s.ID); errors.Is(err, snippet_model.ErrSnippetNotExist) {
 		removeRepo(path)
+		removeEmptyOwnerDir(path)
 		return err
 	}
 	return nil
+}
+
+// removeEmptyOwnerDir removes the owner's directory of the snippet repository at path if nothing else is in it.
+func removeEmptyOwnerDir(path string) {
+	_ = os.Remove(filepath.Dir(path)) // fails, as it should, while the directory isn't empty
+}
+
+// LockRepo serializes the writes to the repository of snippet id (pushes, web edits and Compact): hold it until
+// the write is done, and do the write with the context it returns.
+func LockRepo(ctx context.Context, id int64) (context.Context, globallock.ReleaseFunc, error) {
+	return globallock.Lock(ctx, "snippet_"+strconv.FormatInt(id, 10))
+}
+
+// Compact removes the objects that nothing reaches any more (a rewritten history, an edit that lost a race), so a
+// snippet at its size limit can shrink again. Hold LockRepo: a write running meanwhile could lose its objects.
+func Compact(ctx context.Context, path string) error {
+	// the reflogs (core.logAllRefUpdates is on) would keep everything a rewrite left behind
+	_, _, err := git.NewCommand(ctx, "-c", "gc.reflogExpire=now", "-c", "gc.reflogExpireUnreachable=now", "gc", "--prune=now", "--quiet").
+		RunStdString(&git.RunOpts{Dir: path})
+	return err
+}
+
+// CompactIfOver runs Compact when the objects of the repository at path take more than limit bytes on disk and
+// returns their size after it. Hold LockRepo.
+func CompactIfOver(ctx context.Context, path string, limit int64) (int64, error) {
+	size, err := objectsSize(path)
+	if err != nil || size <= limit {
+		return size, err
+	}
+	if err := Compact(ctx, path); err != nil {
+		return 0, err
+	}
+	return objectsSize(path)
 }
 
 // Update writes title, description and visibility of s and commits files on lastCommit, the revision the doer
@@ -177,8 +214,13 @@ func Update(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet
 	if !commitIDPattern.MatchString(lastCommit) {
 		return ErrChanged
 	}
+	ctx, release, err := LockRepo(ctx, s.ID)
+	if err != nil {
+		return err
+	}
+	defer release()
 	path := s.RepoPath()
-	if size, err := objectsSize(path); err != nil {
+	if size, err := CompactIfOver(ctx, path, setting.Snippets.MaxSize); err != nil {
 		return err
 	} else if size > setting.Snippets.MaxSize {
 		return ErrInvalid{"snippets.error.repo_full"}
@@ -190,19 +232,15 @@ func Update(ctx context.Context, doer *user_model.User, s *snippet_model.Snippet
 	if err != nil {
 		return err
 	}
-	// the branch moves last in the transaction, so a failed row write leaves no commit behind
-	moved := false
-	err = db.WithTx(ctx, func(ctx context.Context) error {
-		if err := snippet_model.Update(ctx, s); err != nil || commitID == "" {
-			return err
-		}
+	// git runs outside the transaction: the branch moves first (compare-and-swap) and is moved back when the row
+	// can't be written
+	if commitID != "" {
 		if err := updateRef(ctx, path, commitID, lastCommit); err != nil {
 			return err
 		}
-		moved = true
-		return nil
-	})
-	if err != nil && moved {
+	}
+	err = db.WithTx(ctx, func(ctx context.Context) error { return snippet_model.Update(ctx, s) })
+	if err != nil && commitID != "" {
 		if err := updateRef(ctx, path, lastCommit, commitID); err != nil {
 			log.Error("Reset snippet %d to %s after a failed update: %v", s.ID, lastCommit, err)
 		}

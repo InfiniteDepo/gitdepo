@@ -122,7 +122,8 @@ func (r *Revision) EditableFiles() ([]File, error) {
 // Blob returns the file name of the revision's top tree, or nil when there is none.
 func (r *Revision) Blob(name string) *git.Blob {
 	e, err := r.Commit.GetTreeEntryByPath(name)
-	if err != nil || (!e.IsRegular() && !e.IsExecutable()) || !ValidName(name) {
+	// a file above [snippets] MAX_SIZE can't be pushed; one is never served
+	if err != nil || (!e.IsRegular() && !e.IsExecutable()) || !ValidName(name) || e.Size() > setting.Snippets.MaxSize {
 		return nil
 	}
 	return e.Blob()
