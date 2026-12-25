@@ -15,6 +15,8 @@ type ProjectSnapshotParams struct {
 	ProjectID  int64 // take
 	SnapshotID int64 // delete, restore
 	NewProject string
+	// PauseWrites takes the snapshot with the writes of the project's repositories paused (take).
+	PauseWrites bool
 }
 
 // ProjectSnapshot asks the server to take, delete or restore a project snapshot; it returns a summary.

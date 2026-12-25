@@ -97,4 +97,14 @@ func TestLoadProjectSnapshots(t *testing.T) {
 	require.ErrorContains(t, load("PROJECT_SNAPSHOT_INTERVAL = 1h\nPROJECT_SNAPSHOT_RETENTION_DAYS = 8\n"), "keeps 192 snapshots per project")
 	require.ErrorContains(t, load("PROJECT_SNAPSHOT_INTERVAL = 10m\n"), "an hour or more")
 	require.ErrorContains(t, load("PROJECT_SNAPSHOT_RETENTION_DAYS = 0\n"), "an hour or more")
+
+	require.NoError(t, load(""))
+	assert.Zero(t, Backups.ProjectSnapshotWritePause, "crash-consistent by default")
+	assert.Equal(t, 30*time.Second, Backups.ProjectSnapshotWritePauseMaxHold)
+	require.NoError(t, load("PROJECT_SNAPSHOT_WRITE_PAUSE = 5s\nPROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD = 1m\n"))
+	assert.Equal(t, 5*time.Second, Backups.ProjectSnapshotWritePause)
+	assert.Equal(t, time.Minute, Backups.ProjectSnapshotWritePauseMaxHold)
+	for _, bad := range []string{"PROJECT_SNAPSHOT_WRITE_PAUSE = -1s", "PROJECT_SNAPSHOT_WRITE_PAUSE = 2m", "PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD = 0", "PROJECT_SNAPSHOT_WRITE_PAUSE_MAX_HOLD = 6m"} {
+		require.ErrorContains(t, load(bad+"\n"), "PROJECT_SNAPSHOT_WRITE_PAUSE", bad)
+	}
 }

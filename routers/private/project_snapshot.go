@@ -43,8 +43,15 @@ func ProjectSnapshot(ctx *app_context.PrivateContext) {
 		var group *repo_model.RepoGroup
 		if group, err = repo_model.GetRepoGroupByIDAnyOwner(ctx, params.ProjectID); err == nil {
 			var s *repo_model.ProjectSnapshot
-			if s, err = projectsnapshot.Take(auditCtx, group, "manual"); err == nil {
+			opts := projectsnapshot.TakeOptions{Reason: "manual"}
+			if params.PauseWrites {
+				opts.PauseWrites, opts.RequirePause = projectsnapshot.ManualWritePause(), true
+			}
+			if s, err = projectsnapshot.TakeWith(auditCtx, group, opts); err == nil {
 				text = fmt.Sprintf("Took snapshot %d (%s) of project %d: %d repositories", s.ID, s.SnapshotID, group.ID, len(s.Repos))
+				if s.WritesPaused {
+					text += ", writes paused"
+				}
 			}
 		}
 	case "delete":
