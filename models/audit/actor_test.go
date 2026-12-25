@@ -42,6 +42,12 @@ func TestCredentialClaim(t *testing.T) {
 	assert.Equal(t, restricted, audit_model.CredentialFromClaim("access_token:7:r", 3))
 	assert.False(t, audit_model.IsOwnAct(audit_model.WithActor(t.Context(), &audit_model.Actor{Type: audit_model.ActorUser, ID: 3, Credential: audit_model.CredentialFromClaim(audit_model.CredentialClaim(restricted), 3)})))
 	assert.Equal(t, audit_model.CredentialUnknown, audit_model.CredentialFromClaim("access_token:r", 3).Type)
+	agent := audit_model.Credential{Type: audit_model.CredentialAccessToken, ID: 7, OwnerID: 3, Restricted: true, Agent: true}
+	assert.Equal(t, "access_token:7:r:a", audit_model.CredentialClaim(agent))
+	assert.Equal(t, agent, audit_model.CredentialFromClaim("access_token:7:r:a", 3))
+	agent.Restricted = false
+	assert.Equal(t, agent, audit_model.CredentialFromClaim(audit_model.CredentialClaim(agent), 3))
+	assert.False(t, audit_model.CredentialFromClaim("ssh_key:7:a", 3).Agent) // only an access token is an agent
 	for _, s := range []string{"", "x", "access_token", "access_token:0", "access_token:-1", "access_token:x", "ssh_key:1:2", "session:1", "system:1", "cli:1", "reverse_proxy:1", "unknown:1", "runner:1", "bogus:1"} {
 		assert.Equal(t, audit_model.CredentialUnknown, audit_model.CredentialFromClaim(s, 3).Type, s)
 	}

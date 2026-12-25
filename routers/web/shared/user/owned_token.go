@@ -419,9 +419,9 @@ func DeleteOwnedToken(ctx *context.Context, level OwnedTokenLevel) {
 }
 
 // SetOwnedTokenDisabled disables (enable=false) or enables again the token of the form's id of level, the one-click
-// switch of the list; a token of another owner is not found. Enabling gives access back, so it is an own act.
-func SetOwnedTokenDisabled(ctx *context.Context, level OwnedTokenLevel) {
-	enable := ctx.FormBool("enable")
+// switch of the list; a token of another owner is not found. Enabling gives access back, so it is an own act, and it
+// has its own route: disabling stays open, as revoking does, where enabling does not (permissions.CredentialRevokeRoutes).
+func SetOwnedTokenDisabled(ctx *context.Context, level OwnedTokenLevel, enable bool) {
 	if enable {
 		if err := audit_model.CheckOwnAct(ctx); err != nil {
 			ctx.Flash.Error(ctx.Tr("settings.credential_not_own_act"))
@@ -429,7 +429,7 @@ func SetOwnedTokenDisabled(ctx *context.Context, level OwnedTokenLevel) {
 			return
 		}
 	}
-	if err := auth_model.SetOwnedAccessTokenDisabled(ctx, level.Opts, ctx.FormInt64("id"), !enable, ctx.Doer.ID); err != nil {
+	if err := auth_model.SetOwnedAccessTokenDisabled(ctx, level.Opts, ctx.FormInt64("id"), !enable, ctx.Doer.ID, nil); err != nil {
 		if !auth_model.IsErrAccessTokenNotExist(err) {
 			ctx.ServerError("SetOwnedAccessTokenDisabled", err)
 			return

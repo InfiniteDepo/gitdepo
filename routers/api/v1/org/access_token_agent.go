@@ -41,6 +41,8 @@ func EditAccessToken(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/conflict"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 
@@ -88,10 +90,80 @@ func EditProjectAccessToken(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "409":
+	//     "$ref": "#/responses/conflict"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 
 	if owner, ok := projectTokenOwner(ctx); ok {
 		utils.EditOwnedAccessToken(ctx, owner, ctx.ParamsInt64(":token_id"))
+	}
+}
+
+// DisableAccessToken disables an access token of an organization
+func DisableAccessToken(ctx *context.APIContext) {
+	// swagger:operation POST /orgs/{org}/tokens/{id}/disable organization orgDisableAccessToken
+	// ---
+	// summary: Disable an access token of an organization
+	// description: A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.
+	// parameters:
+	// - name: org
+	//   in: path
+	//   description: name of the organization
+	//   type: string
+	//   required: true
+	// - name: id
+	//   in: path
+	//   description: id of the token
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// responses:
+	//   "204":
+	//     "$ref": "#/responses/empty"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+
+	if owner, ok := orgTokenOwner(ctx); ok {
+		utils.DisableOwnedAccessToken(ctx, owner, ctx.ParamsInt64(":id"))
+	}
+}
+
+// DisableProjectAccessToken disables an access token of a project
+func DisableProjectAccessToken(ctx *context.APIContext) {
+	// swagger:operation POST /orgs/{org}/projects/{id}/tokens/{token_id}/disable organization orgProjectDisableAccessToken
+	// ---
+	// summary: Disable an access token of a project
+	// description: A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.
+	// parameters:
+	// - name: org
+	//   in: path
+	//   description: name of the organization
+	//   type: string
+	//   required: true
+	// - name: id
+	//   in: path
+	//   description: id of the project
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// - name: token_id
+	//   in: path
+	//   description: id of the token
+	//   type: integer
+	//   format: int64
+	//   required: true
+	// responses:
+	//   "204":
+	//     "$ref": "#/responses/empty"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+
+	if owner, ok := projectTokenOwner(ctx); ok {
+		utils.DisableOwnedAccessToken(ctx, owner, ctx.ParamsInt64(":token_id"))
 	}
 }

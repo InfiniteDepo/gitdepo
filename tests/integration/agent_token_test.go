@@ -15,6 +15,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/tests"
 
@@ -196,11 +197,96 @@ func TestAgentTokens(t *testing.T) {
 		assert.True(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID}).IsDisabled())
 		page = NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK).Body)
 		assert.Equal(t, 1, page.Find(".access-token-enable").Length())
+		assert.Zero(t, page.Find(fmt.Sprintf(`form[action$="/tokens/disable"]:has(input[value="%d"])`, tok.ID)).Length())
+		// the disable route only disables
 		session.MakeRequest(t, NewRequestWithValues(t, "POST", link+"/tokens/disable", map[string]string{"id": fmt.Sprint(tok.ID), "enable": "true"}), http.StatusSeeOther)
+		assert.True(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID}).IsDisabled())
+		session.MakeRequest(t, NewRequestWithValues(t, "POST", link+"/tokens/enable", map[string]string{"id": fmt.Sprint(tok.ID)}), http.StatusSeeOther)
 		assert.False(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID}).IsDisabled())
 
 		// a member who isn't an owner can't reach it
 		loginUser(t, "user4").MakeRequest(t, NewRequestWithValues(t, "POST", link+"/tokens/disable", map[string]string{"id": fmt.Sprint(tok.ID)}), http.StatusNotFound)
 		assert.False(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID}).IsDisabled())
+	})
+
+	t.Run("package JWTs", func(t *testing.T) {
+		pkgOwner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeReadPackage)
+		resp := MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/orgs/org3/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:package"}, Permission: "read", Agent: true, ExpiresAt: in(30), AllowedIPs: []string{"203.0.113.0/24"},
+		}).AddTokenAuth(pkgOwner), http.StatusCreated)
+		var agent api.AccessToken
+		DecodeJSON(t, resp, &agent)
+		var registry struct {
+			Token string `json:"token"`
+		}
+		mint := NewRequest(t, "GET", "/v2/token")
+		mint.SetBasicAuth("agent", agent.Token) // as docker login sends it
+		DecodeJSON(t, MakeRequest(t, from("203.0.113.9", mint), http.StatusOK), &registry)
+		v2 := func(ip string) int {
+			return MakeRequest(t, from(ip, NewRequest(t, "GET", "/v2/").AddTokenAuth(registry.Token)), NoExpectedStatus).Code
+		}
+		assert.Equal(t, http.StatusOK, v2("203.0.113.9"))
+		// a JWT minted from an allowed address is no good elsewhere
+		assert.Equal(t, http.StatusUnauthorized, v2("198.51.100.1"))
+		// nor once its token is disabled
+		MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/disable", agent.ID)).AddTokenAuth(owner), http.StatusNoContent)
+		assert.Equal(t, http.StatusUnauthorized, v2("203.0.113.9"))
+	})
+
+	// disabling, like revoking, stays possible where nothing else may change: read-only maintenance, an archived org
+	t.Run("disable stays open", func(t *testing.T) {
+		orgTok := create(t, "/api/v1/orgs/org3/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", Agent: true, ExpiresAt: in(30),
+		}, http.StatusCreated)
+		repoTok := create(t, "/api/v1/repos/org3/repo3/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
+		}, http.StatusCreated)
+		webTok := create(t, "/api/v1/orgs/org3/tokens", api.CreateOwnedAccessTokenOption{
+			Name: name(), Scopes: []string{"read:repository"}, Permission: "read", ExpiresAt: in(30),
+		}, http.StatusCreated)
+		disabled := func(id int64) bool {
+			return unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: id}).IsDisabled()
+		}
+		set := func(t *testing.T, tok *api.AccessToken, path string, v bool) {
+			t.Helper()
+			row := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: tok.ID})
+			opts := auth_model.FindOwnedAccessTokensOptions{OwnerType: row.OwnerType, OwnerID: row.OwnerID}
+			require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(audit_model.WithSystem(db.DefaultContext, "test"), opts, tok.ID, v, 2, nil), path)
+		}
+		session := loginUser(t, "user2")
+		check := func(t *testing.T) {
+			set(t, orgTok, "org", false)
+			set(t, repoTok, "repo", false)
+			set(t, webTok, "web", true)
+
+			// enabling and changing the allow-list stay refused
+			resp := MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d", orgTok.ID), api.EditOwnedAccessTokenOption{AllowedIPs: &[]string{"10.0.0.0/8"}}).AddTokenAuth(owner), NoExpectedStatus)
+			assert.NotEqual(t, http.StatusOK, resp.Code)
+			assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: orgTok.ID}).AllowedIPs)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/keys/tokens/enable", map[string]string{"id": fmt.Sprint(webTok.ID)}), NoExpectedStatus)
+			assert.True(t, disabled(webTok.ID), "enabling is refused")
+
+			// the page shows the disable button, never the enable button
+			page := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/org/org3/settings/keys"), http.StatusOK).Body)
+			assert.Positive(t, page.Find(".access-token-disable").Length())
+			assert.Zero(t, page.Find(".access-token-enable").Length())
+
+			MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/orgs/org3/tokens/%d/disable", orgTok.ID)).AddTokenAuth(owner), http.StatusNoContent)
+			MakeRequest(t, NewRequest(t, "POST", fmt.Sprintf("/api/v1/repos/org3/repo3/tokens/%d/disable", repoTok.ID)).AddTokenAuth(owner), http.StatusNoContent)
+			assert.True(t, disabled(orgTok.ID))
+			assert.True(t, disabled(repoTok.ID))
+			set(t, webTok, "web", false)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/org/org3/settings/keys/tokens/disable", map[string]string{"id": fmt.Sprint(webTok.ID)}), http.StatusSeeOther)
+			assert.True(t, disabled(webTok.ID))
+		}
+		t.Run("maintenance", func(t *testing.T) {
+			defer setMaintenance(t, setting.MaintenanceReadOnly, time.Time{})()
+			check(t)
+		})
+		t.Run("archived organization", func(t *testing.T) {
+			archiveOrg3(t, false)
+			defer MakeRequest(t, NewRequest(t, "POST", "/api/v1/orgs/org3/unarchive").AddTokenAuth(orgArchiveToken(t, "user2")), http.StatusNoContent)
+			check(t)
+		})
 	})
 }

@@ -410,6 +410,24 @@ func DeleteOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id i
 	ctx.Status(http.StatusNoContent)
 }
 
+// DisableOwnedAccessToken disables an access token of an organization, a project or a repository, as the disable of
+// EditOwnedAccessToken. It is its own route so that it stays open, as revoking does, where enabling does not
+// (permissions.CredentialRevokeRoutes).
+func DisableOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id int64) {
+	if !mayManageOwnedTokens(ctx) {
+		return
+	}
+	if err := auth_model.SetOwnedAccessTokenDisabled(ctx, owner.opts(), id, true, ctx.Doer().ID, nil); err != nil {
+		if auth_model.IsErrAccessTokenNotExist(err) {
+			ctx.NotFound()
+		} else {
+			ctx.InternalServerError(err)
+		}
+		return
+	}
+	ctx.Status(http.StatusNoContent)
+}
+
 // EditOwnedAccessToken disables or enables an access token of an organization, a project or a repository, or
 // replaces its IP allow-list; a token of another owner is not found. Disabling is always allowed to whoever manages
 // the tokens; enabling or changing the allow-list gives access back, so it is an own act, and a token doing it must
@@ -447,17 +465,20 @@ func EditOwnedAccessToken(ctx *context.APIContext, owner OwnedTokenOwner, id int
 	}
 	err := db.WithTx(ctx, func(txCtx stdctx.Context) error {
 		if has, v := allowedIPs.Get(); has {
-			if err := auth_model.SetOwnedAccessTokenAllowedIPs(txCtx, owner.opts(), id, v); err != nil {
+			if err := auth_model.SetOwnedAccessTokenAllowedIPs(txCtx, owner.opts(), id, v, t); err != nil {
 				return err
 			}
 		}
 		if form.Disabled != nil {
-			return auth_model.SetOwnedAccessTokenDisabled(txCtx, owner.opts(), id, *form.Disabled, ctx.Doer().ID)
+			return auth_model.SetOwnedAccessTokenDisabled(txCtx, owner.opts(), id, *form.Disabled, ctx.Doer().ID, t)
 		}
 		return nil
 	})
 	if auth_model.IsErrAccessTokenNotExist(err) {
 		ctx.NotFound()
+		return
+	} else if errors.Is(err, auth_model.ErrAccessTokenChanged) {
+		ctx.Error(http.StatusConflict, "", "the token changed meanwhile, read it again")
 		return
 	} else if err != nil {
 		ctx.InternalServerError(err)

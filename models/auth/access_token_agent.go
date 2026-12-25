@@ -34,6 +34,9 @@ var (
 	ErrAllowedIPs = errors.New("invalid IP allow-list")
 )
 
+// ErrAccessTokenChanged is returned when a token changed after the caller read the row it decided on.
+var ErrAccessTokenChanged = errors.New("access token changed meanwhile")
+
 // ErrAccessTokenDisabled is the refusal of a disabled token.
 type ErrAccessTokenDisabled struct {
 	ID   int64
@@ -60,7 +63,10 @@ func (t *AccessToken) IsDisabled() bool {
 }
 
 // ParseAllowedIPs returns the stored form of an IP allow-list: each entry an address or a prefix ("10.0.0.0/8",
-// "2001:db8::/32"), masked and deduplicated, joined by commas; "" for an empty list (any address).
+// "2001:db8::/32"), masked and deduplicated, joined by commas; "" for an empty list (any address). Clients and
+// entries are compared as IPv4 when they are IPv4-mapped (::ffff:1.2.3.4 is 1.2.3.4), so an IPv6 entry matches only
+// IPv6 clients, and one shorter than /96 that covers the mapped range (::/0) is refused: it could never match the
+// IPv4 clients it seems to include.
 func ParseAllowedIPs(entries []string) (string, error) {
 	if len(entries) > MaxAllowedIPs {
 		return "", fmt.Errorf("%w: at most %d entries", ErrAllowedIPs, MaxAllowedIPs)
@@ -84,8 +90,12 @@ func ParseAllowedIPs(entries []string) (string, error) {
 			}
 			p = netip.PrefixFrom(a, a.BitLen())
 		}
+		if p.Bits() < 96 && p.Masked().Contains(mappedIPv4) {
+			// IPv4 clients are matched as IPv4 (AllowsIP unmaps them), so such an entry would never match them
+			return "", fmt.Errorf("%w: %q covers IPv4-mapped addresses, list IPv4 ranges as IPv4", ErrAllowedIPs, util.StripControl(e))
+		}
 		if p.Addr().Is4In6() {
-			p = netip.PrefixFrom(p.Addr().Unmap(), max(p.Bits()-96, 0))
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
 		}
 		if s := p.Masked().String(); !slices.Contains(out, s) {
 			out = append(out, s)
@@ -93,6 +103,9 @@ func ParseAllowedIPs(entries []string) (string, error) {
 	}
 	return strings.Join(out, ","), nil
 }
+
+// mappedIPv4 is the start of the IPv4-mapped range ::ffff:0:0/96.
+var mappedIPv4 = netip.AddrFrom16([16]byte{10: 0xff, 11: 0xff})
 
 // AllowedIPList returns the entries of the token's IP allow-list, none when every address is allowed.
 func (t *AccessToken) AllowedIPList() []string {
@@ -129,14 +142,18 @@ func ValidateAgent(t *AccessToken) error {
 }
 
 // SetOwnedAccessTokenDisabled disables (or enables again) the token with the ID of the owner opts names, and records
-// it; a token already in that state is left as it is and nothing is recorded. doerID is who did it.
-func SetOwnedAccessTokenDisabled(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, disabled bool, doerID int64) error {
+// it; a token already in that state is left as it is and nothing is recorded. doerID is who did it. With prior (the
+// row the caller's checks used) it returns ErrAccessTokenChanged when the token's disabled state differs from it.
+func SetOwnedAccessTokenDisabled(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, disabled bool, doerID int64, prior *AccessToken) error {
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		t := &AccessToken{}
 		if has, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).Get(t); err != nil {
 			return err
 		} else if !has {
 			return ErrAccessTokenNotExist{}
+		}
+		if prior != nil && t.DisabledUnix != prior.DisabledUnix {
+			return ErrAccessTokenChanged
 		}
 		if t.IsDisabled() == disabled {
 			return nil
@@ -157,8 +174,9 @@ func SetOwnedAccessTokenDisabled(ctx context.Context, opts FindOwnedAccessTokens
 }
 
 // SetOwnedAccessTokenAllowedIPs replaces the IP allow-list (stored form, see ParseAllowedIPs) of the token with the ID
-// of the owner opts names, and records the change; an unchanged list records nothing.
-func SetOwnedAccessTokenAllowedIPs(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, allowedIPs string) error {
+// of the owner opts names, and records the change; an unchanged list records nothing. With prior it returns
+// ErrAccessTokenChanged when the stored list differs from prior's.
+func SetOwnedAccessTokenAllowedIPs(ctx context.Context, opts FindOwnedAccessTokensOptions, id int64, allowedIPs string, prior *AccessToken) error {
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		t := &AccessToken{}
 		if has, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).Get(t); err != nil {
@@ -166,12 +184,17 @@ func SetOwnedAccessTokenAllowedIPs(ctx context.Context, opts FindOwnedAccessToke
 		} else if !has {
 			return ErrAccessTokenNotExist{}
 		}
+		if prior != nil && t.AllowedIPs != prior.AllowedIPs {
+			return ErrAccessTokenChanged
+		}
 		if t.AllowedIPs == allowedIPs {
 			return nil
 		}
-		if _, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ?", id).
+		if cnt, err := db.GetEngine(ctx).Where(opts.ToConds()).And("id = ? AND allowed_ips = ?", id, t.AllowedIPs).
 			Cols("allowed_ips").NoAutoTime().Update(&AccessToken{AllowedIPs: allowedIPs}); err != nil {
 			return err
+		} else if cnt != 1 {
+			return ErrAccessTokenChanged
 		}
 		before := t.AllowedIPList()
 		t.AllowedIPs = allowedIPs

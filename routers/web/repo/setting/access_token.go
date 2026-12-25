@@ -43,9 +43,14 @@ func AccessTokenRotate(ctx *context.Context) {
 	}
 }
 
-// AccessTokenDisable disables or enables again an access token of the repository
+// AccessTokenDisable disables an access token of the repository
 func AccessTokenDisable(ctx *context.Context) {
-	user.SetOwnedTokenDisabled(ctx, repoTokenLevel(ctx))
+	user.SetOwnedTokenDisabled(ctx, repoTokenLevel(ctx), false)
+}
+
+// AccessTokenEnable enables again a disabled access token of the repository
+func AccessTokenEnable(ctx *context.Context) {
+	user.SetOwnedTokenDisabled(ctx, repoTokenLevel(ctx), true)
 }
 
 // AccessTokenDelete revokes an access token of the repository

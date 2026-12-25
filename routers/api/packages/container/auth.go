@@ -4,6 +4,7 @@
 package container
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -67,6 +68,9 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 	u, err := user_model.GetPossibleUserByID(req.Context(), uid)
 	if err != nil {
 		return &auth.AuthenticationError{Error: fmt.Errorf("container auth GetPossibleUserByID: %w", err)}
+	}
+	if !packages.TokenBotAllowed(req, u) {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: errors.New("container auth: token not usable from this address")}
 	}
 
 	return &auth.AuthenticationSuccess{Result: &containerAuthenticationResult{user: u, scope: authScope, cred: cred}}

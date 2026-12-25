@@ -13,6 +13,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/httplib"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
@@ -85,4 +86,10 @@ func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenSc
 	}
 
 	return c.UserID, c.Scope, c.Cred, nil
+}
+
+// TokenBotAllowed tells whether a package JWT resolved to u may still be used. For an access token identity its token
+// must still be usable (a JWT outlives a disable) and allow the client's address (a JWT travels).
+func TokenBotAllowed(req *http.Request, u *user_model.User) bool {
+	return !u.IsAccessTokenBot() || (u.BotToken.IsUsable() && u.BotToken.AllowsIP(httplib.ClientIP(req)))
 }

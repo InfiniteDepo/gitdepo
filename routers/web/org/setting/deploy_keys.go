@@ -242,9 +242,14 @@ func AccessTokenRotate(ctx *context.Context) {
 	}
 }
 
-// AccessTokenDisable disables or enables again an access token of the organization or of its project
+// AccessTokenDisable disables an access token of the organization or of its project
 func AccessTokenDisable(ctx *context.Context) {
-	user.SetOwnedTokenDisabled(ctx, ownedTokenLevel(ctx))
+	user.SetOwnedTokenDisabled(ctx, ownedTokenLevel(ctx), false)
+}
+
+// AccessTokenEnable enables again a disabled access token of the organization or of its project
+func AccessTokenEnable(ctx *context.Context) {
+	user.SetOwnedTokenDisabled(ctx, ownedTokenLevel(ctx), true)
 }
 
 // AccessTokenDelete revokes an access token of the organization or of its project

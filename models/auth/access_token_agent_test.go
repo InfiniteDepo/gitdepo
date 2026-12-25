@@ -26,13 +26,15 @@ func TestParseAllowedIPs(t *testing.T) {
 		"2001:db8::1/32":                  "2001:db8::/32",
 		"::ffff:192.0.2.1":                "192.0.2.1/32",
 		"::ffff:192.0.2.0/120":            "192.0.2.0/24",
+		"::ffff:0:0/96":                   "0.0.0.0/0",
+		"2000::/3":                        "2000::/3",
 		"203.0.113.7,2001:db8::7,1.2.3.4": "203.0.113.7/32,2001:db8::7/128,1.2.3.4/32",
 	} {
 		got, err := auth_model.ParseAllowedIPs(strings.Split(in, ","))
 		require.NoError(t, err, in)
 		assert.Equal(t, want, got, in)
 	}
-	for _, in := range []string{"localhost", "10.0.0.0/33", "fe80::1%eth0", "1.2.3", "*"} {
+	for _, in := range []string{"localhost", "10.0.0.0/33", "fe80::1%eth0", "1.2.3", "*", "::/0", "::/64", "::ffff:1.2.3.4/64", "::ffff:0:0/95"} {
 		_, err := auth_model.ParseAllowedIPs([]string{in})
 		require.ErrorIs(t, err, auth_model.ErrAllowedIPs, in)
 	}
@@ -72,9 +74,9 @@ func TestDisableOwnedAccessToken(t *testing.T) {
 	secret := token.Token
 
 	other := auth_model.FindOwnedAccessTokensOptions{OwnerType: auth_model.AccessTokenOwnerOrg, OwnerID: 6}
-	require.ErrorAs(t, auth_model.SetOwnedAccessTokenDisabled(ctx, other, token.ID, true, 2), &auth_model.ErrAccessTokenNotExist{}, "another organization's token is not found")
+	require.ErrorAs(t, auth_model.SetOwnedAccessTokenDisabled(ctx, other, token.ID, true, 2, nil), &auth_model.ErrAccessTokenNotExist{}, "another organization's token is not found")
 
-	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, true, 2))
+	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, true, 2, nil))
 	got := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID})
 	assert.True(t, got.IsDisabled())
 	assert.EqualValues(t, 2, got.DisabledByID)
@@ -82,24 +84,36 @@ func TestDisableOwnedAccessToken(t *testing.T) {
 	_, err := auth_model.GetAccessTokenBySHA(t.Context(), secret)
 	require.True(t, auth_model.IsErrAccessTokenDisabled(err), "%v", err)
 	// disabling twice changes nothing
-	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, true, 5))
+	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, true, 5, nil))
 	assert.EqualValues(t, 2, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID}).DisabledByID)
 
-	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, false, 2))
+	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, false, 2, nil))
 	got = unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID})
 	assert.False(t, got.IsDisabled())
 	assert.Zero(t, got.DisabledByID)
 	_, err = auth_model.GetAccessTokenBySHA(t.Context(), secret)
 	require.NoError(t, err)
 
-	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "10.0.0.0/8"))
+	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "10.0.0.0/8", nil))
 	assert.Equal(t, "10.0.0.0/8", unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID}).AllowedIPs)
-	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, ""))
+	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "", nil))
 	assert.Empty(t, unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID}).AllowedIPs)
 
-	assert.Equal(t, 1, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.disabled", TargetID: token.ID}))
-	assert.Equal(t, 1, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.enabled", TargetID: token.ID}))
-	assert.Equal(t, 2, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.updated", TargetID: token.ID}))
+	// a change made after the caller read the row refuses the caller's change (its checks used the old row)
+	stale := unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID})
+	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "10.0.0.0/8", nil))
+	require.ErrorIs(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "", stale), auth_model.ErrAccessTokenChanged)
+	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, true, 2, nil))
+	require.ErrorIs(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, false, 2, stale), auth_model.ErrAccessTokenChanged)
+	got = unittest.AssertExistsAndLoadBean(t, &auth_model.AccessToken{ID: token.ID})
+	assert.True(t, got.IsDisabled())
+	assert.Equal(t, "10.0.0.0/8", got.AllowedIPs)
+	require.NoError(t, auth_model.SetOwnedAccessTokenDisabled(ctx, opts, token.ID, false, 2, got))
+	require.NoError(t, auth_model.SetOwnedAccessTokenAllowedIPs(ctx, opts, token.ID, "", got))
+
+	assert.Equal(t, 2, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.disabled", TargetID: token.ID}))
+	assert.Equal(t, 2, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.enabled", TargetID: token.ID}))
+	assert.Equal(t, 4, unittest.GetCount(t, &audit_model.Entry{Action: "credential.access_token.updated", TargetID: token.ID}))
 	created := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "credential.access_token.created", TargetID: token.ID})
 	assert.Contains(t, created.Data, `"agent":true`)
 }

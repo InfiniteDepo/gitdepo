@@ -92,7 +92,8 @@ func (a *Actor) SetSudo(id int64, name string) {
 }
 
 // CredentialClaim is the "type:id" a JWT carries for the credential that minted it, "" for one that must not be
-// carried (unknown, session, system, cli, reverse proxy). A restricted credential gets ":r", so the JWT stays no own act.
+// carried (unknown, session, system, cli, reverse proxy). A restricted credential gets ":r", so the JWT stays no own act,
+// and an agent token ":a", so entries made with the JWT still name the agent.
 func CredentialClaim(c Credential) string {
 	if !claimTypes[c.Type] {
 		return ""
@@ -101,10 +102,16 @@ func CredentialClaim(c Credential) string {
 	if c.Restricted {
 		s += restrictedClaim
 	}
+	if c.Agent {
+		s += agentClaim
+	}
 	return s
 }
 
-const restrictedClaim = ":r"
+const (
+	restrictedClaim = ":r"
+	agentClaim      = ":a"
+)
 
 var claimTypes = map[string]bool{
 	CredentialAccessToken: true, CredentialOAuth2Grant: true, CredentialAuthorizedIntegration: true, CredentialSSHKey: true,
@@ -115,6 +122,7 @@ var claimTypes = map[string]bool{
 // CredentialFromClaim reads CredentialClaim back. The claim is server-signed, so it needs no lookup; anything but an
 // allowed type with a positive ID (password: ID 0) is unknown.
 func CredentialFromClaim(s string, ownerID int64) Credential {
+	s, agent := strings.CutSuffix(s, agentClaim)
 	s, restricted := strings.CutSuffix(s, restrictedClaim)
 	typ, idText, ok := strings.Cut(s, ":")
 	id, err := strconv.ParseInt(idText, 10, 64)
@@ -124,7 +132,7 @@ func CredentialFromClaim(s string, ownerID int64) Credential {
 	if typ == CredentialPassword {
 		id = 0
 	}
-	return Credential{Type: typ, ID: id, OwnerID: ownerID, Restricted: restricted}
+	return Credential{Type: typ, ID: id, OwnerID: ownerID, Restricted: restricted, Agent: agent && typ == CredentialAccessToken}
 }
 
 type actorKey struct{}

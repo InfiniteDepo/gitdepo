@@ -154,15 +154,15 @@
 							{{svg "octicon-sync" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.rotate"}}
 						</button>
 						{{end}}
-						{{if not $readOnly}}
+						{{if not $t.IsDisabled}}
 						<form class="tw-inline" action="{{$.OwnedTokensLink}}/disable" method="post">
 							<input type="hidden" name="id" value="{{$t.ID}}">
-							{{if $t.IsDisabled}}
-								<input type="hidden" name="enable" value="true">
-								<button class="ui tiny button access-token-enable">{{svg "octicon-play" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.enable"}}</button>
-							{{else}}
-								<button class="ui tiny button access-token-disable">{{svg "octicon-stop" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.disable"}}</button>
-							{{end}}
+							<button class="ui tiny button access-token-disable">{{svg "octicon-stop" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.disable"}}</button>
+						</form>
+						{{else if not $readOnly}}
+						<form class="tw-inline" action="{{$.OwnedTokensLink}}/enable" method="post">
+							<input type="hidden" name="id" value="{{$t.ID}}">
+							<button class="ui tiny button access-token-enable">{{svg "octicon-play" 16 "tw-mr-1"}}{{ctx.Locale.Tr "owned_token.enable"}}</button>
 						</form>
 						{{end}}
 						<button class="ui red tiny button delete-button" data-modal-id="revoke-access-token" data-url="{{$.OwnedTokensLink}}/delete" data-id="{{$t.ID}}" data-name="{{$t.Name}}">
