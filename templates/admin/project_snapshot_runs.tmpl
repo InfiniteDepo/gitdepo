@@ -28,6 +28,7 @@
 								<td>
 									{{if .Wiki}}<span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.wiki"}}</span>{{end}}
 									{{if .PullRefs}}<span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.pull_refs" .PullRefs}}</span>{{end}}
+									{{if .ForkPullRefs}}<span class="ui small label">{{ctx.Locale.Tr "admin.project_snapshots.fork_pull_refs" (len .ForkPullRefs)}}</span>{{end}}
 								</td>
 							</tr>
 						{{end}}

@@ -33,6 +33,9 @@ type RestoreProjectSnapshotOption struct {
 	NewProject string `json:"new_project"`
 	// run every check and report what a restore would do, changing nothing
 	DryRun bool `json:"dry_run"`
+	// restore each repository's wiki too; off by default, since a secret purge doesn't cover wikis and the
+	// snapshot's copy of a wiki may hold history removed since
+	Wikis bool `json:"wikis"`
 }
 
 // ProjectRestoreRun is a restore (or dry run) of a project snapshot that runs in the background
@@ -58,7 +61,7 @@ type ProjectRestoreRun struct {
 // ProjectRestoreReport is what a project restore did with each repository of the snapshot
 type ProjectRestoreReport struct {
 	// the project restored into; 0 for a dry run into a new project
-	ProjectID int64                    `json:"group_id"`
+	ProjectID int64                    `json:"project_id"`
 	DryRun    bool                     `json:"dry_run,omitempty"`
 	Repos     []*ProjectRestoreOutcome `json:"repos"`
 }
@@ -78,4 +81,6 @@ type ProjectRestoreOutcome struct {
 	Wiki bool `json:"wiki,omitempty"`
 	// pull request refs (refs/pull/<n>/head) restored for pull requests that still exist
 	PullRefs int `json:"pull_refs,omitempty"`
+	// pull requests (by number) from forks whose refs a restore into a new project leaves out
+	ForkPullRefs []int64 `json:"fork_pull_refs,omitempty"`
 }

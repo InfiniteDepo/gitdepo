@@ -60,6 +60,13 @@ func FailInterruptedProjectRestoreRuns(ctx context.Context, groupID int64) error
 	return err
 }
 
+// FailProjectRestoreRun marks a run failed with a short error, leaving its report as it is.
+func FailProjectRestoreRun(ctx context.Context, id int64, reason string) error {
+	_, err := db.GetEngine(ctx).ID(id).Cols("status", "error", "updated_unix").
+		Update(&ProjectRestoreRun{Status: ProjectRestoreFailed, Error: reason, UpdatedUnix: timeutil.TimeStampNow()})
+	return err
+}
+
 // GetProjectRestoreRun returns a run of a project by ID.
 func GetProjectRestoreRun(ctx context.Context, groupID, id int64) (*ProjectRestoreRun, error) {
 	r := new(ProjectRestoreRun)

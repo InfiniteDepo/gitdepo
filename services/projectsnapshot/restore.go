@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
+	pull_service "forgejo.org/services/pull"
 	"forgejo.org/services/repobundle"
 	repo_service "forgejo.org/services/repository"
 )
@@ -33,6 +35,9 @@ type RestoreOptions struct {
 	SnapshotID int64
 	// NewProject restores into a new project of this name in the snapshot's organization; "" restores in place.
 	NewProject string
+	// Wikis restores each repository's wiki from the snapshot too. Off by default: a secret purge doesn't cover wikis,
+	// so the snapshot's copy of a wiki may hold history removed since.
+	Wikis bool
 	// DryRun runs every check (fsck included) and reports what a restore would do, changing nothing.
 	DryRun bool
 	// Progress, if set, is called with the report as it grows: after the checks and after each repository.
@@ -69,11 +74,13 @@ type Outcome struct {
 	Wiki bool `json:"wiki,omitempty"`
 	// PullRefs is the number of pull request refs (refs/pull/<n>/head) restored for pull requests that still exist.
 	PullRefs int `json:"pull_refs,omitempty"`
+	// ForkPullRefs are the pull requests (by number) from forks whose refs a restore into a new project leaves out.
+	ForkPullRefs []int64 `json:"fork_pull_refs,omitempty"`
 }
 
 // Report is the result of Restore.
 type Report struct {
-	GroupID int64      `json:"group_id"`
+	GroupID int64      `json:"project_id"`
 	DryRun  bool       `json:"dry_run,omitempty"`
 	Repos   []*Outcome `json:"repos"`
 }
@@ -98,6 +105,9 @@ func (r *Report) Lines() []string {
 		}
 		if o.PullRefs > 0 {
 			line += fmt.Sprintf(", %d pull request refs", o.PullRefs)
+		}
+		if len(o.ForkPullRefs) > 0 {
+			line += fmt.Sprintf(", refs of %d pull requests from forks left out", len(o.ForkPullRefs))
 		}
 		lines = append(lines, line)
 	}
@@ -125,10 +135,12 @@ type checked struct {
 // (forced), one deleted since is created again under its name; one added since is left as it is. In both modes one
 // that moved out of the project (its live copy is elsewhere), is in the trash, is a mirror, or was purged since the
 // snapshot was started is skipped; into a new project, one archived now is created archived. The repositories being restored are read-only meanwhile: their write
-// locks are held exclusively for the whole restore, and every check runs again once they are held. A repository's
-// wiki goes with it (skipped with it), and so do the refs/pull/<n>/head of its pull requests that still exist (into a
-// new project: of the live repository's); LFS objects, issues and pull request rows stay as they are (pull requests:
-// services/pullexport). One restore of a project's snapshots runs at a time (ErrRestoreRunning).
+// locks are held exclusively for the whole restore, and every check runs again once they are held. With opts.Wikis a
+// repository's wiki goes with it (skipped with it). The refs/pull/<n>/head of its pull requests that still exist come
+// back too (into a new project: of the live repository's pull requests from the repository itself, not from forks),
+// and in place the pull requests are then updated as after a push of each restored branch; LFS objects, issues and
+// pull request rows stay as they are (pull requests: services/pullexport). One restore of a project's snapshots runs
+// at a time (ErrRestoreRunning).
 func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*Report, error) {
 	if setting.GetMaintenance(ctx).ReadOnly() {
 		return nil, ErrReadOnly
@@ -145,7 +157,11 @@ func Restore(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*
 		return nil, err
 	}
 	defer release()
-	return restore(held, doer, s, opts)
+	report, err := restore(held, doer, s, opts)
+	if err != nil && report != nil {
+		err = fmt.Errorf("%w; so far:\n%s", err, strings.Join(report.Lines(), "\n"))
+	}
+	return report, err
 }
 
 // restore is Restore with the project's restore lock held.
@@ -197,7 +213,9 @@ func restore(ctx context.Context, doer *user_model.User, s *repo_model.ProjectSn
 		if _, stderr, err := git.NewCommand(ctx, "fsck", "--connectivity-only", "--no-dangling").RunStdString(&git.RunOpts{Dir: c.src}); err != nil {
 			return nil, fmt.Errorf("repository %d (%s) in snapshot %d is damaged: %w", e.ID, e.Name, s.ID, git.ConcatenateError(err, stderr))
 		}
-		if c.wikiSrc, err = wikiCopy(ctx, realRoot, e.Folder); err != nil {
+		if !opts.Wikis {
+			// left as it is
+		} else if c.wikiSrc, err = wikiCopy(ctx, realRoot, e.Folder); err != nil {
 			return nil, fmt.Errorf("the wiki of repository %d (%s) in snapshot %d: %w", e.ID, e.Name, s.ID, err)
 		}
 		todo = append(todo, c)
@@ -286,10 +304,14 @@ func restore(ctx context.Context, doer *user_model.User, s *repo_model.ProjectSn
 		run = append(run, c)
 	}
 	for _, c := range run {
+		// read-only maintenance switched on meanwhile: stop before the next repository
+		if setting.GetMaintenance(held).ReadOnly() {
+			return report, ErrReadOnly
+		}
 		err := restoreOne(held, doer, owner, group, s, c)
 		progress(report)
 		if err != nil {
-			return report, fmt.Errorf("repository %d (%s): %w; so far:\n%s", c.entry.ID, c.entry.Name, err, strings.Join(report.Lines(), "\n"))
+			return report, fmt.Errorf("repository %d (%s): %w", c.entry.ID, c.entry.Name, err)
 		}
 	}
 	return report, nil
@@ -449,7 +471,7 @@ func purgedIn(ctx context.Context, s *repo_model.ProjectSnapshot, repoID int64) 
 
 // restoreOne fills one repository from its copy in the snapshot, creating it first when needed.
 func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_model.RepoGroup, s *repo_model.ProjectSnapshot, c *checked) error {
-	pullRefs, err := snapshotPullRefs(ctx, c.src, c.pullRepoID())
+	pullRefs, forks, err := snapshotPullRefs(ctx, c.src, c.pullRepoID(), c.target == nil)
 	if err != nil {
 		return err
 	}
@@ -458,6 +480,10 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	}}
 	if c.target != nil {
 		c.out.Result = "partly restored" // until every step is done
+		before, err := branchTips(ctx, c.target.RepoPath())
+		if err != nil {
+			return err
+		}
 		if err := restoreWiki(ctx, c.target, c.wikiSrc); err != nil {
 			return err
 		}
@@ -465,6 +491,9 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 			return err
 		}
 		if err := writePullRefs(ctx, c.target.RepoPath(), c.src, pullRefs); err != nil {
+			return err
+		}
+		if err := syncPulls(ctx, doer, c.target, before); err != nil {
 			return err
 		}
 		c.out.Result, c.out.Wiki, c.out.PullRefs = "restored", c.wikiSrc != "", len(pullRefs)
@@ -491,7 +520,7 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 			return writePullRefs(ctx, repo.RepoPath(), c.src, pullRefs)
 		})
 	}
-	c.out.Wiki, c.out.PullRefs = c.wikiSrc != "", len(pullRefs)
+	c.out.Wiki, c.out.PullRefs, c.out.ForkPullRefs = c.wikiSrc != "", len(pullRefs), forks
 	if err == nil && c.archive {
 		err = repo_service.SetArchiveRepoState(ctx, repo, true)
 	}
@@ -506,7 +535,7 @@ func restoreOne(ctx context.Context, doer, owner *user_model.User, group *repo_m
 	if err == nil && !purged {
 		return nil
 	}
-	c.out.Result, c.out.Reason, c.out.Wiki, c.out.PullRefs = "not restored", "", false, 0
+	c.out.Result, c.out.Reason, c.out.Wiki, c.out.PullRefs, c.out.ForkPullRefs = "not restored", "", false, 0, nil
 	if purged {
 		c.out.Result, c.out.Reason = "skipped", "purged"
 	}
@@ -530,7 +559,7 @@ func (c *checked) pullRepoID() int64 {
 
 // preview fills the outcome a dry run reports: what the restore would do after these checks.
 func (c *checked) preview(ctx context.Context) error {
-	refs, err := snapshotPullRefs(ctx, c.src, c.pullRepoID())
+	refs, forks, err := snapshotPullRefs(ctx, c.src, c.pullRepoID(), c.target == nil)
 	if err != nil {
 		return err
 	}
@@ -538,7 +567,7 @@ func (c *checked) preview(ctx context.Context) error {
 	if c.target != nil {
 		c.out.Result = "restored"
 	}
-	c.out.Wiki, c.out.PullRefs = c.wikiSrc != "", len(refs)
+	c.out.Wiki, c.out.PullRefs, c.out.ForkPullRefs = c.wikiSrc != "", len(refs), forks
 	return nil
 }
 
@@ -598,32 +627,91 @@ func restoreWiki(ctx context.Context, repo *repo_model.Repository, src string) e
 }
 
 // snapshotPullRefs returns the refs/pull/<n>/head of the copy at src whose pull request <n> still exists in the
-// repository repoID, sorted; none for repoID 0.
-func snapshotPullRefs(ctx context.Context, src string, repoID int64) ([]string, error) {
+// repository repoID, sorted; none for repoID 0. With sameRepoOnly (a restore into a new project, which has none of the
+// forks) only pull requests whose head is in repoID itself count; the numbers of the others are returned as forks.
+func snapshotPullRefs(ctx context.Context, src string, repoID int64, sameRepoOnly bool) (refs []string, forks []int64, err error) {
 	if repoID == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var indexes []int64
-	if err := db.GetEngine(ctx).Table("issue").Where("repo_id = ? AND is_pull = ?", repoID, true).Cols("index").Find(&indexes); err != nil {
-		return nil, err
+	var pulls []struct {
+		Index      int64
+		HeadRepoID int64
 	}
-	if len(indexes) == 0 {
-		return nil, nil
+	if err := db.GetEngine(ctx).Table("issue").Join("INNER", "pull_request", "pull_request.issue_id = issue.id").
+		Where("issue.repo_id = ? AND issue.is_pull = ?", repoID, true).
+		Cols("issue.`index`", "pull_request.head_repo_id").Find(&pulls); err != nil {
+		return nil, nil, err
+	}
+	if len(pulls) == 0 {
+		return nil, nil, nil
+	}
+	same := make(map[int64]bool, len(pulls))
+	for _, p := range pulls {
+		same[p.Index] = p.HeadRepoID == repoID
 	}
 	out, stderr, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname)").AddDynamicArguments(git.PullPrefix).
 		RunStdString(&git.RunOpts{Dir: src})
 	if err != nil {
-		return nil, git.ConcatenateError(err, stderr)
+		return nil, nil, git.ConcatenateError(err, stderr)
 	}
-	var refs []string
 	for ref := range strings.FieldsSeq(out) {
-		n, ok := strings.CutSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head")
-		if index, err := strconv.ParseInt(n, 10, 64); ok && err == nil && slices.Contains(indexes, index) {
+		index, ok := pullRefIndex(ref)
+		isSame, exists := same[index]
+		switch {
+		case !ok || !exists:
+		case sameRepoOnly && !isSame:
+			forks = append(forks, index)
+		default:
 			refs = append(refs, ref)
 		}
 	}
 	slices.Sort(refs)
-	return refs, nil
+	slices.Sort(forks)
+	return refs, forks, nil
+}
+
+// pullRefIndex returns n of refs/pull/<n>/head, written canonically (decimal, no sign, no leading zeros).
+func pullRefIndex(ref string) (int64, bool) {
+	n, ok := strings.CutSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head")
+	index, err := strconv.ParseInt(n, 10, 64)
+	return index, ok && err == nil && index > 0 && strconv.FormatInt(index, 10) == n && strings.HasPrefix(ref, git.PullPrefix)
+}
+
+// branchTips returns the commit of each branch of the repository at repoPath.
+func branchTips(ctx context.Context, repoPath string) (map[string]string, error) {
+	out, stderr, err := git.NewCommand(ctx, "for-each-ref", "--format=%(objectname) %(refname)").AddDynamicArguments(git.BranchPrefix).
+		RunStdString(&git.RunOpts{Dir: repoPath})
+	if err != nil {
+		return nil, git.ConcatenateError(err, stderr)
+	}
+	tips := map[string]string{}
+	for line := range strings.Lines(out) {
+		if id, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			tips[strings.TrimPrefix(ref, git.BranchPrefix)] = id
+		}
+	}
+	return tips, nil
+}
+
+// syncPulls runs what a push of each branch the restore moved runs for the pull requests of the repository: their
+// heads, head commits, merge bases and divergence follow, and approvals of a head that is gone become stale, so a
+// merge needs a new approval. It runs in the background once the restore released the repository's write lock.
+func syncPulls(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, before map[string]string) error {
+	after, err := branchTips(ctx, repo.RepoPath())
+	if err != nil {
+		return err
+	}
+	empty := git.ObjectFormatFromName(repo.ObjectFormatName).EmptyObjectID().String()
+	for _, branch := range slices.Sorted(maps.Keys(after)) {
+		old, ok := before[branch]
+		if !ok {
+			old = empty
+		}
+		if old != after[branch] {
+			pull_service.AddTestPullRequestTask(ctx, doer, repo.ID, branch, true, old, after[branch], time.Now().UnixNano())
+		}
+	}
+	return nil
 }
 
 // writePullRefs sets each ref (refs/pull/<n>/head) of the repository at repoPath to its value in the copy at src
@@ -639,7 +727,7 @@ func writePullRefs(ctx context.Context, repoPath, src string, refs []string) err
 		}
 	}
 	for _, ref := range refs {
-		index, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(ref, git.PullPrefix), "/head"), 10, 64)
+		index, _ := pullRefIndex(ref)
 		if err := git.LinkPullRequestRef(ctx, repoPath, index); err != nil {
 			return err
 		}

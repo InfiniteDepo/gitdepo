@@ -2263,13 +2263,16 @@
           },
           "422": {
             "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
           }
         }
       }
     },
     "/admin/projects/{id}/snapshots/{snapshot}/restore": {
       "post": {
-        "description": "Restores the project's repositories with their wikis and the refs of pull requests that still exist, in place or into a new project. Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.",
+        "description": "Restores the project's repositories (with their wikis when asked for) and the refs of pull requests that still exist, in place or into a new project; an in-place restore of a deleted project is refused (422). Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.",
         "consumes": [
           "application/json"
         ],
@@ -2321,6 +2324,9 @@
           },
           "422": {
             "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
           }
         }
       }
@@ -44083,6 +44089,15 @@
       "description": "ProjectRestoreOutcome is what a project restore did with one repository",
       "type": "object",
       "properties": {
+        "fork_pull_refs": {
+          "description": "pull requests (by number) from forks whose refs a restore into a new project leaves out",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "ForkPullRefs"
+        },
         "name": {
           "type": "string",
           "x-go-name": "Name"
@@ -44131,7 +44146,7 @@
           "type": "boolean",
           "x-go-name": "DryRun"
         },
-        "group_id": {
+        "project_id": {
           "description": "the project restored into; 0 for a dry run into a new project",
           "type": "integer",
           "format": "int64",
@@ -46427,6 +46442,11 @@
           "description": "restore into a new project of this name in the snapshot's organization; in place when empty",
           "type": "string",
           "x-go-name": "NewProject"
+        },
+        "wikis": {
+          "description": "restore each repository's wiki too; off by default, since a secret purge doesn't cover wikis and the\nsnapshot's copy of a wiki may hold history removed since",
+          "type": "boolean",
+          "x-go-name": "Wikis"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"

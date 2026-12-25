@@ -57,7 +57,7 @@ func ProjectSnapshot(ctx *app_context.PrivateContext) {
 	case "restore":
 		var report *projectsnapshot.Report
 		if report, err = projectsnapshot.Restore(auditCtx, doer, projectsnapshot.RestoreOptions{
-			SnapshotID: params.SnapshotID, NewProject: params.NewProject, DryRun: params.DryRun,
+			SnapshotID: params.SnapshotID, NewProject: params.NewProject, DryRun: params.DryRun, Wikis: params.Wikis,
 		}); err == nil {
 			head := fmt.Sprintf("Restored snapshot %d into project %d:", params.SnapshotID, report.GroupID)
 			if params.DryRun {

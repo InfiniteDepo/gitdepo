@@ -47,6 +47,8 @@ func toProjectRestoreRun(r *repo_model.ProjectRestoreRun) *api.ProjectRestoreRun
 // projectSnapshotError answers an error of the snapshot service.
 func projectSnapshotError(ctx *context.APIContext, name string, err error) {
 	switch {
+	case errors.Is(err, projectsnapshot.ErrReadOnly):
+		ctx.Error(http.StatusServiceUnavailable, "", err)
 	case errors.Is(err, projectsnapshot.ErrRestoreRunning), errors.Is(err, util.ErrAlreadyExist):
 		ctx.Error(http.StatusConflict, "", err)
 	case errors.Is(err, util.ErrPermissionDenied):
@@ -117,6 +119,8 @@ func TakeProjectSnapshot(ctx *context.APIContext) {
 	//     "$ref": "#/responses/conflict"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	//   "503":
+	//     description: the instance is in read-only maintenance mode
 	group, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, ctx.ParamsInt64(":id"))
 	if err != nil {
 		projectSnapshotError(ctx, "GetRepoGroupByIDAnyOwner", err)
@@ -135,7 +139,7 @@ func RestoreProjectSnapshot(ctx *context.APIContext) {
 	// swagger:operation POST /admin/projects/{id}/snapshots/{snapshot}/restore admin adminRestoreProjectSnapshot
 	// ---
 	// summary: Start a restore (or a dry run) of a project snapshot in the background
-	// description: Restores the project's repositories with their wikis and the refs of pull requests that still exist, in place or into a new project. Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.
+	// description: Restores the project's repositories (with their wikis when asked for) and the refs of pull requests that still exist, in place or into a new project; an in-place restore of a deleted project is refused (422). Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.
 	// consumes:
 	// - application/json
 	// produces:
@@ -168,13 +172,17 @@ func RestoreProjectSnapshot(ctx *context.APIContext) {
 	//     "$ref": "#/responses/conflict"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	//   "503":
+	//     description: the instance is in read-only maintenance mode
 	form := web.GetForm(ctx).(*api.RestoreProjectSnapshotOption)
 	s, err := repo_model.GetProjectSnapshot(ctx, ctx.ParamsInt64(":snapshot"))
 	if err != nil || s.GroupID != ctx.ParamsInt64(":id") {
 		ctx.NotFound()
 		return
 	}
-	run, err := projectsnapshot.Start(ctx, ctx.Doer(), projectsnapshot.RestoreOptions{SnapshotID: s.ID, NewProject: form.NewProject, DryRun: form.DryRun})
+	run, err := projectsnapshot.Start(ctx, ctx.Doer(), projectsnapshot.RestoreOptions{
+		SnapshotID: s.ID, NewProject: form.NewProject, DryRun: form.DryRun, Wikis: form.Wikis,
+	})
 	if err != nil {
 		projectSnapshotError(ctx, "Start", err)
 		return

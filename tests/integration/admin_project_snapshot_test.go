@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
@@ -25,6 +27,8 @@ import (
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/services/forms"
+	"forgejo.org/services/projectsnapshot"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
@@ -187,5 +191,74 @@ func TestAdminProjectSnapshots(t *testing.T) {
 		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/admin/projects/%d/snapshots", group.ID)).AddTokenAuth(adminToken), http.StatusOK), &list)
 		require.Len(t, list, 1)
 		assert.Equal(t, "s1", list[0].Snapshot)
+	})
+}
+
+// An in-place restore that moves a pull request's head back makes its approvals stale, as a force push does: its pull
+// ref follows the restored head and, with stale approvals dismissed, a merge needs a new approval.
+func TestProjectSnapshotRestoreStalesApprovals(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		root := t.TempDir()
+		defer test.MockVariableValue(&repostorage.GetSnapshotter, func() repostorage.Snapshotter { return dirSnapshotter{root} })()
+		group := createProjectForKeys(t, 3, "snap-stale")
+		moveRepoForKeys(t, 3, group.ID)
+		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+		base := fmt.Sprintf("/api/v1/repositories/%d", repo.ID)
+		owner := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		reviewer := getUserToken(t, "user4", auth_model.AccessTokenScopeWriteRepository)
+		MakeRequest(t, NewRequestWithJSON(t, "PUT", base+"/collaborators/user4", &api.AddCollaboratorOption{Permission: new("write")}).AddTokenAuth(owner), http.StatusNoContent)
+		MakeRequest(t, NewRequestWithJSON(t, "POST", base+"/branch_protections", &api.CreateBranchProtectionOption{RuleName: "master", RequiredApprovals: 1, DismissStaleApprovals: true}).AddTokenAuth(owner), http.StatusCreated)
+		change := func(branch, newBranch, path string) string {
+			var fr api.FilesResponse
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", base+"/contents", &api.ChangeFilesOptions{
+				FileOptions: api.FileOptions{BranchName: branch, NewBranchName: newBranch, Message: path}, Files: []*api.ChangeFileOperation{create(path, path)},
+			}).AddTokenAuth(owner), http.StatusCreated), &fr)
+			return fr.Commit.SHA
+		}
+		at := change("master", "feature", "one.txt")
+
+		repo = unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+		dst := filepath.Join(root, "stale", filepath.FromSlash(repo.StorageFolder))
+		require.NoError(t, os.MkdirAll(filepath.Dir(dst), 0o755))
+		out, err := exec.Command("cp", "-a", repo.RepoPath(), dst).CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		s := &repo_model.ProjectSnapshot{
+			GroupID: group.ID, OwnerID: 3, Share: repo.StorageShare, SnapshotID: "stale", CreatedUnix: timeutil.TimeStampNow(),
+			Repos: []repo_model.ProjectSnapshotRepo{{ID: repo.ID, Name: repo.Name, Folder: repo.StorageFolder, ObjectFormat: repo.ObjectFormatName, DefaultBranch: "master"}},
+		}
+		require.NoError(t, repo_model.InsertProjectSnapshot(db.DefaultContext, s))
+
+		later := change("feature", "", "two.txt")
+		var pr api.PullRequest
+		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", base+"/pulls", &api.CreatePullRequestOption{Head: "feature", Base: "master", Title: "feature"}).AddTokenAuth(owner), http.StatusCreated), &pr)
+		approve := func() {
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/reviews", base, pr.Index), &api.CreatePullReviewOptions{Event: api.ReviewStateApproved}).AddTokenAuth(reviewer), http.StatusOK)
+		}
+		approve()
+		settled := func(head string) {
+			require.Eventually(t, func() bool {
+				row := &issues_model.PullRequest{}
+				has, err := db.GetEngine(db.DefaultContext).Where("base_repo_id = ? AND `index` = ?", repo.ID, pr.Index).Get(row)
+				ref, _ := exec.Command("git", "-C", repo.RepoPath(), "rev-parse", fmt.Sprintf("refs/pull/%d/head", pr.Index)).Output()
+				return err == nil && has && strings.TrimSpace(string(ref)) == head && row.Status != issues_model.PullRequestStatusChecking && !pullTaskRunning()
+			}, 30*time.Second, 50*time.Millisecond)
+		}
+		settled(later)
+		merge := func(expected int) {
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/merge", base, pr.Index), &forms.MergePullRequestForm{Do: "merge"}).AddTokenAuth(owner), expected)
+		}
+
+		report, err := projectsnapshot.Restore(asActor(t, 1, "user1"), unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}), projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.NoError(t, err)
+		assert.Equal(t, "restored", report.Repos[0].Result)
+		assert.Equal(t, at, snapGit(t, repo.RepoPath(), "", "rev-parse", "refs/heads/feature"))
+		settled(at)
+		row := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, Index: pr.Index})
+		review := unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: row.IssueID, ReviewerID: 4, Type: issues_model.ReviewTypeApprove})
+		assert.True(t, review.Stale, "the approval was given for a head that is gone")
+		merge(http.StatusMethodNotAllowed)
+
+		approve()
+		merge(http.StatusOK)
 	})
 }

@@ -156,7 +156,7 @@ func RestoreProjectSnapshot(ctx *context.Context) {
 	}
 	dryRun := ctx.FormBool("dry_run")
 	if _, err := projectsnapshot.Start(ctx, ctx.Doer, projectsnapshot.RestoreOptions{
-		SnapshotID: s.ID, NewProject: ctx.FormTrim("new_project"), DryRun: dryRun,
+		SnapshotID: s.ID, NewProject: ctx.FormTrim("new_project"), DryRun: dryRun, Wikis: ctx.FormBool("wikis"),
 	}); err != nil {
 		if errors.Is(err, projectsnapshot.ErrRestoreRunning) {
 			ctx.Flash.Error(ctx.Tr("admin.project_snapshots.running"))

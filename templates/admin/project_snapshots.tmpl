@@ -84,6 +84,13 @@
 												<input id="new_project_{{.ID}}" name="new_project" maxlength="255" placeholder="{{if not $.Project}}{{ctx.Locale.Tr "admin.project_snapshots.new_project_required"}}{{end}}" {{if not $.Project}}required{{end}}>
 												<p class="help">{{ctx.Locale.Tr "admin.project_snapshots.new_project_help"}}</p>
 											</div>
+											<div class="field">
+												<div class="ui checkbox">
+													<input id="wikis_{{.ID}}" type="checkbox" name="wikis" value="true">
+													<label for="wikis_{{.ID}}">{{ctx.Locale.Tr "admin.project_snapshots.wikis"}}</label>
+												</div>
+												<p class="help">{{ctx.Locale.Tr "admin.project_snapshots.wikis_help"}}</p>
+											</div>
 											<button class="ui button" name="dry_run" value="true">{{ctx.Locale.Tr "admin.project_snapshots.preview"}}</button>
 											<button class="ui red button" name="dry_run" value="false">{{ctx.Locale.Tr "admin.project_snapshots.restore"}}</button>
 										</form>

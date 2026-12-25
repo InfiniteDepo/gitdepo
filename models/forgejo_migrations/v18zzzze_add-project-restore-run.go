@@ -22,8 +22,8 @@ type v18zzzzeProjectRestoreRun struct {
 	DryRun      bool   `xorm:"NOT NULL DEFAULT false"`
 	DoerID      int64  `xorm:"NOT NULL DEFAULT 0"`
 	Status      string `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
-	Report      string `xorm:"TEXT"`
-	Error       string `xorm:"TEXT"`
+	Report      string `xorm:"LONGTEXT"`
+	Error       string `xorm:"LONGTEXT"`
 	CreatedUnix int64  `xorm:"NOT NULL DEFAULT 0"`
 	UpdatedUnix int64  `xorm:"NOT NULL DEFAULT 0"`
 }

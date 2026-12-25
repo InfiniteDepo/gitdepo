@@ -5,7 +5,9 @@ package projectsnapshot
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	repo_model "forgejo.org/models/repo"
@@ -18,6 +20,12 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 )
+
+// progressInterval is how often a background run saves its report as it grows.
+var progressInterval = 3 * time.Second
+
+// finalSaveTries is how often a background run tries to store how it ended.
+const finalSaveTries = 3
 
 // Start starts a restore (or a dry run) of a snapshot in the background, as the request's audit actor, and returns its
 // run: the run's row holds its status and report as it goes. A second one of the same project is refused
@@ -37,6 +45,10 @@ func Start(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*re
 		if err := repo_model.IsUsableGroupName(opts.NewProject); err != nil {
 			return nil, err
 		}
+	} else if _, err := repo_model.GetRepoGroupByID(ctx, s.OwnerID, s.GroupID); errors.Is(err, repo_model.ErrRepoGroupNotExist) {
+		return nil, util.NewInvalidArgumentErrorf("the snapshot's project is gone: restore it into a new project")
+	} else if err != nil {
+		return nil, err
 	}
 	// the run outlives the request: it stops only with the server
 	bg := audit_model.WithActor(graceful.GetManager().ShutdownContext(), audit_model.ActorFromContext(ctx))
@@ -63,38 +75,58 @@ func Start(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*re
 		defer release()
 		defer cancel()
 		defer finished()
-		save := func(status string, report *Report, runErr error) {
+		// the row outlives the run's context: a cancelled run still records how it ended
+		saveCtx := context.WithoutCancel(held)
+		save := func(status string, report *Report, runErr error) error {
 			copied := *run
 			copied.Status = status
 			if report != nil {
 				b, err := json.Marshal(report)
 				if err != nil {
-					log.Error("Marshal the report of project restore run %d: %v", run.ID, err)
+					return err
 				}
 				copied.Report = string(b)
 			}
 			if runErr != nil {
 				copied.Error = util.StripControl(runErr.Error())
 			}
-			if err := repo_model.UpdateProjectRestoreRun(context.WithoutCancel(held), &copied); err != nil {
-				log.Error("Update project restore run %d: %v", run.ID, err)
-			}
+			return repo_model.UpdateProjectRestoreRun(saveCtx, &copied)
 		}
+		// progress is saved at most every progressInterval (the report grows with each repository, so saving it
+		// after every one would write O(n²)); the final save writes it whole
 		var last *Report
+		var saved time.Time
 		opts.Progress = func(r *Report) {
 			last = r
-			save(repo_model.ProjectRestoreRunning, r, nil)
+			if time.Since(saved) < progressInterval {
+				return
+			}
+			saved = time.Now()
+			if err := save(repo_model.ProjectRestoreRunning, r, nil); err != nil {
+				log.Error("Update project restore run %d: %v", run.ID, err)
+			}
 		}
 		report, err := restore(held, doer, s, opts)
 		if report == nil {
 			report = last
 		}
+		status := repo_model.ProjectRestoreDone
 		if err != nil {
 			log.Error("Project restore run %d (snapshot %d): %v", run.ID, s.ID, err)
-			save(repo_model.ProjectRestoreFailed, report, err)
-			return
+			status = repo_model.ProjectRestoreFailed
 		}
-		save(repo_model.ProjectRestoreDone, report, nil)
+		var saveErr error
+		for try := range finalSaveTries {
+			if saveErr = save(status, report, err); saveErr == nil {
+				return
+			}
+			log.Error("Update project restore run %d (try %d): %v", run.ID, try+1, saveErr)
+			time.Sleep(time.Duration(try+1) * time.Second)
+		}
+		// the report can't be stored: at least the run must not stay "running"
+		if err := repo_model.FailProjectRestoreRun(saveCtx, run.ID, "the run's report could not be stored"); err != nil {
+			log.Error("Mark project restore run %d failed: %v", run.ID, err)
+		}
 	}()
 	return run, nil
 }
