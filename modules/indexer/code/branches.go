@@ -135,7 +135,7 @@ func ParseIndexedBranchPatterns(text string) ([]string, error) {
 
 // IndexedBranchNames returns the indexed branches of a repo besides the default one, sorted.
 func IndexedBranchNames(ctx context.Context, repo *repo_model.Repository) ([]string, error) {
-	stored, err := repo_model.GetIndexerBranches(ctx, repo.ID)
+	stored, err := repo_model.GetIndexerBranches(ActiveSetContext(ctx), repo.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -259,11 +259,17 @@ func TestProjectSnapshotRestore(t *testing.T) {
 // restoreNew restores a snapshot into a new project, once its share is ready.
 func restoreNew(t *testing.T, snapshotID int64, name string) *projectsnapshot.Report {
 	t.Helper()
+	return restoreNewWith(t, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+}
+
+// restoreNewWith is restoreNew with every option.
+func restoreNewWith(t *testing.T, opts projectsnapshot.RestoreOptions) *projectsnapshot.Report {
+	t.Helper()
 	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
-	report, err := projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+	report, err := projectsnapshot.Restore(t.Context(), admin, opts)
 	if repostorage.IsErrShareNotReady(err) {
 		waitShare(t, report.GroupID)
-		report, err = projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+		report, err = projectsnapshot.Restore(t.Context(), admin, opts)
 	}
 	require.NoError(t, err)
 	return report

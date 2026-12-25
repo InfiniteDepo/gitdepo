@@ -25,20 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMain(m *testing.M) {
-	home, err := os.MkdirTemp("", "gitpod-home")
-	if err != nil {
-		panic(err)
-	}
-	setting.Git.HomePath = home
-	if err := git.InitFull(context.Background()); err != nil {
-		panic(err)
-	}
-	code := m.Run()
-	_ = os.RemoveAll(home)
-	os.Exit(code)
-}
-
 func TestOpValid(t *testing.T) {
 	sha := strings.Repeat("a", 40)
 	for _, op := range []Op{

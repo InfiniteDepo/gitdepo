@@ -31,6 +31,8 @@ type RepoIndexerStatus struct { //revive:disable-line:exported
 	RepoID      int64           `xorm:"INDEX(s)"`
 	CommitSha   string          `xorm:"VARCHAR(64)"`
 	IndexerType RepoIndexerType `xorm:"INDEX(s) NOT NULL DEFAULT 0"`
+	// IndexSet is the code index set (CodeIndexSet.Name) of a code status row: "" with one set
+	IndexSet string `xorm:"VARCHAR(32) NOT NULL DEFAULT ''"`
 }
 
 // RepoIndexerBranch is the commit a non-default branch was last indexed at
@@ -38,6 +40,7 @@ type RepoIndexerBranch struct { //revive:disable-line:exported
 	ID        int64  `xorm:"pk autoincr"`
 	RepoID    int64  `xorm:"UNIQUE(s) NOT NULL"`
 	Branch    string `xorm:"UNIQUE(s) VARCHAR(255) NOT NULL"`
+	IndexSet  string `xorm:"UNIQUE(s) VARCHAR(32) NOT NULL DEFAULT ''"`
 	CommitSha string `xorm:"VARCHAR(64)"`
 }
 
@@ -49,7 +52,7 @@ func init() {
 // GetIndexerBranches returns the indexed commit of each non-default branch of a repo
 func GetIndexerBranches(ctx context.Context, repoID int64) (map[string]string, error) {
 	rows := make([]*RepoIndexerBranch, 0, 5)
-	if err := db.GetEngine(ctx).Where("repo_id = ?", repoID).Find(&rows); err != nil {
+	if err := db.GetEngine(ctx).Where("repo_id = ? AND index_set = ?", repoID, CodeIndexSetOf(ctx)).Find(&rows); err != nil {
 		return nil, err
 	}
 	branches := make(map[string]string, len(rows))
@@ -61,17 +64,18 @@ func GetIndexerBranches(ctx context.Context, repoID int64) (map[string]string, e
 
 // SetIndexerBranch records the indexed commit of a branch
 func SetIndexerBranch(ctx context.Context, repoID int64, branch, sha string) error {
-	n, err := db.GetEngine(ctx).Where("repo_id = ? AND branch = ?", repoID, branch).Cols("commit_sha").Update(&RepoIndexerBranch{CommitSha: sha})
+	set := CodeIndexSetOf(ctx)
+	n, err := db.GetEngine(ctx).Where("repo_id = ? AND branch = ? AND index_set = ?", repoID, branch, set).Cols("commit_sha").Update(&RepoIndexerBranch{CommitSha: sha})
 	if err != nil || n > 0 {
 		return err
 	}
-	_, err = db.GetEngine(ctx).Insert(&RepoIndexerBranch{RepoID: repoID, Branch: branch, CommitSha: sha})
+	_, err = db.GetEngine(ctx).Insert(&RepoIndexerBranch{RepoID: repoID, Branch: branch, IndexSet: set, CommitSha: sha})
 	return err
 }
 
 // DeleteIndexerBranches forgets the given branches, or all branches of the repo if none are given
 func DeleteIndexerBranches(ctx context.Context, repoID int64, branches ...string) error {
-	sess := db.GetEngine(ctx).Where("repo_id = ?", repoID)
+	sess := db.GetEngine(ctx).Where("repo_id = ? AND index_set = ?", repoID, CodeIndexSetOf(ctx))
 	if len(branches) > 0 {
 		sess = sess.In("branch", branches)
 	}
@@ -120,10 +124,11 @@ func GetIndexerStatus(ctx context.Context, repo *Repository, indexerType RepoInd
 		}
 	}
 	status := &RepoIndexerStatus{RepoID: repo.ID}
-	if has, err := db.GetEngine(ctx).Where("`indexer_type` = ?", indexerType).Get(status); err != nil {
+	if has, err := db.GetEngine(ctx).Where("`indexer_type` = ? AND index_set = ?", indexerType, indexSetOf(ctx, indexerType)).Get(status); err != nil {
 		return nil, err
 	} else if !has {
 		status.IndexerType = indexerType
+		status.IndexSet = indexSetOf(ctx, indexerType)
 		status.CommitSha = ""
 	}
 	switch indexerType {
@@ -150,12 +155,12 @@ func UpdateIndexerStatus(ctx context.Context, repo *Repository, indexerType Repo
 
 	if status.ID == 0 {
 		// no row was read: insert one, and keep it only if it is the repo's first of this type
-		row := &RepoIndexerStatus{RepoID: repo.ID, IndexerType: indexerType, CommitSha: sha}
+		row := &RepoIndexerStatus{RepoID: repo.ID, IndexerType: indexerType, IndexSet: status.IndexSet, CommitSha: sha}
 		if err := db.Insert(ctx, row); err != nil {
 			return fmt.Errorf("UpdateIndexerStatus: Unable to insert repoIndexerStatus for repo: %s Sha: %s Error: %w", repo.FullName(), sha, err)
 		}
 		var first int64
-		if _, err := db.GetEngine(ctx).Table("repo_indexer_status").Where("repo_id = ? AND indexer_type = ?", repo.ID, indexerType).
+		if _, err := db.GetEngine(ctx).Table("repo_indexer_status").Where("repo_id = ? AND indexer_type = ? AND index_set = ?", repo.ID, indexerType, row.IndexSet).
 			Select("MIN(id)").Get(&first); err != nil {
 			return err
 		}
@@ -190,7 +195,7 @@ func DeleteCodeIndexerRows(ctx context.Context, repoID int64) error {
 	if err := DeleteIndexerBranches(ctx, repoID); err != nil {
 		return err
 	}
-	_, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ?", repoID, RepoIndexerTypeCode).Delete(new(RepoIndexerStatus))
+	_, err := db.GetEngine(ctx).Where("repo_id = ? AND indexer_type = ? AND index_set = ?", repoID, RepoIndexerTypeCode, CodeIndexSetOf(ctx)).Delete(new(RepoIndexerStatus))
 	return err
 }
 
@@ -244,7 +249,7 @@ func GetCodeIndexStats(ctx context.Context) (*CodeIndexStats, error) {
 	}
 	live := builder.In("repo_id", builder.Select("id").From("repository").Where(builder.Eq{"trashed_unix": 0}))
 	if stats.Indexed, err = db.GetEngine(ctx).Table("repo_indexer_status").
-		Where(builder.Eq{"indexer_type": RepoIndexerTypeCode}.And(builder.Neq{"commit_sha": ""}, live)).Count(); err != nil {
+		Where(builder.Eq{"indexer_type": RepoIndexerTypeCode, "index_set": CodeIndexSetOf(ctx)}.And(builder.Neq{"commit_sha": ""}, live)).Count(); err != nil {
 		return nil, err
 	}
 	if stats.Orphans, err = db.GetEngine(ctx).Table("repo_indexer_status").Where(codeIndexOrphanCond()).

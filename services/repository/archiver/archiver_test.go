@@ -260,3 +260,55 @@ func TestArchiveInGitPod(t *testing.T) {
 	assert.Equal(t, want.Bytes(), stored, "built here when the pod is busy")
 	assert.Equal(t, []bool{false, true}, wakes, "only a request with Wake may wake the share")
 }
+
+// A repository on a share of a kind that isn't in SHARE_KINDS (here a personal share with only project shares
+// routed) has no Git pod: its archive is built here, and neither the share's state is asked nor a pod called. With
+// the kind on, the same build goes to the pod.
+func TestArchiveShareKindNotRouted(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx, _ := contexttest.MockContext(t, "user27/repo49")
+	contexttest.LoadRepo(t, ctx, 49)
+	contexttest.LoadGitRepo(t, ctx)
+	defer ctx.Repo.GitRepo.Close()
+	src := ctx.Repo.Repository.RepoPath()
+
+	root := t.TempDir()
+	defer test.MockVariableValue(&setting.RepoStorage.SharesRoot, root)()
+	require.NoError(t, os.CopyFS(filepath.Join(root, "u-27", "49.git"), os.DirFS(src)))
+	_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE repository SET storage_share = 'u-27', storage_folder = '49.git' WHERE id = 49")
+	require.NoError(t, err)
+	archives, err := storage.NewLocalStorage(t.Context(), &setting.Storage{Path: t.TempDir()})
+	require.NoError(t, err)
+	defer test.MockVariableValue(&storage.RepoArchives, archives)()
+	defer test.MockVariableValue(&setting.GitPods.Enabled, true)()
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})()
+	uses, calls := 0, 0
+	defer test.MockVariableValue(&gitpod.Use, func(context.Context, string, bool) (bool, func(), error) {
+		uses++
+		return true, func() {}, nil
+	})()
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	defer pod.Close()
+	defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
+
+	req, err := NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
+	require.NoError(t, err)
+	req.Wake = true
+	got, err := doArchive(db.DefaultContext, req)
+	require.NoError(t, err)
+	assert.EqualValues(t, repo_model.ArchiverReady, got.Status)
+	assert.Zero(t, uses, "a share of a kind that isn't routed is never asked for its Git pods")
+	assert.Zero(t, calls, "nor is a pod called")
+
+	setting.GitPods.ShareKinds[setting.GitPodSharePersonal] = true
+	req, err = NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	require.NoError(t, err)
+	_, err = doArchive(db.DefaultContext, req)
+	require.NoError(t, err)
+	assert.Equal(t, 1, uses, "with the kind on, the share is asked")
+	assert.Equal(t, 1, calls, "and its pod called")
+}

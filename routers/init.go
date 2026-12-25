@@ -253,7 +253,6 @@ func NormalRoutes() *web.Route {
 		// requests of the instances that send code search here, signed (see docs/code-search.md)
 		r.Post("/api/code_search/{action}", code_indexer.ServePod)
 	}
-
 	if setting.Packages.Enabled {
 		// This implements package support for most package managers
 		r.Mount("/api/packages", packages_router.CommonRoutes())

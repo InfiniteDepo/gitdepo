@@ -135,7 +135,7 @@ var Use func(ctx context.Context, share string, mayWake bool) (inPod bool, done 
 
 // RunOp runs one of the main instances' own git operations (docs/git-pods.md, "The main instances' git work") on a
 // repository folder of share, its wiki when wiki, and writes its output to w. The caller has checked permissions.
-// For a routed project share whose Git pods are ready (woken first when mayWake), op runs there; otherwise, and when
+// For a routed share (gitpod.Routed: Git pods on and its kind in SHARE_KINDS) whose Git pods are ready (woken first when mayWake), op runs there; otherwise, and when
 // the pod can't be reached before any output, local runs it here, writing the same bytes to w.
 func RunOp(ctx context.Context, share, folder string, wiki bool, op Op, mayWake bool, w io.Writer, local func() error) error {
 	if !Routed(share) || folder == "" || !op.Valid() || Use == nil {
