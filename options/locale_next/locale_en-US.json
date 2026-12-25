@@ -5164,5 +5164,7 @@
 	"repo.pulls.veto.rules_file": "The rules file of the target branch is invalid.",
 	"repo.pulls.veto.rules_file_change": "This pull request changes the rules file to an invalid one.",
 	"repo.pulls.veto.merge_queue": "This pull request is in the merge queue: it merges only through the queue.",
-	"repo.pulls.veto.other": "Another check blocks the merge."
+	"repo.pulls.veto.other": "Another check blocks the merge.",
+	"repo.clone_url": "Clone URL",
+	"repo.diff.fold_file": "Show or hide the file content"
 }
