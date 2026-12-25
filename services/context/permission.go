@@ -167,6 +167,9 @@ func checkRepoScopedToken(ctx *Context, repo *repo_model.Repository, level auth_
 			required = auth_model.AccessTokenScopeWikiWrite
 		case level == auth_model.Read:
 			required = auth_model.AccessTokenScopeCodeRead
+		case level == auth_model.Write && repo == nil:
+			// a push that creates the repository needs what creating one through the API needs
+			required = auth_model.AccessTokenScopeWriteRepository
 		case level == auth_model.Write:
 			required = auth_model.AccessTokenScopeCodeWrite
 		default:

@@ -45,7 +45,17 @@ import (
 	"forgejo.org/services/context"
 )
 
+// reqPackageAccess requires accessMode on the package and, from a token, package:read for read and package:write for
+// write access, or package:manage for a DELETE (see reqPackageAccessScope).
 func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
+	return reqPackageAccessScope(accessMode, "")
+}
+
+// reqPackageAccessScope is reqPackageAccess with the fine-grained package scope a write needs named, "" for the
+// method rule: manage for a DELETE, write otherwise. A route whose method says otherwise names it: cargo's unyank
+// (PUT) undoes a yank and needs manage, cancelling a container blob upload (DELETE) removes nothing stored and needs
+// write.
+func reqPackageAccessScope(accessMode perm.AccessMode, writeScope auth_model.AccessTokenScope) func(ctx *context.Context) {
 	return func(ctx *context.Context) {
 		if s := setting.GetMaintenance(ctx); accessMode >= perm.AccessModeWrite && s.ReadOnly() {
 			ctx.PlainText(http.StatusServiceUnavailable, s.Refusal())
@@ -63,9 +73,12 @@ func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
 				}
 			case perm.AccessModeWrite:
 				// write:package holds package:manage; a fine-grained token needs manage to delete
-				required := auth_model.AccessTokenScopePackageWrite
-				if ctx.Req.Method == http.MethodDelete {
-					required = auth_model.AccessTokenScopePackageManage
+				required := writeScope
+				if required == "" {
+					required = auth_model.AccessTokenScopePackageWrite
+					if ctx.Req.Method == http.MethodDelete {
+						required = auth_model.AccessTokenScopePackageManage
+					}
 				}
 				scopeMatched, err = scope.HasScope(required)
 				if err != nil {
@@ -273,7 +286,7 @@ func CommonRoutes() *web.Route {
 					r.Group("/{version}", func() {
 						r.Get("/download", cargo.DownloadPackageFile)
 						r.Delete("/yank", reqPackageAccess(perm.AccessModeWrite), cargo.YankPackage)
-						r.Put("/unyank", reqPackageAccess(perm.AccessModeWrite), enforcePackagesQuota(), cargo.UnyankPackage)
+						r.Put("/unyank", reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageManage), enforcePackagesQuota(), cargo.UnyankPackage)
 					})
 					r.Get("/owners", cargo.ListOwners)
 				})
@@ -916,7 +929,7 @@ func ContainerRoutes() *web.Route {
 					r.Put("", enforcePackagesQuota(), container.EndUploadBlob)
 					r.Delete("", container.CancelUploadBlob)
 				})
-			}, reqPackageAccess(perm.AccessModeWrite))
+			}, reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageWrite))
 			r.Group("/blobs/{digest}", func() {
 				r.Head("", container.HeadBlob)
 				r.Get("", container.GetBlob)
@@ -979,7 +992,7 @@ func ContainerRoutes() *web.Route {
 
 			m := blobsUploadsPattern.FindStringSubmatch(path)
 			if len(m) == 3 && (isGet || isPut || isPatch || isDelete) {
-				reqPackageAccess(perm.AccessModeWrite)(ctx)
+				reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageWrite)(ctx)
 				if ctx.Written() {
 					return
 				}

@@ -13,9 +13,9 @@ A token can never do more than its owner's permissions allow: the scopes only na
 | Resource        | Category     | Levels               | What it covers |
 |-----------------|--------------|----------------------|----------------|
 | `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Manage covers branch and tag protection rules. |
-| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Manage covers merging, the merge queue and dismissing reviews. |
+| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Manage covers merging (which may delete the head branch), the merge queue and dismissing reviews. |
 | `commit_status` | repository   | read, write          | Commit statuses. |
-| `release`       | repository   | read, write, manage  | Releases and their assets. Manage covers deletes. |
+| `release`       | repository   | read, write, manage  | Releases and their assets. Manage covers deletes. Write can also create the release's tag (`target_commitish`) and read commit and pull request titles through `generate-notes`. |
 | `wiki`          | repository   | read, write, manage  | Wiki pages through the API and the wiki git repository. |
 | `actions_run`   | repository   | read, write, manage  | Actions runs, jobs, logs, artifacts and scheduled runs. Manage covers deleting runs and artifacts and keeping runs. |
 | `issue`         | issue        | read, write, manage  | Issues and comments. Manage covers labels, milestones, deletes, pins and locks. |
@@ -38,6 +38,8 @@ A token can never do more than its owner's permissions allow: the scopes only na
 - Repository-limited tokens may hold the fine-grained scopes of the repository and issue categories. Package scopes,
   fine-grained or not, need an organization token covering every repository.
 - Site admins keep the admin category scopes for automation.
+- OAuth2 applications may request fine-grained scopes like any other API scope (`openid code:read`); a grant's
+  tokens then hold just those.
 
 ## Where it is enforced
 
@@ -48,8 +50,15 @@ A token can never do more than its owner's permissions allow: the scopes only na
   - On a write method, it counts only at write level or above.
   - `TestFineScopeRoutesExist` checks that every entry still names a registered route, under each repository mount.
 - **git HTTP:** needs `code:read` / `code:write`, and `wiki:read` / `wiki:write` for the wiki repository.
+  - A push that creates the repository (push-to-create) needs `write:repository`, as creating one through the API does.
+  - Settings push options (`-o repo.private=…`, `-o repo.template=…`) need `write:repository`.
+  - An AGit pull request (`refs/for/…`) needs `pull_request:write`.
+  - The pre-receive hook reads the token's scope from the credential the server recorded for the push. A push with
+    another credential (password, session, SSH key, the server itself) has no token scope to check.
 - **LFS:** needs `code:read` / `code:write`.
-- **Package registries (`/api/packages`):** need `package:read` / `package:write`, and `package:manage` to delete.
+- **Package registries (`/api/packages`, `/v2`):** need `package:read` / `package:write`, and `package:manage` to
+  delete (any DELETE). Two routes don't follow the method: cargo's unyank (PUT) needs manage like the yank, and
+  cancelling a container blob upload (DELETE) needs only write.
 - **Raw file downloads with a token:** need `code:read`.
 
 ## Not yet covered
@@ -63,7 +72,14 @@ These remain follow-ups:
 
   These need a wider scope bitmap: 43 of 64 bits are in use.
 - The Bitbucket REST subset (`/rest`) and MCP still check category scopes only.
-- Web routes that accept tokens, apart from raw downloads (`code:read`).
+- API routes that still take only their category scope:
+  - `GET /repos/search`, `GET /search/code`;
+  - `/repos/{owner}/{repo}/forks` and `/mirror-sync`;
+  - `/pulls/{index}/update` and `/pulls/{index}/revert` (they write branches, so they need `write:repository`);
+  - the organization and instance Actions run lists (`/orgs/{org}/actions/runs`, `/admin/actions/runs`);
+  - checks made in a handler with `HasScope` rather than through the route table, such as the `read:issue` check
+    of secret scanning alerts found in issue and pull request text.
+- Web routes that accept tokens, apart from raw downloads (`code:read`): the wiki's raw pages and release
+  downloads still need `read:repository`.
 - Attachments of issues and releases.
 - Pull request comments made through the issue comment routes, which follow `issue:*`.
-- Pull request revert and update-branch, which still need `write:repository`.

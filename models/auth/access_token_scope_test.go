@@ -208,3 +208,9 @@ func TestAccessTokenScope_FineGrained(t *testing.T) {
 		assert.Equal(t, test.has, has, "%s part of %s", test.scope, test.rule)
 	}
 }
+
+func TestOrderedScopesFineGrained(t *testing.T) {
+	scope, err := AccessTokenScope("package:read,read:organization,code:read,issue:write,read:repository,pull_request:write").Normalize()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"read:repository", "pull_request:write", "issue:write", "package:read", "read:organization"}, scope.OrderedScopes())
+}

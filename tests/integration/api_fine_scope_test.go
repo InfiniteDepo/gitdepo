@@ -8,16 +8,26 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
+	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
 	apiv1_permissions "forgejo.org/routers/api/v1/permissions"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -181,6 +191,19 @@ func TestAPIFineScopes(t *testing.T) {
 		MakeRequest(t, NewRequest(t, "GET", repo+"/releases").AddTokenAuth(created.Token), http.StatusForbidden)
 	})
 
+	t.Run("token form", func(t *testing.T) {
+		resp := loginUser(t, "user2").MakeRequest(t, NewRequest(t, "GET", "/user/settings/keys/tokens/new"), http.StatusOK)
+		doc := NewHTMLParser(t, resp.Body)
+		ids := container.Set[string]{}
+		doc.doc.Find("[id]").Each(func(_ int, sel *goquery.Selection) {
+			id := sel.AttrOr("id", "")
+			assert.True(t, ids.Add(id), "duplicate id %q", id)
+		})
+		assert.Equal(t, 1, doc.Find(`#access-token-fine-scope-package option[value="package:manage"]`).Length())
+		assert.Equal(t, 1, doc.Find(`#access-token-fine-scope-package`).Parents().Filter(".access-token-all-repos-only").Length())
+		assert.Equal(t, 0, doc.Find(`#access-token-fine-scope-code`).Parents().Filter(".access-token-all-repos-only").Length())
+	})
+
 	t.Run("API refuses an unknown level", func(t *testing.T) {
 		req := NewRequestWithJSON(t, "POST", "/api/v1/users/user2/tokens", map[string]any{
 			"name":   "fine-api-bad",
@@ -261,4 +284,84 @@ func TestPackageFineScopes(t *testing.T) {
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(write), http.StatusForbidden)
 	MakeRequest(t, NewRequest(t, "GET", apiPkg).AddTokenAuth(read), http.StatusOK)
 	MakeRequest(t, NewRequest(t, "DELETE", apiPkg).AddTokenAuth(manage), http.StatusNoContent)
+
+	t.Run("routes whose method doesn't say the level", func(t *testing.T) {
+		// cargo's unyank (PUT) needs manage like the yank; the crate doesn't exist, so manage gets past the scope
+		unyank := "/api/packages/user2/cargo/api/v1/crates/fine/1.0.0/unyank"
+		request("PUT", unyank, write, http.StatusUnauthorized)
+		request("PUT", unyank, manage, http.StatusNotFound)
+
+		// cancelling a container blob upload (DELETE) needs only write
+		req := NewRequest(t, "GET", "/v2/token")
+		req.Request.SetBasicAuth("user2", write)
+		var jwt struct {
+			Token string `json:"token"`
+		}
+		DecodeJSON(t, MakeRequest(t, req, http.StatusOK), &jwt)
+		resp := MakeRequest(t, NewRequest(t, "POST", "/v2/user2/fine-image/blobs/uploads").AddTokenAuth(jwt.Token), http.StatusAccepted)
+		location := resp.Header().Get("Location")
+		require.NotEmpty(t, location)
+		MakeRequest(t, NewRequest(t, "DELETE", location).AddTokenAuth(jwt.Token), http.StatusNoContent)
+	})
+}
+
+// a token pushes with its scope: code:write pushes code, settings push options need write:repository, an AGit pull
+// request pull_request:write, and creating a repository by a push write:repository
+func TestGitPushFineScopes(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		defer test.MockVariableValue(&setting.Repository.EnablePushCreateUser, true)()
+		user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+		repo, err := repo_service.CreateRepository(db.DefaultContext, user, user, repo_service.CreateRepoOptions{Name: "fine-push", DefaultBranch: "master"})
+		require.NoError(t, err)
+
+		code := getUserToken(t, user.Name, "code:write")
+		codePR := getUserToken(t, user.Name, "code:write", "pull_request:write")
+		write := getUserToken(t, user.Name, "write:repository")
+
+		gitPath := t.TempDir()
+		doGitInitTestRepository(gitPath, git.Sha1ObjectFormat)(t)
+		for name, token := range map[string]string{"code": code, "codepr": codePR, "write": write} {
+			u.Path = repo.FullName() + ".git"
+			u.User = url.UserPassword(user.Name, token)
+			doGitAddRemote(gitPath, name, u)(t)
+		}
+		doGitPushTestRepository(gitPath, "code", "master")(t)
+
+		isPrivate := func() bool {
+			r, err := repo_model.GetRepositoryByID(db.DefaultContext, repo.ID)
+			require.NoError(t, err)
+			return r.IsPrivate
+		}
+
+		t.Run("settings push options", func(t *testing.T) {
+			doGitCreateBranch(gitPath, "fine-options")(t)
+			stderr := doGitPushTestRepositoryFail(t, gitPath, "code", "fine-options", "-o", "repo.private=true")
+			assert.Contains(t, stderr, "permission denied for changing repo settings")
+			assert.False(t, isPrivate())
+
+			doGitPushTestRepository(gitPath, "write", "fine-options", "-o", "repo.private=true")(t)
+			assert.True(t, isPrivate())
+		})
+
+		t.Run("AGit pull request", func(t *testing.T) {
+			doGitCreateBranch(gitPath, "fine-agit")(t)
+			doGitAddSomeCommits(gitPath, "fine-agit")(t)
+			stderr := doGitPushTestRepositoryFail(t, gitPath, "code", "HEAD:refs/for/master/fine-code")
+			assert.Contains(t, stderr, "User permission denied for creating pull-request.")
+			doGitPushTestRepository(gitPath, "codepr", "HEAD:refs/for/master/fine-codepr")(t)
+			doGitPushTestRepository(gitPath, "write", "HEAD:refs/for/master/fine-write")(t)
+		})
+
+		t.Run("push to create", func(t *testing.T) {
+			for name, token := range map[string]string{"create-code": code, "create-write": write} {
+				u.Path = user.Name + "/fine-" + name + ".git"
+				u.User = url.UserPassword(user.Name, token)
+				doGitAddRemote(gitPath, name, u)(t)
+			}
+			doGitPushTestRepositoryFail(t, gitPath, "create-code", "master")
+			unittest.AssertNotExistsBean(t, &repo_model.Repository{OwnerID: user.ID, LowerName: "fine-create-code"})
+			doGitPushTestRepository(gitPath, "create-write", "master")(t)
+			unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: user.ID, LowerName: "fine-create-write"})
+		})
+	})
 }

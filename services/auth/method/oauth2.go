@@ -32,6 +32,17 @@ func GrantAPIScopes(grantScopes string) string {
 	return grantAdditionalScopes(grantScopes)
 }
 
+// GrantScope is the access token scope of a grant's tokens.
+func GrantScope(grant *auth_model.OAuth2Grant) auth_model.AccessTokenScope {
+	if grantScopes := grantAdditionalScopes(grant.Scope); grantScopes != "" {
+		return auth_model.AccessTokenScope(grantScopes)
+	} else if grant.Resource != "" {
+		// an MCP grant never means every scope
+		return auth_model.AccessTokenScope(strings.Join(auth.MCPDefaultScopes, ","))
+	}
+	return auth_model.AccessTokenScopeAll // fallback to all
+}
+
 // grantAdditionalScopes returns valid scopes coming from grant
 func grantAdditionalScopes(grantScopes string) string {
 	// scopes_supported from templates/user/auth/oidc_wellknown.tmpl
@@ -129,16 +140,8 @@ func (o *OAuth2) Verify(req *http.Request, w http.ResponseWriter, _ auth.Session
 		return &auth.AuthenticationError{Error: errors.New("oauth2 invalid grant user id")}
 	}
 
-	var accessTokenScope optional.Option[auth_model.AccessTokenScope]
 	grantScopes := grantAdditionalScopes(grant.Scope)
-	if grantScopes != "" {
-		accessTokenScope = optional.Some(auth_model.AccessTokenScope(grantScopes))
-	} else if grant.Resource != "" {
-		// an MCP grant never means every scope
-		accessTokenScope = optional.Some(auth_model.AccessTokenScope(strings.Join(auth.MCPDefaultScopes, ",")))
-	} else {
-		accessTokenScope = optional.Some(auth_model.AccessTokenScopeAll) // fallback to all
-	}
+	accessTokenScope := optional.Some(GrantScope(grant))
 
 	user, err := user_model.GetPossibleUserByID(req.Context(), grant.UserID)
 	if err != nil {

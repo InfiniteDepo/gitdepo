@@ -173,12 +173,12 @@
 			<label>{{ctx.Locale.Tr "settings.access_token.fine_grained"}}</label>
 			<p class="help">{{ctx.Locale.Tr "settings.access_token.fine_grained_help"}}</p>
 			{{range .FineScopeResources}}
-				<div class="field tw-pl-1 tw-pb-1 access-token-category">
-					<label class="category-label" for="access-token-scope-{{.Name}}">
+				<div class="field tw-pl-1 tw-pb-1 access-token-category{{if eq .Name "package"}} access-token-all-repos-only{{end}}">
+					<label class="category-label" for="access-token-fine-scope-{{.Name}}">
 						{{.Name}}
 					</label>
 					<div class="gitea-select">
-						<select class="ui selection access-token-select" name="scope" id="access-token-scope-{{.Name}}">
+						<select class="ui selection access-token-select" name="scope" id="access-token-fine-scope-{{.Name}}">
 							<option value="">
 								{{ctx.Locale.Tr "settings.permission_no_access"}}
 							</option>
