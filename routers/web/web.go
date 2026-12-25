@@ -1036,6 +1036,7 @@ func registerRoutes(m *web.Route) {
 				m.Get("", admin.CodeSearch)
 				m.Post("/reindex", admin.CodeSearchReindex)
 				m.Post("/purge", admin.CodeSearchPurge)
+				m.Post("/sets/{set}/{action}", admin.CodeSearchSet)
 			})
 		})
 
