@@ -45,6 +45,7 @@ type fakeKube struct {
 	notReady bool
 	fail     string // Apply refuses objects of this name
 	noDelete string // Delete refuses the Deployment of this name
+	noList   string // List of this resource fails
 	noScale  bool   // Scale fails
 	applies  int
 }
@@ -115,6 +116,9 @@ func (f *fakeKube) setPV(name string, exists bool) {
 func (f *fakeKube) List(_ context.Context, kind Kind, selector string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if kind.Resource == f.noList {
+		return nil, errors.New("list refused")
+	}
 	var names []string
 	for name, obj := range f.objs[kind] {
 		labels, _ := obj["metadata"].(map[string]any)["labels"].(map[string]any)
@@ -305,6 +309,22 @@ func TestReconcileShareKinds(t *testing.T) {
 		assert.False(t, repo_model.GitPodHasPods(repo_model.GitPodVolumeKept))
 		assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(PVCs), "the volume of a share with repositories stays")
 		pvcObj := kube.objs[PVCs]["gitdepo-git-o-3-direct"]
+
+		// a PVC list that fails keeps the old states and objects, and writes no row
+		restore()
+		require.NoError(t, Reconcile(ctx, kube))
+		require.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodReady}, gitPodStates(t))
+		restore = test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true})
+		kube.noList = PVCs.Resource
+		require.ErrorContains(t, Reconcile(ctx, kube), "list refused")
+		kube.noList = ""
+		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodReady}, gitPodStates(t), "the old state stays")
+		for _, kind := range []Kind{PVCs, Secrets, Deployments, Services} {
+			assert.Equal(t, []string{"gitdepo-git-o-3-direct"}, kube.names(kind), kind.Resource)
+		}
+		require.NoError(t, Reconcile(ctx, kube))
+		assert.Equal(t, map[string]string{"o-3-direct": repo_model.GitPodVolumeKept}, gitPodStates(t))
+		assert.Empty(t, kube.names(Deployments))
 
 		// turned on again, the same PVC is used
 		restore()

@@ -78,6 +78,10 @@ func TestPVManifests(t *testing.T) {
 		restore := test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true})
 		require.NoError(t, Reconcile(ctx, kube))
 		restore()
+		// before the controller saw the kind go, the row still holds the old state
+		var before strings.Builder
+		require.NoError(t, PVManifests(ctx, &before, PVOptions{NFSServer: "nfs.example", NFSPath: "/export/shares"}))
+		assert.Contains(t, decodePVs(t, before.String()), "gitdepo-gitdepo-git-o-3-direct", "a share still marked ready keeps its PV")
 		require.NoError(t, Reconcile(ctx, kube))
 		require.Contains(t, kube.names(PVCs), "gitdepo-git-o-3-direct")
 		var out strings.Builder

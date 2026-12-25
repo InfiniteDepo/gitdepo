@@ -29,7 +29,8 @@ type PVOptions struct {
 var nfsMountOptions = []string{"nfsvers=4.1", "hard", "lookupcache=positive", "nconnect=4", "noresvport", "sec=sys"}
 
 // PVManifests writes the PersistentVolume of every share of a kind in SHARE_KINDS that has a PVC, and of every share of
-// another kind whose PVC the controller keeps (GitPodVolumeKept), for [git_pods] PERSISTENT_VOLUMES, as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
+// another kind that holds data and has a git_pod_share row (GitPodVolumeKept, or its state from before its kind was
+// turned off), for [git_pods] PERSISTENT_VOLUMES, as YAML documents, for the operator to apply: gitdepo never creates cluster-scoped objects. It only reads the
 // database. A share not ready in Azure yet is named in a comment and left out.
 func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if gitpod.Namespace() == "" {
@@ -39,7 +40,8 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 	if !azure && (opts.NFSServer == "" || opts.NFSPath == "") {
 		return errors.New("the local provider needs the NFS server and the exported path of the shares root")
 	}
-	// a share of a kind that is off keeps its PV while the controller keeps its PVC: one left out would be pruned
+	// a share of a kind that is off keeps its PV while it has a row (volume_kept, or the state it had before the
+	// controller saw the kind go): its PVC is kept, and a PV left out would be pruned
 	_, volumes, inUse, err := wantedShares(ctx)
 	if err != nil {
 		return err
@@ -49,7 +51,7 @@ func PVManifests(ctx context.Context, w io.Writer, opts PVOptions) error {
 		return err
 	}
 	for _, r := range rows {
-		if r.State == repo_model.GitPodVolumeKept && slices.Contains(inUse, r.Share) {
+		if slices.Contains(inUse, r.Share) {
 			volumes = append(volumes, r.Share)
 		}
 	}
