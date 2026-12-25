@@ -379,7 +379,11 @@ func evaluateJobForEmitting(ctx context.Context, blockedJob *actions_model.Actio
 
 	// Re-parse the blocked job, providing all the other completed jobs' outputs, to turn this incomplete job into
 	// one-or-more new jobs:
-	expandLocalReusableWorkflow, expandCleanup := lazyRepoExpandLocalReusableWorkflow(ctx, blockedJob.RepoID, blockedJob.Run.GetWorkflowSourceCommit())
+	sourceRepoID := blockedJob.RepoID
+	if blockedJob.Run.RequiredWorkflowRepoID != 0 { // a required workflow's local calls are files of its source
+		sourceRepoID = blockedJob.Run.RequiredWorkflowRepoID
+	}
+	expandLocalReusableWorkflow, expandCleanup := lazyRepoExpandLocalReusableWorkflow(ctx, sourceRepoID, blockedJob.Run.GetWorkflowSourceCommit())
 	defer expandCleanup()
 	reusableWorkflows := actions_module.ReusableWorkflows{}
 	newJobWorkflows, err := jobparser.Parse(blockedJob.WorkflowPayload, false,

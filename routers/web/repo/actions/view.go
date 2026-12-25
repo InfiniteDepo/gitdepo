@@ -86,6 +86,15 @@ func View(ctx *app_context.Context) {
 	ctx.Data["WorkflowName"] = workflowName
 	ctx.Data["WorkflowURL"] = ctx.Repo.RepoLink + "/actions?workflow=" + workflowName
 	ctx.Data["WorkflowSourceURL"] = ctx.Repo.RepoLink + "/src/commit/" + workflowDefinitionCommitSHA + "/" + job.Run.WorkflowPath()
+	if job.Run.RequiredWorkflowRepoID != 0 {
+		// a required workflow's file is in its source repository: linked only for a viewer who can read it there
+		ctx.Data["WorkflowSourceURL"] = ""
+		if src, err := repo_model.GetRepositoryByID(ctx, job.Run.RequiredWorkflowRepoID); err == nil {
+			if perm, err := access_model.GetUserRepoPermission(ctx, src, ctx.Doer); err == nil && perm.CanRead(unit.TypeCode) {
+				ctx.Data["WorkflowSourceURL"] = src.Link() + "/src/commit/" + job.Run.GetWorkflowSourceCommit() + "/" + util.PathEscapeSegments(job.Run.WorkflowPath())
+			}
+		}
+	}
 
 	viewResponse := getViewResponse(ctx, &ViewRequest{}, runIndex, jobIndex, attemptNumber)
 	if ctx.Written() {

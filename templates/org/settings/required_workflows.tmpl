@@ -1,0 +1,78 @@
+{{template "org/settings/layout_head" (dict "ctxData" . "pageClass" "organization settings actions")}}
+	<div class="org-setting-content">
+		<h4 class="ui top attached header">
+			{{ctx.Locale.Tr "actions.required_workflows"}}
+		</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "actions.required_workflows.desc"}}</p>
+			{{if .RequiredWorkflows}}
+			<div class="flex-list" id="required-workflows">
+				{{range .RequiredWorkflows}}
+				<div class="flex-item">
+					<div class="flex-item-main">
+						<div class="flex-item-title">{{.Name}}</div>
+						<div class="flex-item-body">
+							{{if .Repository}}{{.Repository}}/{{.Path}}@{{.Ref}}{{else}}{{ctx.Locale.Tr "actions.required_workflows.source_missing"}}{{end}}
+						</div>
+						<div class="flex-item-body">
+							{{if eq .Target "selected"}}{{ctx.Locale.Tr "actions.required_workflows.target.selected"}}: {{StringUtils.Join .TargetRepositories ", "}}
+							{{else if eq .Target "pattern"}}{{ctx.Locale.Tr "actions.required_workflows.target.pattern"}}: {{.TargetPattern}}
+							{{else}}{{ctx.Locale.Tr "actions.required_workflows.target.all"}}{{end}}
+							·
+							{{if .BranchPatterns}}{{ctx.Locale.Tr "actions.required_workflows.branches"}}: {{StringUtils.Join .BranchPatterns ", "}}{{else}}{{ctx.Locale.Tr "actions.required_workflows.all_branches"}}{{end}}
+						</div>
+						<div class="flex-item-body">{{ctx.Locale.Tr "actions.required_workflows.check"}}: <code>{{.CheckContext}}</code></div>
+					</div>
+					<div class="flex-item-trailing">
+						<form method="post" action="{{$.Link}}/{{.ID}}/delete">
+							<button class="ui red tiny button">{{ctx.Locale.Tr "remove"}}</button>
+						</form>
+					</div>
+				</div>
+				{{end}}
+			</div>
+			<div class="divider"></div>
+			{{end}}
+			<form class="ui form" method="post" action="{{.Link}}">
+				<div class="required field">
+					<label for="required-workflow-name">{{ctx.Locale.Tr "actions.required_workflows.name"}}</label>
+					<input id="required-workflow-name" name="name" maxlength="64" required>
+				</div>
+				<div class="required field">
+					<label for="required-workflow-repository">{{ctx.Locale.Tr "actions.required_workflows.repository"}}</label>
+					<input id="required-workflow-repository" name="repository" required>
+				</div>
+				<div class="required field">
+					<label for="required-workflow-path">{{ctx.Locale.Tr "actions.required_workflows.path"}}</label>
+					<input id="required-workflow-path" name="path" placeholder=".forgejo/workflows/check.yml" required>
+				</div>
+				<div class="required field">
+					<label for="required-workflow-ref">{{ctx.Locale.Tr "actions.required_workflows.ref"}}</label>
+					<input id="required-workflow-ref" name="ref" required>
+				</div>
+				<div class="field">
+					<label for="required-workflow-target">{{ctx.Locale.Tr "actions.required_workflows.target"}}</label>
+					<select id="required-workflow-target" name="target">
+						<option value="all">{{ctx.Locale.Tr "actions.required_workflows.target.all"}}</option>
+						<option value="selected">{{ctx.Locale.Tr "actions.required_workflows.target.selected"}}</option>
+						<option value="pattern">{{ctx.Locale.Tr "actions.required_workflows.target.pattern"}}</option>
+					</select>
+				</div>
+				<div class="field">
+					<label for="required-workflow-target-repositories">{{ctx.Locale.Tr "actions.required_workflows.target_repositories"}}</label>
+					<input id="required-workflow-target-repositories" name="target_repositories">
+				</div>
+				<div class="field">
+					<label for="required-workflow-target-pattern">{{ctx.Locale.Tr "actions.required_workflows.target_pattern"}}</label>
+					<input id="required-workflow-target-pattern" name="target_pattern" maxlength="255">
+				</div>
+				<div class="field">
+					<label for="required-workflow-branches">{{ctx.Locale.Tr "actions.required_workflows.branch_patterns"}}</label>
+					<input id="required-workflow-branches" name="branch_patterns">
+					<p class="help">{{ctx.Locale.Tr "actions.required_workflows.branch_patterns_desc"}}</p>
+				</div>
+				<button class="ui primary button">{{ctx.Locale.Tr "actions.required_workflows.add"}}</button>
+			</form>
+		</div>
+	</div>
+{{template "org/settings/layout_footer" .}}

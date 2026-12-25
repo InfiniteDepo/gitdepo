@@ -1556,6 +1556,11 @@ func Routes() *web.Route {
 						Put(bind(api.UpdateVariableOption{}), repo.UpdateActionEnvironmentVariable)
 				})
 			}, reqToken(), org.HideInvisibleOrg, reqOrgActions, org.EnvironmentToken)
+			m.Group("/actions/required_workflows", func() {
+				m.Combo("").Get(org.ListRequiredWorkflows).
+					Post(bind(api.CreateRequiredWorkflowOption{}), org.CreateRequiredWorkflow)
+				m.Delete("/{id}", org.DeleteRequiredWorkflow)
+			}, reqToken(), org.HideInvisibleOrg, reqOrgActions)
 			m.Group("/public_members", func() {
 				m.Get("", org.ListPublicMembers)
 				m.Combo("/{username}").Get(org.IsPublicMember).

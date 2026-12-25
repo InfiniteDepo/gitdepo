@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"forgejo.org/models"
+	actions_model "forgejo.org/models/actions"
 	asymkey_model "forgejo.org/models/asymkey"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -68,6 +69,10 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 		return fmt.Errorf("DeleteOrgProtectedBranches: %w", err)
 	}
 
+	if _, err := db.GetEngine(ctx).Where(builder.Eq{"owner_id": org.ID}).Delete(new(actions_model.RequiredWorkflow)); err != nil {
+		return fmt.Errorf("delete required workflows: %w", err)
+	}
+
 	deletedPublicKey, err := asymkey_model.DeleteOrgDeployKeys(ctx, org.ID)
 	if err != nil {
 		return fmt.Errorf("DeleteOrgDeployKeys: %w", err)
@@ -118,6 +123,7 @@ func deleteCounts(ctx context.Context, orgID int64) (map[string]int64, error) {
 	}{
 		{"teams", "team", builder.Eq{"org_id": orgID}},
 		{"members", "org_user", builder.Eq{"org_id": orgID}},
+		{"required_workflows", "required_workflow", builder.Eq{"owner_id": orgID}},
 		{"runners", "action_runner", builder.Eq{"owner_id": orgID}.And(builder.IsNull{"deleted"}.Or(builder.Eq{"deleted": 0}))},
 		{"runner_tokens", "action_runner_token", builder.Eq{"owner_id": orgID}},
 		{"deploy_keys", "org_deploy_key", builder.Eq{"org_id": orgID}},
