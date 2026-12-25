@@ -89,9 +89,13 @@ func CreateBackupPolicy(ctx *context.APIContext) {
 	//   "422":
 	//     "$ref": "#/responses/validationError"
 	form := web.GetForm(ctx).(*api.CreateBackupPolicyOption)
+	keepRuns := backup_service.DefaultKeepRuns
+	if form.KeepRuns != nil {
+		keepRuns = *form.KeepRuns
+	}
 	p, err := backup_service.CreatePolicy(ctx, backup_service.PolicyOptions{
 		Name: form.Name, Repos: form.Repos, Orgs: form.Orgs, Schedule: form.Schedule, Profile: form.Profile,
-		Prefix: form.Prefix, Tier: form.Tier, KeepRuns: form.KeepRuns, KeepDays: form.KeepDays,
+		Prefix: form.Prefix, Tier: form.Tier, KeepRuns: keepRuns, KeepDays: form.KeepDays,
 		Enabled: form.Enabled == nil || *form.Enabled,
 	})
 	if err != nil {
@@ -148,6 +152,7 @@ func EditBackupPolicy(ctx *context.APIContext) {
 	}
 	set(&opts.Schedule, form.Schedule)
 	set(&opts.Tier, form.Tier)
+	opts.Repos, opts.Orgs = nil, nil // kept unless sent
 	if form.Repos != nil {
 		opts.Repos = *form.Repos
 	}

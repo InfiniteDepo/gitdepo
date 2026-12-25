@@ -29,7 +29,7 @@ var (
 	_ TieredStorage = &MinioStorage{}
 )
 
-// tiers lists the tiers of each storage type, the first one online and the storage's usual default.
+// tiers lists the tiers of each storage type.
 var tiers = map[setting.StorageType][]string{
 	setting.AzureBlobStorageType: {"Hot", "Cool", "Cold", "Archive"},
 	setting.MinioStorageType:     {"STANDARD", "STANDARD_IA", "GLACIER", "DEEP_ARCHIVE"},
@@ -38,14 +38,6 @@ var tiers = map[setting.StorageType][]string{
 // ValidTier reports whether tier is a tier of the storage type; the empty tier (the storage's default) always is.
 func ValidTier(typ setting.StorageType, tier string) bool {
 	return tier == "" || slices.Contains(tiers[typ], tier)
-}
-
-// OnlineTier is a tier of the storage type that is read without a rehydration or restore request.
-func OnlineTier(typ setting.StorageType) string {
-	if t := tiers[typ]; len(t) > 0 {
-		return t[0]
-	}
-	return ""
 }
 
 // NewTieredStorage opens a storage of a type that supports tiers.

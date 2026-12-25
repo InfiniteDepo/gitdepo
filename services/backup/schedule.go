@@ -9,6 +9,7 @@ import (
 
 	audit_model "forgejo.org/models/audit"
 	backup_model "forgejo.org/models/backup"
+	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/queue"
@@ -33,14 +34,17 @@ func Init() error {
 
 func handleRuns(ids ...int64) []int64 {
 	ctx := audit_model.WithSystem(graceful.GetManager().ShutdownContext(), "backup_policy")
+	var unhandled []int64
 	for _, id := range ids {
-		if _, err := Run(ctx, id, TriggerSchedule); errors.Is(err, ErrRunning) {
+		if _, err := Run(ctx, id, TriggerSchedule); errors.Is(err, ErrInterrupted) {
+			unhandled = append(unhandled, id) // the queue keeps it, so the scheduled run isn't lost until the next tick
+		} else if errors.Is(err, ErrRunning) {
 			log.Warn("Backup policy %d is still running: its scheduled run is skipped", id)
 		} else if err != nil {
 			log.Error("Backup policy %d: %v", id, err)
 		}
 	}
-	return nil
+	return unhandled
 }
 
 // StartRun queues a run of a policy.
@@ -59,6 +63,9 @@ var StartRun = func(policyID int64) error {
 // one run.
 func StartDue(ctx context.Context) error {
 	now := timeutil.TimeStampNow()
+	if err := interruptStaleRuns(ctx, now); err != nil {
+		return err
+	}
 	policies, err := backup_model.FindDuePolicies(ctx, now)
 	if err != nil {
 		return err
@@ -74,6 +81,29 @@ func StartDue(ctx context.Context) error {
 		} else if claimed {
 			if err := StartRun(p.ID); err != nil {
 				log.Error("Backup policy %s: queue its run: %v", p.Name, err)
+			}
+		}
+	}
+	return nil
+}
+
+// interruptStaleRuns finishes the runs left marked running by an instance that stopped during the run, also of
+// policies that never run again (disabled): a run whose policy's lock is free isn't running.
+func interruptStaleRuns(ctx context.Context, now timeutil.TimeStamp) error {
+	ids, err := backup_model.FindPoliciesWithRunningRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ok, held, release, err := globallock.TryLock(ctx, lockKey(id))
+		if err != nil {
+			return err
+		}
+		if ok {
+			err = backup_model.InterruptRuns(held, id, now)
+			release()
+			if err != nil {
+				return err
 			}
 		}
 	}

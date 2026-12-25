@@ -74,6 +74,7 @@ type Object struct {
 	ID          int64              `xorm:"pk autoincr"`
 	PolicyID    int64              `xorm:"UNIQUE(bundle) INDEX(chain) NOT NULL"`
 	RepoID      int64              `xorm:"NOT NULL"`
+	RunID       int64              `xorm:"NOT NULL DEFAULT 0"` // the run that uploaded it
 	ChainID     int64              `xorm:"INDEX(chain) NOT NULL"`
 	BundleID    int64              `xorm:"UNIQUE(bundle) NOT NULL"`
 	ObjectKey   string             `xorm:"VARCHAR(512) NOT NULL"`
@@ -112,6 +113,12 @@ func InterruptRuns(ctx context.Context, policyID int64, now timeutil.TimeStamp) 
 	_, err := db.GetEngine(ctx).Where("policy_id = ? AND status = ?", policyID, RunRunning).Cols("status", "finished_unix", "errors").
 		Update(&Run{Status: RunFailed, FinishedUnix: now, Errors: []RunError{{Reason: "interrupted"}}})
 	return err
+}
+
+// FindPoliciesWithRunningRuns lists the IDs of the policies with a run marked running.
+func FindPoliciesWithRunningRuns(ctx context.Context) ([]int64, error) {
+	ids := make([]int64, 0, 2)
+	return ids, db.GetEngine(ctx).Table("backup_run").Where("status = ?", RunRunning).Distinct("policy_id").Find(&ids)
 }
 
 // InsertRunRepo records the point a run backed a repository up at.

@@ -6,6 +6,8 @@ package backup
 import (
 	"context"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -69,10 +71,15 @@ func readCatalog(t *testing.T, srv *storagetest.Server, bucket, key string) Cata
 	t.Helper()
 	obj := srv.Object(bucket, key)
 	require.NotNil(t, obj, key)
-	assert.Equal(t, "STANDARD", obj.StorageClass, "the catalog is always online")
+	assert.Empty(t, obj.StorageClass, "the catalog is in the account's default tier, which is online")
 	var c Catalog
 	require.NoError(t, json.Unmarshal(obj.Data, &c))
 	return c
+}
+
+// key is where an object of the policy is in the fake S3 bucket.
+func key(p *backup_model.Policy, rest string) string {
+	return path.Join(p.Prefix, fmt.Sprintf("p%d", p.ID), rest)
 }
 
 func runAt(ctx context.Context, t *testing.T, p *backup_model.Policy, day int) *backup_model.Run {
@@ -101,11 +108,11 @@ func TestRunUploadsOnlyNewBundles(t *testing.T) {
 	assert.Equal(t, 1, run1.ObjectsSent)
 	full, err := repo_model.GetLatestRepoBundle(ctx, repo.ID)
 	require.NoError(t, err)
-	fullKey := fmt.Sprintf("gitdepo/nightly/repos/1/chain-%d/full-%d.bundle", full.ID, full.ID)
-	assert.Equal(t, []string{"gitdepo/nightly/catalog/runs/" + fmt.Sprint(run1.ID) + ".json", fullKey}, srv.Keys("backups"))
+	fullKey := fmt.Sprintf("gitdepo/nightly/p%d/repos/1/chain-%d/full-%d.bundle", p.ID, full.ID, full.ID)
+	assert.Equal(t, []string{key(p, "catalog/runs/"+fmt.Sprint(run1.ID)+".json"), fullKey}, srv.Keys("backups"))
 	assert.Equal(t, "GLACIER", srv.Object("backups", fullKey).StorageClass)
 	assert.Len(t, srv.Object("backups", fullKey).Data, int(full.Size))
-	c := readCatalog(t, srv, "backups", "gitdepo/nightly/"+run1.Catalog)
+	c := readCatalog(t, srv, "backups", key(p, run1.Catalog))
 	assert.Equal(t, CatalogFormat, c.Format)
 	assert.Equal(t, backup_model.RunSucceeded, c.Run.Status)
 	require.Len(t, c.Repos, 1)
@@ -118,8 +125,8 @@ func TestRunUploadsOnlyNewBundles(t *testing.T) {
 	run2 := runAt(ctx, t, p, 1)
 	assert.Equal(t, backup_model.RunSucceeded, run2.Status)
 	assert.Zero(t, run2.ObjectsSent)
-	c2 := readCatalog(t, srv, "backups", "gitdepo/nightly/"+run2.Catalog)
-	assert.EqualValues(t, len(srv.Object("backups", "gitdepo/nightly/"+run2.Catalog).Data), run2.BytesUploaded)
+	c2 := readCatalog(t, srv, "backups", key(p, run2.Catalog))
+	assert.EqualValues(t, len(srv.Object("backups", key(p, run2.Catalog)).Data), run2.BytesUploaded)
 	assert.Equal(t, c.Repos, c2.Repos)
 
 	// a change: only the incremental bundle is uploaded
@@ -129,12 +136,12 @@ func TestRunUploadsOnlyNewBundles(t *testing.T) {
 	inc, err := repo_model.GetLatestRepoBundle(ctx, repo.ID)
 	require.NoError(t, err)
 	require.Equal(t, full.ID, inc.FullID)
-	c3 := readCatalog(t, srv, "backups", "gitdepo/nightly/"+run3.Catalog)
+	c3 := readCatalog(t, srv, "backups", key(p, run3.Catalog))
 	require.Len(t, c3.Repos[0].Objects, 2)
 	assert.Equal(t, fmt.Sprintf("repos/1/chain-%d/inc-%d.bundle", full.ID, inc.ID), c3.Repos[0].Objects[1].Key)
 	assert.Equal(t, inc.Refs, c3.Repos[0].Refs)
 	assert.Equal(t, inc.ID, c3.Repos[0].BundleID)
-	assert.Equal(t, "GLACIER", srv.Object("backups", "gitdepo/nightly/"+c3.Repos[0].Objects[1].Key).StorageClass)
+	assert.Equal(t, "GLACIER", srv.Object("backups", key(p, c3.Repos[0].Objects[1].Key)).StorageClass)
 	assert.Len(t, srv.Keys("backups"), 5) // two bundles, three catalogs
 
 	entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.run_finished", TargetID: p.ID, Result: audit_model.ResultSuccess}, fmt.Sprintf("data LIKE '%%\"run_id\":%d,%%'", run3.ID))
@@ -147,7 +154,7 @@ func TestRunOrgScope(t *testing.T) {
 	require.NoError(t, err)
 	run1 := runAt(ctx, t, p, 0)
 	assert.Equal(t, 1, run1.ReposOK) // repo5; repo3 is being migrated, repo21 is empty
-	assert.Equal(t, []int64{5}, repoIDsOf(t, readCatalog(t, srv, "backups", run1.Catalog)))
+	assert.Equal(t, []int64{5}, repoIDsOf(t, readCatalog(t, srv, "backups", key(p, run1.Catalog))))
 
 	// a repository that joins the organization later is backed up by the next run
 	repo3 := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
@@ -156,8 +163,8 @@ func TestRunOrgScope(t *testing.T) {
 	run2 := runAt(ctx, t, p, 1)
 	assert.Equal(t, 2, run2.ReposOK)
 	assert.Equal(t, 1, run2.ObjectsSent) // only repo3's bundle: repo5 is unchanged
-	assert.Equal(t, []int64{3, 5}, repoIDsOf(t, readCatalog(t, srv, "backups", run2.Catalog)))
-	assert.Equal(t, "STANDARD_IA", srv.Object("backups", fmt.Sprintf("repos/3/chain-%d/full-%d.bundle", latestBundle(t, 3), latestBundle(t, 3))).StorageClass)
+	assert.Equal(t, []int64{3, 5}, repoIDsOf(t, readCatalog(t, srv, "backups", key(p, run2.Catalog))))
+	assert.Equal(t, "STANDARD_IA", srv.Object("backups", key(p, fmt.Sprintf("repos/3/chain-%d/full-%d.bundle", latestBundle(t, 3), latestBundle(t, 3)))).StorageClass)
 }
 
 func repoIDsOf(t *testing.T, c Catalog) []int64 {
@@ -189,21 +196,21 @@ func TestRunRetention(t *testing.T) {
 	run2 := runAt(ctx, t, p, 1)
 	// run 1 is past the retention, but run 2 still needs its chain
 	unittest.AssertNotExistsBean(t, &backup_model.Run{ID: run1.ID})
-	assert.Nil(t, srv.Object("backups", run1.Catalog))
-	objectsA := srv.Keys("backups")
+	assert.Nil(t, srv.Object("backups", key(p, run1.Catalog)))
 	assert.Equal(t, []string{
-		run2.Catalog,
-		fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", chainA, chainA),
-		fmt.Sprintf("repos/1/chain-%d/inc-%d.bundle", chainA, latestBundle(t, 1)),
-	}, objectsA)
+		key(p, run2.Catalog),
+		key(p, fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", chainA, chainA)),
+		key(p, fmt.Sprintf("repos/1/chain-%d/inc-%d.bundle", chainA, latestBundle(t, 1))),
+	}, srv.Keys("backups"))
 
-	// a failed run is kept by the count, but never pruned the newest completed run
+	// a failed run doesn't count for keep_runs: run 2 stays the kept completed run
 	restore := test.MockVariableValue(&OpenProfile, func(string) (storage.TieredStorage, error) { return nil, util.ErrNotExist })
 	failed := runAt(ctx, t, p, 2)
 	assert.Equal(t, backup_model.RunFailed, failed.Status)
 	assert.Equal(t, []backup_model.RunError{{Reason: "profile"}}, failed.Errors)
 	unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.run_finished", TargetID: p.ID, Result: audit_model.ResultFailure})
 	restore()
+	unittest.AssertExistsAndLoadBean(t, &backup_model.Run{ID: run2.ID})
 
 	// day 3 starts chain B: chain A is needed by no kept run and goes
 	commit(t, repo, "b")
@@ -212,7 +219,7 @@ func TestRunRetention(t *testing.T) {
 	require.NotEqual(t, chainA, chainB)
 	unittest.AssertNotExistsBean(t, &backup_model.Run{ID: run2.ID})
 	unittest.AssertNotExistsBean(t, &backup_model.Run{ID: failed.ID})
-	assert.Equal(t, []string{run4.Catalog, fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", chainB, chainB)}, srv.Keys("backups"))
+	assert.Equal(t, []string{key(p, run4.Catalog), key(p, fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", chainB, chainB))}, srv.Keys("backups"))
 	assert.Equal(t, 1, unittest.GetCount(t, &backup_model.Object{PolicyID: p.ID}))
 	entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.run_finished", TargetID: p.ID}, fmt.Sprintf("data LIKE '%%\"run_id\":%d,%%'", run4.ID))
 	assert.Contains(t, entry.Data, `"pruned":{"objects":2,"runs":2}`)
@@ -220,7 +227,7 @@ func TestRunRetention(t *testing.T) {
 
 func TestRunRefusedWhileRunning(t *testing.T) {
 	ctx, _ := setup(t)
-	p, err := CreatePolicy(ctx, PolicyOptions{Name: "busy", Repos: []string{"user2/repo1"}, Schedule: "@daily", Profile: "s3", KeepRuns: 5, Enabled: true})
+	p, err := CreatePolicy(ctx, PolicyOptions{Name: "busy", Repos: []string{"user2/repo1"}, Schedule: "@daily", Profile: "s3", KeepRuns: 5, KeepDays: 1, Enabled: true})
 	require.NoError(t, err)
 	ok, _, release, err := globallock.TryLock(ctx, lockKey(p.ID)) // another instance runs it
 	require.NoError(t, err)
@@ -232,7 +239,7 @@ func TestRunRefusedWhileRunning(t *testing.T) {
 	release()
 
 	// a run left marked running by an instance that stopped is closed by the next one
-	require.NoError(t, backup_model.InsertRun(ctx, &backup_model.Run{PolicyID: p.ID, Status: backup_model.RunRunning}))
+	require.NoError(t, backup_model.InsertRun(ctx, &backup_model.Run{PolicyID: p.ID, Status: backup_model.RunRunning, StartedUnix: timeutil.TimeStampNow()}))
 	run, err := Run(ctx, p.ID, TriggerManual)
 	require.NoError(t, err)
 	assert.Equal(t, backup_model.RunSucceeded, run.Status)
@@ -292,15 +299,18 @@ func TestPolicyValidation(t *testing.T) {
 	assert.Equal(t, []int64{1}, p.RepoIDs)
 	assert.Equal(t, []int64{3}, p.OrgIDs)
 
-	// targets of two policies must not overlap
-	for _, prefix := range []string{"a/b", "a", "a/b/c", ""} {
+	// two policies can't have the same target, also through two profiles naming one bucket
+	profiles := maps.Clone(setting.BackupProfiles)
+	profiles["same"] = profiles["s3"]
+	t.Cleanup(test.MockVariableValue(&setting.BackupProfiles, profiles))
+	for _, profile := range []string{"s3", "same"} {
 		opts := valid
-		opts.Name, opts.Prefix = "p2", prefix
+		opts.Name, opts.Profile = "p2", profile
 		_, err := CreatePolicy(ctx, opts)
-		require.ErrorIs(t, err, util.ErrInvalidArgument, prefix)
+		require.ErrorIs(t, err, util.ErrInvalidArgument, profile)
 	}
 	opts := valid
-	opts.Name, opts.Prefix = "p2", "a/bc"
+	opts.Name, opts.Prefix = "p2", "a" // below one another is fine: objects are below the policy's ID
 	_, err = CreatePolicy(ctx, opts)
 	require.NoError(t, err)
 	opts.Name, opts.Profile, opts.Prefix = "p3", "other", "a/b"
@@ -316,10 +326,11 @@ func TestPolicyValidation(t *testing.T) {
 	_, err = UpdatePolicy(ctx, "p1", upd)
 	require.ErrorIs(t, err, util.ErrInvalidArgument)
 	upd = valid
-	upd.Schedule, upd.KeepRuns, upd.Orgs = "@weekly", 7, nil
+	upd.Schedule, upd.KeepRuns, upd.Repos, upd.Orgs = "@weekly", 7, nil, []string{}
 	p, err = UpdatePolicy(ctx, "p1", upd)
 	require.NoError(t, err)
 	assert.Empty(t, p.OrgIDs)
+	assert.Equal(t, []int64{1}, p.RepoIDs, "kept: not sent")
 	assert.Equal(t, 7, p.KeepRuns)
 	entry := unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.updated", TargetID: p.ID})
 	assert.Contains(t, entry.Data, `"keep_runs":7`)
@@ -331,7 +342,7 @@ func TestPolicyValidation(t *testing.T) {
 	unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.deleted", TargetID: p.ID})
 }
 
-// Azure Blob with the Archive tier: bundles are archived, the catalog stays online (Hot).
+// Azure Blob with the Archive tier: bundles are archived, the catalog stays in the default tier (Hot).
 func TestRunAzureBlobTier(t *testing.T) {
 	ctx, _ := setup(t)
 	cfg := storagetest.Azurite(t, "backup-policies", "base/")
@@ -345,13 +356,13 @@ func TestRunAzureBlobTier(t *testing.T) {
 	store, err := storage.NewTieredStorage(cfg)
 	require.NoError(t, err)
 	b := latestBundle(t, 1)
-	tier, err := store.ObjectTier(fmt.Sprintf("%s/repos/1/chain-%d/full-%d.bundle", p.Prefix, b, b))
+	tier, err := store.ObjectTier(key(p, fmt.Sprintf("repos/1/chain-%d/full-%d.bundle", b, b)))
 	require.NoError(t, err)
 	assert.Equal(t, "Archive", tier)
-	tier, err = store.ObjectTier(p.Prefix + "/" + run.Catalog)
+	tier, err = store.ObjectTier(key(p, run.Catalog))
 	require.NoError(t, err)
 	assert.Equal(t, "Hot", tier)
-	obj, err := store.Open(p.Prefix + "/" + run.Catalog)
+	obj, err := store.Open(key(p, run.Catalog))
 	require.NoError(t, err)
 	defer obj.Close()
 	var c Catalog

@@ -36,11 +36,13 @@ type CreateBackupPolicyOption struct {
 	// required: true
 	Schedule string `json:"schedule" binding:"Required"`
 	// required: true
-	Profile  string `json:"profile" binding:"Required"`
-	Prefix   string `json:"prefix"`
-	Tier     string `json:"tier"`
-	KeepRuns int    `json:"keep_runs"`
-	KeepDays int    `json:"keep_days"`
+	Profile string `json:"profile" binding:"Required"`
+	Prefix  string `json:"prefix"`
+	Tier    string `json:"tier"`
+	// the number of completed runs to keep
+	// default: 30
+	KeepRuns *int `json:"keep_runs"`
+	KeepDays int  `json:"keep_days"`
 	// default: true
 	Enabled *bool `json:"enabled"`
 }

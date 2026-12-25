@@ -72,6 +72,7 @@ type v18zzzzjbBackupObject struct {
 	ID          int64              `xorm:"pk autoincr"`
 	PolicyID    int64              `xorm:"UNIQUE(bundle) INDEX(chain) NOT NULL"`
 	RepoID      int64              `xorm:"NOT NULL"`
+	RunID       int64              `xorm:"NOT NULL DEFAULT 0"` // the run that uploaded it
 	ChainID     int64              `xorm:"INDEX(chain) NOT NULL"`
 	BundleID    int64              `xorm:"UNIQUE(bundle) NOT NULL"`
 	ObjectKey   string             `xorm:"VARCHAR(512) NOT NULL"`

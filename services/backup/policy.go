@@ -28,7 +28,8 @@ import (
 	robfig "github.com/robfig/cron/v3"
 )
 
-// PolicyOptions are the settings of a policy; repositories and organizations are named.
+// PolicyOptions are the settings of a policy; repositories and organizations are named. A nil Repos or Orgs keeps
+// the policy's (an update), so ones in the trash stay in its scope.
 type PolicyOptions struct {
 	Name     string
 	Repos    []string // owner/name or owner/project/name
@@ -82,14 +83,14 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	if opts.KeepRuns < 0 || opts.KeepDays < 0 {
 		return invalid("retention must not be negative")
 	}
-	if len(opts.Repos)+len(opts.Orgs) == 0 {
-		return invalid("name at least one repository or organization")
-	}
 	next, err := nextRun(opts.Schedule, timeutil.TimeStampNow())
 	if err != nil {
 		return err
 	}
-	repoIDs := make([]int64, 0, len(opts.Repos))
+	repoIDs := p.RepoIDs
+	if opts.Repos != nil {
+		repoIDs = make([]int64, 0, len(opts.Repos))
+	}
 	for _, name := range opts.Repos {
 		repo, err := repo_model.GetRepositoryByFullName(ctx, name)
 		if err != nil {
@@ -97,13 +98,19 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 		}
 		repoIDs = append(repoIDs, repo.ID)
 	}
-	orgIDs := make([]int64, 0, len(opts.Orgs))
+	orgIDs := p.OrgIDs
+	if opts.Orgs != nil {
+		orgIDs = make([]int64, 0, len(opts.Orgs))
+	}
 	for _, name := range opts.Orgs {
 		org, err := organization.GetOrgByName(ctx, name)
 		if err != nil {
 			return invalid("organization %q does not exist", name)
 		}
 		orgIDs = append(orgIDs, org.ID)
+	}
+	if len(repoIDs)+len(orgIDs) == 0 {
+		return invalid("name at least one repository or organization")
 	}
 	slices.Sort(repoIDs)
 	slices.Sort(orgIDs)
@@ -113,43 +120,60 @@ func fill(ctx context.Context, p *backup_model.Policy, opts PolicyOptions) error
 	return nil
 }
 
-// Options returns the settings of a policy with its repositories and organizations named; deleted ones are left out.
+// Options returns the settings of a policy with its repositories and organizations named, those in the trash
+// included; deleted ones are left out.
 func Options(ctx context.Context, p *backup_model.Policy) (PolicyOptions, error) {
 	opts := PolicyOptions{
 		Name: p.Name, Schedule: p.Schedule, Profile: p.Profile, Prefix: p.Prefix, Tier: p.Tier,
 		KeepRuns: p.KeepRuns, KeepDays: p.KeepDays, Enabled: p.Enabled, Repos: []string{}, Orgs: []string{},
 	}
-	repos, err := repo_model.GetRepositoriesMapByIDs(ctx, p.RepoIDs)
-	if err != nil {
-		return opts, err
-	}
 	for _, id := range p.RepoIDs {
-		if repo := repos[id]; repo != nil {
-			opts.Repos = append(opts.Repos, repo.FullName())
+		repo, err := repo_model.GetRepositoryByIDIncludingTrashed(ctx, id)
+		if repo_model.IsErrRepoNotExist(err) {
+			continue
+		} else if err != nil {
+			return opts, err
 		}
+		opts.Repos = append(opts.Repos, repo.FullName())
 	}
-	orgs, err := user_model.GetUserByIDs(ctx, p.OrgIDs)
-	if err != nil {
-		return opts, err
-	}
-	for _, org := range orgs {
+	for _, id := range p.OrgIDs {
+		org, err := user_model.GetUserByIDIncludingTrashed(ctx, id)
+		if user_model.IsErrUserNotExist(err) {
+			continue
+		} else if err != nil {
+			return opts, err
+		}
 		opts.Orgs = append(opts.Orgs, org.Name)
 	}
 	slices.Sort(opts.Orgs)
 	return opts, nil
 }
 
-// checkTarget refuses a target that overlaps another policy's: their objects would share keys, and one policy's
-// retention would delete the other's.
+// target is where a policy's objects go, resolved from its profile: two profiles can name the same place.
+func target(p *backup_model.Policy) string {
+	cfg := setting.BackupProfiles[p.Profile]
+	if cfg == nil {
+		return "profile:" + p.Profile
+	}
+	place := []string{string(cfg.Type), cfg.MinioConfig.Endpoint, cfg.MinioConfig.Bucket, cfg.MinioConfig.BasePath}
+	if cfg.Type == setting.AzureBlobStorageType {
+		place = []string{string(cfg.Type), cfg.AzureBlobConfig.Endpoint, cfg.AzureBlobConfig.Container, cfg.AzureBlobConfig.BasePath}
+	}
+	place[1] = strings.TrimSuffix(strings.ToLower(place[1]), "/")
+	place[3] = strings.Trim(place[3], "/")
+	return strings.Join(append(place, p.Prefix), "\x00")
+}
+
+// checkTarget refuses the target of another policy. Objects are below the policy's ID, so policies never share
+// one, but a second policy on the same place is a mistake.
 func checkTarget(ctx context.Context, p *backup_model.Policy) error {
 	policies, err := backup_model.FindPolicies(ctx)
 	if err != nil {
 		return err
 	}
-	under := func(a, b string) bool { return a == "" || a == b || strings.HasPrefix(b, a+"/") }
 	for _, o := range policies {
-		if o.ID != p.ID && o.Profile == p.Profile && (under(o.Prefix, p.Prefix) || under(p.Prefix, o.Prefix)) {
-			return invalid("the target overlaps the one of policy %q: use another prefix", o.Name)
+		if o.ID != p.ID && target(o) == target(p) {
+			return invalid("policy %q has the same target: use another prefix", o.Name)
 		}
 	}
 	return nil

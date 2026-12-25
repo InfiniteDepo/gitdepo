@@ -56,7 +56,7 @@ func subcmdBackup() *cli.Command {
 				&cli.StringFlag{Name: "profile", Usage: "The [backup.profile.<name>] to write to", Required: true},
 				&cli.StringFlag{Name: "prefix", Usage: "Path in the profile's storage, below its base path"},
 				&cli.StringFlag{Name: "tier", Usage: "Storage tier of new bundles: Hot, Cool, Cold or Archive (Azure Blob), STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE (S3)"},
-				&cli.IntFlag{Name: "keep-runs", Value: 30, Usage: "Keep the newest N runs"},
+				&cli.IntFlag{Name: "keep-runs", Value: backup_service.DefaultKeepRuns, Usage: "Keep the newest N completed runs"},
 				&cli.IntFlag{Name: "keep-days", Usage: "Keep the runs of the last N days"},
 				&cli.BoolFlag{Name: "disabled", Usage: "Create the policy without its schedule"},
 			},

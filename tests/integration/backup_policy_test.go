@@ -36,7 +36,7 @@ func TestBackupPolicy(t *testing.T) {
 		admin := getUserToken(t, "user1", auth_model.AccessTokenScopeWriteAdmin)
 		const policies = "/api/v1/admin/backup/policies"
 
-		create := api.CreateBackupPolicyOption{Name: "nightly", Orgs: []string{"org3"}, Schedule: "0 2 * * *", Profile: "s3", Prefix: "gd", Tier: "GLACIER", KeepRuns: 5}
+		create := api.CreateBackupPolicyOption{Name: "nightly", Orgs: []string{"org3"}, Schedule: "0 2 * * *", Profile: "s3", Prefix: "gd", Tier: "GLACIER"}
 		MakeRequest(t, NewRequestWithJSON(t, "POST", policies, create).AddTokenAuth(getUserToken(t, "user2", auth_model.AccessTokenScopeWriteAdmin)), http.StatusForbidden)
 		bad := create
 		bad.Tier = "Archive" // an Azure tier on S3
@@ -46,8 +46,21 @@ func TestBackupPolicy(t *testing.T) {
 		assert.Equal(t, []string{"org3"}, p.Orgs)
 		assert.Equal(t, "GLACIER", p.Tier)
 		assert.True(t, p.Enabled)
+		assert.Equal(t, backup_service.DefaultKeepRuns, p.KeepRuns)
 		assert.Equal(t, 2, p.NextRun.Hour())
 		unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "admin.backup_policy.created", TargetName: "nightly"})
+		policyID := unittest.AssertExistsAndLoadBean(t, &backup_model.Policy{Name: "nightly"}).ID
+
+		// a read-only admin token reads, never writes
+		reader := getUserToken(t, "user1", auth_model.AccessTokenScopeReadAdmin)
+		MakeRequest(t, NewRequest(t, "GET", policies).AddTokenAuth(reader), http.StatusOK)
+		MakeRequest(t, NewRequest(t, "GET", policies+"/nightly/runs").AddTokenAuth(reader), http.StatusOK)
+		other := create
+		other.Name, other.Prefix = "other", "other"
+		MakeRequest(t, NewRequestWithJSON(t, "POST", policies, other).AddTokenAuth(reader), http.StatusForbidden)
+		MakeRequest(t, NewRequestWithJSON(t, "PATCH", policies+"/nightly", api.EditBackupPolicyOption{}).AddTokenAuth(reader), http.StatusForbidden)
+		MakeRequest(t, NewRequest(t, "POST", policies+"/nightly/runs").AddTokenAuth(reader), http.StatusForbidden)
+		MakeRequest(t, NewRequest(t, "DELETE", policies+"/nightly").AddTokenAuth(reader), http.StatusForbidden)
 
 		// a repository the organization gets after the policy was created is backed up
 		repoA := forgery.CreateRepository(t, org3, &forgery.CreateRepositoryOptions{Files: forgery.FilesInit{Readme: "Default"}})
@@ -64,13 +77,13 @@ func TestBackupPolicy(t *testing.T) {
 			b, err := repo_model.GetLatestRepoBundle(t.Context(), repo.ID)
 			require.NoError(t, err)
 			require.NotNil(t, b)
-			return fmt.Sprintf("gd/repos/%d/chain-%d/full-%d.bundle", repo.ID, b.ID, b.ID)
+			return fmt.Sprintf("gd/p%d/repos/%d/chain-%d/full-%d.bundle", policyID, repo.ID, b.ID, b.ID)
 		}
 		run1 := run()
 		assert.Equal(t, 2, run1.ReposOK) // repo5 and repoA
 		assert.Equal(t, 2, run1.ObjectsSent)
 		assert.Equal(t, "GLACIER", srv.Object("bkp", bundleKey(repoA)).StorageClass)
-		assert.NotNil(t, srv.Object("bkp", "gd/"+run1.Catalog))
+		assert.NotNil(t, srv.Object("bkp", fmt.Sprintf("gd/p%d/%s", policyID, run1.Catalog)))
 
 		repoB := forgery.CreateRepository(t, org3, &forgery.CreateRepositoryOptions{Files: forgery.FilesInit{Readme: "Default"}})
 		run2 := run()

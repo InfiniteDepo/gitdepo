@@ -33,8 +33,15 @@ import (
 	"xorm.io/builder"
 )
 
-// ErrRunning is returned for a policy that is running: a policy runs once at a time, on one instance.
-var ErrRunning = errors.New("a run of this backup policy is in progress")
+var (
+	// ErrRunning is returned for a policy that is running: a policy runs once at a time, on one instance.
+	ErrRunning = errors.New("a run of this backup policy is in progress")
+	// ErrInterrupted is returned with a run that stopped because its context ended (shutdown, lost lock).
+	ErrInterrupted = errors.New("the backup run was interrupted")
+)
+
+// DefaultKeepRuns is the number of completed runs a policy keeps unless it says otherwise.
+const DefaultKeepRuns = 30
 
 // What started a run.
 const (
@@ -48,8 +55,9 @@ const maxRunErrors = 100
 // CatalogFormat is the version of the catalog's format.
 const CatalogFormat = 1
 
-// Catalog is what a run wrote, uploaded to <prefix>/catalog/runs/<id>.json in an online tier: what a restore of
-// one repository needs without reading anything else from the target. Keys are below the policy's prefix.
+// Catalog is what a run wrote, uploaded to <prefix>/p<policy id>/catalog/runs/<id>.json in the account's default
+// (online) tier: what a restore of one repository needs without reading anything else from the target. Keys are
+// below <prefix>/p<policy id>.
 type Catalog struct {
 	Format int           `json:"format"`
 	Policy CatalogPolicy `json:"policy"`
@@ -106,8 +114,8 @@ type runner struct {
 	policy  *backup_model.Policy
 	run     *backup_model.Run
 	store   storage.TieredStorage
-	online  string // the tier of the catalog
 	tmp     string
+	failed  map[int64]bool // repositories this run could not back up
 	last    map[int64]*backup_model.RunRepo
 	catalog Catalog
 }
@@ -132,12 +140,16 @@ func Run(ctx context.Context, policyID int64, trigger string) (*backup_model.Run
 	if err := backup_model.InterruptRuns(ctx, p.ID, now); err != nil {
 		return nil, err
 	}
-	r := &runner{policy: p, run: &backup_model.Run{PolicyID: p.ID, TriggeredBy: trigger, Status: backup_model.RunRunning, StartedUnix: now}}
+	r := &runner{policy: p, failed: map[int64]bool{}, run: &backup_model.Run{PolicyID: p.ID, TriggeredBy: trigger, Status: backup_model.RunRunning, StartedUnix: now}}
 	if err := backup_model.InsertRun(ctx, r.run); err != nil {
 		return nil, err
 	}
 	reason, err := r.do(ctx)
-	if err != nil {
+	interrupted := ctx.Err() != nil
+	if interrupted {
+		reason = "interrupted"
+	}
+	if err != nil && !interrupted {
 		log.Error("Backup policy %s, run %d: %v", p.Name, r.run.ID, err)
 	}
 	if reason != "" {
@@ -145,11 +157,14 @@ func Run(ctx context.Context, policyID int64, trigger string) (*backup_model.Run
 		r.run.Errors = append([]backup_model.RunError{{Reason: reason}}, r.run.Errors...)
 	}
 	r.run.FinishedUnix = timeutil.TimeStampNow()
+	// an interrupted run is still recorded as such
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
 	if err := backup_model.UpdateRun(ctx, r.run); err != nil {
 		return nil, err
 	}
 	pruned := map[string]any{}
-	if r.store != nil && r.run.Done() {
+	if r.store != nil && r.run.Done() && !interrupted {
 		if pruned, err = r.prune(ctx); err != nil {
 			log.Error("Backup policy %s: retention: %v", p.Name, err) // the next run tries again
 		}
@@ -170,6 +185,9 @@ func Run(ctx context.Context, policyID int64, trigger string) (*backup_model.Run
 			"counts": map[string]any{"repos_ok": r.run.ReposOK, "repos_failed": r.run.ReposFailed, "objects": r.run.ObjectsSent}, "pruned": pruned,
 		},
 	})
+	if interrupted {
+		return r.run, ErrInterrupted
+	}
 	return r.run, nil
 }
 
@@ -181,9 +199,6 @@ func (r *runner) do(ctx context.Context) (string, error) {
 	var err error
 	if r.store, err = OpenProfile(r.policy.Profile); err != nil {
 		return "profile", err
-	}
-	if cfg := setting.BackupProfiles[r.policy.Profile]; cfg != nil {
-		r.online = storage.OnlineTier(cfg.Type)
 	}
 	if r.last, err = backup_model.GetLastRunRepos(ctx, r.policy.ID); err != nil {
 		return "internal", err
@@ -222,7 +237,7 @@ func (r *runner) do(ctx context.Context) (string, error) {
 		return "internal", err
 	}
 	key := fmt.Sprintf("catalog/runs/%d.json", r.run.ID)
-	if _, err := r.store.SaveTier(r.key(key), bytes.NewReader(data), int64(len(data)), r.online); err != nil {
+	if _, err := r.store.SaveTier(r.key(key), bytes.NewReader(data), int64(len(data)), ""); err != nil {
 		return "catalog", err
 	}
 	r.run.Catalog = key
@@ -245,8 +260,10 @@ func scopeCond(p *backup_model.Policy) builder.Cond {
 	return builder.And(scope, builder.Eq{"is_empty": false, "status": repo_model.RepositoryReady})
 }
 
+// key is where an object of the policy is in its target: below the prefix, in a folder of the policy's own, so two
+// policies never share (or prune) an object.
 func (r *runner) key(key string) string {
-	return path.Join(r.policy.Prefix, key)
+	return path.Join(r.policy.Prefix, fmt.Sprintf("p%d", r.policy.ID), key)
 }
 
 // repo backs up one repository: its bundle chain made current, then the bundles the target doesn't have yet.
@@ -318,16 +335,24 @@ func (r *runner) upload(ctx context.Context, b *repo_model.RepoBundle) (reason s
 	if err != nil {
 		return "upload", err
 	}
+	if n == b.Size && hex.EncodeToString(h.Sum(nil)) == b.SHA256 {
+		// what the target stored, not only what was sent
+		if info, err := r.store.Stat(r.key(key)); err != nil {
+			return "upload", err
+		} else if info.Size() != b.Size {
+			n = -1
+		}
+	}
 	if n != b.Size || hex.EncodeToString(h.Sum(nil)) != b.SHA256 {
 		if err := r.store.Delete(r.key(key)); err != nil {
 			log.Error("Backup policy %s: delete the damaged upload %s: %v", r.policy.Name, key, err)
 		}
-		return "checksum", errors.New("the file changed while it was sent")
+		return "checksum", errors.New("the stored object differs from the bundle")
 	}
 	r.run.ObjectsSent++
 	r.run.BytesUploaded += n
 	return "", backup_model.InsertObject(ctx, &backup_model.Object{
-		PolicyID: r.policy.ID, RepoID: b.RepoID, ChainID: b.ChainID(), BundleID: b.ID, ObjectKey: key,
+		PolicyID: r.policy.ID, RepoID: b.RepoID, RunID: r.run.ID, ChainID: b.ChainID(), BundleID: b.ID, ObjectKey: key,
 		Checksum: b.SHA256, Size: b.Size, Tier: r.policy.Tier, CreatedUnix: timeutil.TimeStampNow(),
 	})
 }
@@ -336,6 +361,7 @@ func (r *runner) upload(ctx context.Context, b *repo_model.RepoBundle) (reason s
 // chain it needs stays and the catalog still restores it.
 func (r *runner) fail(ctx context.Context, repo *repo_model.Repository, reason string) error {
 	r.run.ReposFailed++
+	r.failed[repo.ID] = true
 	if len(r.run.Errors) < maxRunErrors {
 		r.run.Errors = append(r.run.Errors, backup_model.RunError{RepoID: repo.ID, Reason: reason})
 	}
@@ -369,7 +395,9 @@ func (r *runner) addToCatalog(ctx context.Context, rr *backup_model.RunRepo, rea
 }
 
 // prune applies the policy's retention: the runs it doesn't keep lose their catalog and rows, then the chains no
-// kept run needs are deleted from the target. The newest completed run is always kept.
+// kept run needs are deleted from the target. KeepRuns counts completed runs only (failed ones are kept by age), and
+// the newest completed run is always kept. Objects of this run, and of repositories it could not back up, stay: the
+// next run of such a repository needs them, and a tier like Archive charges for an early deletion.
 func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 	p := r.policy
 	runs, err := backup_model.FindRuns(ctx, p.ID, 0)
@@ -377,11 +405,15 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	cutoff := timeutil.TimeStampNow().AddDuration(-time.Duration(p.KeepDays) * 24 * time.Hour)
-	newestDone, prunedRuns, prunedObjects := false, 0, 0
-	for i, run := range runs {
-		keep := run.Status == backup_model.RunRunning || i < p.KeepRuns || p.KeepDays > 0 && run.StartedUnix >= cutoff
-		if run.Done() && !newestDone {
-			keep, newestDone = true, true
+	var newestDone int64
+	done, prunedRuns, prunedObjects := 0, 0, 0
+	for _, run := range runs {
+		keep := run.Status == backup_model.RunRunning || p.KeepDays > 0 && run.StartedUnix >= cutoff
+		if run.Done() {
+			if done++; done == 1 {
+				newestDone = run.ID
+			}
+			keep = keep || done == 1 || done <= p.KeepRuns
 		}
 		if keep {
 			continue
@@ -401,6 +433,9 @@ func (r *runner) prune(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	for _, o := range objects {
+		if o.RunID >= newestDone || r.failed[o.RepoID] {
+			continue
+		}
 		if err := r.store.Delete(r.key(o.ObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
 		}

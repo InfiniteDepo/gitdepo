@@ -64,8 +64,6 @@ func TestTiers(t *testing.T) {
 	assert.True(t, storage.ValidTier(setting.MinioStorageType, ""))
 	assert.False(t, storage.ValidTier(setting.MinioStorageType, "Archive"))
 	assert.False(t, storage.ValidTier(setting.LocalStorageType, "Hot"))
-	assert.Equal(t, "Hot", storage.OnlineTier(setting.AzureBlobStorageType))
-	assert.Equal(t, "STANDARD", storage.OnlineTier(setting.MinioStorageType))
 
 	_, err := storage.NewTieredStorage(&setting.Storage{Type: setting.LocalStorageType, Path: t.TempDir()})
 	require.ErrorContains(t, err, "no storage tiers")
