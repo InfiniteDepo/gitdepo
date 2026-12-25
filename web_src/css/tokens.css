@@ -90,6 +90,7 @@
   --text-muted: var(--neutral-600);
   --text-on-primary: var(--neutral-0);
   --text-on-danger: var(--neutral-0);
+  --text-on-success: var(--neutral-0);
   --border: var(--neutral-200);
   --border-strong: var(--neutral-500);
   --primary: var(--blue-700);
@@ -155,6 +156,7 @@
   --color-red-contrast: var(--text-on-danger);
   --color-yellow: var(--warning);
   --color-green: var(--success);
+  --color-green-contrast: var(--text-on-success);
   --color-error-bg: var(--danger-bg);
   --color-error-text: var(--danger-text);
   --color-warning-bg: var(--warning-bg);

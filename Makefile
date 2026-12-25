@@ -232,6 +232,7 @@ help:
 	@echo " - lint                             lint everything"
 	@echo " - lint-fix                         lint everything and fix issues"
 	@echo " - lint-frontend                    lint frontend files"
+	@echo " - lint-upstream-overrides          check docs/fork-ui-changes.md against the in-tree upstream templates"
 	@echo " - lint-frontend-fix                lint frontend files and fix issues"
 	@echo " - lint-backend                     lint backend files"
 	@echo " - lint-backend-fix                 lint backend files and fix issues"
@@ -530,6 +531,11 @@ lint-go-fix:
 lint-go-vet:
 	@echo "Running go vet..."
 	@$(GO) vet ./...
+
+.PHONY: lint-upstream-overrides
+lint-upstream-overrides:
+	tools/check-upstream-overrides_test.sh
+	tools/check-upstream-overrides.sh
 
 .PHONY: lint-editorconfig
 lint-editorconfig:

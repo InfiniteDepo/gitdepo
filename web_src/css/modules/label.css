@@ -207,7 +207,7 @@ a.ui.ui.ui.basic.yellow.label:hover {
 .ui.ui.ui.green.label {
   background: var(--color-green);
   border-color: var(--color-green);
-  color: var(--color-white);
+  color: var(--color-green-contrast, var(--color-white));
 }
 a.ui.ui.ui.green.label:hover {
   background: var(--color-green-dark-1);

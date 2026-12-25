@@ -39,7 +39,7 @@
 					{{if or (index $.DoerIsMember .ID) $.IsOrganizationOwner}}
 					<div class="ui attached segment members">
 						{{range .Members}}
-							{{template "shared/user/avatarlink" dict "user" .}}
+							{{template "shared/user/avatarlink" dict "user" . "named" true}}
 						{{end}}
 					</div>
 					<div class="ui bottom attached header">

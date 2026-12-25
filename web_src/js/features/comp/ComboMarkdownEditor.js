@@ -91,7 +91,8 @@ class ComboMarkdownEditor {
     this.textareaMarkdownToolbar.setAttribute('for', this.textarea.id);
     for (const el of this.textareaMarkdownToolbar.querySelectorAll('.markdown-toolbar-button')) {
       // upstream bug: The role code is never executed in base MarkdownButtonElement https://github.com/github/markdown-toolbar-element/issues/70
-      el.setAttribute('role', 'button');
+      // keep a role set in the template (role=switch of the monospace button, which carries aria-checked)
+      if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
       // the editor usually is in a form, so the buttons should have "type=button", avoiding conflicting with the form's submit.
       if (el.nodeName === 'BUTTON' && !el.getAttribute('type')) el.setAttribute('type', 'button');
     }
