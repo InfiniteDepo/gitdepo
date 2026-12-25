@@ -937,6 +937,13 @@ func Routes() *web.Route {
 		m.Group("", func() {
 			mountRepoRoutes(m, func() {
 				m.Get("/compare/*", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(true), repo.CompareDiff)
+				// history and graph queries (#472): read the code, heavy class
+				m.Group("", func() {
+					m.Get("/blame/*", repo.GetBlame)
+					m.Get("/file-contents", repo.GetFileContentsBatch)
+					m.Get("/git/is-ancestor", repo.GetCommitAncestry)
+					m.Get("/git/merge-base", repo.GetMergeBase)
+				}, reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(true))
 
 				m.Combo("").Get(reqAnyRepoReader(), repo.Get).
 					Patch(reqToken(), reqAdmin(), bind(api.EditRepoOption{}), repo.Edit)
