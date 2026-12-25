@@ -302,6 +302,8 @@ var Actions = map[string]string{
 	"repo.secret_alert.reopened":           CategoryRepo,
 	"repo.secret_alert.text_redacted":      CategoryRepo,
 	"repo.secret_scanning.rescanned":       CategoryRepo,
+	"repo.code_scanning_alert.dismissed":   CategoryRepo,
+	"repo.code_scanning_alert.reopened":    CategoryRepo,
 	"repo.vulnerability_alert.dismissed":   CategoryRepo,
 	"repo.vulnerability_alert.reopened":    CategoryRepo,
 	"org.team.created":                     CategoryOrg,
