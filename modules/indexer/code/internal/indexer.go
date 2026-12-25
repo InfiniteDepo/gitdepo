@@ -10,6 +10,7 @@ import (
 
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/indexer/internal"
 )
 
@@ -41,7 +42,7 @@ const (
 
 var (
 	// ErrInvalidQuery is wrapped by the errors of a query that can't be searched for.
-	ErrInvalidQuery = errors.New("invalid query")
+	ErrInvalidQuery = codequery.ErrInvalid
 	// ErrRegexNotSupported is returned for the regex mode on an indexer that has none.
 	ErrRegexNotSupported = fmt.Errorf("%w: regex search is not supported by this indexer", ErrInvalidQuery)
 	// ErrQueryTooExpensive is returned when a search runs into its time limit.
@@ -90,6 +91,12 @@ type SearchOptions struct {
 	Branch string
 	// AllBranches searches every indexed branch, and ignores Branch.
 	AllBranches bool
+
+	// Query is Keyword parsed, set by PerformSearch; an engine that searches queries (QuerySearcher) searches it
+	// instead of Keyword and Mode, the others never get one.
+	Query *codequery.Query `json:",omitempty"`
+	// Report, if set, receives what the search ignored of the query and the matching files per repository.
+	Report *SearchReport `json:"-"`
 
 	db.Paginator
 }

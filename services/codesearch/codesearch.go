@@ -8,6 +8,7 @@ package codesearch
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	access_model "forgejo.org/models/perm/access"
@@ -84,9 +85,12 @@ func readableFor(doer *user_model.User, ownerID int64, reducer authz.Authorizati
 	return key
 }
 
+// MaxRepoFacets caps the repositories of opts.Report.Repos, each checked against the live permission.
+const MaxRepoFacets = 20
+
 // Search searches the code of the repositories of ownerID (every owner if 0) that doer may read, narrowed by reducer
-// (nil for the web; the API passes the token's); opts.RepoIDs is set here. The returned map holds the repository of
-// every result.
+// (nil for the web; the API passes the token's); opts.RepoIDs is set here, and repo: filters of the query only narrow
+// it. The returned map holds the repository of every result and of every repository count in opts.Report.
 func Search(ctx context.Context, doer *user_model.User, ownerID int64, reducer authz.AuthorizationReducer, opts *code_indexer.SearchOptions) (int, code_indexer.Results, []*code_indexer.SearchResultLanguages, map[int64]*repo_model.Repository, error) {
 	for retry := true; ; retry = false {
 		ids, err := ReadableRepoIDs(ctx, doer, ownerID, reducer)
@@ -98,7 +102,16 @@ func Search(ctx context.Context, doer *user_model.User, ownerID int64, reducer a
 		if err != nil {
 			return 0, nil, nil, nil, err
 		}
-		repos, dropped, err := liveReadable(ctx, doer, reducer, results.RepoIDs())
+		ids = results.RepoIDs()
+		if opts.Report != nil {
+			opts.Report.Repos = opts.Report.Repos[:min(len(opts.Report.Repos), MaxRepoFacets)]
+			for _, r := range opts.Report.Repos {
+				if !slices.Contains(ids, r.RepoID) {
+					ids = append(ids, r.RepoID)
+				}
+			}
+		}
+		repos, dropped, err := liveReadable(ctx, doer, reducer, ids)
 		if err != nil {
 			return 0, nil, nil, nil, err
 		}
@@ -112,6 +125,9 @@ func Search(ctx context.Context, doer *user_model.User, ownerID int64, reducer a
 			if repos[r.RepoID] != nil {
 				kept = append(kept, r)
 			}
+		}
+		if opts.Report != nil {
+			opts.Report.Repos = slices.DeleteFunc(opts.Report.Repos, func(r *code_indexer.SearchResultRepo) bool { return repos[r.RepoID] == nil })
 		}
 		return total, kept, langs, repos, nil
 	}

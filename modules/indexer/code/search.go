@@ -105,13 +105,13 @@ func requiredLiteral(re *syntax.Regexp) int {
 	return 0
 }
 
-// checkRegex refuses a regex that isn't RE2 syntax, and one too broad for the repositories it searches.
-func checkRegex(opts *SearchOptions) error {
-	re, err := syntax.Parse(opts.Keyword, syntax.Perl)
+// checkRegex refuses a regex that isn't RE2 syntax, and one too broad for the number of repositories it searches.
+func checkRegex(expr string, repos int) error {
+	re, err := syntax.Parse(expr, syntax.Perl)
 	if err != nil {
 		return fmt.Errorf("%w: %w", internal.ErrInvalidQuery, err)
 	}
-	if len(opts.RepoIDs) > MaxRegexRepos && requiredLiteral(re.Simplify()) < MinRegexLiteral {
+	if repos > MaxRegexRepos && requiredLiteral(re.Simplify()) < MinRegexLiteral {
 		return ErrRegexTooBroad
 	}
 	return nil
@@ -226,7 +226,8 @@ func searchResultCommon(result *internal.SearchResult, startIndex, endIndex int)
 	}, nil
 }
 
-// PerformSearch searches the repositories opts.RepoIDs (none: nothing is searched), which the caller may read.
+// PerformSearch searches the repositories opts.RepoIDs (none: nothing is searched), which the caller may read, for
+// the query in opts.Keyword (see codequery); repo: filters only narrow opts.RepoIDs.
 func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*SearchResultLanguages, error) {
 	if opts == nil || len(opts.Keyword) == 0 || len(opts.RepoIDs) == 0 {
 		return 0, nil, nil, nil
@@ -234,13 +235,16 @@ func PerformSearch(ctx context.Context, opts *SearchOptions) (int, Results, []*S
 	if len(opts.Keyword) > internal.MaxKeywordLength || len(opts.Filename) > internal.MaxKeywordLength {
 		return 0, nil, nil, fmt.Errorf("%w: longer than %d characters", internal.ErrInvalidQuery, internal.MaxKeywordLength)
 	}
-	if opts.Mode == SearchModeRegex {
-		if !SupportsRegex() {
-			return 0, nil, nil, internal.ErrRegexNotSupported
-		}
-		if err := checkRegex(opts); err != nil {
-			return 0, nil, nil, err
-		}
+	copied := *opts // the query rewrites it, and a caller may search the same options again
+	opts = &copied
+	if opts.Mode == SearchModeRegex && !SupportsRegex() {
+		return 0, nil, nil, internal.ErrRegexNotSupported
+	}
+	if err := prepareQuery(ctx, opts); err != nil {
+		return 0, nil, nil, err
+	}
+	if len(opts.RepoIDs) == 0 { // repo: left none of them
+		return 0, nil, nil, nil
 	}
 	if opts.Paginator != nil {
 		skip, take := opts.GetSkipTake()

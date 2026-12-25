@@ -328,15 +328,19 @@ func (b *Indexer) generateZoektQuery(opts *internal.SearchOptions) (query.Q, err
 	// Zoekt does not support true fuzzy search.
 	// CodeSearchModeFuzzy is therefore treated as a union (OR) search
 	// to preserve previous behavior.
-	switch opts.Mode {
-	case internal.CodeSearchModeRegex:
+	switch {
+	case opts.Query != nil:
+		if contentQuery, err = parsedQuery(opts.Query); err != nil {
+			return nil, err
+		}
+	case opts.Mode == internal.CodeSearchModeRegex:
 		// built directly: the keyword never goes through the query parser
 		re, err := syntax.Parse(keyword, syntax.Perl)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", internal.ErrInvalidQuery, err)
 		}
 		contentQuery = &query.Regexp{Regexp: re, Content: true}
-	case internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy:
+	case opts.Mode == internal.CodeSearchModeUnion || opts.Mode == internal.CodeSearchModeFuzzy:
 		fields := strings.Fields(keyword)
 		if len(fields) == 0 {
 			return nil, errors.New("empty keyword")
@@ -622,7 +626,7 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		return 0, nil, nil, err
 	}
 
-	if opts.Mode == internal.CodeSearchModeRegex {
+	if opts.Mode == internal.CodeSearchModeRegex || opts.Query != nil && opts.Query.HasRegex() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, regexTimeout)
 		defer cancel()
@@ -645,13 +649,21 @@ func (b *Indexer) Search(ctx context.Context, opts *internal.SearchOptions) (int
 		return 0, nil, nil, err
 	}
 
-	pagedHits := convertZoektResult(paginateResults(result.Files, skip, take))
+	var pagedHits []*internal.SearchResult
+	if opts.Query != nil && opts.Query.PathOnly {
+		pagedHits = pathResults(paginateResults(result.Files, skip, take))
+	} else {
+		pagedHits = convertZoektResult(paginateResults(result.Files, skip, take))
+	}
 	if opts.Branch != "" && !opts.AllBranches {
 		for _, hit := range pagedHits { // a file shared with another branch lists both
 			hit.Branch = opts.Branch
 		}
 	}
 
+	if opts.Report != nil {
+		opts.Report.Repos = countRepos(result.Files)
+	}
 	return int64(result.FileCount), pagedHits, getSearchResultLanguages(result), nil
 }
 

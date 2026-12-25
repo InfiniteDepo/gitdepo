@@ -25,6 +25,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/container"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/indexer/code/zoekt"
 	"forgejo.org/modules/json"
@@ -67,6 +68,8 @@ type podSearchRequest struct {
 	Mode        internal.CodeSearchMode
 	Branch      string
 	AllBranches bool
+	Query       *codequery.Query `json:",omitempty"`
+	CountRepos  bool             `json:",omitempty"`
 	// Take is how many of the best results the pod returns: the skip and take of the whole search, since the
 	// merged page can come from any pod.
 	Take int
@@ -76,6 +79,7 @@ type podSearchResponse struct {
 	Total     int64
 	Results   []*internal.SearchResult
 	Languages []*internal.SearchResultLanguages
+	Repos     []*internal.SearchResultRepo `json:",omitempty"`
 }
 
 type podRepoRequest struct {
@@ -321,11 +325,17 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 			var resp podSearchResponse
 			err := p.call(ctx, pod, "search", podSearchRequest{
 				RepoIDs: ids, Keyword: opts.Keyword, Language: opts.Language, Filename: opts.Filename, Mode: opts.Mode,
-				Branch: opts.Branch, AllBranches: opts.AllBranches, Take: skip + take,
+				Branch: opts.Branch, AllBranches: opts.AllBranches, Query: opts.Query, CountRepos: opts.Report != nil, Take: skip + take,
 			}, &resp)
 			if err == nil {
 				asked := container.SetOf(ids...)
 				for _, r := range resp.Results {
+					if !asked.Contains(r.RepoID) {
+						err = fmt.Errorf("%w: %s, repository %d", errPodForeignResult, pod, r.RepoID)
+						break
+					}
+				}
+				for _, r := range resp.Repos {
 					if !asked.Contains(r.RepoID) {
 						err = fmt.Errorf("%w: %s, repository %d", errPodForeignResult, pod, r.RepoID)
 						break
@@ -350,7 +360,22 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 			got = append(got, *a)
 		}
 	}
+	if opts.Report != nil {
+		opts.Report.Repos = mergePodRepos(got)
+	}
 	return mergePodAnswers(got, skip, take)
+}
+
+// mergePodRepos lists the repository counts of the pods (each repository is on one pod), most first.
+func mergePodRepos(answers []podSearchResponse) []*internal.SearchResultRepo {
+	var repos []*internal.SearchResultRepo
+	for _, a := range answers {
+		repos = append(repos, a.Repos...)
+	}
+	slices.SortFunc(repos, func(a, b *internal.SearchResultRepo) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.RepoID, b.RepoID))
+	})
+	return repos
 }
 
 // mergePodErrors returns the error the caller can act on first: busy, then an invalid query, then the first one.
@@ -503,14 +528,22 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 		return nil, err
 	}
 	defer release()
+	var report *internal.SearchReport
+	if req.CountRepos {
+		report = &internal.SearchReport{}
+	}
 	total, results, langs, err := idx.Search(ctx, &internal.SearchOptions{
 		RepoIDs: req.RepoIDs, Keyword: req.Keyword, Language: req.Language, Filename: req.Filename, Mode: req.Mode,
-		Branch: req.Branch, AllBranches: req.AllBranches, Paginator: db.NewAbsoluteListOptions(0, req.Take),
+		Branch: req.Branch, AllBranches: req.AllBranches, Query: req.Query, Report: report, Paginator: db.NewAbsoluteListOptions(0, req.Take),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &podSearchResponse{Total: total, Results: results, Languages: langs}, nil
+	resp := &podSearchResponse{Total: total, Results: results, Languages: langs}
+	if report != nil {
+		resp.Repos = report.Repos
+	}
+	return resp, nil
 }
 
 func writePodAnswer(w http.ResponseWriter, out any, err error) {
