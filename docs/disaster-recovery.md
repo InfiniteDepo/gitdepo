@@ -107,10 +107,12 @@ Keep region B on the same chart version and image as region A. An instance that 
    ```sh
    helm upgrade gitdepo ./helm/gitdepo -n gitdepo -f values-region-b.yaml --wait \
      --set standby.enabled=false --set config.maintenance.MODE=read-only
-   psql "$DSN" -v ON_ERROR_STOP=1 -AtF "$(printf '\t')" -c "$(sh contrib/dr/missing-refs.sh --query)" >refs.tsv
+   psql service=gitdepo -v ON_ERROR_STOP=1 -AtF "$(printf '\t')" -c "$(sh contrib/dr/missing-refs.sh --query)" >refs.tsv
    kubectl -n gitdepo exec -i deploy/gitdepo -- sh -c "$(cat contrib/dr/missing-refs.sh)" missing-refs \
      /var/lib/gitea/git/repositories <refs.tsv >missing-refs.txt; echo "exit $?"
    ```
+
+   `service=gitdepo` names an entry of a [connection service file](https://www.postgresql.org/docs/current/libpq-pgservice.html) (`~/.pg_service.conf`, or the file `PGSERVICEFILE` names) with the promoted database's host, port, database name, user and `sslmode`. Keep the password out of it and out of the command: put it in a [password file](https://www.postgresql.org/docs/current/libpq-pgpass.html) (`~/.pgpass`, or the file `PGPASSFILE` names, mode 0600), which psql reads by itself. A password in a connection string or URL ends up in the shell history and the process list.
 
    `contrib/dr/missing-refs.sh` lists every branch and tag the database knows whose commit is not in the repository on disk (`<repo id> <owner/[project/]name> <ref> <commit> missing`, or `no-repository` when the whole repository is missing). It exits 0 when it found nothing, 1 when it found something, and 2 when its input is incomplete: the query ends with a trailer row that counts the rows, so a failed or cut-off psql never reads as "nothing missing". Only exit 0 or 1 is an answer. Pass the shares root as a second argument if it isn't `<root>/.shares`. Writes are refused (503) in this mode, while sign-in, browsing and clones work. Check a few repositories and the audit log (`gitea admin audit verify`), and save `refs.tsv` and the report.
 
@@ -128,12 +130,12 @@ Never start the old region A as it was. Its database may hold writes that region
 
 1. **Make region A a standby.** Create a new replica of region B's database in region A, copy the shares to region A, and install the chart there with `standby.enabled: true`. Check that no instance and no Git pod runs there (`kubectl -n gitdepo get deploy`).
 2. **Set region B to read-only** (`helm upgrade --wait … --set config.maintenance.MODE=read-only`) and wait until Site administration → Monitor → Queues shows no waiting items: read-only mode refuses users' writes, but queued work and the audit sealer still write.
-3. **Stop every writer in region B**, its Git pods included. Scale the instances to 0 first (`helm upgrade --wait … --set standby.enabled=true`), so no controller is left to start a Git pod, then every Deployment of the namespace, which holds only this release (see [Git pods](git-pods.md#helm)):
+3. **Stop every writer in region B**, its Git pods included. Scale the instances to 0 first (`helm upgrade --wait … --set standby.enabled=true`), so no controller is left to start a Git pod, then every Deployment of the release, by its label (the chart's and the Git pods' Deployments carry `app.kubernetes.io/instance=<release>`, see [Git pods](git-pods.md#helm)), so another workload in the namespace is left alone:
 
    ```sh
-   kubectl -n gitdepo scale deployment --all --replicas=0
+   kubectl -n gitdepo scale deployment -l app.kubernetes.io/instance=gitdepo --replicas=0
    kubectl -n gitdepo wait pod -l app.kubernetes.io/instance=gitdepo --for=delete --timeout=10m
-   kubectl -n gitdepo get deploy    # every one at 0, the <release>-git-* ones included
+   kubectl -n gitdepo get deploy -l app.kubernetes.io/instance=gitdepo    # every one at 0, the <release>-git-* ones included
    ```
 
 4. **Wait until region A's replica has everything.** Nothing writes now, so region B's WAL position stays put: `SELECT pg_current_wal_lsn();` on region B, and `SELECT pg_last_wal_replay_lsn();` on region A's replica, repeated until both are the same. With Azure Database for PostgreSQL, wait until the replica lag metric is 0 and use the planned promotion, which waits for the replica too. Then make the last copy of the shares to region A.

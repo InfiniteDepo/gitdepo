@@ -5,11 +5,13 @@
 ```sh
 tests/dr/kind-failover.sh            # builds Dockerfile.rootless from the checkout
 IMAGE=gitdepo:dev tests/dr/kind-failover.sh   # or use an image that is already built
-KEEP=1 tests/dr/kind-failover.sh     # keep the cluster (kind delete cluster --name gitdepo-dr)
+KEEP=1 tests/dr/kind-failover.sh     # keep the cluster and its kubeconfig (it prints how to use and delete them)
 CLUSTER=other tests/dr/kind-failover.sh   # another cluster name
 ```
 
-It needs docker (running), kind, kubectl and helm. Only without one of them does it print `SKIPPED (not a pass)` and exit 2. It exits 0 only when every check passed, and 1 on any failure, after dumping the pods and logs, also when the failing command itself exited 2. It refuses to start when a kind cluster of that name exists already (so it never deletes a cluster it didn't create), and deletes only its own at the end unless `KEEP=1`.
+It needs docker (running), kind, kubectl and helm. Only without one of them does it print `SKIPPED (not a pass)` and exit 2. It exits 0 only when every check passed, and 1 on any failure, after dumping the pods and logs, also when the failing command itself exited 2. It refuses to start when a kind cluster of that name exists already (so it never deletes a cluster it didn't create), and deletes only its own at the end unless `KEEP=1`. The cluster gets a kubeconfig file of its own and every `kubectl` and `helm` call uses it, so your kubeconfig is neither read nor changed, and switching its context during the run can't send a delete to another cluster.
+
+`tests/dr/kind-failover_test.sh` tests the script itself with stub `docker`, `kind`, `kubectl` and `helm` (no docker needed): a whole run, a command that exits 2 (exit 1, not "skipped"), an existing cluster (refused, nothing deleted), a failed create (nothing deleted), and that every `kubectl` and `helm` call uses the run's own kubeconfig.
 
 `contrib/dr/missing-refs_test.sh` tests `missing-refs.sh` alone, without a cluster or a database: refs on disk, a missing commit and repository, a repository in a project on the legacy layout, and the incomplete answers it must refuse with exit 2 (a failed psql, no input, the trailer dropped, a row dropped, a row after the trailer, malformed rows).
 

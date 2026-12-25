@@ -9,9 +9,10 @@
 # ROOT is [repository] ROOT (the chart's image: /var/lib/gitea/git/repositories), SHARES_ROOT is
 # [repository] STORAGE_SHARES_ROOT (default ROOT/.shares). Needs git. In Kubernetes, save the query's output first (a
 # failed psql then stops here, and the file is part of the evidence), and run the check in an instance, which has git
-# and the volume:
+# and the volume. Name the database by a connection service (~/.pg_service.conf or PGSERVICEFILE) and keep its
+# password in a password file (~/.pgpass or PGPASSFILE, mode 0600), never in a connection string on the command line:
 #
-#   psql "$DSN" -v ON_ERROR_STOP=1 -AtF "$(printf '\t')" -c "$(sh contrib/dr/missing-refs.sh --query)" >refs.tsv
+#   psql service=gitdepo -v ON_ERROR_STOP=1 -AtF "$(printf '\t')" -c "$(sh contrib/dr/missing-refs.sh --query)" >refs.tsv
 #   kubectl -n gitdepo exec -i deploy/gitdepo -- sh -c "$(cat contrib/dr/missing-refs.sh)" missing-refs \
 #     /var/lib/gitea/git/repositories <refs.tsv
 #

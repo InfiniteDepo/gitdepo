@@ -16,9 +16,11 @@
 #
 # Needs docker, kind, kubectl and helm; exits 2 (skipped, never a pass) only when one is missing or docker doesn't run.
 # Any other failure exits 1, also one of a command that itself exits 2. It refuses to run when a kind cluster of that
-# name exists already, and deletes only the cluster it created. Not run by CI. Usage: tests/dr/kind-failover.sh
+# name exists already, and deletes only the cluster it created. The cluster gets a kubeconfig file of its own, which
+# every kubectl and helm call uses: the caller's kubeconfig is never read or changed, so switching its context while the
+# test runs can't send a delete to another cluster. Not run by CI. Usage: tests/dr/kind-failover.sh
 #   IMAGE=repo:tag   use this image (already built) instead of building Dockerfile.rootless from the checkout
-#   KEEP=1           keep the cluster afterwards (delete it with: kind delete cluster --name "$CLUSTER")
+#   KEEP=1           keep the cluster and its kubeconfig afterwards (it prints the file and how to delete both)
 #   CLUSTER=name     kind cluster name (default gitdepo-dr)
 set -euo pipefail
 
@@ -48,6 +50,7 @@ done
 docker info >/dev/null 2>&1 || skip "docker is installed but not running (docker info failed)"
 
 cluster_up=""
+kubeconfig=""
 cleanup() {
 	status=$?
 	# 2 means skipped only when skip() said so: a failing command (grep, missing-refs, kubectl) can exit 2 too
@@ -62,10 +65,13 @@ cleanup() {
 			kubectl -n "$ns" logs deploy/postgres --tail=20 >&2 2>/dev/null || true
 		done
 	fi
-	if [ "${KEEP:-}" = 1 ]; then
-		[ -z "$cluster_up" ] || echo "Cluster $CLUSTER kept"
-	elif [ -n "$cluster_up" ]; then
-		kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
+	if [ -n "$cluster_up" ] && [ "${KEEP:-}" = 1 ]; then
+		echo "Cluster $CLUSTER kept: export KUBECONFIG=$kubeconfig"
+		echo "Delete it with: kind delete cluster --name $CLUSTER --kubeconfig $kubeconfig; rm $kubeconfig"
+	else
+		# only a cluster this run created; one whose create failed was removed by kind itself
+		[ -z "$cluster_up" ] || kind delete cluster --name "$CLUSTER" --kubeconfig "$kubeconfig" >/dev/null 2>&1 || true
+		[ -z "$kubeconfig" ] || rm -f "$kubeconfig"
 	fi
 	exit "$status"
 }
@@ -91,8 +97,10 @@ clusters=$(kind get clusters 2>/dev/null) || fail "kind get clusters failed"
 if grep -qxF "$CLUSTER" <<<"$clusters"; then
 	fail "a kind cluster named $CLUSTER exists already; delete it yourself or set CLUSTER to another name"
 fi
+kubeconfig=$(mktemp "${TMPDIR:-/tmp}/gitdepo-dr-kubeconfig.XXXXXX")
+export KUBECONFIG=$kubeconfig
+kind create cluster --name "$CLUSTER" --kubeconfig "$kubeconfig" --wait 120s || fail "kind create cluster failed"
 cluster_up=1
-kind create cluster --name "$CLUSTER" --wait 120s
 kind load docker-image "$IMAGE" --name "$CLUSTER"
 # each region's volume: a directory of the node the instance (uid 1000) can write
 docker exec "$NODE" sh -c 'mkdir -p /regions/a /regions/b && chmod 0777 /regions/a /regions/b'
