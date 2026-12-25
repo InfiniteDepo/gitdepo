@@ -1,7 +1,7 @@
 # Design: AI search, repository chat and semantic code search
 
-Status: **design for review by the owner** (#561, #562, epic #558). Nothing here is built yet. The open questions at
-the end need a product decision before the slices that depend on them start.
+Status: **design, reviewed by the owner** (#561, #562, epic #558). The owner's decisions are in section 5; nothing
+here is built yet.
 
 Two features share one base:
 
@@ -52,7 +52,7 @@ space), so a test corpus finds "retry upload" near `retryFailedUpload` without a
 | --- | --- | --- | --- |
 | OpenAI-compatible (`/v1/chat/completions`, `/v1/embeddings`) | yes | yes | Covers OpenAI, Azure OpenAI's compatible endpoint, LiteLLM, and the self-hosted **Ollama** and **vLLM**. Streaming is SSE. |
 | Anthropic (Messages API) | yes | no | Embeddings come from another provider. |
-| Amazon Bedrock (Converse / ConverseStream, InvokeModel for embeddings) | yes | yes (Titan, Cohere models) | Requests are SigV4-signed; see open question 2 for credentials. |
+| Amazon Bedrock (Converse / ConverseStream, InvokeModel for embeddings) | yes | yes (Titan, Cohere models) | Requests are SigV4-signed; static keys or a web-identity token file, in-tree signer, no AWS SDK (decision 2). |
 | Fake | yes | yes | Tests only; never offered in the admin form outside test binaries (`setting.IsInTesting`). |
 
 Each provider is one file in `services/ai/provider_<name>.go` and is tested against an `httptest` server that
@@ -65,9 +65,11 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 
 - `enabled` (off by default), the **chat** provider and the **embedding** provider (each: type, model, base URL or
   region, credentials), `max_context_tokens`, `max_output_tokens`, `requests_per_hour` per user,
-  `index_tokens_per_day` (embedding budget for indexing), `orgs_may_opt_out`, `embed_private` (open question 1),
+  `index_tokens_per_day` (embedding budget for indexing), `orgs_may_opt_out`, `embed_private` (off by default, decision 1),
   `audit_text` (off), and `plain_http_hosts`: the exact host names (or addresses) to which a key may go over plain
-  `http` (empty by default).
+  `http` (empty by default), `allowed_orgs`/`allowed_teams` (empty = every signed-in user; decision 8),
+  `price_input`/`price_output` per million tokens and an optional `monthly_cap` (decision 9), and the provider
+  data-retention acknowledgement (decision 14).
 - Credentials (API keys, Bedrock keys) are stored with `secret.EncryptSecret(setting.SecretKey, …)` and every
   decrypted value is passed to `log.RegisterSecret` when loaded; the same length limits as log shipping apply (8 to
   1024 characters), because a registered secret is redacted process-wide. A changed base URL needs the key again
@@ -103,7 +105,7 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
     address literal the policy doesn't allow.
   - **No proxy** (`Proxy: nil`): through a proxy the dial check would only see the proxy's address, and
     `MatchHostName` never matches a host name against the default `external` builtin, so the real target would go
-    unchecked. A fixed, allow-listed provider host behind a proxy is open question 6.
+    unchecked. Provider calls never use a proxy (decision 6).
   - **No redirects:** `CheckRedirect` returns `http.ErrUseLastResponse`, so a credential header never follows a
     redirect anywhere; a 3xx is an error.
   - Timeouts: `hostmatcher.NewDialContext` has a fixed 30 s dial timeout, so the shorter connect limit (10 s) is a
@@ -123,7 +125,7 @@ One dynamic setting, `ai.providers` (JSON), edited at **Site administration → 
 Every text that goes to a provider (snippets, file chunks, issue titles, the user's question, client-sent history)
 passes `ai.Mask` first: findings of `modules/secretdetection` (built-in and custom rules, as the secret scanner runs
 them) and every `log.RegisterSecret` value are replaced by `[secret]`. A scan that can't complete (work budget) drops
-the text rather than sending it unmasked. See open question 10.
+the text rather than sending it unmasked (decision 10).
 
 ### Quota, rate limit, audit
 
@@ -135,8 +137,13 @@ the text rather than sending it unmasked. See open question 10.
   limit: web message, API `429` with `Retry-After` until the next hour. Token counts are added after the answer.
   Indexing uses `user_id = 0`, purpose `index`, with the daily token budget. The same table feeds the cost view.
 - **Token identities:** an org, project or repository token acts as a synthetic doer per token, so each token would
-  get a quota of its own. AI is refused for token identities and the Actions user until open question 11 decides
-  (charge the token's `creator_id` or the org instead).
+  get a quota of its own. AI is refused for token identities and the Actions user (decision 11).
+- **Who may use AI:** signed-in users only, never anonymous; when `allowed_orgs`/`allowed_teams` is set, only members
+  of those organizations or teams (decision 8). The check runs in `ai.Chat`/`ai.Embed` before the quota slot, and the
+  Normal/AI toggle is hidden for everyone else.
+- **Monthly cap:** with `monthly_cap` set, the estimated cost of the month (from `ai_usage` and the prices) is checked
+  before every request and every indexing batch; past it, chat and indexing stop until the next month (web message,
+  API 429) and the admin page says so (decision 9).
 - **Audit:** catalog entries (`audit_model.Actions`, phrases `admin.audit.action.<key>`):
   - `activity.ai.request`, recorded with `audit_model.Record` **before** anything is sent, and the request fails if
     it can't be written (fail closed: no code leaves the instance without a trace). Data: purpose (`search`, `chat`,
@@ -147,12 +154,12 @@ the text rather than sending it unmasked. See open question 10.
   - Every new data key goes into `audit_model.Fields`. Strings there are capped at 255 bytes (`maxText`), so the
     prompt and answer text don't fit in the entry: with `audit_text` on they go to a separate table
     `ai_request_text(audit_id, repo_ids, prompt, answer)`, masked as above. Turning `audit_text` on or off is itself
-    an audit entry. See open question 12.
+    an audit entry.
 
 ### Stored prompt and answer text (`ai_request_text`)
 
 - **Who reads it:** site administrators only, on the audit entry's page in the web UI. Auditors (`admin.AuditReq`)
-  do **not** see it unless the owner decides otherwise (open question 12); the page shows them that text was stored,
+  do **not** see it (decision 12); the page shows them that text was stored,
   not the text. A site admin may read private code anyway (`GetUserRepoPermission` gives them every repository),
   which is why reading the snippets here adds no access; it is still the sole reason the reader is restricted.
 - **Not exported or shipped:** `GET /api/v1/admin/audit`, `admin audit export` (CSV and manifest) and the hash chain
@@ -211,7 +218,7 @@ rules:
   question 11).
 - **Org opt-out** (when `orgs_may_opt_out`): the org setting `ai.disabled` (web form and an API field on the org)
   removes the org's repositories from the AI purpose's set and from embedding; normal search is unaffected. Personal
-  repositories have no opt-out (open question 13).
+  repositories have no opt-out; the site settings (`enabled`, `embed_private`) cover them (decision 13).
 - **Client history is user input.** Repository chat sends earlier turns back; they are masked, counted against the
   context limit and never treated as retrieved content. Citations refer only to this turn's snippets.
 - **Output rendering.** The answer is rendered as escaped text with a minimal Markdown subset (paragraphs, lists,
@@ -290,12 +297,12 @@ second on one core. Large sets: the scan runs per segment in the readable set wi
 runs out, the search returns the best hits found so far marked as partial, instead of refusing (a fixed chunk cap
 would refuse every explore search once ~100 large public repositories exist). Totals and language counts count only
 hits above a fixed similarity threshold, so they are stable and not "every chunk". An approximate per-segment index
-(IVF) is a later step only if real sizes need it (open question 3). pgvector stays a possible second backend behind
+(IVF) is a later step only if real sizes need it (decision 3). pgvector stays a possible second backend behind
 the same engine interface, not part of this plan.
 
 ### Indexing, branches, caps, opt-out
 
-- Indexed branches: the default branch only (open question 5).
+- Indexed branches: the default branch only (decision 5).
 - Its own queue `semantic_indexer` and lock `semantic_indexer_<repo>`, not under `code_indexer_<id>`: embedding is slow
   and remote, and must never hold up keyword indexing. A push queues both; the semantic item computes its diff from its
   own last commit. Embedding calls run outside any transaction and outside locks that guard rows.
@@ -342,56 +349,40 @@ repository content (only the Test button's fixed request).
 
 | # | PR | Contents | Depends on |
 | --- | --- | --- | --- |
-| 1 | Provider core | `modules/ai` interfaces and fake; `services/ai` settings (encrypted keys, `RegisterSecret`, endpoint validation, loop check), HTTP client (allowlist dial, no proxy, no redirects, timeouts, limits, `aiSlots`); admin page **AI** (off by default), Test button; `admin.ai.settings_changed` via `selfAuditedKeys` | — |
+| 1 | Provider core | `modules/ai` interfaces and fake; `services/ai` settings (encrypted keys, `RegisterSecret`, endpoint validation, loop check), HTTP client (allowlist dial, no proxy, no redirects, timeouts, limits, `aiSlots`); admin page **AI** (off by default), Test button, data-retention acknowledgement; `admin.ai.settings_changed` via `selfAuditedKeys` | — |
 | 2 | OpenAI-compatible and Anthropic providers | chat with SSE streaming, embeddings; tests against fake HTTP servers (a redirect that must not be followed, an over-long body, a stalled stream, a key over plain http) | 1 |
-| 3 | Quota, masking and audit | `ai_usage` and `ai_request_text` (migration; site-admin-only reading, erase, retention with `PurgeBatch`, left out of export and shipping), `ai.Chat`/`ai.Embed` wrapper: quota slot, token identities refused, `ai.Mask`, `activity.ai.request` (fail closed) and `activity.ai.completed`, `audit_text` kept out of shipping; `heavy` class on the routes | 1, open q. 10, 12 |
-| 4a | AI search API (code) | `readableKey` purpose, opt-out in the set and the live check, `SearchRepo`, raw text through `PerformSearch`, prompt builder with `max_context_tokens`, server-built citations, safe rendering; `POST /api/v1/search/ai` via `mountRepoRoutes`, archived/maintenance lists, streaming flush and deadline; org `ai.disabled` (web and API); the permission tests of §2 | 2, 3, **open q. 8 (blocking)**, 13 |
+| 3 | Quota, masking and audit | `ai_usage` and `ai_request_text` (migration; site-admin-only reading, erase, retention with `PurgeBatch`, left out of export and shipping), `ai.Chat`/`ai.Embed` wrapper: signed-in users only and the `allowed_orgs`/`allowed_teams` limit, quota slot, monthly cap, token identities refused, `ai.Mask`, `activity.ai.request` (fail closed) and `activity.ai.completed`, `audit_text` kept out of shipping; `heavy` class on the routes | 1 |
+| 4a | AI search API (code) | `readableKey` purpose, opt-out in the set and the live check, `SearchRepo`, raw text through `PerformSearch`, prompt builder with `max_context_tokens`, server-built citations, safe rendering; `POST /api/v1/search/ai` via `mountRepoRoutes`, archived/maintenance lists, streaming flush and deadline; org `ai.disabled` (web and API); the permission tests of §2 | 2, 3 |
 | 4b | AI search: issues and pull requests | the issue set built like `ReadableRepoIDs` with the Issues/PR units, live `CanRead` per result through the reducer; tests | 4a |
 | 5 | AI search web | Normal/AI toggle on the explore, owner and repository code search pages, streamed answer with citations and the provider name | 4a |
-| 6 | Repository chat | panel on the repository page, history in the browser only (open q. 7), masked and counted as user input, same quota and audit | 5 |
-| 7 | Bedrock provider | Converse/ConverseStream and embeddings with SigV4, region check; fake HTTP server tests | 2, open q. 2 |
+| 6 | Repository chat | panel on the repository page, history in the browser only (decision 7), masked and counted as user input, same quota and audit | 5 |
+| 7 | Bedrock provider | Converse/ConverseStream and embeddings with SigV4, region check; fake HTTP server tests | 2 |
 | 8a | Semantic engine | chunker, segment format and engine (exact int8 scan with work budget, `RepoIDs` pre-filter, similarity threshold for totals), snippet text from git at the segment's commit; corpus test with the fake embeddings | 3 |
-| 8b | Semantic indexing | `semantic_indexer` queue and lock, `RepoIndexerTypeSemantic` ledger and its state columns (migration), purge, size cap, fair daily budget, the drops of §3 (visibility, opt-out, transfer, secret purge) | 8a, open q. 1 |
+| 8b | Semantic indexing | `semantic_indexer` queue and lock, `RepoIndexerTypeSemantic` ledger and its state columns (migration), purge, size cap, fair daily budget, the drops of §3 (visibility, opt-out, transfer, secret purge) | 8a |
 | 9 | Semantic and hybrid search | `SearchModeSemantic`, RRF hybrid, API `mode=semantic`, AI search switches to hybrid; permission tests of §2 for semantic | 4a, 8b |
 | 10 | Status, cost view, search pods | admin section and API fields, price inputs, reindex/purge include semantic, segment distribution on search pods | 8b, 9 |
 
 #561 is done after slice 7 (Bedrock and an OpenAI-compatible endpoint configurable, cited answers, permission, quota
 and audit tests). #562 is done after slice 9, with slice 10 for the admin view the issue asks for.
 
-## 5. Open questions for the owner
+## 5. Decisions
 
-1. **Private code to the embedding provider.** Should indexing embed private repositories by default once an embedding
-   provider is set, or only after the admin ticks `embed_private` ("send private repository code to the embedding
-   provider")? Recommendation: the separate box, off by default, since indexing sends *all* private code, not only
-   what a user asked about. And at chat time: may AI search send private snippets as soon as AI is on, or only with a
-   similar opt-in?
-2. **Bedrock credentials.** Static access keys in the settings are simple; IAM roles (IRSA, instance profiles) mean
-   either the AWS SDK for Go (a large dependency set, `make tidy` and licence review) or reading the web-identity
-   token ourselves. Which do you want first? Recommendation: static keys and the web-identity token file, signed with
-   a small in-tree SigV4 signer, no SDK.
-3. **Target scale for semantic search.** How many repositories and chunks should one instance (or the search pod set)
-   serve? Exact search with a work budget is fine up to a few million chunks per query; beyond that an approximate
-   index is needed.
-4. **Audit shape.** Two entries per request (before sending, fail closed; after, with token counts). Confirmed in
-   review; listed so the owner sees it.
-5. **Branches.** Default branch only, or also the branches zoekt indexes? More branches multiply the embedding cost.
-6. **Proxy.** The design sends no provider call through `[proxy]`, because the target can't be checked then. Is a
-   fixed, allow-listed provider host behind the proxy needed (some installs only reach the internet through one)?
-7. **Chat history.** Is repository chat stateless per turn (history in the browser, sent back each turn and counted
-   against the context limit), or should conversations be stored server-side (retention, deletion, audit)?
-   Recommendation: stateless for now.
-8. **Who may use AI** (blocks slice 4a). All signed-in users once an admin enables it, or only members of selected
-   organizations or teams? Anonymous users: never (recommendation), since the quota is per user.
-9. **Prices.** Is an admin-entered price per million tokens enough for the cost view, or is a monthly hard cap in
-   money wanted (then indexing and chat stop at the cap)?
-10. **Masking secrets.** Masking secret-detector findings and registered secrets before sending is on in this design
-    with no switch. Is that right, given it costs a scan per request and can drop text the scan can't finish?
-11. **Token identities.** Should org, project and repository tokens use AI at all? If so, whose quota: the token's
-    `creator_id` or the organization's? Until decided they are refused.
-12. **Audit text.** With `audit_text` on, prompts and answers are kept in `ai_request_text`, visible to site admins
-    only, never exported or shipped. Should auditors see them too (they would then read private code they have no
-    repository access to), and should they ever be exported or shipped?
-13. **Personal repositories.** Organizations can opt out; users can't for their personal repositories. Should users
-    get the same switch, or is the site setting enough?
-14. **Provider data retention.** Should the admin have to acknowledge the provider's data retention and training terms
-    (a checkbox recorded in the audit log) before any code is sent, and should the page show it to users?
+The owner decided the open questions of the review draft:
+
+1. **Private code to the embedding provider:** only behind a separate admin box (`embed_private`), off by default.
+   At chat time, AI search sends the user's own readable results once AI is on, as #561 describes.
+2. **Bedrock credentials:** static keys or a web-identity token file, signed with an in-tree SigV4 signer; no AWS SDK.
+3. **Scale:** exact search for now; an approximate index (IVF) is documented as later work.
+4. **Audit:** two entries per request, the first (before sending) fail closed.
+5. **Branches:** the default branch only.
+6. **Proxy:** no proxy for provider calls; the target check can't see through a proxy.
+7. **Chat history:** stateless, kept in the browser only and treated as user input.
+8. **Who may use AI:** signed-in users only, never anonymous, with an admin option to limit AI to chosen
+   organizations or teams.
+9. **Cost:** an admin-entered price per million tokens, plus an optional monthly cap.
+10. **Masking:** secret-detector findings and registered secrets are masked before anything is sent, with no switch.
+11. **Token identities:** org, project and repository tokens (and the Actions user) are refused.
+12. **Stored text:** prompts and answers in `ai_request_text` are for site admins only, never exported or shipped.
+13. **Personal repositories:** no opt-out of their own; the site settings cover them.
+14. **Provider data retention:** the admin must acknowledge the provider's data-retention and training terms (a
+    checkbox, recorded in the audit log) before any request is sent, and the AI pages show which provider answers.
