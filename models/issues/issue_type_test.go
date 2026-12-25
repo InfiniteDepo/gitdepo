@@ -4,7 +4,10 @@
 package issues_test
 
 import (
+	"context"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +20,7 @@ import (
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/util"
 
+	"code.forgejo.org/xorm/xorm/contexts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -332,11 +336,24 @@ func TestChangeIssueTypeAndFieldsRefusesMovedRepo(t *testing.T) {
 	f := newIssueField(t, typesOrgID, "Customer", issues_model.IssueFieldTypeText)
 	issue := unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6})
 
+	// the repository row is locked first: a transfer locks it and then reads the type and field rows (in
+	// DropForeignIssueTypesAndFields), so taking them first would deadlock against it on MySQL
+	locks := recordLocks(t)
+	_, err := change(t, 6, &bug.ID, map[int64]string{f.ID: "ACME"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"repository", "issue_type", "issue_field", "issue"}, locks())
+
 	// the caller checked the old owner's type and field; the repository went to another owner before the change
-	_, err := db.GetEngine(ctx).Exec("UPDATE repository SET owner_id = 2 WHERE id = ?", issue.RepoID)
+	_, err = db.GetEngine(ctx).Exec("UPDATE issue SET type_id = 0 WHERE id = 6")
+	require.NoError(t, err)
+	_, err = db.GetEngine(ctx).Exec("DELETE FROM issue_field_value WHERE issue_id = 6")
+	require.NoError(t, err)
+	_, err = db.GetEngine(ctx).Exec("UPDATE repository SET owner_id = 2 WHERE id = ?", issue.RepoID)
 	require.NoError(t, err)
 	_, err = change(t, 6, &bug.ID, map[int64]string{f.ID: "ACME"})
 	require.ErrorIs(t, err, util.ErrInvalidArgument)
+	// every lock comes before the first read (on MySQL, a read fixes the snapshot of the reads that follow)
+	assert.Equal(t, []string{"repository", "issue_type", "issue_field", "issue"}, locks()[4:])
 	assert.Zero(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Issue{ID: 6}).TypeID)
 	unittest.AssertNotExistsBean(t, &issues_model.IssueFieldValue{IssueID: 6})
 }
@@ -461,4 +478,36 @@ func TestIssueTypesAndFieldsAudit(t *testing.T) {
 	setValue(t, 6, f, "high")
 	require.NoError(t, issues_model.DeleteIssueField(ctx, typesOrgID, f.ID))
 	assert.Contains(t, entry("org.issue_field.deleted", f.ID).Data, `"counts":{"options":1,"values":1}`)
+}
+
+// lockHook records the tables of the no-op row-lock UPDATEs ("UPDATE t SET c = c").
+type lockHook struct {
+	mu     sync.Mutex
+	tables []string
+	off    bool
+}
+
+var noopUpdate = regexp.MustCompile(`^UPDATE (\w+) SET (\w+) = (\w+) WHERE`)
+
+func (h *lockHook) BeforeProcess(c *contexts.ContextHook) (context.Context, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m := noopUpdate.FindStringSubmatch(c.SQL); !h.off && m != nil && m[2] == m[3] {
+		h.tables = append(h.tables, m[1])
+	}
+	return db.TracingHook{}.BeforeProcess(c)
+}
+func (*lockHook) AfterProcess(*contexts.ContextHook) error { return nil }
+
+func recordLocks(t *testing.T) func() []string {
+	engine, err := db.GetMasterEngine(db.GetEngine(db.DefaultContext))
+	require.NoError(t, err)
+	h := &lockHook{}
+	engine.AddHook(h)
+	t.Cleanup(func() { h.mu.Lock(); h.off = true; h.mu.Unlock() })
+	return func() []string {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return slices.Clone(h.tables)
+	}
 }

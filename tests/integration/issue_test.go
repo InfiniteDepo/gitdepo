@@ -161,6 +161,21 @@ func TestViewIssuesSortByUpdatedTime(t *testing.T) {
 	assert.Empty(t, historyIcon.Length())
 }
 
+func TestViewIssuesKeywordTrackedTime(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 10*time.Second))
+
+	session := loginUser(t, "user2")
+	trackedTime := func(query string) string {
+		t.Helper()
+		doc := NewHTMLParser(t, session.MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/issues?state=all"+query), http.StatusOK).Body)
+		return strings.TrimSpace(doc.Find(`.issue-list-toolbar-left [data-tooltip-content] .octicon-clock`).Parent().First().Text())
+	}
+	assert.NotEmpty(t, trackedTime(""))
+	// a search without hits has no tracked time, not every issue's
+	assert.Empty(t, trackedTime("&q=nosuchwordinanyissue"))
+}
+
 func TestViewIssuesKeyword(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
 

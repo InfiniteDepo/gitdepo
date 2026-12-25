@@ -282,7 +282,8 @@ func issues(ctx *context.Context, milestoneID, projectID int64, isPullOption opt
 		isShowClosed = optional.None[bool]()
 	}
 
-	if repo.IsTimetrackerEnabled(ctx) {
+	// a keyword search without hits has no tracked time (an empty IssueIDs would be no filter)
+	if repo.IsTimetrackerEnabled(ctx) && (keyword == "" || len(statsOpts.IssueIDs) > 0) {
 		totalTrackedTime, err := issues_model.GetIssueTotalTrackedTime(ctx, statsOpts, isShowClosed)
 		if err != nil {
 			ctx.ServerError("GetIssueTotalTrackedTime", err)

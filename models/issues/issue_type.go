@@ -505,8 +505,8 @@ func DeleteOrgIssueTypesAndFields(ctx context.Context, orgID int64) error {
 
 // DropForeignIssueTypesAndFields clears the types and values of the repository's issues that are not of ownerID,
 // the repository's new owner.
-// It runs after the transfer wrote the repository row, so it takes the locks in the order ChangeIssueTypeAndFields
-// does (repository, then issues).
+// It runs after the transfer wrote the repository row, and ChangeIssueTypeAndFields locks that row before the type,
+// field and issue rows this reads and writes, so the two never wait for each other in a cycle.
 func DropForeignIssueTypesAndFields(ctx context.Context, repoID, ownerID int64) error {
 	if _, err := db.GetEngine(ctx).Exec(`UPDATE issue SET type_id = 0 WHERE repo_id = ? AND type_id <> 0 AND NOT EXISTS (
 		SELECT 1 FROM issue_type WHERE issue_type.id = issue.type_id AND issue_type.org_id = ?)`, repoID, ownerID); err != nil {
@@ -598,9 +598,14 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 	}
 	err = db.WithTx(ctx, func(ctx context.Context) error {
 		e := db.GetEngine(ctx)
-		// every lock first (type, fields, repository, issue: a transfer writes the repository row and then the
-		// issues, in DropForeignIssueTypesAndFields), so that the reads below see the rows as committed by whoever
-		// held them before (on MySQL, REPEATABLE READ takes its snapshot at the first read)
+		// every lock first, so that the reads below see the rows as committed by whoever held them before (on MySQL,
+		// REPEATABLE READ takes its snapshot at the first plain read). The repository row comes first: a transfer
+		// writes it and then, in DropForeignIssueTypesAndFields, reads the type and field rows (shared locks on
+		// MySQL) and writes the issues, so locking a type or field before the repository could deadlock with it.
+		// Then type, fields and issue, as DeleteIssueType (type, then issues).
+		if _, err := db.Exec(ctx, "UPDATE repository SET owner_id = owner_id WHERE id = ?", issue.RepoID); err != nil {
+			return err
+		}
 		if typeID != nil && *typeID != 0 {
 			if err := lockRows(ctx, "issue_type", ownerID, []int64{*typeID}); err != nil {
 				return err
@@ -612,9 +617,6 @@ func ChangeIssueTypeAndFields(ctx context.Context, doer *user_model.User, issue 
 		}
 		slices.Sort(fieldIDs)
 		if err := lockRows(ctx, "issue_field", ownerID, fieldIDs); err != nil {
-			return err
-		}
-		if _, err := db.Exec(ctx, "UPDATE repository SET owner_id = owner_id WHERE id = ?", issue.RepoID); err != nil {
 			return err
 		}
 		if _, err := db.Exec(ctx, "UPDATE issue SET type_id = type_id WHERE id = ?", issue.ID); err != nil {
