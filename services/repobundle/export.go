@@ -115,7 +115,7 @@ func Export(ctx context.Context, repo *repo_model.Repository) (*repo_model.RepoB
 	}
 
 	b := &repo_model.RepoBundle{
-		RepoID: repo.ID, RepoName: repo.FullName(), ObjectFormat: repo.ObjectFormatName,
+		RepoID: repo.ID, RepoName: repo.FullName(), OwnerID: repo.OwnerID, GroupID: repo.GroupID, ObjectFormat: repo.ObjectFormatName,
 		DefaultBranch: repo.DefaultBranch, Refs: refs, CreatedUnix: now,
 	}
 	var exclude []string

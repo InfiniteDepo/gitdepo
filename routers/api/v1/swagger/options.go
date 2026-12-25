@@ -83,6 +83,15 @@ type swaggerParameterBodies struct {
 	RenameUserOption api.RenameUserOption
 
 	// in:body
+	CreateIssueTypeOption api.CreateIssueTypeOption
+	// in:body
+	EditIssueTypeOption api.EditIssueTypeOption
+	// in:body
+	CreateIssueFieldOption api.CreateIssueFieldOption
+	// in:body
+	EditIssueFieldOption api.EditIssueFieldOption
+
+	// in:body
 	CreateLabelOption api.CreateLabelOption
 	// in:body
 	EditLabelOption api.EditLabelOption
@@ -111,6 +120,13 @@ type swaggerParameterBodies struct {
 
 	// in:body
 	RestoreRepoBundleOption api.RestoreRepoBundleOption
+	// in:body
+	RestoreProjectRepoBundlesOption api.RestoreProjectRepoBundlesOption
+
+	// in:body
+	CreateBackupPolicyOption api.CreateBackupPolicyOption
+	// in:body
+	EditBackupPolicyOption api.EditBackupPolicyOption
 
 	// in:body
 	RestoreProjectSnapshotOption api.RestoreProjectSnapshotOption

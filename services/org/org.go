@@ -12,6 +12,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
 	packages_model "forgejo.org/models/packages"
 	repo_model "forgejo.org/models/repo"
@@ -71,6 +72,10 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 	deletedPublicKey, err := asymkey_model.DeleteOrgDeployKeys(ctx, org.ID)
 	if err != nil {
 		return fmt.Errorf("DeleteOrgDeployKeys: %w", err)
+	}
+
+	if err := issues_model.DeleteOrgIssueTypesAndFields(ctx, org.ID); err != nil {
+		return fmt.Errorf("DeleteOrgIssueTypesAndFields: %w", err)
 	}
 
 	if err := org_model.DeleteOrganization(ctx, org); err != nil {

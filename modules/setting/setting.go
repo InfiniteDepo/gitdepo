@@ -194,6 +194,9 @@ func loadCommonSettingsFrom(cfg ConfigProvider) error {
 	if err := loadActionsFrom(cfg); err != nil {
 		return err
 	}
+	if err := checkBackupProfiles(); err != nil {
+		return err
+	}
 	if err := loadModerationFrom(cfg); err != nil {
 		return err
 	}

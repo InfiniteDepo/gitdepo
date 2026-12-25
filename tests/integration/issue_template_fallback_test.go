@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -238,10 +239,13 @@ func TestIssueTemplateFallback(t *testing.T) {
 	})
 }
 
+var comparePRBranches int
+
 // comparePRTemplate returns the pre-filled body of a new pull request from a new branch of repo.
 func comparePRTemplate(t *testing.T, session *TestSession, repo *repo_model.Repository, template string) string {
 	t.Helper()
-	branch := "feature-" + strings.ReplaceAll(template, "/", "-")
+	comparePRBranches++
+	branch := fmt.Sprintf("feature-%d-%s", comparePRBranches, strings.ReplaceAll(template, "/", "-"))
 	_, err := files_service.ChangeRepoFiles(git.DefaultContext, repo, repo.Owner, &files_service.ChangeRepoFilesOptions{
 		Files:     []*files_service.ChangeRepoFile{{Operation: "create", TreePath: branch + ".txt", ContentReader: strings.NewReader("change")}},
 		OldBranch: repo.DefaultBranch,

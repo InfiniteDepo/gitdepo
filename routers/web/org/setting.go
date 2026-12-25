@@ -28,6 +28,7 @@ import (
 	user_setting "forgejo.org/routers/web/user/setting"
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
+	issue_service "forgejo.org/services/issue"
 	org_service "forgejo.org/services/org"
 	repo_service "forgejo.org/services/repository"
 	user_service "forgejo.org/services/user"
@@ -208,8 +209,24 @@ func SettingsPost(ctx *context.Context) {
 	ctx.Redirect(ctx.Org.OrgLink + "/settings")
 }
 
-// orgPolicyFloor sets what the form shows for the repository policies: the effective values and the site floor.
+// PullRequestTemplateLockPost stores whether repositories of the organization can override its pull request template.
+func PullRequestTemplateLockPost(ctx *context.Context) {
+	if err := issue_service.SetPullRequestTemplateLocked(ctx, ctx.Org.Organization.AsUser(), ctx.FormBool("locked")); err != nil {
+		ctx.ServerError("SetPullRequestTemplateLocked", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("org.settings.pull_request_template_lock.saved"))
+	ctx.Redirect(ctx.Org.OrgLink + "/settings")
+}
+
+// orgPolicyFloor sets what the form shows for the repository policies: the effective values and the site floor, and
+// the pull request template lock.
 func orgPolicyFloor(ctx *context.Context, org *user_model.User) {
+	locked, err := issue_service.PullRequestTemplateLocked(ctx, org.ID)
+	if err != nil {
+		log.Error("PullRequestTemplateLocked(%d): %v", org.ID, err)
+	}
+	ctx.Data["PullRequestTemplateLocked"] = locked
 	ctx.Data["SiteRestrictVisibility"] = setting.Repository.OrgRestrictVisibilityChange
 	ctx.Data["SiteForkPolicy"] = setting.Repository.OrgPrivateForkPolicy
 	ctx.Data["EffectiveRestrictVisibility"] = repo_module.EffectiveRestrictVisibility(org)

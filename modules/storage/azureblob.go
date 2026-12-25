@@ -240,12 +240,7 @@ func (a *AzureBlobStorage) Open(path string) (Object, error) {
 
 // Save saves a file to azure blob storage
 func (a *AzureBlobStorage) Save(path string, r io.Reader, size int64) (int64, error) {
-	rd := &countingReader{Reader: r}
-	_, err := a.client.UploadStream(a.ctx, a.cfg.Container, a.buildAzureBlobPath(path), rd, nil)
-	if err != nil {
-		return 0, convertAzureBlobErr(err)
-	}
-	return rd.n, nil
+	return a.SaveTier(path, r, size, "")
 }
 
 type countingReader struct {
