@@ -36,6 +36,15 @@ extraEnvFrom: []
 # Number of instances. More than 1 needs ha.enabled.
 replicaCount: 1
 
+# A NetworkPolicy on the instances: their HTTP port only from httpFrom (the ingress controller's pods; required) and
+# the release's own pods (instances, search pods, Git pods); SSH from anywhere. It keeps other pods from reaching the
+# instances directly, which matters when [security] REVERSE_PROXY_TRUSTED_PROXIES trusts the pod network (a pod could
+# otherwise set X-Forwarded-For). Needs a network plugin that enforces NetworkPolicy. Add metrics scrapers to httpFrom.
+networkPolicy:
+  enabled: false
+  # NetworkPolicyPeer entries, e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+  httpFrom: []
+
 # Several active instances behind the Service (docs/high-availability.md). Needs replicaCount >= 2, a ReadWriteMany
 # volume (persistence.accessModes, for the repositories), Redis and ha.existingSecret. Renders [global_lock], queues,
 # cache and sessions on Redis, the issue indexer on the database and the code indexer off unless elasticsearch is set.
@@ -121,12 +130,16 @@ pgbouncer:
   replicas: 2
   image:
     repository: ghcr.io/cloudnative-pg/pgbouncer
-    # PgBouncer 1.25.2 (1.22 or later is needed for prepared statements in transaction mode); the digest pins it.
-    tag: 1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
+    # PgBouncer 1.26.2 (1.22 or later is needed for prepared statements and DEALLOCATE ALL in transaction mode); the
+    # digest pins it.
+    tag: 1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
     pullPolicy: IfNotPresent
   # transaction (default) or session. Transaction mode is safe for gitdepo (prepared statements are tracked by
   # PgBouncer, no session state is used) except with config.database.SCHEMA, which sets search_path per connection:
-  # the chart refuses that combination; use session mode or "ALTER ROLE ... SET search_path" instead.
+  # the chart refuses that combination; use session mode or "ALTER ROLE ... SET search_path" instead (an
+  # "options=-c search_path=..." in database.name isn't supported either). Session mode keeps a server connection per
+  # client connection, and the instances keep their idle ones ([database] MAX_IDLE_CONNS defaults to MAX_OPEN_CONNS,
+  # CONN_MAX_IDLETIME to never): give it poolSize >= the client connections per pod, or lower those two.
   poolMode: transaction
   # Server connections per pod (each pod has its own pool): replicas x poolSize + reservePoolSize must stay below the
   # server's max_connections, with room for the admin and maintenance connections.
@@ -139,9 +152,12 @@ pgbouncer:
   maxPreparedStatements: 512
   # The CA bundle that checks the server's certificate with database.sslMode verify-ca or verify-full.
   serverTlsCaFile: /etc/ssl/certs/ca-certificates.crt
-  # A kubernetes.io/tls Secret (tls.crt, tls.key; e.g. from cert-manager) for TLS from the instances to PgBouncer:
-  # then they connect with sslmode=require. Empty: plain TCP inside the cluster (SCRAM, the password isn't sent).
+  # A kubernetes.io/tls Secret with tls.crt, tls.key and ca.crt (cert-manager with a CA Issuer, see the runbook) for
+  # TLS from the instances to PgBouncer: they connect with sslmode=verify-full against ca.crt and the Service's name.
   tlsSecret: ""
+  # Without tlsSecret the chart refuses pgbouncer.enabled, unless this is true: then the instances' queries and
+  # results cross the pod network unencrypted (SCRAM still keeps the password itself off the wire).
+  allowPlaintextClients: false
   resources:
     requests: {cpu: 100m, memory: 64Mi}
     limits: {memory: 256Mi}

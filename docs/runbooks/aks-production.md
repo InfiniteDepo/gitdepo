@@ -22,7 +22,7 @@ Create these first (Terraform, Bicep or by hand). Everything is private: one vir
 
 **AKS**
 
-- Kubernetes 1.30 or later (the Git pods' admission policy needs `ValidatingAdmissionPolicy` GA), three availability zones, Azure CNI Overlay (pod CIDR `10.244.0.0/16`, which the example trusts as proxy range; change `config.security.REVERSE_PROXY_TRUSTED_PROXIES` if yours differs), OIDC issuer and workload identity enabled, metrics-server (built in).
+- Kubernetes 1.30 or later (the Git pods' admission policy needs `ValidatingAdmissionPolicy` GA), three availability zones, Azure CNI Overlay (pod CIDR `10.244.0.0/16`, which the example trusts as proxy range; change `config.security.REVERSE_PROXY_TRUSTED_PROXIES` if yours differs) with a network policy engine (`--network-policy azure`, `cilium` or `calico`: without one AKS ignores the chart's NetworkPolicies, so any pod could reach the instances and PgBouncer and, inside the trusted proxy range, set a forged `X-Forwarded-For`), OIDC issuer and workload identity enabled, metrics-server (built in).
 - System pool: 3 × `Standard_D4ds_v5`, one per zone, `CriticalAddonsOnly` taint.
 - User pool `gitdepo` (the example's `nodeSelector: agentpool: gitdepo`): `Standard_D8ds_v5`, zones 1-3, cluster autoscaler 3 to 9 nodes. At the example's requests (3 × 2 CPU instances, 2 × 1 CPU search pods, 2 × 0.25 CPU PgBouncer, 0.25 CPU per running Git pod) three nodes are about half full; the rest is for rolling updates (`maxSurge: 1`), a lost zone and Git pods. Git pods take no node selector from the chart, so leave the system pool's taint on or they may land there.
 - Add-ons in the cluster: [csi-driver-nfs](https://github.com/kubernetes-csi/csi-driver-nfs) (for the Git pod volumes; AKS doesn't ship it), cert-manager, an ingress controller (ingress-nginx or the AKS application routing add-on), Azure Monitor managed Prometheus and Container insights.
@@ -44,7 +44,7 @@ Create these first (Terraform, Bicep or by hand). Everything is private: one vir
 
 - Premium P1 (6 GB) with zone redundancy, or Standard C2 (2.5 GB, one replica, no zone redundancy) for a smaller budget; non-clustered, TLS only (port 6380), private endpoint, Redis 6 or later.
 - The chart uses databases 0-3 (locks, queues, cache, sessions), so Azure Managed Redis (database 0 only) and a clustered cache don't work with it yet.
-- `maxmemory-policy`: `noeviction` would refuse writes once full, any eviction policy can drop queue items and locks. Keep the default (`volatile-lru`, only keys with a TTL are evicted: the cache and sessions) and alert on memory (below).
+- `maxmemory-policy`: `noeviction` would refuse writes once full, any eviction policy can drop keys. The default `volatile-lru` evicts only keys with a TTL, and that is not only the cache and sessions: the global locks (`SET NX PX`), the cron tick claims and the shared once-a-minute/once-a-day claims of the audit log have TTLs too. An evicted lock lets a second instance run the same work at once (a merge, a repository move). Keep used memory far from `maxmemory`: size the cache so normal use stays under 50 %, and alert at 70 % (below). For a stronger guarantee, give `[global_lock]` its own small Redis with `noeviction`: an `extraEnv` entry `GITEA__GLOBAL_LOCK__SERVICE_CONN_STR` with `secretKeyRef` to its URL (with `/0`). It comes after the chart's entry, so Kubernetes uses it. Memory pressure from the cache then can't drop a lock.
 
 **Storage accounts**
 
@@ -76,7 +76,7 @@ Copy the example, replace the `example.com` names, the account names and the cli
 
    Keep a copy of `gitdepo-ha` outside the cluster (a key vault): without `SECRET_KEY`, two-factor secrets, Actions secrets and mirror credentials can't be read again. Better still, sync all of them from Azure Key Vault (Secrets Store CSI driver or External Secrets) instead of `kubectl create`.
 
-2. **PgBouncer certificate.** A namespace CA and a certificate for the PgBouncer Service:
+2. **PgBouncer certificate.** A namespace CA (a self-signed root, used only to sign), a CA Issuer and a certificate for the PgBouncer Service signed by it:
 
    ```yaml
    apiVersion: cert-manager.io/v1
@@ -86,16 +86,32 @@ Copy the example, replace the `example.com` names, the account names and the cli
    ---
    apiVersion: cert-manager.io/v1
    kind: Certificate
+   metadata: {name: gitdepo-ca, namespace: gitdepo}
+   spec:
+     isCA: true
+     commonName: gitdepo-ca
+     secretName: gitdepo-ca
+     issuerRef: {name: gitdepo-selfsigned}
+     duration: 87600h
+     privateKey: {algorithm: ECDSA, size: 256}
+   ---
+   apiVersion: cert-manager.io/v1
+   kind: Issuer
+   metadata: {name: gitdepo-ca, namespace: gitdepo}
+   spec: {ca: {secretName: gitdepo-ca}}
+   ---
+   apiVersion: cert-manager.io/v1
+   kind: Certificate
    metadata: {name: gitdepo-pgbouncer, namespace: gitdepo}
    spec:
      secretName: gitdepo-pgbouncer-tls
-     issuerRef: {name: gitdepo-selfsigned}
+     issuerRef: {name: gitdepo-ca}
      dnsNames: [gitdepo-pgbouncer.gitdepo.svc, gitdepo-pgbouncer.gitdepo.svc.cluster.local]
      duration: 2160h
      renewBefore: 720h
    ```
 
-   PgBouncer reads the certificate at start: after cert-manager renews it, restart PgBouncer (`kubectl -n gitdepo rollout restart deploy/gitdepo-pgbouncer`) within the 30 days `renewBefore` leaves, or install a reloader. The instances connect with `sslmode=require` (encrypted, not verified), so an expired certificate doesn't stop them.
+   The CA Issuer writes the CA into the leaf's Secret as `ca.crt`. The instances and search pods mount only that file and connect with `sslmode=verify-full`, so they check the certificate and the name `gitdepo-pgbouncer.gitdepo.svc`. PgBouncer reads its certificate (and `userlist.txt`) only at start: after cert-manager renews it, restart PgBouncer (`kubectl -n gitdepo rollout restart deploy/gitdepo-pgbouncer`) within the 30 days `renewBefore` leaves, or run a reloader that restarts the Deployments whose Secrets changed (the chart sets no annotations for one). The old certificate stays valid until it expires, and the CA doesn't change on renewal, so the instances don't need a restart. Renewing the CA itself (ten years here) means restarting PgBouncer and then the instances.
 
 3. **Storage.**
    - The repositories volume: the PV and PVC `gitdepo-repositories` for the `repositories` share, from the second half of [`examples/storage-azurefile-nfs.yaml`](../../helm/gitdepo/examples/storage-azurefile-nfs.yaml) (set the account, resource group, share and `capacity` to the provisioned 2 TiB).
@@ -125,7 +141,7 @@ Copy the example, replace the `example.com` names, the account names and the cli
 
    The instances migrate the database at start (a minute or two on an empty one); readiness waits for it.
 
-5. **Block the Git pod relay at the ingress.** The chart's Ingress sends every path to the instances, `/api/git-pod/` included. Add an Ingress that sends that prefix to nothing (the longest prefix wins, so the controller answers 503):
+5. **Block the Git pod relay and `/metrics` at the ingress.** The chart's Ingress sends every path to the instances, `/api/git-pod/` and `/metrics` included. Add an Ingress that sends those prefixes to nothing (the longest prefix wins, so the controller answers 503); the scraper reaches `/metrics` on the pods directly:
 
    ```yaml
    apiVersion: networking.k8s.io/v1
@@ -140,14 +156,19 @@ Copy the example, replace the `example.com` names, the account names and the cli
              - path: /api/git-pod
                pathType: Prefix
                backend: {service: {name: gitdepo-no-backend, port: {number: 80}}}
+             - path: /metrics
+               pathType: Prefix
+               backend: {service: {name: gitdepo-no-backend, port: {number: 80}}}
    ```
 
-   `gitdepo-no-backend` is a Service without a selector (and so without endpoints). Check from outside: `curl -s -o /dev/null -w '%{http_code}' https://git.example.com/api/git-pod/x` answers 503.
+   `gitdepo-no-backend` is a Service without a selector (and so without endpoints). Check from outside: `curl -s -o /dev/null -w '%{http_code}' https://git.example.com/api/git-pod/x` and `.../metrics` answer 503.
 
-6. **First administrator** (the install is locked by `SECRET_KEY`):
+   The example's `networkPolicy` lets only the ingress controller's namespace (`ingress-nginx`; `app-routing-system` for the application routing add-on), `kube-system` (the metrics scraper) and the release's own pods reach the instances' HTTP port. Adjust `networkPolicy.httpFrom` to your controller's namespace before installing, or the site is unreachable.
+
+6. **First administrator** (the install is locked by `SECRET_KEY`); the command prints the random password, which must be changed at the first sign-in:
 
    ```sh
-   kubectl -n gitdepo exec -it deploy/gitdepo -- gitea admin user create --admin --username <name> --email <email> --must-change-password
+   kubectl -n gitdepo exec -it deploy/gitdepo -- gitea admin user create --admin --username <name> --email <email> --random-password --must-change-password
    ```
 
 7. **Smoke test:** sign in, create an organization, a project and a repository in it, push and clone over HTTP and SSH, open a pull request, search code. *Site administration → Storage* shows the project's share with its Git pod running.
@@ -188,7 +209,7 @@ Rules of thumb: about 1.5 CPU and 2 GiB of instance memory per 100 users active 
 
 ## Draining nodes and upgrading node pools
 
-The budgets keep the service up while nodes are drained one at a time: instances `minAvailable: 1` (the example's three keep two), PgBouncer and search pods `maxUnavailable: 1`, Git pod shares with an autoscaler and more than one pod `maxUnavailable: 1`.
+The budgets keep the service up while nodes are drained one at a time: instances `maxUnavailable: 1` with three or more (the example's three keep two; with two, `minAvailable: 1`), PgBouncer and search pods `maxUnavailable: 1`, Git pod shares with an autoscaler and more than one pod `maxUnavailable: 1`.
 
 1. Set the pool's surge: `az aks nodepool update -g <rg> --cluster-name <aks> -n gitdepo --max-surge 33%` (a new node per zone before an old one goes), and `--drain-timeout 30` minutes (long clones).
 2. Upgrade one pool at a time: `az aks nodepool upgrade -g <rg> --cluster-name <aks> -n gitdepo --kubernetes-version <v>`.
@@ -213,7 +234,7 @@ A drain blocked for more than a few minutes is usually a budget that can't be me
 
 ## Monitoring and alerts
 
-Scrape `http://<pod>:3000/metrics` with the bearer token from `gitdepo-metrics` (an Azure Monitor managed Prometheus `PodMonitor` on the `gitdepo` pods). `/metrics` answers only with the token; keep it off the public host anyway, the same way as `/api/git-pod/`. Ship the logs with Container insights, or gitdepo's own log shipping and the audit log stream ([audit-log.md](../audit-log.md)).
+Scrape `http://<pod>:3000/metrics` with the bearer token from `gitdepo-metrics` (an Azure Monitor managed Prometheus `PodMonitor` on the `gitdepo` pods; `networkPolicy.httpFrom` must allow the scraper). `/metrics` answers only with the token, and the Ingress of install step 5 keeps it off the public host. Ship the logs with Container insights, or gitdepo's own log shipping and the audit log stream ([audit-log.md](../audit-log.md)).
 
 | Alert | Condition | Severity |
 | --- | --- | --- |
@@ -234,7 +255,7 @@ Scrape `http://<pod>:3000/metrics` with the bearer token from `gitdepo-metrics` 
 ## Troubleshooting
 
 - **Instances not ready, log "database ... connection refused" or "server login has been failing".** PgBouncer can't log in to the server: check `kubectl -n gitdepo logs deploy/gitdepo-pgbouncer`. Typical causes: a wrong password in `gitdepo-db` (restart PgBouncer after fixing it, it reads the Secret only at start), `verify-full` against a server name that doesn't match the certificate (use the server's `*.postgres.database.azure.com` name, not an IP), or the server firewall/VNet.
-- **"prepared statement "stmtcache_…" already exists" (or "does not exist").** PgBouncer runs without prepared statement support: check `max_prepared_statements` is above 0 and the image is PgBouncer 1.22 or later. As a stopgap set `pgbouncer.poolMode: session`.
+- **"prepared statement "stmtcache_…" already exists" (or "does not exist").** PgBouncer runs without prepared statement support: check `max_prepared_statements` is above 0 and the image is PgBouncer 1.22 or later. As a stopgap set `database.name: gitdepo?default_query_exec_mode=exec` (pgx then sends unnamed statements, a parse per query). Session mode (`pgbouncer.poolMode: session`) also works, but only with `poolSize` at least the client connections per PgBouncer pod (3 instances × 40 + 2 search pods × 40 = 200 here, so not within the server's `max_connections`), or with `config.database.MAX_IDLE_CONNS` lowered and `CONN_MAX_IDLETIME` set ([PgBouncer](../high-availability.md#pgbouncer)).
 - **Requests wait, then "query_wait_timeout".** The pools are full: a long transaction or a burst. The chart configures no PgBouncer admin user, so look at the server instead (`SELECT pid, state, xact_start, query FROM pg_stat_activity WHERE datname = 'gitdepo' ORDER BY xact_start`) and raise `poolSize` within `max_connections`.
 - **The instances refuse to start: "repositories on NFS without hard / lookupcache=positive".** The PV's `mountOptions` are missing the required options; fix the PV (mount options apply at the next mount: restart the pods).
 - **"refuses to start while ... local" (HA check).** A setting keeps state per instance ([Required settings](../high-availability.md#required-settings)); the log names it.

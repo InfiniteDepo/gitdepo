@@ -87,8 +87,35 @@ refused "pgbouncer.enabled needs a single database.host" "${pgb[@]}" --set 'data
 refused "pgbouncer.enabled needs database.host as host:port, not a socket" "${pgb[@]}" --set database.host=/run/postgresql
 refused "pgbouncer.replicas must be at least 1" "${pgb[@]}" --set pgbouncer.replicas=0
 refused "pgbouncer.enabled needs database.type postgres" "${pgb[@]}" --set database.type=mysql
+refused "pgbouncer.enabled needs pgbouncer.tlsSecret (TLS from the instances), or pgbouncer.allowPlaintextClients: true" "${pgb[@]}" --set pgbouncer.tlsSecret=
+refused "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA" "${pgb[@]}" --set config.DATABASE.schema=gitdepo
+refused "pgbouncer.enabled sets the instances' database HOST itself: remove config.database.host" "${pgb[@]}" --set config.database.host=db:5432
+refused "pgbouncer.enabled sets the instances' database SSL_MODE itself" "${pgb[@]}" --set config.database.SSL_MODE=disable
+refused "pgbouncer.enabled needs an IPv6 database.host in brackets" "${pgb[@]}" --set database.host=fd00::1
+refused "pgbouncer.enabled needs an IPv6 database.host in brackets" "${pgb[@]}" --set database.host=fd00::1:5432
+# a bracketed IPv6 server becomes PgBouncer's host without brackets; the instances verify PgBouncer's certificate
+out=$(render "${pgb[@]}" --set 'database.host=[fd00::1]:5433' --set database.name='gitdepo?connect_timeout=5')
+if ! grep -qF "host=fd00::1 port=5433 dbname=gitdepo" <<<"$out" ||
+	! grep -qF 'GITEA__DATABASE__SSL_MODE, value: "verify-full"' <<<"$out" ||
+	! grep -qF 'value: "gitdepo?connect_timeout=5&sslrootcert=/etc/gitdepo-pgbouncer-ca/ca.crt"' <<<"$out"; then
+	echo "FAIL: pgbouncer with an IPv6 server and database.name parameters"
+	failed=1
+fi
+# one instance (HA off) with PgBouncer, and PgBouncer's NetworkPolicy off
+out=$(render -f "$tests/values-pgbouncer.yaml" --set pgbouncer.networkPolicy.enabled=false)
+if grep -q "kind: NetworkPolicy" <<<"$out" || ! grep -qF 'gitdepo-pgbouncer.gitdepo.svc:6432' <<<"$out" ||
+	! grep -qF "name: pgbouncer-ca" <<<"$out"; then
+	echo "FAIL: pgbouncer with ha.enabled=false and pgbouncer.networkPolicy.enabled=false"
+	failed=1
+fi
+refused "networkPolicy.httpFrom (the ingress controller's pods) is required" --set networkPolicy.enabled=true
+# two instances keep minAvailable 1 (in the ha-shared golden file), three or more get maxUnavailable 1
+if ! render "${ha[@]}" --set replicaCount=3 | grep -A14 "kind: PodDisruptionBudget" | grep -qF "maxUnavailable: 1"; then
+	echo "FAIL: three instances should get a PodDisruptionBudget with maxUnavailable 1"
+	failed=1
+fi
 # session mode with a schema is allowed; one PgBouncer gets no budget; without tlsSecret the instances use no TLS to it
-out=$(render "${pgb[@]}" --set pgbouncer.poolMode=session --set config.database.SCHEMA=gitdepo --set pgbouncer.replicas=1 --set pgbouncer.tlsSecret=)
+out=$(render "${pgb[@]}" --set pgbouncer.poolMode=session --set config.database.SCHEMA=gitdepo --set pgbouncer.replicas=1 --set pgbouncer.tlsSecret= --set pgbouncer.allowPlaintextClients=true)
 if grep -q "name: gitdepo-pgbouncer$" <<<"$(grep -A3 "kind: PodDisruptionBudget" <<<"$out")" ||
 	! grep -qF 'GITEA__DATABASE__SSL_MODE, value: "disable"' <<<"$out" || ! grep -qF "pool_mode = session" <<<"$out"; then
 	echo "FAIL: pgbouncer with poolMode=session, one replica and no tlsSecret"

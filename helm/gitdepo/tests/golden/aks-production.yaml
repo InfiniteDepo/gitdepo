@@ -1,4 +1,49 @@
 ---
+# Source: gitdepo/templates/networkpolicy.yaml
+# The instances' HTTP port only from httpFrom and the release's own pods, so no other pod can reach them directly
+# (and set X-Forwarded-For from inside a trusted proxy range); SSH stays open to its load balancer's clients.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gitdepo
+  labels:
+    helm.sh/chart: gitdepo-0.1.0
+    app.kubernetes.io/name: gitdepo
+    app.kubernetes.io/instance: gitdepo
+    app.kubernetes.io/version: "261018.09.04"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: gitdepo
+      app.kubernetes.io/instance: gitdepo
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo
+              app.kubernetes.io/instance: gitdepo
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-search
+              app.kubernetes.io/instance: gitdepo
+        # the Git pods' hooks reach the instances' relay (docs/git-pods.md)
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: gitdepo-git-pod
+              app.kubernetes.io/instance: gitdepo
+      ports:
+        - {port: http}
+    - ports:
+        - {port: ssh}
+---
 # Source: gitdepo/templates/pgbouncer.yaml
 # Only the gitdepo instances and search pods connect to PgBouncer.
 apiVersion: networking.k8s.io/v1
@@ -70,7 +115,8 @@ metadata:
     app.kubernetes.io/version: "261018.09.04"
     app.kubernetes.io/managed-by: Helm
 spec:
-  minAvailable: 1
+  # three or more instances: a drain takes one at a time
+  maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: gitdepo
@@ -361,9 +407,9 @@ spec:
             - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
             # through PgBouncer (pgbouncer.*), which connects to gitdepo-prod.postgres.database.azure.com:5432
             - {name: GITEA__DATABASE__HOST, value: "gitdepo-pgbouncer.gitdepo.svc:6432"}
-            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo?sslrootcert=/etc/gitdepo-pgbouncer-ca/ca.crt"}
             - {name: GITEA__DATABASE__USER, value: "gitdepo"}
-            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "verify-full"}
             - name: GITEA__DATABASE__PASSWD
               valueFrom:
                 secretKeyRef:
@@ -452,6 +498,7 @@ spec:
             - {name: data, mountPath: /var/lib/gitea}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            - {name: pgbouncer-ca, mountPath: /etc/gitdepo-pgbouncer-ca, readOnly: true}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -460,6 +507,11 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: gitdepo-pgbouncer-tls
+            items: [{key: ca.crt, path: ca.crt}]
       nodeSelector:
         agentpool: gitdepo
       affinity:
@@ -478,6 +530,7 @@ spec:
               app.kubernetes.io/instance: gitdepo
               app.kubernetes.io/name: gitdepo
           maxSkew: 1
+          nodeTaintsPolicy: Honor
           topologyKey: topology.kubernetes.io/zone
           whenUnsatisfiable: DoNotSchedule
 ---
@@ -526,7 +579,7 @@ spec:
       initContainers:
         # the credentials only from the Secret, never in values or the ConfigMap; a " is written as "" (userlist.txt)
         - name: userlist
-          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28"
           imagePullPolicy: IfNotPresent
           command: [/bin/sh, -c]
           args:
@@ -553,7 +606,7 @@ spec:
             - {name: run, mountPath: /run/pgbouncer}
       containers:
         - name: pgbouncer
-          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28"
           imagePullPolicy: IfNotPresent
           args: [/etc/pgbouncer/pgbouncer.ini]
           securityContext:
@@ -673,9 +726,9 @@ spec:
             - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
             # through PgBouncer (pgbouncer.*), which connects to gitdepo-prod.postgres.database.azure.com:5432
             - {name: GITEA__DATABASE__HOST, value: "gitdepo-pgbouncer.gitdepo.svc:6432"}
-            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo?sslrootcert=/etc/gitdepo-pgbouncer-ca/ca.crt"}
             - {name: GITEA__DATABASE__USER, value: "gitdepo"}
-            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "verify-full"}
             - name: GITEA__DATABASE__PASSWD
               valueFrom:
                 secretKeyRef:
@@ -753,6 +806,7 @@ spec:
             - {name: index, mountPath: /var/lib/gitdepo-index}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            - {name: pgbouncer-ca, mountPath: /etc/gitdepo-pgbouncer-ca, readOnly: true}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -761,6 +815,11 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: gitdepo-pgbouncer-tls
+            items: [{key: ca.crt, path: ca.crt}]
       nodeSelector:
         agentpool: gitdepo
       affinity:

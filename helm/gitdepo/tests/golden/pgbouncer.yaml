@@ -252,9 +252,9 @@ spec:
             - {name: GITEA__DATABASE__DB_TYPE, value: "postgres"}
             # through PgBouncer (pgbouncer.*), which connects to postgres.example.com:5432
             - {name: GITEA__DATABASE__HOST, value: "gitdepo-pgbouncer.gitdepo.svc:6432"}
-            - {name: GITEA__DATABASE__NAME, value: "gitdepo"}
+            - {name: GITEA__DATABASE__NAME, value: "gitdepo?sslrootcert=/etc/gitdepo-pgbouncer-ca/ca.crt"}
             - {name: GITEA__DATABASE__USER, value: "gitdepo"}
-            - {name: GITEA__DATABASE__SSL_MODE, value: "require"}
+            - {name: GITEA__DATABASE__SSL_MODE, value: "verify-full"}
             - name: GITEA__DATABASE__PASSWD
               valueFrom:
                 secretKeyRef:
@@ -298,6 +298,7 @@ spec:
             - {name: data, mountPath: /var/lib/gitea}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            - {name: pgbouncer-ca, mountPath: /etc/gitdepo-pgbouncer-ca, readOnly: true}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -306,6 +307,11 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: gitdepo-pgbouncer-tls
+            items: [{key: ca.crt, path: ca.crt}]
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -362,7 +368,7 @@ spec:
       initContainers:
         # the credentials only from the Secret, never in values or the ConfigMap; a " is written as "" (userlist.txt)
         - name: userlist
-          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28"
           imagePullPolicy: IfNotPresent
           command: [/bin/sh, -c]
           args:
@@ -389,7 +395,7 @@ spec:
             - {name: run, mountPath: /run/pgbouncer}
       containers:
         - name: pgbouncer
-          image: "ghcr.io/cloudnative-pg/pgbouncer:1.25.2-202609221033-trixie@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5"
+          image: "ghcr.io/cloudnative-pg/pgbouncer:1.26.2-202612211230-trixie@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28"
           imagePullPolicy: IfNotPresent
           args: [/etc/pgbouncer/pgbouncer.ini]
           securityContext:

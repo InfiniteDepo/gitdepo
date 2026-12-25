@@ -85,6 +85,9 @@ spec:
             - {name: index, mountPath: /var/lib/gitdepo-index}
             - {name: tmp, mountPath: /tmp}
             - {name: run, mountPath: /run/forgejo}
+            {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+            - {name: pgbouncer-ca, mountPath: {{ include "gitdepo.pgbouncerCaDir" . }}, readOnly: true}
+            {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -93,6 +96,13 @@ spec:
           emptyDir: {}
         - name: run
           emptyDir: {}
+        {{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+        # only the CA of PgBouncer's certificate, never its key
+        - name: pgbouncer-ca
+          secret:
+            secretName: {{ .Values.pgbouncer.tlsSecret }}
+            items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

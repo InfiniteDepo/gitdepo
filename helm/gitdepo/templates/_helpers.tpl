@@ -68,7 +68,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- else }}
 - {name: GITEA__DATABASE__HOST, value: {{ .Values.database.host | quote }}}
 {{- end }}
-- {name: GITEA__DATABASE__NAME, value: {{ .Values.database.name | quote }}}
+- {name: GITEA__DATABASE__NAME, value: {{ include "gitdepo.databaseName" . | quote }}}
 - {name: GITEA__DATABASE__USER, value: {{ .Values.database.user | quote }}}
 - {name: GITEA__DATABASE__SSL_MODE, value: {{ include "gitdepo.databaseSslMode" . | quote }}}
 - name: GITEA__DATABASE__PASSWD
@@ -217,19 +217,37 @@ app.kubernetes.io/name: {{ .Chart.Name }}-pgbouncer
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{/* sslmode of the instances: to PgBouncer require with pgbouncer.tlsSecret, else disable (PgBouncer itself
-connects to the server with database.sslMode). */}}
+{{/* sslmode of the instances: to PgBouncer verify-full with pgbouncer.tlsSecret, else disable (only with
+pgbouncer.allowPlaintextClients); PgBouncer itself connects to the server with database.sslMode. */}}
 {{- define "gitdepo.databaseSslMode" -}}
-{{- if not .Values.pgbouncer.enabled }}{{ .Values.database.sslMode }}{{ else if .Values.pgbouncer.tlsSecret }}require{{ else }}disable{{ end }}
+{{- if not .Values.pgbouncer.enabled }}{{ .Values.database.sslMode }}{{ else if .Values.pgbouncer.tlsSecret }}verify-full{{ else }}disable{{ end }}
+{{- end -}}
+
+{{/* The CA of pgbouncer.tlsSecret in the instances and search pods, for sslmode=verify-full. */}}
+{{- define "gitdepo.pgbouncerCaDir" -}}/etc/gitdepo-pgbouncer-ca{{- end -}}
+
+{{/* database.name, with the CA file of PgBouncer's certificate as sslrootcert (pgx reads it from the URL). */}}
+{{- define "gitdepo.databaseName" -}}
+{{- $name := .Values.database.name }}
+{{- if and .Values.pgbouncer.enabled .Values.pgbouncer.tlsSecret }}
+{{- $name = printf "%s%ssslrootcert=%s/ca.crt" $name (ternary "&" "?" (contains "?" $name)) (include "gitdepo.pgbouncerCaDir" .) }}
+{{- end }}
+{{- $name }}
 {{- end -}}
 
 {{- define "gitdepo.validatePgbouncer" -}}
 {{- with .Values.pgbouncer }}{{ if .enabled }}
 {{- if ne $.Values.database.type "postgres" }}{{ fail "pgbouncer.enabled needs database.type postgres" }}{{ end }}
 {{- if not (has .poolMode (list "transaction" "session")) }}{{ fail "pgbouncer.poolMode must be transaction or session" }}{{ end }}
-{{- if and (eq .poolMode "transaction") (($.Values.config.database | default dict).SCHEMA) }}{{ fail "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA (search_path is set per connection): use session" }}{{ end }}
+{{- if not (or .tlsSecret .allowPlaintextClients) }}{{ fail "pgbouncer.enabled needs pgbouncer.tlsSecret (TLS from the instances), or pgbouncer.allowPlaintextClients: true to send queries unencrypted on the pod network" }}{{ end }}
+{{- $pg := . }}
+{{- range $section, $keys := $.Values.config }}{{ if eq (lower $section) "database" }}{{ range $key, $_ := $keys }}
+{{- if and (eq (upper $key) "SCHEMA") (eq $pg.poolMode "transaction") }}{{ fail "pgbouncer.poolMode transaction can't be used with config.database.SCHEMA (search_path is set per connection): use session" }}{{ end }}
+{{- if has (upper $key) (list "HOST" "SSL_MODE" "NAME") }}{{ fail (printf "pgbouncer.enabled sets the instances' database %s itself: remove config.database.%s (use database.* for the server)" (upper $key) $key) }}{{ end }}
+{{- end }}{{ end }}{{ end }}
 {{- if contains "," $.Values.database.host }}{{ fail "pgbouncer.enabled needs a single database.host" }}{{ end }}
 {{- if contains "/" $.Values.database.host }}{{ fail "pgbouncer.enabled needs database.host as host:port, not a socket" }}{{ end }}
+{{- if and (contains ":" (regexReplaceAll ":[0-9]+$" $.Values.database.host "")) (not (hasPrefix "[" $.Values.database.host)) }}{{ fail "pgbouncer.enabled needs an IPv6 database.host in brackets: [fd00::1]:5432" }}{{ end }}
 {{- if lt (int .replicas) 1 }}{{ fail "pgbouncer.replicas must be at least 1" }}{{ end }}
 {{- end }}{{ end }}
 {{- end -}}

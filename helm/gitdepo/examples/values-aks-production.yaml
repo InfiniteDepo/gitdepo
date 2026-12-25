@@ -61,12 +61,13 @@ pgbouncer:
   replicas: 2
   poolMode: transaction
   # 2 pods x (40 + 10 reserve) = 100 server connections at most: keep the server's max_connections above that plus
-  # the connections of the migrations job, backups and administrators (General Purpose D4ds_v5 has well over 100)
+  # the connections of backups, maintenance and administrators (General Purpose D4ds_v5 has well over 100)
   poolSize: 40
   reservePoolSize: 10
   # clients per pod: 3 instances x 40 + 2 search pods x 40 = 200 if every client lands on one pod
   maxClientConn: 400
-  # cert-manager Certificate for gitdepo-pgbouncer.gitdepo.svc (runbook): TLS from the instances to PgBouncer
+  # cert-manager Certificate for gitdepo-pgbouncer.gitdepo.svc from a CA Issuer (runbook): the instances check it
+  # (sslmode=verify-full) against the Secret's ca.crt
   tlsSecret: gitdepo-pgbouncer-tls
   resources:
     requests: {cpu: 250m, memory: 64Mi}
@@ -102,7 +103,9 @@ config:
     # each connection stays on one PgBouncer pod: renew them so the instances spread again after a PgBouncer rollout
     CONN_MAX_LIFETIME: 30m
   security:
-    # the ingress controller's pod network (AKS: the pod CIDR), so client IPs count for rate limits and the audit log
+    # the pod network (AKS: the pod CIDR), so the client IPs the ingress controller sends count for rate limits, the
+    # IP allowlist and the audit log; networkPolicy below lets only the ingress controller's pods (and the release's
+    # own) reach the instances' HTTP port, so no other pod can send a forged X-Forwarded-For
     REVERSE_PROXY_TRUSTED_PROXIES: 10.244.0.0/16
   metrics:
     ENABLED: "true"
@@ -116,6 +119,14 @@ extraEnv:
   # /metrics needs a bearer token (Secret gitdepo-metrics, key token), scraped by Azure Monitor managed Prometheus
   - name: GITEA__METRICS__TOKEN
     valueFrom: {secretKeyRef: {name: gitdepo-metrics, key: token}}
+
+networkPolicy:
+  enabled: true
+  httpFrom:
+    # ingress-nginx in its own namespace (the application routing add-on: app-routing-system)
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+    # Azure Monitor managed Prometheus scrapes /metrics from kube-system (narrow it to the scraper's pod labels)
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
 
 persistence:
   # the repositories: a pre-created PV and PVC on the Premium NFS share (runbook, "Storage"); its provisioned size
@@ -156,11 +167,15 @@ resources:
   requests: {cpu: "2", memory: 4Gi}
   limits: {cpu: "4", memory: 8Gi}
 
-# the user node pool (runbook): gitdepo, PgBouncer, search and Git pods off the system pool
+# the user node pool (runbook): gitdepo, PgBouncer and search pods; Git pods take no node selector, only the system
+# pool's CriticalAddonsOnly taint keeps them off it
 nodeSelector:
   agentpool: gitdepo
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     whenUnsatisfiable: DoNotSchedule
+    # nodes of a lost zone carry the unreachable/not-ready taints: leave them out of the count, or a rollout
+    # (maxSurge 1) would wait for that zone to come back
+    nodeTaintsPolicy: Honor
 # the chart's default anti-affinity (preferred: one instance per node) stays, the spread above makes it one per zone
