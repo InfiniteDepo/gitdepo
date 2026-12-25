@@ -235,6 +235,10 @@ func TestProjectSnapshotRestoreStalesApprovals(t *testing.T) {
 			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/reviews", base, pr.Index), &api.CreatePullReviewOptions{Event: api.ReviewStateApproved}).AddTokenAuth(reviewer), http.StatusOK)
 		}
 		approve()
+		// a branch made after the snapshot: the restore removes it, so its pull request is closed as after a delete push
+		change("master", "gone", "three.txt")
+		var gonePR api.PullRequest
+		DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", base+"/pulls", &api.CreatePullRequestOption{Head: "gone", Base: "master", Title: "gone"}).AddTokenAuth(owner), http.StatusCreated), &gonePR)
 		settled := func(head string) {
 			require.Eventually(t, func() bool {
 				row := &issues_model.PullRequest{}
@@ -253,6 +257,13 @@ func TestProjectSnapshotRestoreStalesApprovals(t *testing.T) {
 		assert.Equal(t, "restored", report.Repos[0].Result)
 		assert.Equal(t, at, snapGit(t, repo.RepoPath(), "", "rev-parse", "refs/heads/feature"))
 		settled(at)
+		assert.Empty(t, snapGit(t, repo.RepoPath(), "", "for-each-ref", "refs/heads/gone"), "pruned by the restore")
+		require.Eventually(t, func() bool {
+			issue := &issues_model.Issue{}
+			has, err := db.GetEngine(db.DefaultContext).Where("repo_id = ? AND `index` = ?", repo.ID, gonePR.Index).Get(issue)
+			return err == nil && has && issue.IsClosed
+		}, 30*time.Second, 50*time.Millisecond, "the pull request of the pruned branch is closed")
+		assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, Index: pr.Index}).HasMerged)
 		row := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, Index: pr.Index})
 		review := unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: row.IssueID, ReviewerID: 4, Type: issues_model.ReviewTypeApprove})
 		assert.True(t, review.Stale, "the approval was given for a head that is gone")

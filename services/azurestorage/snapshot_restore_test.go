@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/globallock"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/process"
+	"forgejo.org/modules/test"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/projectsnapshot"
 
@@ -123,6 +124,7 @@ func TestProjectSnapshotRestoreWikiAndPullRefs(t *testing.T) {
 		report, err := projectsnapshot.Restore(ctx, admin, opts)
 		require.NoError(t, err)
 		waitPullTasks(t)
+		assert.Greater(t, unittest.GetCount(t, &audit_model.Entry{}), auditBefore, "the restore itself is recorded")
 		assert.False(t, report.DryRun)
 		assert.Equal(t, withoutNewIDs(report), withoutNewIDs(preview))
 		assert.Equal(t, projectsnapshot.Outcome{RepoID: api.ID, Name: "api", Result: "restored", Wiki: true, PullRefs: 2}, *report.Repos[0])
@@ -188,22 +190,24 @@ func TestProjectSnapshotRestoreRuns(t *testing.T) {
 		require.ErrorIs(t, err, projectsnapshot.ErrRestoreRunning)
 	})
 
-	t.Run("two runs started at once: one is refused", func(t *testing.T) {
-		errs := make(chan error, 2)
-		for range 2 {
-			go func() {
-				_, err := projectsnapshot.Start(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID, DryRun: true})
-				errs <- err
-			}()
-		}
-		var refused int
-		for range 2 {
-			if err := <-errs; err != nil {
-				require.ErrorIs(t, err, projectsnapshot.ErrRestoreRunning)
-				refused++
-			}
-		}
-		assert.Equal(t, 1, refused)
+	t.Run("a second run while one is running is refused", func(t *testing.T) {
+		started, proceed := make(chan struct{}), make(chan struct{})
+		defer test.MockVariableValue(&projectsnapshot.RunStarted, func() {
+			close(started)
+			<-proceed
+		})()
+		first, err := projectsnapshot.Start(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID, DryRun: true})
+		require.NoError(t, err)
+		<-started // the first run holds the lock until proceed is closed
+		_, err = projectsnapshot.Start(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID, DryRun: true})
+		require.ErrorIs(t, err, projectsnapshot.ErrRestoreRunning)
+		_, err = projectsnapshot.Start(ctx, admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
+		require.ErrorIs(t, err, projectsnapshot.ErrRestoreRunning)
+		close(proceed)
+		require.Eventually(t, func() bool {
+			r, err := repo_model.GetProjectRestoreRun(db.DefaultContext, group.ID, first.ID)
+			return err == nil && r.Status == repo_model.ProjectRestoreDone
+		}, 30*time.Second, 20*time.Millisecond)
 		require.Eventually(t, func() bool { return !held(fmt.Sprintf("project_restore_%d", group.ID)) }, 30*time.Second, 20*time.Millisecond)
 	})
 

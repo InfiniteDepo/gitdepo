@@ -15,12 +15,15 @@ import (
 	"strings"
 	"time"
 
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
+	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/process"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
@@ -695,7 +698,8 @@ func branchTips(ctx context.Context, repoPath string) (map[string]string, error)
 
 // syncPulls runs what a push of each branch the restore moved runs for the pull requests of the repository: their
 // heads, head commits, merge bases and divergence follow, and approvals of a head that is gone become stale, so a
-// merge needs a new approval. It runs in the background once the restore released the repository's write lock.
+// merge needs a new approval; the open pull requests from or into a branch the restore removed are closed. It runs in
+// the background once the restore released the repository's write lock.
 func syncPulls(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, before map[string]string) error {
 	after, err := branchTips(ctx, repo.RepoPath())
 	if err != nil {
@@ -711,6 +715,27 @@ func syncPulls(ctx context.Context, doer *user_model.User, repo *repo_model.Repo
 			pull_service.AddTestPullRequestTask(ctx, doer, repo.ID, branch, true, old, after[branch], time.Now().UnixNano())
 		}
 	}
+	var gone []string
+	for _, branch := range slices.Sorted(maps.Keys(before)) {
+		if _, ok := after[branch]; !ok {
+			gone = append(gone, branch)
+		}
+	}
+	if len(gone) == 0 {
+		return nil
+	}
+	// as a push that deletes a branch: its open pull requests (from it or into it) are closed. In the background, so
+	// that the notifiers don't run while the restore holds the write lock.
+	bg := audit_model.WithActor(graceful.GetManager().ShutdownContext(), audit_model.ActorFromContext(ctx))
+	bg, _, finished := process.GetManager().AddContext(bg, fmt.Sprintf("restore: close pull requests of pruned branches [repo_id: %d]", repo.ID))
+	go func() {
+		defer finished()
+		for _, branch := range gone {
+			if err := pull_service.CloseBranchPulls(bg, doer, repo.ID, branch); err != nil {
+				log.Error("restore: close pull requests of pruned branch %q of repo %d: %v", branch, repo.ID, err)
+			}
+		}
+	}()
 	return nil
 }
 

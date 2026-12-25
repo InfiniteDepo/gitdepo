@@ -27,6 +27,10 @@ var progressInterval = 3 * time.Second
 // finalSaveTries is how often a background run tries to store how it ended.
 const finalSaveTries = 3
 
+// RunStarted, when set, is called by a background run once it holds the project's restore lock (tests hold a run
+// there).
+var RunStarted func()
+
 // Start starts a restore (or a dry run) of a snapshot in the background, as the request's audit actor, and returns its
 // run: the run's row holds its status and report as it goes. A second one of the same project is refused
 // (ErrRestoreRunning) until the first ended.
@@ -105,6 +109,9 @@ func Start(ctx context.Context, doer *user_model.User, opts RestoreOptions) (*re
 			if err := save(repo_model.ProjectRestoreRunning, r, nil); err != nil {
 				log.Error("Update project restore run %d: %v", run.ID, err)
 			}
+		}
+		if RunStarted != nil {
+			RunStarted()
 		}
 		report, err := restore(held, doer, s, opts)
 		if report == nil {
