@@ -22,6 +22,12 @@ func GetRepositoriesByForkID(ctx context.Context, forkID int64) ([]*Repository, 
 		Find(&repos)
 }
 
+// IsForkFamily reports whether a and b are the same repository, one is a fork of the other, or both are forks of
+// the same repository.
+func IsForkFamily(a, b *Repository) bool {
+	return a.ID == b.ID || a.ForkID == b.ID || b.ForkID == a.ID || a.ForkID != 0 && a.ForkID == b.ForkID
+}
+
 // GetForkedRepo checks if given user has already forked a repository with given ID.
 func GetForkedRepo(ctx context.Context, ownerID, repoID int64) *Repository {
 	repo := new(Repository)

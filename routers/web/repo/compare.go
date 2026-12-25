@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"forgejo.org/models/db"
@@ -42,6 +43,7 @@ import (
 	"forgejo.org/services/context"
 	"forgejo.org/services/context/upload"
 	"forgejo.org/services/gitdiff"
+	pull_service "forgejo.org/services/pull"
 )
 
 const (
@@ -488,6 +490,23 @@ func ParseCompareInfo(ctx *context.Context) *common.CompareInfo {
 			return nil
 		}
 		ctx.Data["CanWriteToHeadRepo"] = permHead.CanWrite(unit.TypeCode)
+
+		allowed, err := pull_service.AllowsPullBetween(ctx, ci.HeadRepo, baseRepo)
+		if err != nil {
+			ctx.ServerError("AllowsPullBetween", err)
+			return nil
+		}
+		if !allowed {
+			ci.PullNotAllowed = true
+			ctx.Data["PageIsComparePull"] = false
+		}
+	}
+
+	if !fileOnly && !ci.DirectComparison {
+		if ctx.Data["CrossRepoHeads"], err = crossRepoHeads(ctx, baseRepo, ci.HeadRepo); err != nil {
+			ctx.ServerError("crossRepoHeads", err)
+			return nil
+		}
 	}
 
 	// If we have a rootRepo and it's different from:
@@ -579,6 +598,31 @@ func ParseCompareInfo(ctx *context.Context) *common.CompareInfo {
 	}
 
 	return ci
+}
+
+// crossRepoHeads lists, for the head picker, the other repositories of the base repository's organization whose code
+// the doer can read, when the organization allows pull requests between them (#55).
+func crossRepoHeads(ctx *context.Context, baseRepo, headRepo *repo_model.Repository) ([]*repo_model.Repository, error) {
+	if ctx.Doer == nil || !setting.Repository.PullRequest.AllowCrossRepoInOrg || !ctx.Repo.Owner.IsOrganization() {
+		return nil, nil
+	}
+	if ok, err := pull_service.OrgAllowsCrossRepoPulls(ctx, baseRepo.OwnerID); err != nil || !ok {
+		return nil, err
+	}
+	repos, _, err := repo_model.SearchRepository(ctx, &repo_model.SearchRepoOptions{
+		ListOptions: db.ListOptions{PageSize: 50, Page: 1},
+		Actor:       ctx.Doer,
+		OwnerID:     baseRepo.OwnerID,
+		Private:     true,
+		UnitType:    unit.TypeCode,
+		OrderBy:     db.SearchOrderByAlphabetically,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(repos, func(r *repo_model.Repository) bool {
+		return r.ID == baseRepo.ID || r.ID == headRepo.ID || r.IsEmpty
+	}), nil
 }
 
 // PrepareCompareDiff renders compare diff page

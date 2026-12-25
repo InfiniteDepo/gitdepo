@@ -63,6 +63,7 @@ type testPatchContext struct {
 	env            []string
 	gitRepo        *git.Repository
 	close          func()
+	noMergeBase    bool // head and base have no common ancestor
 }
 
 // LoadHeadRevision loads the necessary information to access the head revision.
@@ -168,6 +169,7 @@ func testPatch(ctx context.Context, pr *issues_model.PullRequest) (*testPatchCon
 	// 1. update merge base
 	pr.MergeBase, _, err = git.NewCommand(ctx, "merge-base").AddDashesAndList(testPatchCtx.baseRev, testPatchCtx.headRev).RunStdString(&git.RunOpts{Dir: testPatchCtx.gitRepo.Path, Env: testPatchCtx.env})
 	if err != nil {
+		testPatchCtx.noMergeBase = git.IsErrorExitCode(err, 1)
 		var err2 error
 		pr.MergeBase, err2 = testPatchCtx.gitRepo.GetRefCommitID(testPatchCtx.baseRev)
 		if err2 != nil {

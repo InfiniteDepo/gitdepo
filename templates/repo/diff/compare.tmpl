@@ -132,6 +132,9 @@
 							<div class="item" data-url="{{$.RepoLink}}/compare/{{PathEscapeSegments $.BaseBranch}}{{$.CompareSeparator}}{{$.RootRepo.EscapedPath}}:{{PathEscapeSegments .}}">{{$RootRepoCompareName}}:{{.}}</div>
 						{{end}}
 					{{end}}
+					{{range .CrossRepoHeads}}
+						<div class="item" data-url="{{$.RepoLink}}/compare/{{PathEscapeSegments $.BaseBranch}}{{$.CompareSeparator}}{{.EscapedPath}}:{{PathEscapeSegments .DefaultBranch}}">{{.FullName}}:{{.DefaultBranch}}</div>
+					{{end}}
 				</div>
 				<div class="scrolling menu reference-list-menu head-tag-list tw-hidden">
 					{{range .HeadTags}}

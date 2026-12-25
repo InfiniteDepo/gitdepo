@@ -90,6 +90,9 @@ type ListPullRequestsOptions struct {
 
 // CreatePullRequestOption options when creating a pull request
 type CreatePullRequestOption struct {
+	// Head is the branch to merge: `branch` in this repository, `owner:branch` in owner's fork (or the repository
+	// this one is a fork of), or `owner/[project/]repo:branch` in a named repository, also one that is not a fork when
+	// its organization allows pull requests between related repositories
 	Head string `json:"head" binding:"Required"`
 	// Base is the branch to merge into; an explicit base always wins. Empty: the base of the head branch's type in the branching model, else its default pull request target, else the default branch
 	Base      string   `json:"base"`

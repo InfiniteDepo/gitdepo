@@ -1412,6 +1412,7 @@ func registerRoutes(m *web.Route) {
 				m.Group("/branches", func() {
 					m.Get("", org_setting.ProtectedBranchRules)
 					m.Post("/default_protection", org_setting.DefaultBranchProtectionPost)
+					m.Post("/cross_repo_pulls", org_setting.CrossRepoPullsPost)
 					m.Combo("/edit").Get(org_setting.SettingsProtectedBranch).
 						Post(web.Bind(forms.ProtectBranchForm{}), org_setting.SettingsProtectedBranchPost)
 					m.Post("/{rule}/delete", org_setting.DeleteProtectedBranchRulePost)

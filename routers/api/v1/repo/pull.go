@@ -639,6 +639,9 @@ func CreatePull(ctx *context.APIContext, form api.CreatePullRequestOption) (*iss
 		} else if git_model.IsErrBranchesEqual(err) {
 			ctx.Error(http.StatusUnprocessableEntity, "BaseHeadSame", "Invalid PullRequest: There are no changes between the head and the base")
 			return nil, false
+		} else if errors.Is(err, pull_service.ErrNoSharedHistory) {
+			ctx.Error(http.StatusUnprocessableEntity, "NoSharedHistory", "These repositories share no history")
+			return nil, false
 		}
 		ctx.Error(http.StatusInternalServerError, "NewPullRequest", err)
 		return nil, false
@@ -1286,6 +1289,7 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 
 	var (
 		headUser   *user_model.User
+		headRepo   *repo_model.Repository
 		headBranch string
 		isSameRepo bool
 		err        error
@@ -1296,6 +1300,27 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		isSameRepo = true
 		headUser = ctx.Repo().Owner
 		headBranch = headInfos[0]
+	} else if owner, path, ok := strings.Cut(headInfos[0], "/"); ok && len(headInfos) == 2 {
+		// <owner>/[<project>/]<repo>:<branch> names the head repository, also one outside the fork family (#55)
+		group, name, inGroup := strings.Cut(path, "/")
+		if !inGroup {
+			group, name = "", path
+		}
+		headRepo, err = repo_model.GetRepositoryByRef(ctx, owner, group, name)
+		if err == nil {
+			err = headRepo.LoadOwner(ctx)
+		}
+		if err != nil {
+			if repo_model.IsErrRepoNotExist(err) || user_model.IsErrUserNotExist(err) {
+				ctx.NotFound(fmt.Errorf("the head repository %s does not exist", headInfos[0]))
+			} else {
+				ctx.Error(http.StatusInternalServerError, "GetRepositoryByRef", err)
+			}
+			return nil, nil, nil, "", ""
+		}
+		headUser = headRepo.Owner
+		headBranch = headInfos[1]
+		isSameRepo = headRepo.ID == baseRepo.ID
 	} else if len(headInfos) == 2 {
 		headUser, err = user_model.GetUserByName(ctx, headInfos[0])
 		if err != nil {
@@ -1326,7 +1351,9 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		return nil, nil, nil, "", ""
 	}
 
-	headRepo := repo_model.GetForkedRepo(ctx, headUser.ID, baseRepo.ID)
+	if headRepo == nil {
+		headRepo = repo_model.GetForkedRepo(ctx, headUser.ID, baseRepo.ID)
+	}
 	if headRepo == nil && !isSameRepo {
 		err := baseRepo.GetBaseRepo(ctx)
 		if err != nil {
@@ -1389,6 +1416,15 @@ func parseCompareInfo(ctx *context.APIContext, form api.CreatePullRequestOption)
 		}
 		headGitRepo.Close()
 		ctx.NotFound("Can't read headRepo UnitTypeCode")
+		return nil, nil, nil, "", ""
+	}
+	if allowed, err := pull_service.AllowsPullBetween(ctx, headRepo, baseRepo); err != nil || !allowed {
+		headGitRepo.Close()
+		if err != nil {
+			ctx.Error(http.StatusInternalServerError, "AllowsPullBetween", err)
+		} else {
+			ctx.Error(http.StatusUnprocessableEntity, "AllowsPullBetween", "pull requests from this repository are not allowed: it is not a fork, and its organization doesn't allow pull requests between related repositories")
+		}
 		return nil, nil, nil, "", ""
 	}
 

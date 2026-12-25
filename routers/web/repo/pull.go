@@ -2092,6 +2092,10 @@ func CompareAndPullRequestPost(ctx *context.Context) {
 	if ctx.Written() {
 		return
 	}
+	if ci.PullNotAllowed {
+		ctx.JSONError(ctx.Tr("repo.pulls.cross_repo_not_allowed"))
+		return
+	}
 	// the head of a pull request from another repository is copied into the base repository
 	if ci.HeadRepo.ID != repo.ID && !ctx.CheckPersonalRepoLimit(repo.OwnerID, repo.OwnerName) {
 		return
@@ -2157,6 +2161,8 @@ func CompareAndPullRequestPost(ctx *context.Context) {
 			ctx.JSONError(message)
 		case git_model.IsErrBranchesEqual(err):
 			ctx.JSONError(ctx.Tr("repo.pulls.nothing_to_compare"))
+		case errors.Is(err, pull_service.ErrNoSharedHistory):
+			ctx.JSONError(ctx.Tr("repo.pulls.no_shared_history"))
 		case git.IsErrPushRejected(err):
 			pushrejErr := err.(*git.ErrPushRejected)
 			message := pushrejErr.Message

@@ -106,6 +106,8 @@ var (
 			DefaultUpdateStyle                       string
 			PopulateSquashCommentWithCommitMessages  bool
 			RetargetChildrenOnMerge                  bool
+			AllowCrossRepoInOrg                      bool
+			AllowCrossRepoAcrossOrgs                 bool
 		} `ini:"repository.pull-request"`
 
 		BranchWorkflow struct {
@@ -242,6 +244,8 @@ var (
 			DefaultUpdateStyle                       string
 			PopulateSquashCommentWithCommitMessages  bool
 			RetargetChildrenOnMerge                  bool
+			AllowCrossRepoInOrg                      bool
+			AllowCrossRepoAcrossOrgs                 bool
 		}{
 			WorkInProgressPrefixes: []string{"WIP:", "[WIP]"},
 			// Same as GitHub. See
@@ -257,6 +261,7 @@ var (
 			DefaultUpdateStyle:                       "merge",
 			PopulateSquashCommentWithCommitMessages:  false,
 			RetargetChildrenOnMerge:                  true,
+			AllowCrossRepoInOrg:                      true,
 		},
 
 		// Issue settings

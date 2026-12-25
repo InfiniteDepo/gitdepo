@@ -59,7 +59,23 @@ func ProtectedBranchRules(ctx *context.Context) {
 	ctx.Data["SiteDefaultBranchProtection"] = site.Enabled()
 	// the server refuses "off" too (SetOrgDefaultBranchProtection)
 	ctx.Data["MayTurnOffDefaultBranchProtection"] = ctx.Doer.IsAdmin || site.OrgOwnersCanRelax
+	if ctx.Data["AllowCrossRepoPulls"], err = pull_service.OrgAllowsCrossRepoPulls(ctx, ctx.Org.Organization.ID); err != nil {
+		ctx.ServerError("OrgAllowsCrossRepoPulls", err)
+		return
+	}
+	ctx.Data["SiteAllowsCrossRepoPulls"] = setting.Repository.PullRequest.AllowCrossRepoInOrg
 	ctx.HTML(http.StatusOK, tplSettingsBranches)
+}
+
+// CrossRepoPullsPost stores whether the organization allows pull requests between its repositories that are not
+// forks of each other.
+func CrossRepoPullsPost(ctx *context.Context) {
+	if err := pull_service.SetOrgAllowCrossRepoPulls(ctx, ctx.Org.Organization.AsUser(), ctx.FormBool("allow")); err != nil {
+		ctx.ServerError("SetOrgAllowCrossRepoPulls", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("org.settings.cross_repo_pulls.saved"))
+	ctx.Redirect(ctx.Org.OrgLink + "/settings/branches")
 }
 
 // DefaultBranchProtectionPost stores whether the default branch of the organization's new repositories is

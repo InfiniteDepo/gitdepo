@@ -75,6 +75,10 @@ func NewPullRequest(ctx context.Context, repo *repo_model.Repository, issue *iss
 
 	testPatchCtx, err := testPatch(ctx, pr)
 	defer testPatchCtx.close()
+	// a pull request between two repositories needs history they share; only forks are sure to have it (#55)
+	if testPatchCtx.noMergeBase && pr.HeadRepoID != pr.BaseRepoID {
+		return ErrNoSharedHistory
+	}
 	if err != nil {
 		return fmt.Errorf("testPatch: %w", err)
 	}

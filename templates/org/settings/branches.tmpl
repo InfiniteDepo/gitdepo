@@ -61,6 +61,20 @@
 			<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
 		</form>
 	</div>
+	<h4 class="ui top attached header">{{ctx.Locale.Tr "org.settings.cross_repo_pulls"}}</h4>
+	<div class="ui attached segment">
+		<p class="help">{{ctx.Locale.Tr "org.settings.cross_repo_pulls.desc"}}</p>
+		{{if not .SiteAllowsCrossRepoPulls}}<p class="help">{{ctx.Locale.Tr "org.settings.cross_repo_pulls.site_off"}}</p>{{end}}
+		<form class="ui form" action="{{.OrgLink}}/settings/branches/cross_repo_pulls" method="post">
+			<div class="field">
+				<div class="ui checkbox">
+					<input id="cross-repo-pulls" name="allow" type="checkbox" {{if .AllowCrossRepoPulls}}checked{{end}}>
+					<label for="cross-repo-pulls">{{ctx.Locale.Tr "org.settings.cross_repo_pulls.allow"}}</label>
+				</div>
+			</div>
+			<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+		</form>
+	</div>
 </div>
 
 <div class="ui g-modal-confirm delete modal" id="delete-protected-branch">

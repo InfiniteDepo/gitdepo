@@ -130,6 +130,11 @@ func CanMaintainerWriteToBranch(ctx context.Context, p access_model.Permission, 
 				log.Error("LoadBaseRepo failed: %s", err)
 				continue
 			}
+			// between repositories that are not forks (#55) the maintainers of the base get nothing on the head: they
+			// need write access to the head repository of their own
+			if !repo_model.IsForkFamily(pr.HeadRepo, pr.BaseRepo) {
+				continue
+			}
 			prPerm, err := getUserRepoPermission(ctx, pr.BaseRepo, user)
 			if err != nil {
 				log.Error("GetUserRepoPermission failed: %s", err)
