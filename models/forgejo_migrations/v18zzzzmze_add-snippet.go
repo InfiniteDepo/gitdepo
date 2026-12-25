@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzocSnippet struct {
+type v18zzzzmzeSnippet struct {
 	ID          int64              `xorm:"pk autoincr"`
 	OwnerID     int64              `xorm:"INDEX NOT NULL"`
 	Title       string             `xorm:"VARCHAR(255) NOT NULL"`
@@ -26,10 +26,10 @@ type v18zzzzocSnippet struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"INDEX updated"`
 }
 
-func (v18zzzzocSnippet) TableName() string {
+func (v18zzzzmzeSnippet) TableName() string {
 	return "snippet"
 }
 
 func addSnippet(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzocSnippet))
+	return x.Sync(new(v18zzzzmzeSnippet))
 }

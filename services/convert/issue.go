@@ -115,11 +115,44 @@ func toIssue(ctx context.Context, doer *user_model.User, issue *issues_model.Iss
 		apiIssue.Deadline = issue.DeadlineUnix.AsTimePtr()
 	}
 
+	if !issue.IsPull && issue.Repo != nil && issue.Repo.Owner.IsOrganization() {
+		if err := issue.LoadIssueType(ctx); err != nil {
+			return &api.Issue{}
+		}
+		if issue.Type != nil {
+			apiIssue.Type = ToIssueType(issue.Type)
+		}
+		if err := issue.LoadFieldValues(ctx); err != nil {
+			return &api.Issue{}
+		}
+		if len(issue.FieldValues) > 0 {
+			apiIssue.Fields = ToIssueFieldValues(issue.FieldValues)
+		}
+	}
+
 	return apiIssue
+}
+
+// loadIssueTypesAndFields loads the types and field values of the issues (not pull requests) of the list with one
+// query per table, so that toIssue doesn't query them per issue.
+func loadIssueTypesAndFields(ctx context.Context, il issues_model.IssueList) {
+	issues := make(issues_model.IssueList, 0, len(il))
+	for _, issue := range il {
+		if !issue.IsPull {
+			issues = append(issues, issue)
+		}
+	}
+	if err := issues.LoadIssueTypes(ctx); err != nil {
+		log.Error("LoadIssueTypes: %v", err)
+	}
+	if err := issues.LoadFieldValues(ctx); err != nil {
+		log.Error("LoadFieldValues: %v", err)
+	}
 }
 
 // ToIssueList converts an IssueList to API format
 func ToIssueList(ctx context.Context, doer *user_model.User, il issues_model.IssueList) []*api.Issue {
+	loadIssueTypesAndFields(ctx, il)
 	result := make([]*api.Issue, len(il))
 	for i := range il {
 		result[i] = ToIssue(ctx, doer, il[i])
@@ -129,6 +162,7 @@ func ToIssueList(ctx context.Context, doer *user_model.User, il issues_model.Iss
 
 // ToAPIIssueList converts an IssueList to API format
 func ToAPIIssueList(ctx context.Context, doer *user_model.User, il issues_model.IssueList) []*api.Issue {
+	loadIssueTypesAndFields(ctx, il)
 	result := make([]*api.Issue, len(il))
 	for i := range il {
 		result[i] = ToAPIIssue(ctx, doer, il[i])

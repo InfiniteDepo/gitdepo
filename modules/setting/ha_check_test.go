@@ -206,7 +206,7 @@ func TestLocalBackends(t *testing.T) {
 			"[indexer] REPO_INDEXER_TYPE = zoekt: set REPO_INDEXER_TYPE = elasticsearch, or REPO_INDEXER_ENABLED = false",
 		}},
 		"zoekt on search pods":       {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\nREPO_INDEXER_SEARCH_PODS = http://search-0.search:3000\n", nil},
-		"a search pod":               {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\nREPO_INDEXER_SEARCH_POD = true\n", nil},
+		"a search pod":               {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = zoekt\nREPO_INDEXER_SEARCH_POD = true\nREPO_INDEXER_CONTENT_URL = http://gitdepo-http:3000\n", nil},
 		"elasticsearch code indexer": {shared + "REPO_INDEXER_ENABLED = true\nREPO_INDEXER_TYPE = elasticsearch\nREPO_INDEXER_CONN_STR = http://search:9200\n", nil},
 	} {
 		t.Run(name, func(t *testing.T) {

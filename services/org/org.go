@@ -12,6 +12,7 @@ import (
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
 	packages_model "forgejo.org/models/packages"
 	repo_model "forgejo.org/models/repo"
@@ -76,6 +77,10 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 
 	if err := snippet_service.DeleteOwnerSnippets(ctx, org.AsUser()); err != nil {
 		return fmt.Errorf("DeleteOwnerSnippets: %w", err)
+	}
+
+	if err := issues_model.DeleteOrgIssueTypesAndFields(ctx, org.ID); err != nil {
+		return fmt.Errorf("DeleteOrgIssueTypesAndFields: %w", err)
 	}
 
 	if err := org_model.DeleteOrganization(ctx, org); err != nil {

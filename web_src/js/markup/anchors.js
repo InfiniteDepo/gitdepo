@@ -38,6 +38,8 @@ export function initMarkupAnchors() {
       a.classList.add('anchor');
       a.setAttribute('href', `#${encodeURIComponent(removePrefix(heading.id))}`);
       a.innerHTML = svg('octicon-link');
+      // the icon has no text; a plain heading name would be read twice inside the heading
+      a.setAttribute('aria-label', window.config.i18n.heading_permalink.replace('%s', heading.textContent.trim()));
       heading.prepend(a);
     }
 

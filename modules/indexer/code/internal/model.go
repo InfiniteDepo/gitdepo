@@ -34,6 +34,9 @@ type IndexerData struct {
 	RepoID int64
 	// Reindex drops what is indexed of the repo and indexes it again from scratch, in the same run.
 	Reindex bool `json:",omitempty"`
+	// Set limits the item to one index set of the search pods (code.SetBlue, code.SetGreen); empty is every set
+	// that is indexed into.
+	Set string `json:",omitempty"`
 }
 
 // Matches found in code with zoekt indexer
@@ -78,6 +81,8 @@ type Result struct {
 	Language    string
 	Color       string
 	Lines       []ResultLine
+	// MatchLines are the file line numbers of the matches, in order.
+	MatchLines []int
 }
 
 type ResultLine struct {

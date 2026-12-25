@@ -5,6 +5,7 @@ package code
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -64,7 +65,7 @@ func TestSearchPodsRouting(t *testing.T) {
 
 	for _, id := range []int64{1, 2} {
 		pushFiles(t, id, "", map[string]string{"pods.txt": "podsmarker " + strconv.FormatInt(id, 10)})
-		require.NoError(t, p.indexOnPod(t.Context(), id, false))
+		require.NoError(t, p.indexOnPod(t.Context(), "", id, false))
 	}
 	assert.Equal(t, []int64{2}, podIDs(t, pods[0]), "2 %% 2 = 0")
 	assert.Equal(t, []int64{1}, podIDs(t, pods[1]))
@@ -148,6 +149,32 @@ func TestSearchPodsForeignResult(t *testing.T) {
 	})
 	require.ErrorIs(t, err, errPodForeignResult)
 	assert.Empty(t, results)
+}
+
+// Only a page that shows the counts asks the pods for them, and a pod's partial counts make the merged ones partial.
+func TestSearchPodsPartialCounts(t *testing.T) {
+	for _, c := range []struct{ facets, partial bool }{{false, false}, {true, false}, {true, true}} {
+		var asked podSearchRequest
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewDecoder(r.Body).Decode(&asked)
+			resp := podSearchResponse{Total: 1, Results: []*internal.SearchResult{{RepoID: 1, Filename: "x"}}}
+			if asked.CountRepos {
+				resp.Repos, resp.Partial = []*internal.SearchResultRepo{{RepoID: 1, Count: 1}}, c.partial
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		}))
+		defer srv.Close()
+		defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{srv.URL})()
+		report := &SearchReport{CountFacets: c.facets}
+		_, _, _, err := PerformSearch(t.Context(), &SearchOptions{
+			RepoIDs: []int64{1}, Keyword: "x", Report: report, Paginator: &db.ListOptions{Page: 1, PageSize: 10},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, c.facets, asked.CountRepos)
+		assert.Equal(t, 10, asked.Take, "the pod builds the files up to the page")
+		assert.Equal(t, c.partial, report.Partial)
+		assert.Equal(t, c.facets, len(report.Repos) == 1)
+	}
 }
 
 // A pod with every search slot taken answers busy, and so does the search.
@@ -270,4 +297,35 @@ func TestMergePodAnswers(t *testing.T) {
 
 	_, results, _, _ = mergePodAnswers([]podSearchResponse{{Results: []*internal.SearchResult{r(1, 1)}}}, 5, 10)
 	assert.Empty(t, results, "past the end")
+}
+
+type modeIndexer struct {
+	internal.Indexer
+	symbols bool
+}
+
+func (m modeIndexer) SupportsSymbols() bool { return m.symbols }
+
+func (modeIndexer) Search(context.Context, *internal.SearchOptions) (int64, []*internal.SearchResult, []*internal.SearchResultLanguages, error) {
+	return 0, nil, nil, nil
+}
+
+// A pod refuses a mode it doesn't know, and the symbol mode unless its own indexer searches symbols: it would
+// otherwise answer a text search, uses taken for definitions.
+func TestPodSearchModes(t *testing.T) {
+	search := func(idx internal.Indexer, mode internal.CodeSearchMode) error {
+		_, err := podSearch(t.Context(), idx, &podSearchRequest{RepoIDs: []int64{1}, Keyword: "Store", Mode: mode, Take: 10})
+		return err
+	}
+	plain := internal.NewDummyIndexer()
+	for _, idx := range []internal.Indexer{modeIndexer{Indexer: plain}, modeIndexer{Indexer: plain, symbols: true}} {
+		for _, mode := range []internal.CodeSearchMode{internal.CodeSearchModeExact, internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy, internal.CodeSearchModeRegex} {
+			require.NoError(t, search(idx, mode), mode)
+		}
+		require.ErrorIs(t, search(idx, internal.CodeSearchModeSymbol+1), internal.ErrInvalidQuery)
+		require.ErrorIs(t, search(idx, -1), internal.ErrInvalidQuery)
+	}
+	require.ErrorIs(t, search(plain, internal.CodeSearchModeSymbol), ErrSymbolsNotSupported)
+	require.ErrorIs(t, search(modeIndexer{Indexer: plain}, internal.CodeSearchModeSymbol), ErrSymbolsNotSupported)
+	require.NoError(t, search(modeIndexer{Indexer: plain, symbols: true}, internal.CodeSearchModeSymbol))
 }
