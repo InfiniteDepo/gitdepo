@@ -1,0 +1,47 @@
+{{if or .IssueTypes .IssueFields}}
+<div class="issue-type-fields">
+	{{if .IssueTypes}}
+		<span class="text"><strong>{{ctx.Locale.Tr "repo.issues.issue_type"}}</strong></span>
+		<p class="issue-type-value">{{if .Issue.Type}}{{template "repo/issue/issue_type" .Issue.Type}}{{else}}{{ctx.Locale.Tr "repo.issues.issue_type_none"}}{{end}}</p>
+	{{end}}
+	{{range .IssueFields}}
+		<div class="issue-field-value tw-mt-2"><strong>{{.Name}}</strong>: {{index $.IssueFieldValues .ID}}</div>
+	{{end}}
+	{{if and .HasIssuesOrPullsWritePermission (not .Repository.IsArchived)}}
+		<details class="tw-mt-2">
+			<summary>{{ctx.Locale.Tr "repo.issues.issue_fields_edit"}}</summary>
+			<form class="ui form issue-type-fields-form tw-mt-2" method="post" action="{{.Issue.Link}}/type_fields">
+				{{if .IssueTypes}}
+					<div class="field">
+						<label for="issue-type-select">{{ctx.Locale.Tr "repo.issues.issue_type"}}</label>
+						<select id="issue-type-select" name="type_id">
+							<option value="0">{{ctx.Locale.Tr "repo.issues.issue_type_none"}}</option>
+							{{range .IssueTypes}}<option value="{{.ID}}"{{if eq .ID $.Issue.TypeID}} selected{{end}}>{{.Name}}</option>{{end}}
+						</select>
+					</div>
+				{{end}}
+				{{range .IssueFields}}
+					{{$value := index $.IssueFieldValues .ID}}
+					<div class="field">
+						<label for="issue-field-{{.ID}}">{{.Name}}</label>
+						{{if eq .Type "single_select"}}
+							<select id="issue-field-{{.ID}}" name="field_{{.ID}}">
+								<option value=""></option>
+								{{range .Options}}<option value="{{.Name}}"{{if eq .Name $value}} selected{{end}}>{{.Name}}</option>{{end}}
+							</select>
+						{{else if eq .Type "number"}}
+							<input id="issue-field-{{.ID}}" name="field_{{.ID}}" type="number" step="any" value="{{$value}}">
+						{{else if eq .Type "date"}}
+							<input id="issue-field-{{.ID}}" name="field_{{.ID}}" type="date" value="{{$value}}">
+						{{else}}
+							<input id="issue-field-{{.ID}}" name="field_{{.ID}}" type="text" maxlength="255" value="{{$value}}">
+						{{end}}
+					</div>
+				{{end}}
+				<button class="ui small primary button">{{ctx.Locale.Tr "save"}}</button>
+			</form>
+		</details>
+	{{end}}
+</div>
+<div class="divider"></div>
+{{end}}

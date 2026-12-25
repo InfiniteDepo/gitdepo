@@ -703,6 +703,27 @@
 					</div>
 				{{end}}
 			</div>
+		{{else if eq .Type 55}}
+			{{$change := .IssueTypeFieldsChange}}
+			<div class="timeline-item event issue-type-fields-event" id="{{.HashTag}}">
+				<span class="badge">{{svg "octicon-tag"}}</span>
+				{{template "shared/user/avatarlink" dict "user" .Poster}}
+				<span class="text grey muted-links">
+					{{template "shared/user/authorlink" .Poster}}
+					{{if $change.TypeChanged}}
+						{{if and $change.FromType $change.ToType}}
+							{{ctx.Locale.Tr "repo.issues.type_changed_at" $change.FromType $change.ToType $createdStr}}
+						{{else if $change.ToType}}
+							{{ctx.Locale.Tr "repo.issues.type_set_at" $change.ToType $createdStr}}
+						{{else}}
+							{{ctx.Locale.Tr "repo.issues.type_removed_at" $change.FromType $createdStr}}
+						{{end}}
+					{{end}}
+					{{if $change.Fields}}
+						{{ctx.Locale.Tr "repo.issues.fields_changed_at" (StringUtils.Join $change.Fields ", ") $createdStr}}
+					{{end}}
+				</span>
+			</div>
 		{{else if eq .Type 33}}
 			<div class="timeline-item event" id="{{.HashTag}}">
 				<span class="badge">{{svg "octicon-git-branch"}}</span>

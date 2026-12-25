@@ -1,0 +1,4 @@
+# PgBouncer between the instances and the server, with TLS from the instances, on the HA values.
+pgbouncer:
+  enabled: true
+  tlsSecret: gitdepo-pgbouncer-tls

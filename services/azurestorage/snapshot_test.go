@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -259,11 +260,17 @@ func TestProjectSnapshotRestore(t *testing.T) {
 // restoreNew restores a snapshot into a new project, once its share is ready.
 func restoreNew(t *testing.T, snapshotID int64, name string) *projectsnapshot.Report {
 	t.Helper()
+	return restoreNewWith(t, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+}
+
+// restoreNewWith is restoreNew with every option.
+func restoreNewWith(t *testing.T, opts projectsnapshot.RestoreOptions) *projectsnapshot.Report {
+	t.Helper()
 	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
-	report, err := projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+	report, err := projectsnapshot.Restore(t.Context(), admin, opts)
 	if repostorage.IsErrShareNotReady(err) {
 		waitShare(t, report.GroupID)
-		report, err = projectsnapshot.Restore(t.Context(), admin, projectsnapshot.RestoreOptions{SnapshotID: snapshotID, NewProject: name})
+		report, err = projectsnapshot.Restore(t.Context(), admin, opts)
 	}
 	require.NoError(t, err)
 	return report
@@ -520,10 +527,12 @@ func TestProjectSnapshotRaces(t *testing.T) {
 	t.Run("a restore waiting for a purge decides on the purge's flags", func(t *testing.T) {
 		defer test.MockVariableValue(&setting.RepoStorage.MoveLockTimeout, time.Minute)()
 		// the purge holds the repository while the restore starts
-		_, release, err := repo_module.LockWriteExclusive(ctx, api.ID)
+		_, unlock, err := repo_module.LockWriteExclusive(ctx, api.ID)
 		require.NoError(t, err)
+		release := sync.OnceFunc(unlock) // released even if a require below stops the subtest
+		defer release()
 		baseline := unittest.GetCount(t, &audit_model.Entry{Action: "org.project.restored_from_snapshot"})
-		done := make(chan *projectsnapshot.Report)
+		done := make(chan *projectsnapshot.Report, 1)
 		go func() {
 			report, err := projectsnapshot.Restore(context.Background(), admin, projectsnapshot.RestoreOptions{SnapshotID: s.ID})
 			assert.NoError(t, err)
@@ -545,9 +554,11 @@ func TestProjectSnapshotRaces(t *testing.T) {
 
 	t.Run("a snapshot waits for a purge listing the share's snapshots", func(t *testing.T) {
 		key := orgAcct + "/" + group.StorageShare()
-		_, release, err := projectsnapshot.LockShare(ctx, group.StorageShare())
+		_, unlock, err := projectsnapshot.LockShare(ctx, group.StorageShare())
 		require.NoError(t, err)
-		taken := make(chan error)
+		release := sync.OnceFunc(unlock) // released even if a require below stops the subtest
+		defer release()
+		taken := make(chan error, 1)
 		go func() {
 			_, err := projectsnapshot.Take(context.Background(), group, "manual")
 			taken <- err

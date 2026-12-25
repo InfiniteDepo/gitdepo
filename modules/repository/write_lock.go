@@ -103,8 +103,13 @@ var ErrWriteBusy = errors.New("the repository is being changed: try again later"
 // (and is refused after [repository] STORAGE_MOVE_LOCK_TIMEOUT), so the repository is read-only until release. It
 // waits at most STORAGE_MOVE_LOCK_TIMEOUT for running changes to end, else ErrWriteBusy.
 func LockWriteExclusive(ctx context.Context, repoID int64) (context.Context, func(), error) {
+	return LockWriteExclusiveWithin(ctx, repoID, setting.RepoStorage.MoveLockTimeout)
+}
+
+// LockWriteExclusiveWithin is LockWriteExclusive that waits at most wait for running changes to end.
+func LockWriteExclusiveWithin(ctx context.Context, repoID int64, wait time.Duration) (context.Context, func(), error) {
 	lockCtx, cancel := context.WithCancel(ctx)
-	timer := time.AfterFunc(setting.RepoStorage.MoveLockTimeout, cancel)
+	timer := time.AfterFunc(wait, cancel)
 	held, release, err := globallock.WLock(lockCtx, WriteLockKey(repoID))
 	if !timer.Stop() {
 		if err == nil {

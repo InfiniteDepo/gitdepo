@@ -1,0 +1,184 @@
+# Production on AKS for about 2,000 users (docs/runbooks/aks-production.md): three instances across three zones,
+# PgBouncer in front of Azure Database for PostgreSQL flexible server, Azure Cache for Redis, the repositories on a
+# pre-created Azure Files NFS share, project Git pods that scale to zero, code search on two search pods, attachments,
+# LFS, packages and backups on Azure Blob Storage. Install as release "gitdepo" in namespace "gitdepo" (the Git pod
+# StorageClass name below starts with the namespace). Replace the example.com names, the account names and the IDs.
+#
+# Sizing (see the runbook's table for when to grow): about 2,000 users means a few hundred signed in at once, a few
+# hundred web and API requests a minute per hundred active users, and bursts of clones from CI. One instance serves
+# that load; three keep it up while a node or a zone is lost and during a rolling update (maxUnavailable 0), each
+# with room for the whole load on two. The git operation slots ([git] MAX_CONCURRENT_OPERATIONS, 4 per CPU core the
+# pod may use) follow the CPU limit: 4 cores give 16 slots per instance, 48 in all, besides the Git pods.
+rootUrl: https://git.example.com/
+sshDomain: ssh.example.com
+
+image:
+  # Pin the release you tested (and its digest, tag@sha256:...): never a moving tag in production.
+  tag: ""
+
+database:
+  # The flexible server; with pgbouncer.enabled this is where PgBouncer connects, the instances connect to PgBouncer.
+  host: gitdepo-prod.postgres.database.azure.com:5432
+  name: gitdepo
+  user: gitdepo
+  # Azure presents a certificate of a public CA (DigiCert), which the PgBouncer image's CA bundle has.
+  sslMode: verify-full
+  existingSecret: gitdepo-db
+
+replicaCount: 3
+
+ha:
+  enabled: true
+  # SECRET_KEY, JWT_SECRET and LFS_JWT_SECRET (chart README); back this Secret up outside the cluster: without
+  # SECRET_KEY every stored secret (2FA, Actions secrets, mirror credentials) is lost.
+  existingSecret: gitdepo-ha
+  redis:
+    # url: rediss://:<access key>@gitdepo-prod.redis.cache.windows.net:6380 (Azure Cache for Redis Premium P1 or
+    # Standard C2; databases 0-3 are used, so not Azure Managed Redis, which has database 0 only)
+    existingSecret: gitdepo-redis
+  storage:
+    type: azureblob
+    azureBlob:
+      endpoint: https://gitdepoprodblob.blob.core.windows.net/
+      accountName: gitdepoprodblob
+      container: gitdepo
+      # no account key: the workload identity needs Storage Blob Data Contributor on the account
+  indexer:
+    searchPods:
+      enabled: true
+      # each holds half of the index: about 3-3.5 times the source it holds (docs/code-search.md); 2 x 100Gi covers
+      # about 60 GiB of source, grow size before replicas (a new replica count moves repositories: reindex)
+      replicas: 2
+      size: 100Gi
+      # zone-redundant disks, so a search pod can be rescheduled to another zone (create the class, see the runbook)
+      storageClassName: gitdepo-managed-csi-premium-zrs
+      resources:
+        requests: {cpu: "1", memory: 4Gi}
+        limits: {cpu: "4", memory: 8Gi}
+
+pgbouncer:
+  enabled: true
+  replicas: 2
+  poolMode: transaction
+  # 2 pods x (40 + 10 reserve) = 100 server connections at most: keep the server's max_connections above that plus
+  # the connections of backups, maintenance and administrators (General Purpose D4ds_v5 has well over 100)
+  poolSize: 40
+  reservePoolSize: 10
+  # clients per pod: 3 instances x 40 + 2 search pods x 40 = 200 if every client lands on one pod
+  maxClientConn: 400
+  # cert-manager Certificate for gitdepo-pgbouncer.gitdepo.svc from a CA Issuer (runbook): the instances check it
+  # (sslmode=verify-full) against the Secret's ca.crt
+  tlsSecret: gitdepo-pgbouncer-tls
+  resources:
+    requests: {cpu: 250m, memory: 64Mi}
+    limits: {cpu: "1", memory: 256Mi}
+
+gitPods:
+  enabled: true
+  # TOKEN_KEY (openssl rand -hex 32)
+  existingSecret: gitdepo-git-pods
+  # sub-directories of the repositories share (examples/storage-git-pods-azurefile-nfs.yaml, class gitdepo-git-shares)
+  storageClassName: gitdepo-git-shares
+  storageSize: 100Gi
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "2", memory: 2Gi}
+  # A project idle for 2 hours costs nothing but its PVC; the first clone after that waits for the pod (about 10 s).
+  # Pin busy projects warm (Site administration > Storage) instead of raising this for everyone.
+  idleTimeout: 2h
+  wakeTimeout: 60s
+  autoscale:
+    maxReplicas: 4
+    cpuPercent: 80
+  admissionPolicy:
+    # needs cluster-admin at install (Kubernetes 1.30 or later)
+    enabled: true
+
+config:
+  repository:
+    # new repositories on project shares (docs/storage-layout.md), so their git over HTTP runs in Git pods
+    STORAGE_LAYOUT: by-id
+  database:
+    MAX_OPEN_CONNS: "40"
+    # each connection stays on one PgBouncer pod: renew them so the instances spread again after a PgBouncer rollout
+    CONN_MAX_LIFETIME: 30m
+  security:
+    # the pod network (AKS: the pod CIDR), so the client IPs the ingress controller sends count for rate limits, the
+    # IP allowlist and the audit log; networkPolicy below lets only the ingress controller's pods (and the release's
+    # own) reach the instances' HTTP port, so no other pod can send a forged X-Forwarded-For
+    REVERSE_PROXY_TRUSTED_PROXIES: 10.244.0.0/16
+  metrics:
+    ENABLED: "true"
+  backups:
+    # repository bundles on the [storage] account (docs/backups.md)
+    ENABLED: "true"
+  cron.update_checker:
+    ENABLED: "false"
+
+extraEnv:
+  # /metrics needs a bearer token (Secret gitdepo-metrics, key token), scraped by Azure Monitor managed Prometheus
+  - name: GITEA__METRICS__TOKEN
+    valueFrom: {secretKeyRef: {name: gitdepo-metrics, key: token}}
+
+networkPolicy:
+  enabled: true
+  httpFrom:
+    # ingress-nginx in its own namespace (the application routing add-on: app-routing-system)
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}
+    # Azure Monitor managed Prometheus: only its scraper pods (check: kubectl -n kube-system get pods -l
+    # rsName=ama-metrics), never the whole of kube-system, whose every pod would be inside the trusted proxy range
+    - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      podSelector: {matchLabels: {rsName: ama-metrics}}
+    # in-cluster Actions runners and other clients of the gitdepo-http Service go here too
+
+persistence:
+  # the repositories: a pre-created PV and PVC on the Premium NFS share (runbook, "Storage"); its provisioned size
+  # sets the IOPS and throughput, so size it for those, not only for the data
+  existingClaim: gitdepo-repositories
+  accessModes: [ReadWriteMany]
+
+service:
+  ssh:
+    enabled: true
+    externalTrafficPolicy: Local
+    annotations:
+      service.beta.kubernetes.io/azure-load-balancer-health-probe-protocol: tcp
+
+ingress:
+  enabled: true
+  # ingress-nginx or the AKS application routing add-on (webapprouting.kubernetes.azure.com, the same annotations)
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 2g
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    cert-manager.io/cluster-issuer: letsencrypt
+  hosts:
+    - host: git.example.com
+  tls:
+    - secretName: gitdepo-tls
+      hosts: [git.example.com]
+
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: 00000000-0000-0000-0000-000000000000
+podLabels:
+  azure.workload.identity/use: "true"
+
+resources:
+  requests: {cpu: "2", memory: 4Gi}
+  limits: {cpu: "4", memory: 8Gi}
+
+# the user node pool (runbook): gitdepo, PgBouncer and search pods; Git pods take no node selector, only the system
+# pool's CriticalAddonsOnly taint keeps them off it
+nodeSelector:
+  agentpool: gitdepo
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+    # nodes of a lost zone carry the unreachable/not-ready taints: leave them out of the count, or a rollout
+    # (maxSurge 1) would wait for that zone to come back
+    nodeTaintsPolicy: Honor
+# the chart's default anti-affinity (preferred: one instance per node) stays, the spread above makes it one per zone

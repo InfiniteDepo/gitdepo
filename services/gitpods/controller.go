@@ -1,9 +1,9 @@
 // Copyright 2026 The gitdepo contributors. All rights reserved.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package gitpods keeps the project Git pods of an installation on Kubernetes (docs/git-pods.md): one instance, the
-// leader, makes a PVC, a Deployment of Git pods and a Service for each project share repositories are on, and removes
-// those of shares that no repository uses any more.
+// Package gitpods keeps the Git pods of an installation on Kubernetes (docs/git-pods.md): one instance, the leader,
+// makes a PVC, a Deployment of Git pods and a Service for each share of a routed kind ([git_pods] SHARE_KINDS)
+// repositories are on, and removes those of shares that no repository uses any more.
 package gitpods
 
 import (
@@ -94,31 +94,58 @@ func lead(ctx context.Context, c Client) {
 	}
 }
 
+// shareLike are the LIKE patterns of each kind of share (gitpod.ShareKind checks the exact form).
+var shareLike = map[string]string{
+	setting.GitPodShareProject:   "p-%",
+	setting.GitPodShareOrgDirect: "o-%-direct",
+	setting.GitPodSharePersonal:  "u-%",
+}
+
+// shareCond matches the shares of col of any kind (gitpod.ShareKind checks the exact form).
+func shareCond(col string) builder.Cond {
+	cond := builder.NewCond()
+	for _, kind := range slices.Sorted(maps.Keys(shareLike)) {
+		cond = cond.Or(builder.Like{col, shareLike[kind]})
+	}
+	return cond
+}
+
+// kinds keeps the shares of a kind in want, sorted and once each.
+func kinds(shares []string, want map[string]bool) []string {
+	shares = slices.DeleteFunc(slices.Clone(shares), func(s string) bool { return !want[gitpod.ShareKind(s)] })
+	return slices.Compact(slices.Sorted(slices.Values(shares)))
+}
+
+var allKinds = map[string]bool{setting.GitPodShareProject: true, setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true}
+
 // afterMovesRead runs between the reads of wantedShares, for tests of the order.
 var afterMovesRead = func() {}
 
-// wantedShares returns the project shares that need Git pods: every share a repository is on (trashed repositories
-// too, they can come back) and the target of every running move, so its pods are ready at the switch. volumes adds
-// the shares that only keep old copies of moved repositories: their PVC stays until the copies are removed. The moves
-// are read before the repositories: a switch between the reads then shows its target in one or the other.
-func wantedShares(ctx context.Context) (pods, volumes []string, err error) {
+// wantedShares returns the shares of the kinds in [git_pods] SHARE_KINDS that need Git pods: every share a
+// repository is on (trashed repositories too, they can come back) and the target of every running move, so its pods
+// are ready at the switch. volumes adds the shares that only keep old copies of moved repositories: their PVC stays
+// until the copies are removed. inUse is volumes over every kind of share: a PVC of a share that still holds data is
+// never deleted, also when its kind is no longer in SHARE_KINDS (it is used again when the kind comes back). The
+// moves are read before the repositories: a switch between the reads then shows its target in one or the other. A
+// deleted owner's or project's share has no repository left, so its objects go.
+func wantedShares(ctx context.Context) (pods, volumes, inUse []string, err error) {
 	var moving, kept []string
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(builder.Like{"target_share", "p-%"})).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"active": 0}.And(shareCond("target_share"))).
 		Distinct("target_share").Find(&moving); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(builder.Like{"source_share", "p-%"})).
+	if err := db.GetEngine(ctx).Table("repo_move").Where(builder.Gt{"retain_until": 0}.And(shareCond("source_share"))).
 		Distinct("source_share").Find(&kept); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	afterMovesRead()
-	project := builder.Like{"storage_share", "p-%"}
-	if err := db.GetEngine(ctx).Table("repository").Where(project).Distinct("storage_share").Find(&pods); err != nil {
-		return nil, nil, err
+	var repos []string
+	if err := db.GetEngine(ctx).Table("repository").Where(shareCond("storage_share")).Distinct("storage_share").Find(&repos); err != nil {
+		return nil, nil, nil, err
 	}
-	pods = slices.Compact(slices.Sorted(slices.Values(append(pods, moving...))))
-	volumes = slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(pods), kept...))))
-	return pods, volumes, nil
+	all := append(append(repos, moving...), kept...)
+	pods = kinds(append(slices.Clone(repos), moving...), setting.GitPods.ShareKinds)
+	return pods, kinds(all, setting.GitPods.ShareKinds), kinds(all, allKinds), nil
 }
 
 // An object is deleted only once it was unwanted in gcRounds reconciles in a row over at least gcGrace, so a share
@@ -176,19 +203,21 @@ func due(kind Kind, names, keep []string) []string {
 // Reconcile makes the objects in the namespace match the wanted shares: it applies the PVC of each, and the key
 // Secret, Deployment and Service of each whose PVC can be used, records which shares have Git pods (git goes to them
 // only then), then deletes the pods, Services and Secrets of the other shares and the PVCs of shares that keep no data
-// any more, each after its grace. A share that fails doesn't stop the others; nothing is recorded or deleted after a
-// failure, nor when the wanted shares can't be read.
+// any more, each after its grace. A share that fails keeps its recorded state and its objects and doesn't stop the
+// others; nothing is recorded or deleted when the wanted shares can't be read.
 func Reconcile(ctx context.Context, c Client) error {
-	pods, volumes, err := wantedShares(ctx)
+	pods, volumes, inUse, err := wantedShares(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	var failed []string
 	bound := make(map[string]bool, len(volumes))
 	for _, share := range volumes {
 		stored, err := c.Apply(ctx, PVCs, gitpod.ServiceName(share), pvc(share))
 		if err != nil {
 			errs = append(errs, err)
+			failed = append(failed, share)
 			continue
 		}
 		status, _ := stored["status"].(map[string]any)
@@ -199,6 +228,9 @@ func Reconcile(ctx context.Context, c Client) error {
 	podNames := make([]string, 0, len(pods))
 	deployments := make(map[string]Object, len(pods))
 	for _, share := range pods {
+		if slices.Contains(failed, share) {
+			continue
+		}
 		if !bound[share] {
 			states[share] = repo_model.GitPodNoVolume
 			continue
@@ -206,57 +238,102 @@ func Reconcile(ctx context.Context, c Client) error {
 		stored, err := applyPods(ctx, c, share)
 		if err != nil {
 			errs = append(errs, err)
+			failed = append(failed, share)
 			continue
 		}
 		states[share] = repo_model.GitPodReady
 		podNames = append(podNames, gitpod.ServiceName(share))
 		deployments[share] = stored
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	// a share of a kind that is off and holds data keeps its PVC; its row says so, for pv-manifests
+	var off []string
+	for _, share := range inUse {
+		if !slices.Contains(volumes, share) {
+			off = append(off, share)
+		}
+	}
+	var pvcs []string
+	if len(off) > 0 {
+		if pvcs, err = c.List(ctx, PVCs, selector()); err != nil {
+			errs = append(errs, err)
+			failed = append(failed, off...)
+		}
+	}
+	for _, share := range off {
+		if slices.Contains(pvcs, gitpod.ServiceName(share)) {
+			states[share] = repo_model.GitPodVolumeKept
+		}
+	}
+	if len(failed) > 0 {
+		// a share that failed keeps its state (and so its routing) until a reconcile gets through
+		rows, err := repo_model.FindGitPodShares(ctx)
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		for _, r := range rows {
+			if slices.Contains(failed, r.Share) && (slices.Contains(pods, r.Share) || slices.Contains(off, r.Share)) {
+				states[r.Share] = r.State
+			}
+		}
 	}
 	// git leaves the pods before they are deleted
 	changed, err := repo_model.SetGitPodShares(ctx, states)
 	if err != nil {
-		return err
+		return errors.Join(append(errs, err)...)
 	}
 	for _, share := range changed {
 		if states[share] == repo_model.GitPodNoVolume {
 			log.Warn("Git pods: the PVC %s is not bound to the PersistentVolume %s: git for the share runs on the main instances", gitpod.ServiceName(share), PVName(share))
 		}
 	}
-	hpaNames, pdbNames, err := scaleShares(ctx, c, deployments)
+	hpaNames, pdbNames, scaled, err := scaleShares(ctx, c, deployments)
 	if err != nil {
-		return err
+		errs = append(errs, err)
 	}
-	volumeNames := make([]string, 0, len(volumes))
-	for _, share := range volumes {
+	for _, share := range failed {
+		podNames = append(podNames, gitpod.ServiceName(share))
+		hpaNames = append(hpaNames, gitpod.ServiceName(share))
+		pdbNames = append(pdbNames, gitpod.ServiceName(share))
+	}
+	volumeNames := make([]string, 0, len(inUse))
+	for _, share := range inUse {
 		volumeNames = append(volumeNames, gitpod.ServiceName(share))
 	}
-	// the pods before their volumes
+	// the pods before their volumes; a share whose Deployment can't be deleted keeps its other objects
+	var held []string
 	for _, gc := range []struct {
 		kind Kind
 		keep []string
 		now  bool // no grace: an autoscaler or budget is made again in the next reconcile
 	}{{HPAs, hpaNames, true}, {PDBs, pdbNames, true}, {Deployments, podNames, false}, {Services, podNames, false}, {Secrets, podNames, false}, {PVCs, volumeNames, false}} {
+		if gc.now && !scaled {
+			continue // the autoscalers and budgets to keep aren't known
+		}
 		names, err := c.List(ctx, gc.kind, selector())
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			if gc.kind == Deployments {
+				break // the volumes only after their pods are gone
+			}
+			continue
 		}
 		var gone []string
 		if gc.now {
 			gone = slices.DeleteFunc(names, func(name string) bool { return slices.Contains(gc.keep, name) })
 		} else {
-			gone = due(gc.kind, names, gc.keep)
+			gone = due(gc.kind, names, append(slices.Clone(gc.keep), held...))
 		}
 		for _, name := range gone {
 			log.Info("Git pods: delete %s %s", gc.kind.Resource, name)
 			if err := c.Delete(ctx, gc.kind, name); err != nil {
-				return err
+				errs = append(errs, err)
+				if gc.kind == Deployments {
+					held = append(held, name)
+				}
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // applyPods applies the share's key Secret, Deployment and Service and returns the Deployment as stored.
@@ -282,18 +359,22 @@ func applyPods(ctx context.Context, c Client, share string) (Object, error) {
 	return stored, nil
 }
 
-// scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep.
-func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, err error) {
-	warm, err := repo_model.GitPodWarmProjects(ctx)
+// warmProjects reads the pinned projects (a variable for tests).
+var warmProjects = repo_model.GitPodWarmProjects
+
+// scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep; scaled
+// is false when it couldn't run at all, so none may be deleted.
+func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, scaled bool, err error) {
+	warm, err := warmProjects(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	var errs []error
 	for _, share := range slices.Sorted(maps.Keys(deployments)) {
 		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)])
 		if err != nil {
 			errs = append(errs, err)
-			continue
+			hpaKept, pdbKept = true, true // kept until a reconcile gets through
 		}
 		if hpaKept {
 			hpas = append(hpas, gitpod.ServiceName(share))
@@ -302,7 +383,7 @@ func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (
 			pdbs = append(pdbs, gitpod.ServiceName(share))
 		}
 	}
-	return hpas, pdbs, errors.Join(errs...)
+	return hpas, pdbs, true, errors.Join(errs...)
 }
 
 // PVName is the PersistentVolume a share's PVC is bound to with [git_pods] PERSISTENT_VOLUMES: the operator creates
@@ -429,6 +510,7 @@ func deployment(share string) Object {
 							env("GITEA__REPOSITORY__STORAGE_SHARES_ROOT", sharesRoot),
 							env("GITEA__REPOSITORY__STORAGE_MOUNT_CHECK", setting.RepoStorage.MountCheck),
 							env("GITEA__GIT_PODS__MAIN_URL", setting.GitPods.MainURL),
+							env("GITEA__GIT_PODS__MAX_OPERATIONS", strconv.Itoa(setting.GitPods.MaxOperations)),
 							map[string]any{"name": gitpod.ShareKeyEnv, "valueFrom": map[string]any{
 								"secretKeyRef": map[string]any{"name": gitpod.ServiceName(share), "key": "SHARE_KEY"},
 							}},

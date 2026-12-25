@@ -214,8 +214,13 @@ func (m *MinioStorage) Open(path string) (Object, error) {
 
 // Save saves a file to minio
 func (m *MinioStorage) Save(path string, r io.Reader, size int64) (int64, error) {
+	return m.save(path, r, size, "")
+}
+
+func (m *MinioStorage) save(path string, r io.Reader, size int64, storageClass string) (int64, error) {
 	opts := minio.PutObjectOptions{
-		ContentType: "application/octet-stream",
+		StorageClass: storageClass,
+		ContentType:  "application/octet-stream",
 		// some storages like:
 		// * https://developers.cloudflare.com/r2/api/s3/api/
 		// * https://www.backblaze.com/b2/docs/s3_compatible_api.html

@@ -982,6 +982,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/ai").Get(admin.AI).Post(admin.AIPost)
+		m.Post("/ai/test/{role}", admin.AITest)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
 			m.Post("/destinations", admin.LogShippingPost)
@@ -1115,6 +1117,12 @@ func registerRoutes(m *web.Route) {
 
 		m.Get("/storage", admin.Storage)
 		m.Get("/storage/moves", admin.RepoMoves)
+		m.Group("/storage/snapshots", func() {
+			m.Get("", admin.ProjectSnapshots)
+			m.Get("/{project}", admin.ProjectSnapshots)
+			m.Post("/{project}/take", admin.TakeProjectSnapshot)
+			m.Post("/{project}/restore", admin.RestoreProjectSnapshot)
+		})
 		m.Post("/storage/recalculate", admin.StorageRecalculate)
 		m.Post("/storage/git-pods/pin", admin.GitPodPin)
 		m.Get("/access-reports", admin.AccessReports)
@@ -1361,6 +1369,7 @@ func registerRoutes(m *web.Route) {
 					Post(web.Bind(forms.UpdateOrgSettingForm{}), org.SettingsPost)
 				m.Post("/avatar", web.Bind(forms.AvatarForm{}), org.SettingsAvatar)
 				m.Post("/avatar/delete", org.SettingsDeleteAvatar)
+				m.Post("/pull_request_template_lock", org.PullRequestTemplateLockPost)
 				m.Group("/applications", func() {
 					m.Get("", org.Applications)
 					m.Post("/oauth2", web.Bind(forms.EditOAuth2ApplicationForm{}), org.OAuthApplicationsPost)
@@ -1382,6 +1391,14 @@ func registerRoutes(m *web.Route) {
 						m.Post("/replay/{uuid}", repo_setting.WebhookReplay)
 					})
 				}, webhooksEnabled)
+
+				m.Group("/issue_types", func() {
+					m.Get("", org.IssueTypes)
+					m.Post("/type", org.IssueTypePost)
+					m.Post("/type/delete", org.IssueTypeDelete)
+					m.Post("/field", org.IssueFieldPost)
+					m.Post("/field/delete", org.IssueFieldDelete)
+				})
 
 				m.Group("/labels", func() {
 					m.Get("", org.RetrieveLabels, org.Labels)
@@ -1745,6 +1762,7 @@ func registerRoutes(m *web.Route) {
 				m.Post("/action-user-trust", reqRepoActionsReader, actions.MustEnableActions, reqRepoDelegateActionTrust, repo.UpdateTrustWithPullRequestActions)
 				m.Post("/content", repo.UpdateIssueContent)
 				m.Post("/deadline", web.Bind(structs.EditDeadlineOption{}), repo.UpdateIssueDeadline)
+				m.Post("/type_fields", repo.UpdateIssueTypeFields)
 				m.Post("/watch", repo.IssueWatch)
 				m.Post("/ref", repo.UpdateIssueRef)
 				m.Post("/pin", reqRepoAdmin, repo.IssuePinOrUnpin)
@@ -2010,6 +2028,8 @@ func registerRoutes(m *web.Route) {
 					m.Post("/delete", reqRepoAdmin, actions.DeleteRun)
 					m.Post("/keep", reqRepoAdmin, actions.KeepRun)
 					m.Post("/unkeep", reqRepoAdmin, actions.UnkeepRun)
+					m.Get("/tests", actions.Tests)
+					m.Get("/tests/{test}", actions.TestHistory)
 					m.Get("/artifacts", actions.ArtifactsView)
 					m.Get("/artifacts/{artifact_name_or_id}", actions.ArtifactsDownloadView)
 					m.Delete("/artifacts/{artifact_name}", reqRepoActionsWriter, actions.ArtifactsDeleteView)
