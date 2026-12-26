@@ -110,7 +110,7 @@ type Event struct {
 
 // Fields lists the data keys kept per target type. Secrets (token values, hashes, salts, last eight) are never listed.
 var Fields = map[string][]string{
-	"access_token": {"name", "scopes", "expires", "resource_all_repos", "repo_ids", "mode", "description", "self_rotate", "self"},
+	"access_token": {"name", "scopes", "expires", "resource_all_repos", "repo_ids", "mode", "description", "self_rotate", "self", "agent", "allowed_ips"},
 	"authorized_integration": {
 		"name", "issuer", "scopes", "resource_all_repos", "repo_ids", "ui", "claim_rules_changed",
 	},
@@ -163,6 +163,11 @@ var Fields = map[string][]string{
 	"ai": {
 		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
 		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
+	},
+	"backup_channel": {
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
+		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
+		"template_changed", "url_changed",
 	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
@@ -315,6 +320,9 @@ func Record(ctx context.Context, ev Event) error {
 	}
 	if a.Task != "" {
 		data["task"] = Text(a.Task, maxText)
+	}
+	if a.Credential.Agent {
+		data["actor_agent"] = true // the credential is an agent token (#482)
 	}
 	cred := a.Credential
 	if namer := credentialNamers[cred.Type]; cred.Name == "" && namer != nil {

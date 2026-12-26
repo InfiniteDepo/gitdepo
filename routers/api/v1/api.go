@@ -1124,8 +1124,9 @@ func Routes() *web.Route {
 				m.Group("/tokens", func() {
 					m.Combo("").Get(repo.ListAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), repo.CreateAccessToken)
-					m.Delete("/{id}", repo.DeleteAccessToken)
+					m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), repo.EditAccessToken).Delete(repo.DeleteAccessToken)
 					m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), repo.RotateAccessToken)
+					m.Post("/{id}/disable", repo.DisableAccessToken)
 				}, reqToken(), reqAdmin())
 				m.Group("/times", func() {
 					m.Combo("").Get(repo.ListTrackedTimesByRepository)
@@ -1611,8 +1612,9 @@ func Routes() *web.Route {
 			m.Group("/tokens", func() {
 				m.Combo("").Get(org.ListAccessTokens).
 					Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateAccessToken)
-				m.Delete("/{id}", org.DeleteAccessToken)
+				m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditAccessToken).Delete(org.DeleteAccessToken)
 				m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateAccessToken)
+				m.Post("/{id}/disable", org.DisableAccessToken)
 			}, reqToken(), org.HideInvisibleOrg, reqOrgOwnership())
 			m.Group("/projects", func() {
 				m.Get("", org.ListProjects)
@@ -1629,8 +1631,9 @@ func Routes() *web.Route {
 						Delete(org.DeleteProjectDeployKey)
 					m.Combo("/{id}/tokens").Get(org.ListProjectAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateProjectAccessToken)
-					m.Delete("/{id}/tokens/{token_id}", org.DeleteProjectAccessToken)
+					m.Combo("/{id}/tokens/{token_id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditProjectAccessToken).Delete(org.DeleteProjectAccessToken)
 					m.Post("/{id}/tokens/{token_id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateProjectAccessToken)
+					m.Post("/{id}/tokens/{token_id}/disable", org.DisableProjectAccessToken)
 					m.Group("/{id}/branch_protections", func() {
 						m.Combo("").Get(org.ListProjectBranchProtections).
 							Post(bind(api.CreateOrgBranchProtectionOption{}), org.CreateProjectBranchProtection)
@@ -1807,6 +1810,15 @@ func Routes() *web.Route {
 				Put(bind(api.EditMaintenanceOption{}), admin.EditMaintenance)
 			m.Combo("/ip-allowlist").Get(admin.GetIPAllowlist).
 				Put(bind(api.EditIPAllowlistOption{}), admin.EditIPAllowlist)
+			m.Group("/backup/notification-channels", func() {
+				m.Combo("").Get(admin.ListBackupNotificationChannels).
+					Post(bind(api.CreateBackupNotificationChannelOption{}), admin.CreateBackupNotificationChannel)
+				m.Combo("/{id}").Get(admin.GetBackupNotificationChannel).
+					Patch(bind(api.EditBackupNotificationChannelOption{}), admin.EditBackupNotificationChannel).
+					Delete(admin.DeleteBackupNotificationChannel)
+				m.Post("/{id}/test", admin.TestBackupNotificationChannel)
+				m.Get("/{id}/deliveries", admin.ListBackupNotificationDeliveries)
+			})
 			m.Group("/log-shipping/destinations", func() {
 				m.Combo("").Get(admin.ListLogShippingDestinations).
 					Post(bind(api.CreateLogShippingDestinationOption{}), admin.CreateLogShippingDestination)

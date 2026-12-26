@@ -74,7 +74,7 @@ func hookCredential(ctx context.Context, uid int64, value string) audit_model.Cr
 		return audit_model.Credential{Type: typ}
 	case audit_model.CredentialAccessToken:
 		if t, has, err := db.GetByID[auth_model.AccessToken](ctx, id); err == nil && has && (t.UID == uid || !t.IsOwnedByUser() && user_model.AccessTokenBotID(t.ID) == uid) {
-			c.Name = t.Name
+			c.Name, c.Agent = t.Name, t.IsAgent
 			return c
 		}
 	case audit_model.CredentialOAuth2Grant:

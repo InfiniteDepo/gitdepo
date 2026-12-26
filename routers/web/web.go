@@ -1294,6 +1294,8 @@ func registerRoutes(m *web.Route) {
 				m.Post("/tokens/new", org_setting.AccessTokenNew)
 				m.Post("/tokens/rotate", org_setting.AccessTokenRotate)
 				m.Post("/tokens/delete", org_setting.AccessTokenDelete)
+				m.Post("/tokens/disable", org_setting.AccessTokenDisable)
+				m.Post("/tokens/enable", org_setting.AccessTokenEnable)
 			})
 			m.Group("/branches", func() {
 				m.Combo("/edit").Get(org_setting.SettingsProtectedBranch).
@@ -1469,6 +1471,8 @@ func registerRoutes(m *web.Route) {
 					m.Post("/tokens/new", org_setting.AccessTokenNew)
 					m.Post("/tokens/rotate", org_setting.AccessTokenRotate)
 					m.Post("/tokens/delete", org_setting.AccessTokenDelete)
+					m.Post("/tokens/disable", org_setting.AccessTokenDisable)
+					m.Post("/tokens/enable", org_setting.AccessTokenEnable)
 				})
 				m.Group("/redirects", func() {
 					m.Get("", org.Redirects)
@@ -1680,6 +1684,8 @@ func registerRoutes(m *web.Route) {
 				m.Post("/tokens/new", repo_setting.AccessTokenNew)
 				m.Post("/tokens/rotate", repo_setting.AccessTokenRotate)
 				m.Post("/tokens/delete", repo_setting.AccessTokenDelete)
+				m.Post("/tokens/disable", repo_setting.AccessTokenDisable)
+				m.Post("/tokens/enable", repo_setting.AccessTokenEnable)
 			})
 
 			m.Group("/lfs", func() {

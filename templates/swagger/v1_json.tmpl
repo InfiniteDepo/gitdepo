@@ -1027,6 +1027,249 @@
         }
       }
     },
+    "/admin/backup/notification-channels": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup notification channels",
+        "operationId": "adminListBackupNotificationChannels",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannelList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a backup notification channel",
+        "operationId": "adminCreateBackupNotificationChannel",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateBackupNotificationChannelOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get a backup notification channel",
+        "operationId": "adminGetBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a backup notification channel and its delivery history",
+        "operationId": "adminDeleteBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change a backup notification channel",
+        "operationId": "adminEditBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditBackupNotificationChannelOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}/deliveries": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the deliveries of a backup notification channel, newest first",
+        "operationId": "adminListBackupNotificationDeliveries",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationDeliveryList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}/test": {
+      "post": {
+        "description": "Sends a \"test\" event now, once, and returns its delivery (status code and class, never the response).",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Send a test notification to a backup notification channel",
+        "operationId": "adminTestBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationDelivery"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/admin/backup/policies": {
       "get": {
         "produces": [
@@ -10439,6 +10682,115 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a project (an agent's too)",
+        "operationId": "orgProjectEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "token_id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/projects/{id}/tokens/{token_id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable an access token of a project",
+        "operationId": "orgProjectDisableAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "token_id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
       }
     },
     "/orgs/{org}/projects/{id}/tokens/{token_id}/rotate": {
@@ -11287,6 +11639,99 @@
         ],
         "summary": "Delete (revoke) an access token of an organization",
         "operationId": "orgDeleteAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of an organization (an agent's too)",
+        "operationId": "orgEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/tokens/{id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable an access token of an organization",
+        "operationId": "orgDisableAccessToken",
         "parameters": [
           {
             "type": "string",
@@ -28798,6 +29243,113 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a repository",
+        "operationId": "repoEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/tokens/{id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "repository"
+        ],
+        "summary": "Disable an access token of a repository",
+        "operationId": "repoDisableAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
       }
     },
     "/repos/{owner}/{repo}/tokens/{id}/rotate": {
@@ -34345,6 +34897,16 @@
       "description": "AccessAccessToken is an access token of a repository, a project or an organization in an access report",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "whether the token is an agent (an automated agent's own identity)",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "disabled": {
+          "description": "whether the token is disabled; a disabled token's access is not applied",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
         "expires_at": {
           "type": "string",
           "format": "date-time",
@@ -34647,6 +35209,19 @@
       "description": "AccessToken represents an API access token",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time",
@@ -34661,6 +35236,22 @@
           "description": "What a token of an organization, a project or a repository is for, if its creator said",
           "type": "string",
           "x-go-name": "Description"
+        },
+        "disabled": {
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
+        "disabled_at": {
+          "description": "When it was disabled, omitted unless disabled",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "DisabledAt"
+        },
+        "disabled_by": {
+          "description": "The login of who disabled it, omitted unless disabled",
+          "type": "string",
+          "x-go-name": "DisabledBy"
         },
         "expires_at": {
           "description": "When the token expires, omitted if never",
@@ -36315,6 +36906,173 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "BackupNotificationChannel": {
+      "description": "BackupNotificationChannel is a place backup and restore events are sent to; header values and secrets are never\nreturned, only their names",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "description": "email",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "header_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "HeaderNames"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org": {
+          "description": "the organization whose policies may use the channel, empty for an instance channel (and for an organization in\nthe trash, which org_id still names)",
+          "type": "string",
+          "x-go-name": "Org"
+        },
+        "org_id": {
+          "description": "the organization's ID, 0 for an instance channel",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OrgID"
+        },
+        "org_owners": {
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secret_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "SecretNames"
+        },
+        "signed": {
+          "type": "boolean",
+          "x-go-name": "Signed"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "the payload template as stored, in plain text; a token belongs in the channel's secrets, never here",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "type": {
+          "type": "string",
+          "x-go-name": "Type"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        },
+        "url": {
+          "description": "http: of the URL only scheme and host are shown",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupNotificationDelivery": {
+      "description": "BackupNotificationDelivery is one event sent to a channel; it holds no response body",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "the class of the last try: ok, status 4xx, status 429, status 5xx, timeout, connection failed, host not allowed, smtp temporary, ...",
+          "type": "string",
+          "x-go-name": "Class"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "event": {
+          "type": "string",
+          "x-go-name": "Event"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "next_try_at": {
+          "description": "when a delivery that is retrying is tried again",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Next"
+        },
+        "ref_id": {
+          "description": "the run or restore job, 0 for a test",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RefID"
+        },
+        "status": {
+          "description": "pending, sending, retrying, succeeded or failed",
+          "type": "string",
+          "x-go-name": "Status"
+        },
+        "status_code": {
+          "description": "the HTTP status or SMTP reply code of the last try, 0 if none",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "StatusCode"
+        },
+        "tries": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Tries"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupNotificationValue": {
+      "description": "BackupNotificationValue is a header or named secret; an empty value keeps the stored value of that name",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "value": {
+          "type": "string",
+          "x-go-name": "Value"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "BackupPolicy": {
       "description": "BackupPolicy is a scheduled backup of repositories and organizations to a storage profile",
       "type": "object",
@@ -37750,6 +38508,88 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateBackupNotificationChannelOption": {
+      "description": "CreateBackupNotificationChannelOption creates a notification channel",
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "description": "application/json if empty",
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "headers": {
+          "description": "sent with every request; the values are stored encrypted",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Headers"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "description": "lower-case letters, digits and dashes, unique per owner",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org": {
+          "description": "the organization whose policies may use the channel; empty for an instance channel",
+          "type": "string",
+          "x-go-name": "Org"
+        },
+        "org_owners": {
+          "description": "the owners of the channel's organization",
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secrets": {
+          "description": "named secrets for the payload template ({{.Secrets.name}}), stored encrypted",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Secrets"
+        },
+        "signing_secret": {
+          "description": "signs the body with HMAC-SHA256 in X-Hub-Signature-256, and X-Backup-Timestamp + \".\" + body in\nX-Backup-Signature-256",
+          "type": "string",
+          "x-go-name": "SigningSecret"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "a Go text/template over the event; the default JSON payload if empty. It is stored and shown as plain text:\nnever write a token into it, put it in secrets and use {{.Secrets.name}}. range only over .Failures (not\nnested), no define, block or template, no variables but those of a range, no method with arguments, and only\nthe functions json, print, printf (without width or precision), println, and, or, not, eq, ne, lt, le, gt, ge,\nlen and index. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or write a\nwhole value with the json function) and the result must be valid JSON",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "type": {
+          "description": "email or http",
+          "type": "string",
+          "x-go-name": "Type"
+        },
+        "url": {
+          "description": "an http(s) URL; its address must be allowed by ALLOWED_HOST_LIST in the [webhook] section",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateBackupPolicyOption": {
       "description": "CreateBackupPolicyOption creates a backup policy",
       "type": "object",
@@ -39131,6 +39971,19 @@
         "permission"
       ],
       "properties": {
+        "agent": {
+          "description": "Organization and project tokens only: mark the token as an agent (an automated agent's own identity). An agent\ntoken needs an expiry of at most 365 days from today.",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "Client addresses or prefixes (e.g. \"203.0.113.7\", \"10.0.0.0/8\", \"2001:db8::/32\") the token may be used from,\nat most 64; omitted or empty allows any address. A request whose client address is unknown or ambiguous is\nrefused when a list is set.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "description": {
           "description": "What the token is for, at most 255 characters",
           "type": "string",
@@ -40422,6 +41275,71 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "EditBackupNotificationChannelOption": {
+      "description": "EditBackupNotificationChannelOption changes a notification channel; fields left out stay as they are. A new URL\nneeds every header value, secret and the signing secret again.",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "description": "application/json if empty",
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "headers": {
+          "description": "the complete list: a header left out is removed, one without a value keeps its stored value",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Headers"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org_owners": {
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secrets": {
+          "description": "the complete list: a secret left out is removed, one without a value keeps its stored value",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Secrets"
+        },
+        "signing_secret": {
+          "description": "empty removes the signing secret",
+          "type": "string",
+          "x-go-name": "SigningSecret"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "stored and shown as plain text: never write a token into it, put it in secrets and use {{.Secrets.name}}",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "url": {
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "EditBackupPolicyOption": {
       "description": "EditBackupPolicyOption changes a backup policy; its profile and prefix can't change",
       "type": "object",
@@ -41442,6 +42360,26 @@
         "website": {
           "type": "string",
           "x-go-name": "Website"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditOwnedAccessTokenOption": {
+      "description": "EditOwnedAccessTokenOption options to change an access token of an organization, a project or a repository",
+      "type": "object",
+      "properties": {
+        "allowed_ips": {
+          "description": "Replace the client addresses or prefixes the token may be used from; an empty list allows any address, omitted\nleaves the list as it is",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
+        "disabled": {
+          "description": "Disable (true) or enable again (false) the token; omitted leaves it as it is",
+          "type": "boolean",
+          "x-go-name": "Disabled"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -50208,6 +51146,17 @@
     "AccessToken": {
       "description": "AccessToken represents an API access token",
       "headers": {
+        "agent": {
+          "type": "boolean",
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days"
+        },
+        "allowed_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time"
@@ -50219,6 +51168,19 @@
         "description": {
           "type": "string",
           "description": "What a token of an organization, a project or a repository is for, if its creator said"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again"
+        },
+        "disabled_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When it was disabled, omitted unless disabled"
+        },
+        "disabled_by": {
+          "type": "string",
+          "description": "The login of who disabled it, omitted unless disabled"
         },
         "expires_at": {
           "type": "string",
@@ -50483,6 +51445,36 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/AuditEvent"
+        }
+      }
+    },
+    "BackupNotificationChannel": {
+      "description": "BackupNotificationChannel",
+      "schema": {
+        "$ref": "#/definitions/BackupNotificationChannel"
+      }
+    },
+    "BackupNotificationChannelList": {
+      "description": "BackupNotificationChannelList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupNotificationChannel"
+        }
+      }
+    },
+    "BackupNotificationDelivery": {
+      "description": "BackupNotificationDelivery",
+      "schema": {
+        "$ref": "#/definitions/BackupNotificationDelivery"
+      }
+    },
+    "BackupNotificationDeliveryList": {
+      "description": "BackupNotificationDeliveryList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupNotificationDelivery"
         }
       }
     },

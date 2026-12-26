@@ -429,11 +429,11 @@ func TestAPICron(t *testing.T) {
 			AddTokenAuth(token)
 		resp := MakeRequest(t, req, http.StatusOK)
 
-		assert.Equal(t, "48", resp.Header().Get("X-Total-Count"))
+		assert.Equal(t, "49", resp.Header().Get("X-Total-Count"))
 
 		var crons []api.Cron
 		DecodeJSON(t, resp, &crons)
-		assert.Len(t, crons, 48)
+		assert.Len(t, crons, 49)
 	})
 
 	t.Run("Execute", func(t *testing.T) {

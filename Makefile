@@ -532,6 +532,11 @@ lint-go-vet:
 	@echo "Running go vet..."
 	@$(GO) vet ./...
 
+.PHONY: test-dr-scripts
+test-dr-scripts:
+	contrib/dr/missing-refs_test.sh
+	tests/dr/kind-failover_test.sh
+
 .PHONY: lint-upstream-overrides
 lint-upstream-overrides:
 	tools/check-upstream-overrides_test.sh
@@ -563,7 +568,7 @@ tsc: node_modules
 
 # target for PRs to be pushed. Mandatory to succeed in CI
 .PHONY: pr-go
-pr-go: deps-backend deps-tools lint-backend tidy-check swagger-check lint-swagger fmt-check swagger-validate
+pr-go: deps-backend deps-tools lint-backend tidy-check swagger-check lint-swagger fmt-check swagger-validate test-dr-scripts
 	TAGS=bindata $(MAKE) backend
 
 ###

@@ -50,6 +50,7 @@ import (
 	"forgejo.org/services/authz"
 	"forgejo.org/services/automerge"
 	backup_service "forgejo.org/services/backup"
+	backup_notify "forgejo.org/services/backup/notify"
 	app_context "forgejo.org/services/context"
 	"forgejo.org/services/cron"
 	dependency_service "forgejo.org/services/dependency"
@@ -180,6 +181,7 @@ func InitWebInstalled(ctx context.Context) {
 
 	mirror_service.InitSyncMirrors()
 	mustInit(webhook.Init)
+	mustInit(backup_notify.Init)
 	mustInit(pull_service.Init)
 	mustInit(automerge.Init)
 	mustInit(mergequeue.Init)
