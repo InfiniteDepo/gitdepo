@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzjcBackupNotificationChannel struct {
+type v18zzzzmzeBackupNotificationChannel struct {
 	ID          int64              `xorm:"pk autoincr"`
 	OwnerID     int64              `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
 	Name        string             `xorm:"UNIQUE(s) VARCHAR(64) NOT NULL"`
@@ -27,9 +27,9 @@ type v18zzzzjcBackupNotificationChannel struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
-func (v18zzzzjcBackupNotificationChannel) TableName() string { return "backup_notification_channel" }
+func (v18zzzzmzeBackupNotificationChannel) TableName() string { return "backup_notification_channel" }
 
-type v18zzzzjcBackupNotificationDelivery struct {
+type v18zzzzmzeBackupNotificationDelivery struct {
 	ID          int64              `xorm:"pk autoincr"`
 	ChannelID   int64              `xorm:"INDEX NOT NULL"`
 	Event       string             `xorm:"VARCHAR(64) NOT NULL"`
@@ -45,8 +45,8 @@ type v18zzzzjcBackupNotificationDelivery struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzjcBackupNotificationDelivery) TableName() string { return "backup_notification_delivery" }
+func (v18zzzzmzeBackupNotificationDelivery) TableName() string { return "backup_notification_delivery" }
 
 func addBackupNotificationChannels(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzjcBackupNotificationChannel), new(v18zzzzjcBackupNotificationDelivery))
+	return x.Sync(new(v18zzzzmzeBackupNotificationChannel), new(v18zzzzmzeBackupNotificationDelivery))
 }
