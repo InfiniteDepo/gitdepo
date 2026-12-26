@@ -6,6 +6,7 @@
 - [`actions-projects.md`](actions-projects.md): secrets, variables, context names and OIDC claims for repositories in projects.
 - [`actions-test-results.md`](actions-test-results.md): uploading JUnit test results from a job, the Tests tab of a run, flaky tests and test history.
 - [`actions-id-tokens.md`](actions-id-tokens.md): Actions ID token claims (`ref_protected`, `jti`), the recommended lifetime and rotating the signing key.
+- [`actions-sticky-runners.md`](actions-sticky-runners.md): `sticky:` jobs that stay on one runner per run, and what happens when it is lost.
 - [`projects.md`](projects.md): web, git, LFS and API URLs of repositories in projects, redirects, and moving from Bitbucket Data Center.
 - [`bitbucket-rest-api.md`](bitbucket-rest-api.md): the Bitbucket Data Center REST API subset under `/rest/`, its endpoints, keys, paging and errors.
 - [`audit-log.md`](audit-log.md): the site audit log page, its filters, the API and the exports.
