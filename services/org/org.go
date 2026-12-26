@@ -20,6 +20,7 @@ import (
 	"forgejo.org/modules/storage"
 	"forgejo.org/modules/util"
 	repo_service "forgejo.org/services/repository"
+	snippet_service "forgejo.org/services/snippet"
 
 	"xorm.io/builder"
 )
@@ -74,6 +75,10 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 		return fmt.Errorf("DeleteOrgDeployKeys: %w", err)
 	}
 
+	if err := snippet_service.DeleteOwnerSnippets(ctx, org.AsUser()); err != nil {
+		return fmt.Errorf("DeleteOwnerSnippets: %w", err)
+	}
+
 	if err := issues_model.DeleteOrgIssueTypesAndFields(ctx, org.ID); err != nil {
 		return fmt.Errorf("DeleteOrgIssueTypesAndFields: %w", err)
 	}
@@ -95,6 +100,10 @@ func DeleteOrganization(ctx context.Context, org *org_model.Organization, purge 
 	// FIXME: system notice
 	// Note: There are something just cannot be roll back,
 	//	so just keep error logs of those operations.
+	if err := snippet_service.RemoveOwnerSnippets(org.ID); err != nil {
+		return fmt.Errorf("RemoveOwnerSnippets: %w", err)
+	}
+
 	path := user_model.UserPath(org.Name)
 
 	if err := util.RemoveAll(path); err != nil {

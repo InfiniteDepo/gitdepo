@@ -1,0 +1,23 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content snippet history">
+	<div class="ui container">
+		{{template "snippet/header" .}}
+		<div class="flex-list" id="snippet-revisions">
+			{{range .Commits}}
+				<div class="flex-item">
+					<div class="flex-item-main">
+						<div class="flex-item-title"><a href="{{$.Snippet.Link}}/revisions/{{.ID}}">{{.Summary}}</a></div>
+						<div class="flex-item-body">{{.Author.Name}} · {{DateUtils.TimeSince .Author.When}} · <a class="ui sha label" href="{{$.Snippet.Link}}?rev={{.ID}}">{{ShortSha .ID.String}}</a></div>
+					</div>
+				</div>
+			{{else}}
+				<div class="empty-placeholder">{{ctx.Locale.Tr "snippets.empty"}}</div>
+			{{end}}
+		</div>
+		<div class="tw-flex tw-gap-2 tw-mt-4">
+			{{if .PrevPage}}<a class="ui small basic button" href="?page={{.PrevPage}}">{{ctx.Locale.Tr "snippets.newer"}}</a>{{end}}
+			{{if .NextPage}}<a class="ui small basic button" href="?page={{.NextPage}}">{{ctx.Locale.Tr "snippets.older"}}</a>{{end}}
+		</div>
+	</div>
+</div>
+{{template "base/footer" .}}

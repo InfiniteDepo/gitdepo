@@ -220,6 +220,7 @@ func loadCommonSettingsFrom(cfg ConfigProvider) error {
 	loadIPAllowlistFrom(cfg)
 	loadAPIFrom(cfg)
 	loadBadgesFrom(cfg)
+	loadSnippetsFrom(cfg)
 	loadMetricsFrom(cfg)
 	loadCamoFrom(cfg)
 	loadI18nFrom(cfg)
