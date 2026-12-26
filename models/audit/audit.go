@@ -164,6 +164,11 @@ var Fields = map[string][]string{
 		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
 		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
 	},
+	"backup_channel": {
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
+		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
+		"template_changed", "url_changed",
+	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
 		"header_names", "filter_changed",

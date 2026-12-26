@@ -25,7 +25,7 @@ func backupPolicyFlag() *cli.StringFlag {
 func subcmdBackup() *cli.Command {
 	return &cli.Command{
 		Name:  "backup",
-		Usage: "Manage backup policies: scheduled backups of repositories and organizations to a [backup.profile.<name>] of app.ini",
+		Usage: "Manage backup policies (scheduled backups of repositories and organizations to a [backup.profile.<name>] of app.ini) and backup notification channels",
 		Commands: []*cli.Command{{
 			Name:   "list",
 			Usage:  "List the backup policies with their last run",
@@ -59,6 +59,15 @@ func subcmdBackup() *cli.Command {
 				&cli.IntFlag{Name: "keep-runs", Value: backup_service.DefaultKeepRuns, Usage: "Keep the newest N completed runs"},
 				&cli.IntFlag{Name: "keep-days", Usage: "Keep the runs of the last N days"},
 				&cli.BoolFlag{Name: "disabled", Usage: "Create the policy without its schedule"},
+			},
+		}, {
+			Name:   "notify-test",
+			Usage:  "Send a test notification to a backup notification channel and show the outcome",
+			Before: noDanglingArgs,
+			Action: runBackupNotifyTest,
+			Flags: []cli.Flag{
+				&cli.StringFlag{Name: "channel", Usage: "Name of the channel", Required: true},
+				&cli.StringFlag{Name: "org", Usage: "Organization of the channel; an instance channel if not set"},
 			},
 		}},
 	}
@@ -156,5 +165,17 @@ func runBackupCreate(ctx context.Context, c *cli.Command) error {
 		return err
 	}
 	_, err = fmt.Fprintf(c.Root().Writer, "Backup policy %s created, next run %s\n", p.Name, p.NextRunUnix.AsTime().UTC().Format(time.RFC3339))
+	return err
+}
+
+func runBackupNotifyTest(ctx context.Context, c *cli.Command) error {
+	ctx, cancel := installSignals(ctx)
+	defer cancel()
+	setting.MustInstalled()
+	text, extra := private.BackupNotifyTest(ctx, c.String("org"), c.String("channel"))
+	if extra.HasError() {
+		return errors.New(extra.UserMsg)
+	}
+	_, err := fmt.Fprintln(c.Root().Writer, text)
 	return err
 }

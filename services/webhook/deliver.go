@@ -212,23 +212,28 @@ func webhookProxy(allowList *hostmatcher.HostMatchList) func(req *http.Request) 
 	}
 }
 
-// Init starts the hooks delivery thread
-func Init() error {
-	timeout := time.Duration(setting.Webhook.DeliverTimeout) * time.Second
-
+// OutboundTransport is the transport of webhook deliveries: the [webhook] TLS, proxy and host settings. Other
+// outbound notifications (backup notification channels) use it too, so the same host policy applies to them.
+func OutboundTransport() *http.Transport {
 	allowedHostListValue := setting.Webhook.AllowedHostList
 	if allowedHostListValue == "" {
 		allowedHostListValue = hostmatcher.MatchBuiltinExternal
 	}
 	allowedHostMatcher := hostmatcher.ParseHostMatchList("webhook.ALLOWED_HOST_LIST", allowedHostListValue)
+	return &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: setting.Webhook.SkipTLSVerify},
+		Proxy:           webhookProxy(allowedHostMatcher),
+		DialContext:     hostmatcher.NewDialContext("webhook", allowedHostMatcher, nil, setting.Webhook.ProxyURLFixed),
+	}
+}
+
+// Init starts the hooks delivery thread
+func Init() error {
+	timeout := time.Duration(setting.Webhook.DeliverTimeout) * time.Second
 
 	webhookHTTPClient = &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: setting.Webhook.SkipTLSVerify},
-			Proxy:           webhookProxy(allowedHostMatcher),
-			DialContext:     hostmatcher.NewDialContext("webhook", allowedHostMatcher, nil, setting.Webhook.ProxyURLFixed),
-		},
+		Timeout:   timeout,
+		Transport: OutboundTransport(),
 	}
 
 	hookQueue = queue.CreateUniqueQueue(graceful.GetManager().ShutdownContext(), "webhook_sender", handler)

@@ -1807,6 +1807,15 @@ func Routes() *web.Route {
 				Put(bind(api.EditMaintenanceOption{}), admin.EditMaintenance)
 			m.Combo("/ip-allowlist").Get(admin.GetIPAllowlist).
 				Put(bind(api.EditIPAllowlistOption{}), admin.EditIPAllowlist)
+			m.Group("/backup/notification-channels", func() {
+				m.Combo("").Get(admin.ListBackupNotificationChannels).
+					Post(bind(api.CreateBackupNotificationChannelOption{}), admin.CreateBackupNotificationChannel)
+				m.Combo("/{id}").Get(admin.GetBackupNotificationChannel).
+					Patch(bind(api.EditBackupNotificationChannelOption{}), admin.EditBackupNotificationChannel).
+					Delete(admin.DeleteBackupNotificationChannel)
+				m.Post("/{id}/test", admin.TestBackupNotificationChannel)
+				m.Get("/{id}/deliveries", admin.ListBackupNotificationDeliveries)
+			})
 			m.Group("/log-shipping/destinations", func() {
 				m.Combo("").Get(admin.ListLogShippingDestinations).
 					Post(bind(api.CreateLogShippingDestinationOption{}), admin.CreateLogShippingDestination)

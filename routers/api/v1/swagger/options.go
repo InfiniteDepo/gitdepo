@@ -356,6 +356,12 @@ type swaggerParameterBodies struct {
 	EditLogShippingDestinationOption api.EditLogShippingDestinationOption
 
 	// in:body
+	CreateBackupNotificationChannelOption api.CreateBackupNotificationChannelOption
+
+	// in:body
+	EditBackupNotificationChannelOption api.EditBackupNotificationChannelOption
+
+	// in:body
 	CreateQuotaRuleOptions api.CreateQuotaRuleOptions
 
 	// in:body

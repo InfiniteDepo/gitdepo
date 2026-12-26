@@ -14,6 +14,7 @@ import (
 	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/avatars"
+	backup_model "forgejo.org/models/backup"
 	"forgejo.org/models/db"
 	"forgejo.org/models/perm"
 	repo_model "forgejo.org/models/repo"
@@ -523,6 +524,10 @@ func DeleteOrganization(ctx context.Context, org *Organization) error {
 		&user_model.Follow{FollowID: org.ID},
 	); err != nil {
 		return fmt.Errorf("DeleteBeans: %w", err)
+	}
+
+	if err := backup_model.DeleteOwnerChannels(ctx, org.ID); err != nil {
+		return fmt.Errorf("DeleteOwnerChannels: %w", err)
 	}
 
 	// the patterns stay as tombstones: repositories transferred out earlier label their alerts with them

@@ -67,6 +67,7 @@ func Routes() *web.Route {
 	r.Post("/repo_bundle/restore", RestoreRepoBundle)
 	r.Post("/repo_bundle/restore_project", RestoreProjectRepoBundles)
 	r.Post("/backup/run", BackupRun)
+	r.Post("/backup/notify_test", BackupNotifyTest)
 	r.Post("/project_snapshot", ProjectSnapshot)
 	r.Post("/actions/generate_actions_runner_token", GenerateActionsRunnerToken)
 	r.Post("/actions/rotate_id_token_key", RotateActionsIDTokenKey)
