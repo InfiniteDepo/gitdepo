@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 
+	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -36,7 +37,8 @@ type StackStatus struct {
 }
 
 // StackStatuses returns the status of every pull request of the stack of repo, by pull request ID, with a constant
-// number of queries. gitRepo is the git repository of repo.
+// number of queries (plus the required workflows' runs of each pull request, where the stack base has any). gitRepo is
+// the git repository of repo.
 func StackStatuses(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, stack *Stack) (map[int64]StackStatus, error) {
 	issues := make(issues_model.IssueList, len(stack.Entries))
 	heads := make(map[int64]string, len(stack.Entries))
@@ -77,6 +79,11 @@ func StackStatuses(ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 		return nil, err
 	}
 	blocksOnRejection := slices.ContainsFunc(rules, func(pb *git_model.ProtectedBranch) bool { return pb.BlockOnRejectedReviews })
+	rws, err := actions_model.MatchRequiredWorkflows(ctx, repo, stack.BaseBranch)
+	if err != nil {
+		return nil, err
+	}
+	requiredWorkflows := len(rws) > 0
 
 	res := make(map[int64]StackStatus, len(stack.Entries))
 	for _, e := range stack.Entries {
@@ -95,6 +102,18 @@ func StackStatuses(ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 				break
 			} else if c.Type == issues_model.ReviewTypeApprove {
 				st.Review = StackReviewApproved
+			}
+		}
+		// the required workflows of the stack base, which a merge of the stack waits for like for the rules' checks
+		if requiredWorkflows {
+			onBase := *e.PR
+			onBase.BaseRepo, onBase.BaseBranch = repo, stack.BaseBranch
+			_, state, err := RequiredWorkflowChecks(ctx, &onBase)
+			if err != nil {
+				return nil, err
+			}
+			if state != "" && (st.RequiredCheck == "" || state.NoBetterThan(st.RequiredCheck)) {
+				st.RequiredCheck = state
 			}
 		}
 		st.ReviewBlocks = blocksOnRejection && st.Review == StackReviewChangesRequested

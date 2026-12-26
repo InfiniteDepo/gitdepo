@@ -253,6 +253,14 @@ func GetVariablesOfRun(ctx context.Context, run *ActionRun) (map[string]string, 
 		return nil, err
 	}
 
+	// a required run gets the variables of the organization and the instance only, never the repository's own
+	if run.RequiredWorkflowID != 0 {
+		for _, v := range slices.Concat(globalVariables, ownerVariables) {
+			variables[v.Name] = v.Data
+		}
+		return variables, nil
+	}
+
 	// Project level (the repository's current project)
 	var groupVariables []*ActionVariable
 	if run.Repo.GroupID != 0 {

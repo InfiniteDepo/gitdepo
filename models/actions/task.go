@@ -329,8 +329,11 @@ func GetAvailableJobsForRunner(ctx context.Context, runner *ActionRunner) ([]*Ac
 	unitCond := repo_model.AvailableUnitCond(ctx, "(SELECT owner_id FROM repository WHERE repository.id = action_run_job.repo_id)", "`repo_unit`.type")
 	e := db.GetEngine(ctx)
 	jobCond := builder.NewCond()
+	runnerCond := builder.NewCond()
 	if runner.RepoID != 0 {
 		jobCond = builder.Eq{"repo_id": runner.RepoID}
+		// required workflows run on organization or instance runners only: a repository runner is the repository's
+		runnerCond = builder.Eq{"action_run.required_workflow_id": 0}
 	} else if runner.OwnerID != 0 {
 		jobCond = builder.Exists(builder.Select("`repository`.id").From("repository").
 			Where(builder.Expr("`repository`.owner_id = ? AND repo_id = `repository`.id", runner.OwnerID)))
@@ -367,6 +370,7 @@ func GetAvailableJobsForRunner(ctx context.Context, runner *ActionRunner) ([]*Ac
 		And(jobCond).
 		And(repo_model.NotTrashedCond("action_run_job.repo_id")).
 		And(unitCond).
+		And(runnerCond).
 		Desc("action_run.priority").
 		Asc("action_run_job.updated", "action_run_job.id").
 		Find(&jobs); err != nil {

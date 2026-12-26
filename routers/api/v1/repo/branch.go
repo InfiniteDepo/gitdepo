@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"forgejo.org/models"
+	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
@@ -590,6 +591,9 @@ func UpdateBranch(ctx *context.APIContext) {
 		return
 	} else if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 		ctx.Error(http.StatusUnprocessableEntity, "", refused.Text(ctx.Locale))
+		return
+	} else if refused, ok := errors.AsType[actions_model.ErrRequiredWorkflowRename](err); ok {
+		ctx.Error(http.StatusForbidden, "", refused.Error())
 		return
 	} else if err != nil {
 		ctx.Error(http.StatusInternalServerError, "RenameBranch", err)

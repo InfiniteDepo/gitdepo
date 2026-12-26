@@ -429,6 +429,9 @@ func SettingsPost(ctx *context.Context) {
 					}
 				case db.IsErrNamePatternNotAllowed(err):
 					ctx.RenderWithErr(ctx.Tr("repo.form.name_pattern_not_allowed", err.(db.ErrNamePatternNotAllowed).Pattern), tplSettingsOptions, &form)
+				case errors.As(err, new(actions_model.ErrRequiredWorkflowRename)):
+					refused, _ := errors.AsType[actions_model.ErrRequiredWorkflowRename](err)
+					ctx.RenderWithErr(ctx.Tr("actions.required_workflows.rename_refused", refused.Name), tplSettingsOptions, &form)
 				default:
 					ctx.ServerError("ChangeRepositoryName", err)
 				}

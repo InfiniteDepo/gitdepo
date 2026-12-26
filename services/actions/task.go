@@ -258,6 +258,12 @@ func generateTaskContext(ctx context.Context, t *actions_model.ActionTask, ac *r
 	if gitCtx["ref_protected"], err = refProtected(ctx, run.RepoID, git.RefName(ref)); err != nil {
 		return nil, err
 	}
+	gitCtx["job_workflow_ref"], gitCtx["job_workflow_sha"] = gitCtx["workflow_ref"], gitCtx["sha"]
+	if run.RequiredWorkflowID != 0 {
+		if gitCtx["job_workflow_ref"], gitCtx["job_workflow_sha"], err = requiredJobWorkflowRef(ctx, run); err != nil {
+			return nil, err
+		}
+	}
 	gitCtx["token"] = t.Token
 
 	enableOpenIDConnect, err := t.Job.EnableOpenIDConnect()

@@ -98,6 +98,13 @@ type ActionRun struct {
 	Prioritize bool `xorm:"NOT NULL DEFAULT false"`
 	// Keep exempts the run from the automatic cleanup of old runs.
 	Keep bool `xorm:"NOT NULL DEFAULT false"`
+
+	// RequiredWorkflowID is the required workflow (`required_workflow`) the run comes from, 0 for the repository's own
+	// workflows; its file was read from RequiredWorkflowRepoID at WorkflowSourceCommit, for a pull request into
+	// RequiredWorkflowBaseBranch.
+	RequiredWorkflowID         int64  `xorm:"NOT NULL DEFAULT 0 index"`
+	RequiredWorkflowRepoID     int64  `xorm:"NOT NULL DEFAULT 0"`
+	RequiredWorkflowBaseBranch string `xorm:"NOT NULL DEFAULT ''"`
 }
 
 func init() {

@@ -524,7 +524,7 @@ func getVariablesOfJob(ctx context.Context, job *actions_model.ActionRunJob) (ma
 	if err != nil {
 		return nil, err
 	}
-	if isForkRun(job.Run) {
+	if isForkRun(job.Run) || job.Run.RequiredWorkflowID != 0 { // a required run gets no environment values either
 		return vars, nil
 	}
 	envVars, err := actions_model.FindVariables(ctx, actions_model.FindVariablesOpts{OwnerID: env.OwnerID, RepoID: env.RepoID, EnvironmentID: env.ID})

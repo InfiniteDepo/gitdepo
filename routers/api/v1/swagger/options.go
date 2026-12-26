@@ -68,6 +68,9 @@ type swaggerParameterBodies struct {
 	CreateOrgDeployKeyOption api.CreateOrgDeployKeyOption
 
 	// in:body
+	CreateRequiredWorkflowOption api.CreateRequiredWorkflowOption
+
+	// in:body
 	EditOrgDeployKeyOption api.EditOrgDeployKeyOption
 
 	// in:body

@@ -38,6 +38,8 @@ type IDTokenCustomClaims struct {
 	Environment       string `json:"environment,omitempty"`
 	EventName         string `json:"event_name"`
 	HeadRef           string `json:"head_ref"`
+	JobWorkflowRef    string `json:"job_workflow_ref"`
+	JobWorkflowSha    string `json:"job_workflow_sha"`
 	NamespacePath     string `json:"namespace_path"`
 	Ref               string `json:"ref"`
 	RefProtected      string `json:"ref_protected"`
@@ -142,6 +144,8 @@ func generateOIDCExtra(gitCtx map[string]any) (string, error) {
 		Environment:       ctxVal("environment"),
 		EventName:         ctxVal("event_name"),
 		HeadRef:           ctxVal("head_ref"),
+		JobWorkflowRef:    ctxVal("job_workflow_ref"),
+		JobWorkflowSha:    ctxVal("job_workflow_sha"),
 		NamespacePath:     ctxVal("namespace_path"),
 		Ref:               ctxVal("ref"),
 		RefProtected:      ctxVal("ref_protected"),
