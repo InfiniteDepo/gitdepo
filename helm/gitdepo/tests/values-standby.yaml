@@ -1,0 +1,3 @@
+# The second region's install: no instance or search pod until failover (docs/disaster-recovery.md).
+standby:
+  enabled: true

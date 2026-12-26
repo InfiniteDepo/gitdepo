@@ -48,6 +48,7 @@ golden aks -f "$chart/examples/values-aks.yaml"
 golden git-pods -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" # the controller's Role and the policy
 golden git-pods-pv -f "$tests/values-ha.yaml" -f "$tests/values-git-pods.yaml" --set gitPods.persistentVolumes=true --set gitPods.storageClassName=
 golden search-pods -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml"
+golden standby -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" -f "$tests/values-standby.yaml" # replicas 0, strategy kept
 golden pgbouncer -f "$tests/values-ha.yaml" -f "$tests/values-pgbouncer.yaml"                # PgBouncer, TLS from the instances
 golden aks-production -f "$chart/examples/values-aks-production.yaml" # the 2,000-user AKS example (docs/runbooks)
 golden search-sets -f "$tests/values-ha.yaml" -f "$tests/values-search.yaml" --set ha.indexer.searchPods.sets=2
