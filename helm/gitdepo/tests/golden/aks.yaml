@@ -11,7 +11,8 @@ metadata:
     app.kubernetes.io/version: "261018.09.04"
     app.kubernetes.io/managed-by: Helm
 spec:
-  minAvailable: 1
+  # three or more instances: a drain takes one at a time
+  maxUnavailable: 1
   selector:
     matchLabels:
       app.kubernetes.io/name: gitdepo

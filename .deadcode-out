@@ -289,6 +289,9 @@ forgejo.org/services/auth
 forgejo.org/services/backup/notify
 	Notify
 
+forgejo.org/services/codesearch
+	FindDefinitions
+
 forgejo.org/services/context
 	GetPrivateContext
 

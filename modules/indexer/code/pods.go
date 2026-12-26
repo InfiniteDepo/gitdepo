@@ -27,6 +27,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/graceful"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/indexer/code/internal"
 	"forgejo.org/modules/indexer/code/zoekt"
 	"forgejo.org/modules/json"
@@ -70,6 +71,8 @@ type podSearchRequest struct {
 	Mode        internal.CodeSearchMode
 	Branch      string
 	AllBranches bool
+	Query       *codequery.Query `json:",omitempty"`
+	CountRepos  bool             `json:",omitempty"`
 	// Take is how many of the best results the pod returns: the skip and take of the whole search, since the
 	// merged page can come from any pod.
 	Take int
@@ -79,6 +82,8 @@ type podSearchResponse struct {
 	Total     int64
 	Results   []*internal.SearchResult
 	Languages []*internal.SearchResultLanguages
+	Repos     []*internal.SearchResultRepo `json:",omitempty"`
+	Partial   bool                         `json:",omitempty"`
 }
 
 type podRepoRequest struct {
@@ -122,6 +127,7 @@ type searchPods struct {
 	client, indexClient *http.Client
 	formatter           internal.ResultFormatter
 	regex               bool
+	symbols             bool
 
 	pingMu  sync.Mutex
 	pingAt  time.Time
@@ -139,9 +145,10 @@ func newPodTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 
 var (
-	_ internal.Indexer       = (*searchPods)(nil)
-	_ internal.RegexSearcher = (*searchPods)(nil)
-	_ internal.RepoLister    = (*searchPods)(nil)
+	_ internal.Indexer        = (*searchPods)(nil)
+	_ internal.RegexSearcher  = (*searchPods)(nil)
+	_ internal.SymbolSearcher = (*searchPods)(nil)
+	_ internal.RepoLister     = (*searchPods)(nil)
 )
 
 var podsRouter struct {
@@ -175,7 +182,7 @@ func podsOf(pods []string) *searchPods {
 	// the pods answer in the format of their indexer type: format and offer regex as it does
 	if setting.Indexer.RepoType == "zoekt" {
 		z := zoekt.NewIndexer("")
-		r.formatter, r.regex = z.Formatter(), z.SupportsRegex()
+		r.formatter, r.regex, r.symbols = z.Formatter(), z.SupportsRegex(), z.SupportsSymbols()
 	}
 	if podsRouter.byPods == nil {
 		podsRouter.byPods = map[string]*searchPods{}
@@ -273,6 +280,8 @@ func (p *searchPods) Close() { p.client.CloseIdleConnections() }
 
 func (p *searchPods) SupportsRegex() bool { return p.regex }
 
+func (p *searchPods) SupportsSymbols() bool { return p.symbols }
+
 func (p *searchPods) Formatter() internal.ResultFormatter { return p.formatter }
 
 // Index is never called: a pod indexes the repositories it is handed (indexOnPod) itself.
@@ -350,11 +359,17 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 			var resp podSearchResponse
 			err := p.call(ctx, pod, "search", podSearchRequest{
 				RepoIDs: ids, Keyword: opts.Keyword, Language: opts.Language, Filename: opts.Filename, Mode: opts.Mode,
-				Branch: opts.Branch, AllBranches: opts.AllBranches, Take: skip + take,
+				Branch: opts.Branch, AllBranches: opts.AllBranches, Query: opts.Query, CountRepos: opts.Report != nil && opts.Report.CountFacets, Take: skip + take,
 			}, &resp)
 			if err == nil {
 				asked := container.SetOf(ids...)
 				for _, r := range resp.Results {
+					if !asked.Contains(r.RepoID) {
+						err = fmt.Errorf("%w: %s, repository %d", errPodForeignResult, pod, r.RepoID)
+						break
+					}
+				}
+				for _, r := range resp.Repos {
 					if !asked.Contains(r.RepoID) {
 						err = fmt.Errorf("%w: %s, repository %d", errPodForeignResult, pod, r.RepoID)
 						break
@@ -379,7 +394,23 @@ func (p *searchPods) Search(ctx context.Context, opts *internal.SearchOptions) (
 			got = append(got, *a)
 		}
 	}
+	if opts.Report != nil {
+		opts.Report.Repos = mergePodRepos(got)
+		opts.Report.Partial = slices.ContainsFunc(got, func(a podSearchResponse) bool { return a.Partial })
+	}
 	return mergePodAnswers(got, skip, take)
+}
+
+// mergePodRepos lists the repository counts of the pods (each repository is on one pod), most first.
+func mergePodRepos(answers []podSearchResponse) []*internal.SearchResultRepo {
+	var repos []*internal.SearchResultRepo
+	for _, a := range answers {
+		repos = append(repos, a.Repos...)
+	}
+	slices.SortFunc(repos, func(a, b *internal.SearchResultRepo) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.RepoID, b.RepoID))
+	})
+	return repos
 }
 
 // mergePodErrors returns the error the caller can act on first: busy, then an invalid query, then the first one.
@@ -556,19 +587,37 @@ func podSearch(ctx context.Context, idx internal.Indexer, req *podSearchRequest)
 	if len(req.Keyword) > internal.MaxKeywordLength || len(req.Filename) > internal.MaxKeywordLength || req.Take <= 0 || req.Take > internal.MaxSearchWindow {
 		return nil, fmt.Errorf("%w: out of bounds", internal.ErrInvalidQuery)
 	}
+	// a mode this pod doesn't know, or symbols on an indexer without them, would run as another search
+	switch req.Mode {
+	case internal.CodeSearchModeExact, internal.CodeSearchModeUnion, internal.CodeSearchModeFuzzy, internal.CodeSearchModeRegex:
+	case internal.CodeSearchModeSymbol:
+		if s, ok := idx.(internal.SymbolSearcher); !ok || !s.SupportsSymbols() {
+			return nil, ErrSymbolsNotSupported
+		}
+	default:
+		return nil, fmt.Errorf("%w: unknown mode", internal.ErrInvalidQuery)
+	}
 	release, err := takeSearchSlot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	var report *internal.SearchReport
+	if req.CountRepos {
+		report = &internal.SearchReport{CountFacets: true}
+	}
 	total, results, langs, err := idx.Search(ctx, &internal.SearchOptions{
 		RepoIDs: req.RepoIDs, Keyword: req.Keyword, Language: req.Language, Filename: req.Filename, Mode: req.Mode,
-		Branch: req.Branch, AllBranches: req.AllBranches, Paginator: db.NewAbsoluteListOptions(0, req.Take),
+		Branch: req.Branch, AllBranches: req.AllBranches, Query: req.Query, Report: report, Paginator: db.NewAbsoluteListOptions(0, req.Take),
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &podSearchResponse{Total: total, Results: results, Languages: langs}, nil
+	resp := &podSearchResponse{Total: total, Results: results, Languages: langs}
+	if report != nil {
+		resp.Repos, resp.Partial = report.Repos, report.Partial
+	}
+	return resp, nil
 }
 
 func writePodAnswer(w http.ResponseWriter, out any, err error) {

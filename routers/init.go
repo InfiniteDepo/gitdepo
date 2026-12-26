@@ -49,6 +49,7 @@ import (
 	"forgejo.org/services/auth/source/oauth2"
 	"forgejo.org/services/authz"
 	"forgejo.org/services/automerge"
+	backup_service "forgejo.org/services/backup"
 	backup_notify "forgejo.org/services/backup/notify"
 	app_context "forgejo.org/services/context"
 	"forgejo.org/services/cron"
@@ -192,6 +193,7 @@ func InitWebInstalled(ctx context.Context) {
 	app_context.SecretScanningEnabled = secretscan_service.Enabled
 	mustInit(vulnerability_service.Init)
 	mustInit(repobundle.Init)
+	mustInit(backup_service.Init)
 	mustInit(task.Init)
 	mustInit(migrations_allowlist.Init)
 	eventsource.GetManager().Init()

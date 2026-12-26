@@ -41,10 +41,10 @@ func cmdAdmin() *cli.Command {
 			subcmdPullImport(),
 			subcmdSecretPurge(),
 			subcmdRepoBundle(),
+			subcmdBackup(),
 			subcmdProjectSnapshot(),
 			subcmdRules(),
 			subcmdGitPods(),
-			subcmdBackup(),
 		},
 	}
 }

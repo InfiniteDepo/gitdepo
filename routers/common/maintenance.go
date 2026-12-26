@@ -84,6 +84,7 @@ var MaintenanceAdminRoutes = container.SetOf(
 	"POST /admin/maintenance",
 	"POST /admin/ip-allowlist",
 	"POST /admin/log-shipping/destinations/{id}/test",
+	"POST /admin/ai/test/{role}",
 	"POST /admin/config/dependency-graph/test-connection",
 	"POST /admin/webhook-types",
 	"POST /admin/repo-units",
@@ -102,6 +103,8 @@ var MaintenanceAdminRoutes = container.SetOf(
 	"POST /api/v1/admin/announcements",
 	"PATCH /api/v1/admin/announcements/{id}",
 	"DELETE /api/v1/admin/announcements/{id}",
+	// a dry run only reads; the restore itself refuses a real run in read-only mode, as the CLI does
+	"POST /api/v1/admin/repo-bundles/restore-project",
 )
 
 // IsMaintenanceAdmin reports whether the user is a site admin who can still use the instance in full maintenance mode.
