@@ -14,23 +14,23 @@ func init() {
 	})
 }
 
-type v18zzzzmdActionRun struct {
+type v18zzzzmzhActionRun struct {
 	StickyRunnerID int64 `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzmdActionRun) TableName() string {
+func (v18zzzzmzhActionRun) TableName() string {
 	return "action_run"
 }
 
-type v18zzzzmdActionRunJob struct {
+type v18zzzzmzhActionRunJob struct {
 	Sticky int `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzmdActionRunJob) TableName() string {
+func (v18zzzzmzhActionRunJob) TableName() string {
 	return "action_run_job"
 }
 
 func addStickyRunners(x *xorm.Engine) error {
-	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzmdActionRun), new(v18zzzzmdActionRunJob))
+	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true}, new(v18zzzzmzhActionRun), new(v18zzzzmzhActionRunJob))
 	return err
 }
