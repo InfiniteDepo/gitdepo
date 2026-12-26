@@ -191,6 +191,20 @@ func TestAdminProjectSnapshots(t *testing.T) {
 		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/admin/projects/%d/snapshots", group.ID)).AddTokenAuth(adminToken), http.StatusOK), &list)
 		require.Len(t, list, 1)
 		assert.Equal(t, "s1", list[0].Snapshot)
+		assert.False(t, list[0].WritesPaused)
+	})
+
+	t.Run("a snapshot with writes paused is shown as such", func(t *testing.T) {
+		resp := adminSession.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK)
+		assert.NotContains(t, resp.Body.String(), "writes paused")
+		_, err := db.GetEngine(db.DefaultContext).ID(s.ID).Cols("writes_paused").Update(&repo_model.ProjectSnapshot{WritesPaused: true})
+		require.NoError(t, err)
+		var list []*api.ProjectSnapshot
+		DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/api/v1/admin/projects/%d/snapshots", group.ID)).AddTokenAuth(adminToken), http.StatusOK), &list)
+		require.Len(t, list, 1)
+		assert.True(t, list[0].WritesPaused)
+		resp = adminSession.MakeRequest(t, NewRequest(t, "GET", page), http.StatusOK)
+		assert.Contains(t, resp.Body.String(), "writes paused")
 	})
 }
 

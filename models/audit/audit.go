@@ -123,6 +123,8 @@ var Fields = map[string][]string{
 	"upload":            {"kind", "op", "bytes", "object"},
 	"dependency_search": {"kind", "ecosystem", "name", "advisory", "owner", "state", "total"},
 	"secret_pattern":    {"name", "pattern_sha256", "keyword_count", "previous_name", "previous_pattern_sha256"},
+	"issue_type":        {"name", "icon", "color", "counts"},
+	"issue_field":       {"name", "type", "options", "counts"},
 	"dependency_export": {"kind", "format", "ecosystem", "name", "version", "range", "direct", "advisory", "owner", "project", "state", "severity", "count"},
 	"secret_export":     {"kind", "format", "state", "reason", "type", "owner", "project", "q", "count"},
 	"download":          {"kind", "bytes", "object"},
@@ -141,6 +143,10 @@ var Fields = map[string][]string{
 		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id", "placeholder",
 		"allow_git_hook", "allow_import_local", "max_repo_creation", "personal_repo_size_limit", "category_id",
 	},
+	"backup_policy": {
+		"name", "schedule", "profile", "prefix", "tier", "keep_runs", "keep_days", "enabled", "repo_ids", "org_ids",
+		"run_id", "status", "trigger", "bytes", "reasons", "counts", "pruned",
+	},
 	"instance":     {"version", "config_sha256"},
 	"login_source": {"name", "type", "is_active", "is_sync_enabled", "config_changed", "counts"},
 	"user_group": {
@@ -153,6 +159,10 @@ var Fields = map[string][]string{
 		"maintenance.state", "ip_allowlist.state", "oauth2.app_policy", "webhook.types", "repository.unit_policy",
 		"repository.personal_repos", "repository.default_branch_protection", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
 		"secret_scanning.enabled", "secret_scanning.config",
+	},
+	"ai": {
+		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
+		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
 	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
@@ -183,7 +193,7 @@ var Fields = map[string][]string{
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
 	"tag":                {"name", "commit"},
-	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id"},
+	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause"},
 	"queue":              {"name"},
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},

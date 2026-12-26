@@ -109,6 +109,7 @@ Some changes must never run twice at once for the same object, because they work
 | `bitbucket_import_<organization ID>` | a Bitbucket import runs into an organization (a second one is refused) |
 | `saml_assertion_<source ID>_<hash>`, `saml_logout_<source ID>_<hash>` | a SAML assertion or logout request ID is checked and marked as used (a concurrent second use is refused as a replay) |
 | `secret_poster_notices_<user ID>_<day>` | the daily count of secret alert mails to a poster is read and raised |
+| `ai_stream_<user ID>_<n>` | a user's request to an [AI provider](ai.md) is open (`n` is 0 or 1: at most two per user over all instances; a third is refused as busy, and a request whose lock is lost is cancelled) |
 | `git_pods_controller` | an instance is the [Git pods](git-pods.md) controller (the others try again every 5 seconds) |
 | `git_pod_scale_<share>` | a change of a share's Git pod replicas and state: a wake, the controller's idle scale-down and repairs ([Git pods](git-pods.md#scale-to-zero-and-wake)) |
 
@@ -193,6 +194,7 @@ Unique queues (`[queue] TYPE = redis`, and the in-process channel queue the same
 | scheduled tasks | `services/cron` | global locks `cron_tick_`, `cron_` (#693) |
 | repository bundles and restore from them | `services/repobundle` | bundles are written by the cron task `repo_bundles` (its `cron_` locks); a restore fills the target under its write lock `repo_write_` and creates a missing target like any new repository (unique name) |
 | off-cluster copies of repository bundles | `services/repobundle` | `TryLock` on `repo_bundle_offcluster_<bundle id>`; a busy copy goes back to the queue, and the row is written only after the copy (a repeated copy is a new blob version) |
+| backup policy runs | `services/backup/run.go` | `TryLock` on `backup_policy_<policy id>` for the whole run (a run that finds it held is skipped, `ErrRunning`); the scheduled tick is claimed with `UPDATE backup_policy … WHERE next_run_unix = <read>`, so one instance queues it |
 | runner task fetch | `routers/api/actions/runner` | global lock `runner_fetch_` (#693) |
 | Maven and Arch package writes | `services/packages` | global locks (#693) |
 | webhook delivery | `models/webhook/hooktask.go:189` | database: `UPDATE … WHERE is_delivered = false`, only one instance delivers |

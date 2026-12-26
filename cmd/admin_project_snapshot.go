@@ -32,7 +32,11 @@ func subcmdProjectSnapshot() *cli.Command {
 			Usage:  "Take a snapshot of a project's share now",
 			Before: noDanglingArgs,
 			Action: runProjectSnapshot("take"),
-			Flags:  []cli.Flag{&cli.Int64Flag{Name: "project-id", Usage: "The project's ID", Required: true}, doer},
+			Flags: []cli.Flag{
+				&cli.Int64Flag{Name: "project-id", Usage: "The project's ID", Required: true},
+				&cli.BoolFlag{Name: "pause-writes", Usage: "Pause the writes of every repository of the project for the snapshot, so all are at one consistent point; refused when they can't be paused within [backups] PROJECT_SNAPSHOT_WRITE_PAUSE (5s when off)"},
+				doer,
+			},
 		}, {
 			Name:   "delete",
 			Usage:  "Delete a snapshot",
@@ -72,6 +76,9 @@ func runProjectSnapshotList(ctx context.Context, c *cli.Command) error {
 		if len(s.PurgedRepoIDs) > 0 {
 			line += fmt.Sprintf(", purged repositories %v (never restored from it)", s.PurgedRepoIDs)
 		}
+		if s.WritesPaused {
+			line += ", writes paused"
+		}
 		if _, err := fmt.Fprintln(c.Root().Writer, line); err != nil {
 			return err
 		}
@@ -87,6 +94,7 @@ func runProjectSnapshot(action string) cli.ActionFunc {
 		text, extra := private.ProjectSnapshot(ctx, private.ProjectSnapshotParams{
 			Action: action, Doer: c.String("doer"), ProjectID: c.Int64("project-id"), SnapshotID: c.Int64("id"),
 			NewProject: c.String("new-project"), DryRun: c.Bool("dry-run"), Wikis: c.Bool("wikis"),
+			PauseWrites: c.Bool("pause-writes"),
 		})
 		if extra.HasError() {
 			return errors.New(extra.UserMsg)

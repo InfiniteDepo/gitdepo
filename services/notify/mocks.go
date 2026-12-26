@@ -1323,6 +1323,58 @@ func (_c *MockNotifier_IssueChangeTitle_Call) RunAndReturn(run func(ctx context.
 	return _c
 }
 
+// IssueChangeTypeFields provides a mock function for the type MockNotifier
+func (_mock *MockNotifier) IssueChangeTypeFields(ctx context.Context, doer *user.User, issue *issues.Issue) {
+	_mock.Called(ctx, doer, issue)
+	return
+}
+
+// MockNotifier_IssueChangeTypeFields_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IssueChangeTypeFields'
+type MockNotifier_IssueChangeTypeFields_Call struct {
+	*mock.Call
+}
+
+// IssueChangeTypeFields is a helper method to define mock.On call
+//   - ctx context.Context
+//   - doer *user.User
+//   - issue *issues.Issue
+func (_e *MockNotifier_Expecter) IssueChangeTypeFields(ctx, doer, issue any) *MockNotifier_IssueChangeTypeFields_Call {
+	return &MockNotifier_IssueChangeTypeFields_Call{Call: _e.mock.On("IssueChangeTypeFields", ctx, doer, issue)}
+}
+
+func (_c *MockNotifier_IssueChangeTypeFields_Call) Run(run func(ctx context.Context, doer *user.User, issue *issues.Issue)) *MockNotifier_IssueChangeTypeFields_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 *user.User
+		if args[1] != nil {
+			arg1 = args[1].(*user.User)
+		}
+		var arg2 *issues.Issue
+		if args[2] != nil {
+			arg2 = args[2].(*issues.Issue)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockNotifier_IssueChangeTypeFields_Call) Return() *MockNotifier_IssueChangeTypeFields_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockNotifier_IssueChangeTypeFields_Call) RunAndReturn(run func(ctx context.Context, doer *user.User, issue *issues.Issue)) *MockNotifier_IssueChangeTypeFields_Call {
+	_c.Run(run)
+	return _c
+}
+
 // IssueClearLabels provides a mock function for the type MockNotifier
 func (_mock *MockNotifier) IssueClearLabels(ctx context.Context, doer *user.User, issue *issues.Issue) {
 	_mock.Called(ctx, doer, issue)

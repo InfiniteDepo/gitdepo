@@ -1,1 +1,2 @@
-<a class="avatar"{{if gt .user.ID 0}} href="{{.user.HomeLink}}"{{end}}>{{ctx.AvatarUtils.Avatar .user}}</a>
+{{/* the name is shown next to the avatar, except where "named" is set: then the link carries it */}}
+<a class="avatar"{{if gt .user.ID 0}} href="{{.user.HomeLink}}"{{end}}{{if .named}} aria-label="{{.user.GetDisplayName}}"{{else}} role="presentation" aria-hidden="true" tabindex="-1"{{end}}>{{ctx.AvatarUtils.Avatar .user}}</a>
