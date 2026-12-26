@@ -45,6 +45,18 @@ type AccessToken struct {
 	RotatedBy string `json:"rotated_by,omitempty"`
 	// Whether it rotated itself last
 	RotatedBySelf bool `json:"rotated_by_self,omitempty"`
+	// Whether a token of an organization or a project is an agent: an automated agent's own identity, with a
+	// required expiry of at most 365 days
+	Agent bool `json:"agent,omitempty"`
+	// Whether the token is disabled: it grants nothing until it is enabled again
+	Disabled bool `json:"disabled,omitempty"`
+	// When it was disabled, omitted unless disabled
+	// swagger:strfmt date-time
+	DisabledAt *time.Time `json:"disabled_at,omitempty"`
+	// The login of who disabled it, omitted unless disabled
+	DisabledBy string `json:"disabled_by,omitempty"`
+	// The client addresses and prefixes the token may be used from, omitted for any address
+	AllowedIPs []string `json:"allowed_ips,omitempty"`
 }
 
 // AccessTokenList represents a list of API access token.
@@ -88,6 +100,23 @@ type CreateOwnedAccessTokenOption struct {
 	Description string `json:"description" binding:"MaxSize(255)"`
 	// Let the token rotate itself with POST /tokens/self/rotate
 	SelfRotate bool `json:"self_rotate"`
+	// Organization and project tokens only: mark the token as an agent (an automated agent's own identity). An agent
+	// token needs an expiry of at most 365 days from today.
+	Agent bool `json:"agent"`
+	// Client addresses or prefixes (e.g. "203.0.113.7", "10.0.0.0/8", "2001:db8::/32") the token may be used from,
+	// at most 64; omitted or empty allows any address. A request whose client address is unknown or ambiguous is
+	// refused when a list is set.
+	AllowedIPs []string `json:"allowed_ips"`
+}
+
+// EditOwnedAccessTokenOption options to change an access token of an organization, a project or a repository
+// swagger:model EditOwnedAccessTokenOption
+type EditOwnedAccessTokenOption struct {
+	// Disable (true) or enable again (false) the token; omitted leaves it as it is
+	Disabled *bool `json:"disabled"`
+	// Replace the client addresses or prefixes the token may be used from; an empty list allows any address, omitted
+	// leaves the list as it is
+	AllowedIPs *[]string `json:"allowed_ips"`
 }
 
 // RotateOwnedAccessTokenOption options to rotate an access token of an organization, a project or a repository

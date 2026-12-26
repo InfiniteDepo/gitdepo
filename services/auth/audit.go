@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/organization"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
@@ -65,6 +66,17 @@ func RecordRefusal(ctx context.Context, reason string, ownerID, subject int64, k
 		Action: "auth.refused", Result: audit_model.ResultRefused, OwnerID: ownerID, SubjectUserID: subject,
 		TargetType: "refusal", TargetID: subject, Data: data,
 	}, reason+"|"+key)
+}
+
+// RecordTokenRefused records, aggregated per token, reason and client address (an IPv6 /48), that the access token id
+// was refused after it matched: it is disabled ("token_disabled") or used from outside its IP allow-list
+// ("ip_not_allowed"). The entry has the owner, project and repository of the token's own entries.
+func RecordTokenRefused(ctx context.Context, reason string, token auth_model.TokenRef) {
+	audit_model.RecordAggregated(ctx, audit_model.Event{
+		Action: "auth.refused", Result: audit_model.ResultRefused, TargetType: audit_model.CredentialAccessToken,
+		OwnerID: token.OwnerID, GroupID: token.GroupID, RepoID: token.RepoID,
+		TargetID: token.ID, TargetName: token.Name, Data: map[string]any{"reason": reason},
+	}, reason+"|"+strconv.FormatInt(token.ID, 10)+"|"+ActorIPKey(ctx, 48))
 }
 
 // RecordConnectionRefused records, aggregated per rate limit class and client address (an IPv6 /64), that the rate
