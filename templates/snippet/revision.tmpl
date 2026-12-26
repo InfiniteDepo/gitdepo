@@ -1,0 +1,21 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content snippet revision">
+	<div class="ui container">
+		{{template "snippet/header" .}}
+		<h4 class="ui top attached header tw-flex tw-justify-between">
+			<span>{{.Commit.Summary}}</span>
+			<a class="ui sha label" href="{{.Snippet.Link}}?rev={{.Commit.ID}}">{{ShortSha .Commit.ID.String}}</a>
+		</h4>
+		<div class="ui bottom attached table unstackable segment">
+			<div class="file-view code-view" id="snippet-diff">
+				<table><tbody>
+					{{range .DiffLines}}
+						<tr><td class="lines-code chroma"><code class="code-inner">{{.}}</code></td></tr>
+					{{end}}
+				</tbody></table>
+			</div>
+		</div>
+		{{if .DiffCut}}<p class="text grey">{{ctx.Locale.Tr "snippets.diff_cut"}}</p>{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

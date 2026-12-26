@@ -112,3 +112,65 @@ func RestoreRepoBundle(ctx *context.APIContext) {
 		ctx.Error(http.StatusInternalServerError, "Restore", err)
 	}
 }
+
+// RestoreProjectRepoBundles restores a project's repositories from their backup bundles
+func RestoreProjectRepoBundles(ctx *context.APIContext) {
+	// swagger:operation POST /admin/repo-bundles/restore-project admin adminRestoreProjectRepoBundles
+	// ---
+	// summary: Restore every repository of a project from its backup bundles, deleted ones too
+	// description: Each repository goes back into its current project. An existing one is restored only if it is still in the project (one that moved elsewhere is never moved back); a deleted one is created again (private) in the project, or in target_project_id when the project is gone or the bundle doesn't record it. Every chosen chain is checked (checksum and git bundle verify) before any repository is changed. An existing repository with branches or tags is skipped unless force is set. With dry_run, the report shows what would happen and nothing changes. LFS objects, the wiki, issues and pull requests are not in the bundles.
+	// consumes:
+	// - application/json
+	// produces:
+	// - application/json
+	// parameters:
+	// - name: body
+	//   in: body
+	//   schema:
+	//     "$ref": "#/definitions/RestoreProjectRepoBundlesOption"
+	// responses:
+	//   "200":
+	//     "$ref": "#/responses/ProjectRepoBundleRestoreReport"
+	//   "403":
+	//     "$ref": "#/responses/forbidden"
+	//   "404":
+	//     "$ref": "#/responses/notFound"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
+	form := web.GetForm(ctx).(*api.RestoreProjectRepoBundlesOption)
+	opts := repobundle.ProjectRestoreOptions{
+		GroupID: form.ProjectID, TargetGroupID: form.TargetProjectID, Force: form.Force, DryRun: form.DryRun,
+	}
+	if form.At != nil {
+		opts.At = timeutil.TimeStamp(form.At.Unix())
+	}
+	report, err := repobundle.RestoreProject(ctx, ctx.Doer(), opts)
+	switch {
+	case err == nil:
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden, "", err)
+		return
+	case errors.Is(err, util.ErrNotExist):
+		ctx.NotFound(err)
+		return
+	case errors.Is(err, util.ErrInvalidArgument), repobundle.IsErrCorrupt(err), repo_model.IsErrRepoAlreadyExist(err):
+		ctx.Error(http.StatusUnprocessableEntity, "", err)
+		return
+	default:
+		ctx.Error(http.StatusInternalServerError, "RestoreProject", err)
+		return
+	}
+	res := &api.ProjectRepoBundleRestoreReport{DryRun: report.DryRun, Repos: make([]*api.ProjectRepoBundleRestore, len(report.Repos))}
+	for i, e := range report.Repos {
+		res.Repos[i] = &api.ProjectRepoBundleRestore{
+			RepoID: e.RepoID, RepoName: e.RepoName, BundleID: e.BundleID, TargetProjectID: e.TargetGroupID,
+			Target: e.Target, Action: e.Action, Reason: e.Reason, NewRepoID: e.NewRepoID, Done: e.Done,
+			RefusesRun: e.RefusesRun,
+		}
+		if e.BundleID != 0 {
+			created := e.BundleCreated.AsTime()
+			res.Repos[i].BundleCreated = &created
+		}
+	}
+	ctx.JSON(http.StatusOK, res)
+}

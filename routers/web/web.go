@@ -49,6 +49,7 @@ import (
 	shared_actions "forgejo.org/routers/web/shared/actions"
 	"forgejo.org/routers/web/shared/project"
 	shared_security "forgejo.org/routers/web/shared/security"
+	"forgejo.org/routers/web/snippet"
 	"forgejo.org/routers/web/user"
 	user_setting "forgejo.org/routers/web/user/setting"
 	"forgejo.org/routers/web/user/setting/security"
@@ -721,7 +722,9 @@ func registerRoutes(m *web.Route) {
 			}
 		}, explore.Code)
 		m.Get("/topics/search", explore.TopicSearch)
+		m.Get("/snippets", snippet.Enabled, snippet.Explore)
 	}, ignExploreSignIn)
+	m.Combo("/-/snippets/new", reqSignIn, snippet.Enabled).Get(snippet.New).Post(snippet.NewPost)
 	m.Group("/issues", func() {
 		m.Get("", user.Issues)
 		m.Get("/search", repo.SearchIssues)
@@ -982,6 +985,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/ai").Get(admin.AI).Post(admin.AIPost)
+		m.Post("/ai/test/{role}", admin.AITest)
 		m.Group("/log-shipping", func() {
 			m.Get("", admin.LogShipping)
 			m.Post("/destinations", admin.LogShippingPost)
@@ -1289,6 +1294,8 @@ func registerRoutes(m *web.Route) {
 				m.Post("/tokens/new", org_setting.AccessTokenNew)
 				m.Post("/tokens/rotate", org_setting.AccessTokenRotate)
 				m.Post("/tokens/delete", org_setting.AccessTokenDelete)
+				m.Post("/tokens/disable", org_setting.AccessTokenDisable)
+				m.Post("/tokens/enable", org_setting.AccessTokenEnable)
 			})
 			m.Group("/branches", func() {
 				m.Combo("/edit").Get(org_setting.SettingsProtectedBranch).
@@ -1367,6 +1374,7 @@ func registerRoutes(m *web.Route) {
 					Post(web.Bind(forms.UpdateOrgSettingForm{}), org.SettingsPost)
 				m.Post("/avatar", web.Bind(forms.AvatarForm{}), org.SettingsAvatar)
 				m.Post("/avatar/delete", org.SettingsDeleteAvatar)
+				m.Post("/pull_request_template_lock", org.PullRequestTemplateLockPost)
 				m.Group("/applications", func() {
 					m.Get("", org.Applications)
 					m.Post("/oauth2", web.Bind(forms.EditOAuth2ApplicationForm{}), org.OAuthApplicationsPost)
@@ -1388,6 +1396,14 @@ func registerRoutes(m *web.Route) {
 						m.Post("/replay/{uuid}", repo_setting.WebhookReplay)
 					})
 				}, webhooksEnabled)
+
+				m.Group("/issue_types", func() {
+					m.Get("", org.IssueTypes)
+					m.Post("/type", org.IssueTypePost)
+					m.Post("/type/delete", org.IssueTypeDelete)
+					m.Post("/field", org.IssueFieldPost)
+					m.Post("/field/delete", org.IssueFieldDelete)
+				})
 
 				m.Group("/labels", func() {
 					m.Get("", org.RetrieveLabels, org.Labels)
@@ -1455,6 +1471,8 @@ func registerRoutes(m *web.Route) {
 					m.Post("/tokens/new", org_setting.AccessTokenNew)
 					m.Post("/tokens/rotate", org_setting.AccessTokenRotate)
 					m.Post("/tokens/delete", org_setting.AccessTokenDelete)
+					m.Post("/tokens/disable", org_setting.AccessTokenDisable)
+					m.Post("/tokens/enable", org_setting.AccessTokenEnable)
 				})
 				m.Group("/redirects", func() {
 					m.Get("", org.Redirects)
@@ -1562,7 +1580,21 @@ func registerRoutes(m *web.Route) {
 		m.Group("", func() {
 			m.Get("/code", user.CodeSearch)
 		}, reqUnitAccess(unit.TypeCode, perm.AccessModeRead, false), individualPermsChecker)
-	}, ignSignIn, context.UserAssignmentWeb(), context.OrgAssignment()) // for "/{username}/-" (packages, projects, code)
+
+		m.Group("/snippets", func() {
+			m.Get("", snippet.List)
+			m.Group("/{id}", func() {
+				m.Get("", snippet.View)
+				m.Get("/raw/{sha}/{filename}", snippet.Raw)
+				m.Get("/revisions", snippet.History)
+				m.Get("/revisions/{sha}", snippet.Revision)
+				m.Group("", func() {
+					m.Combo("/edit").Get(snippet.Edit).Post(snippet.EditPost)
+					m.Post("/delete", snippet.DeletePost)
+				}, reqSignIn, snippet.MustWrite)
+			}, snippet.Assignment)
+		}, snippet.Enabled, individualPermsChecker)
+	}, ignSignIn, context.UserAssignmentWeb(), context.OrgAssignment()) // for "/{username}/-" (packages, projects, code, snippets)
 
 	m.Group("/{username}/{reponame}", func() {
 		m.Group("/settings", func() {
@@ -1652,6 +1684,8 @@ func registerRoutes(m *web.Route) {
 				m.Post("/tokens/new", repo_setting.AccessTokenNew)
 				m.Post("/tokens/rotate", repo_setting.AccessTokenRotate)
 				m.Post("/tokens/delete", repo_setting.AccessTokenDelete)
+				m.Post("/tokens/disable", repo_setting.AccessTokenDisable)
+				m.Post("/tokens/enable", repo_setting.AccessTokenEnable)
 			})
 
 			m.Group("/lfs", func() {
@@ -1751,6 +1785,7 @@ func registerRoutes(m *web.Route) {
 				m.Post("/action-user-trust", reqRepoActionsReader, actions.MustEnableActions, reqRepoDelegateActionTrust, repo.UpdateTrustWithPullRequestActions)
 				m.Post("/content", repo.UpdateIssueContent)
 				m.Post("/deadline", web.Bind(structs.EditDeadlineOption{}), repo.UpdateIssueDeadline)
+				m.Post("/type_fields", repo.UpdateIssueTypeFields)
 				m.Post("/watch", repo.IssueWatch)
 				m.Post("/ref", repo.UpdateIssueRef)
 				m.Post("/pin", reqRepoAdmin, repo.IssuePinOrUnpin)
@@ -2332,6 +2367,12 @@ func registerGitRoutes(m *web.Route) {
 	m.Group("/{username}/{groupname}/{reponame}", func() {
 		gitHTTPRouters(m, context.UserAssignmentWeb())
 	})
+	// a snippet (smart HTTP only)
+	m.Group("/{username}/-/snippets/{id}.git", func() {
+		m.Methods("POST,OPTIONS", "/git-upload-pack", repo.SnippetUploadPack)
+		m.Methods("POST,OPTIONS", "/git-receive-pack", repo.SnippetReceivePack)
+		m.Methods("GET,OPTIONS", "/info/refs", repo.SnippetInfoRefs)
+	}, ignoreCSRF, requireSignIn, repo.HTTPGitEnabledHandler, repo.CorsHandler(), context.UserAssignmentWeb())
 	// a repository imported from Bitbucket, at its Bitbucket clone path
 	m.Group("/scm/{bitbucketkey}/{reponame}", func() {
 		gitHTTPRouters(m)

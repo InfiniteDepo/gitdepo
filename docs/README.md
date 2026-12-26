@@ -16,6 +16,8 @@
 - [`default-branch-protection.md`](default-branch-protection.md): the protection of the default branch of new repositories, its site and organization settings, and who can relax it.
 - [`web-ide.md`](web-ide.md): the Web IDE, its settings, how it is built and deployed, and its Content Security Policy.
 - [`code-search.md`](code-search.md): the code indexers, how deleted, trashed and moved repositories leave the index, and the admin reindex and purge actions.
+- [`semantic-and-ai-search.md`](semantic-and-ai-search.md): design of AI search, repository chat and semantic code search (#561, #562), for review.
+- [`ai.md`](ai.md): the AI provider settings (Site administration → AI) and how requests to providers are sent.
 - [`search-engines.md`](search-engines.md): canonical URLs, structured data, robots.txt, sitemap and llms.txt for search engines and AI assistants.
 - [`releases.md`](releases.md): the release on every merge to develop, calendar versions and image tags.
 - [`git-cache.md`](git-cache.md): the local disk cache of clone and fetch packs (`[git.cache]`), its metrics and purge command.

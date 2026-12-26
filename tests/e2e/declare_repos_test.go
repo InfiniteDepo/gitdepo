@@ -104,6 +104,17 @@ func DeclareGitRepos(t *testing.T) {
 		_, err := db.Exec(db.DefaultContext, "UPDATE repository SET original_service_type = ? WHERE id = ?", api.BitbucketDataCenterService, repo.ID)
 		require.NoError(t, err)
 	})
+	// code search facets (code-search-facets.test.e2e.ts): one word in two languages, and a private copy
+	// that an anonymous search must not find, also when named with repo:
+	codeSearchFiles := []FileChanges{
+		{Filename: "notes.md", Versions: []string{"# zebrafacet\n"}},
+		{Filename: "main.go", Versions: []string{"package main\n\n// zebrafacet\nfunc main() {}\n"}},
+	}
+	newRepo(t, 11, "code-search-facets", nil, codeSearchFiles, nil)
+	newRepo(t, 11, "code-search-facets-private", nil, codeSearchFiles, func(_ *user_model.User, repo *repo_model.Repository) {
+		_, err := db.Exec(db.DefaultContext, "UPDATE repository SET is_private = ? WHERE id = ?", true, repo.ID)
+		require.NoError(t, err)
+	})
 	// the Dependencies page (dependencies.test.e2e.ts): a stored scan of the head, as a push to the default branch would
 	// leave. They belong to user11, not to user2: more user2 repositories push others off the first page of the
 	// repository pickers (user-settings.test.e2e.ts).

@@ -50,6 +50,9 @@ var GitPods = struct {
 	// AutoscaleMaxReplicas > 1 adds a HorizontalPodAutoscaler per share, from 1 to this many pods on CPU (0: none)
 	AutoscaleMaxReplicas int
 	AutoscaleCPUPercent  int
+	// MaxOperations is how many of the main instances' operations (archives, diffs) a Git pod runs at once; more
+	// are answered 503 and run in the main instance, so they never queue up behind each other or slow pushes down
+	MaxOperations int
 	// Resources of a Git pod's container, as Kubernetes takes them: {"requests": {"cpu": "100m"}, "limits": {...}}
 	Resources map[string]map[string]string
 }{
@@ -101,12 +104,16 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	}
 	GitPods.AutoscaleMaxReplicas = sec.Key("AUTOSCALE_MAX_REPLICAS").MustInt(0)
 	GitPods.AutoscaleCPUPercent = sec.Key("AUTOSCALE_CPU_PERCENT").MustInt(80)
+	GitPods.MaxOperations = sec.Key("MAX_OPERATIONS").MustInt(4)
 	GitPods.Resources = map[string]map[string]string{"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
 	if raw := sec.Key("RESOURCES").String(); raw != "" {
 		GitPods.Resources = nil
 		if err := json.Unmarshal([]byte(raw), &GitPods.Resources); err != nil {
 			return fmt.Errorf("[git_pods] RESOURCES must be JSON like {\"requests\": {\"cpu\": \"100m\"}}: %w", err)
 		}
+	}
+	if GitPods.MaxOperations < 1 || GitPods.MaxOperations > 256 {
+		return errors.New("[git_pods] MAX_OPERATIONS must be 1 to 256")
 	}
 	if !GitPods.Enabled {
 		return nil

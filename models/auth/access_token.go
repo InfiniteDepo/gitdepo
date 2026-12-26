@@ -118,6 +118,13 @@ type AccessToken struct {
 	RevokedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0 INDEX"`
 	RevokedByID int64              `xorm:"NOT NULL DEFAULT 0"`
 
+	// An agent is a token of an organization or a project that an automated agent acts with (access_token_agent.go).
+	// Any token that isn't a personal one can be disabled (and enabled again) and limited to client addresses.
+	IsAgent      bool               `xorm:"NOT NULL DEFAULT false"`
+	DisabledUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
+	DisabledByID int64              `xorm:"NOT NULL DEFAULT 0"`
+	AllowedIPs   string             `xorm:"'allowed_ips' TEXT"` // comma-separated prefixes, "" = any address
+
 	ResourceAllRepos bool `xorm:"NOT NULL DEFAULT TRUE"` // flag for whether AccessTokenResourceRepo instances will limit the resources this access token can access (false) or won't limit them (true).
 }
 
@@ -177,6 +184,8 @@ func accessTokenFields(t *AccessToken, repoIDs []int64) map[string]any {
 		fields["mode"] = t.Mode.String()
 		fields["description"] = t.Description
 		fields["self_rotate"] = t.SelfRotate
+		fields["agent"] = t.IsAgent
+		fields["allowed_ips"] = t.AllowedIPList()
 	}
 	return fields
 }
@@ -184,22 +193,18 @@ func accessTokenFields(t *AccessToken, repoIDs []int64) map[string]any {
 // recordAccessToken records a change of the token in the audit log. The token's owner is read from the row, never
 // from the doer, who may be an admin acting for the owner.
 func recordAccessToken(ctx context.Context, verb string, t *AccessToken, data map[string]any) error {
-	e := audit_model.Event{
+	ref := t.Ref()
+	return audit_model.RecordCredential(ctx, audit_model.Event{
 		Action:        "credential.access_token." + verb,
-		OwnerID:       t.UID,
+		OwnerID:       ref.OwnerID,
+		GroupID:       ref.GroupID,
+		RepoID:        ref.RepoID,
 		SubjectUserID: t.UID,
 		TargetType:    "access_token",
 		TargetID:      t.ID,
 		TargetName:    t.Name,
 		Data:          data,
-	}
-	switch t.OwnerType {
-	case AccessTokenOwnerOrg, AccessTokenOwnerProject:
-		e.OwnerID, e.GroupID = t.OwnerID, t.GroupID
-	case AccessTokenOwnerRepo:
-		e.OwnerID, e.RepoID = 0, t.OwnerID
-	}
-	return audit_model.RecordCredential(ctx, e)
+	})
 }
 
 func generateAccessToken(t *AccessToken) {
@@ -313,6 +318,9 @@ func GetAccessTokenBySHA(ctx context.Context, token string) (*AccessToken, error
 func checkAccessTokenExpiry(t *AccessToken) (*AccessToken, error) {
 	if t.IsRevoked() {
 		return nil, ErrAccessTokenNotExist{}
+	}
+	if t.IsDisabled() {
+		return nil, ErrAccessTokenDisabled{t.Ref()}
 	}
 	if t.IsExpired() {
 		return nil, ErrAccessTokenExpired{ID: t.ID, UID: t.UID, Name: t.Name, Expires: t.ExpiresUnix}

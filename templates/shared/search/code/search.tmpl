@@ -17,6 +17,12 @@
 		</select>
 	{{end}}
 </form>
+{{if not .CodeIndexerDisabled}}<p class="help tw-mt-1">{{ctx.Locale.Tr "search.code_search_syntax"}}</p>{{end}}
+{{if .CodeSearchIgnored}}
+	<div class="ui warning message tw-mt-2 code-search-ignored">
+		<p>{{ctx.Locale.Tr "search.code_search_ignored" .CodeSearchIgnored}}</p>
+	</div>
+{{end}}
 {{if .CodeSearchError}}
 	<div class="ui error message tw-mt-2">
 		<p>{{.CodeSearchError}}</p>

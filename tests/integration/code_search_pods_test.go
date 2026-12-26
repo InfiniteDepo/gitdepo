@@ -168,28 +168,7 @@ func TestCodeSearchContentRoute(t *testing.T) {
 // old one; a refused action records nothing.
 func TestCodeSearchIndexSetsAdmin(t *testing.T) {
 	defer tests.PrepareTestEnv(t)()
-	defer test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true)()
-	codesearch.ReadableCache.Purge()
-	t.Cleanup(codesearch.ReadableCache.Purge)
-
-	pod := func() string {
-		idx := bleve.NewIndexer(t.TempDir())
-		_, err := idx.Init(t.Context())
-		require.NoError(t, err)
-		t.Cleanup(idx.Close)
-		srv := httptest.NewServer(code_indexer.PodHandler(idx))
-		t.Cleanup(srv.Close)
-		return srv.URL
-	}
-	content := httptest.NewServer(code_indexer.ContentHandler())
-	t.Cleanup(content.Close)
-	defer test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{pod()})()
-	defer test.MockVariableValue(&setting.Indexer.RepoSearchPodsGreen, []string{pod()})()
-	defer test.MockVariableValue(&setting.Indexer.RepoContentURL, content.URL)()
-
-	// most fixture repositories have no git data, which would keep the rebuild pending: index two of them
-	_, err := db.Exec(db.DefaultContext, "UPDATE repository SET is_empty = ? WHERE id NOT IN (1, 2)", true)
-	require.NoError(t, err)
+	twoCodeIndexSets(t)
 
 	session := loginUser(t, "user1")
 	state := func(set string) string {
@@ -262,4 +241,32 @@ func TestCodeSearchIndexSetsAdmin(t *testing.T) {
 
 	user2 := loginUser(t, "user2")
 	user2.MakeRequest(t, NewRequest(t, "POST", "/admin/monitor/code_search/sets/blue/rebuild"), http.StatusForbidden)
+}
+
+// twoCodeIndexSets turns code search on with a blue and a green set of one bleve search pod each, and leaves only
+// repositories 1 and 2 with git data to index.
+func twoCodeIndexSets(t *testing.T) {
+	t.Helper()
+	t.Cleanup(test.MockVariableValue(&setting.Indexer.RepoIndexerEnabled, true))
+	codesearch.ReadableCache.Purge()
+	t.Cleanup(codesearch.ReadableCache.Purge)
+
+	pod := func() string {
+		idx := bleve.NewIndexer(t.TempDir())
+		_, err := idx.Init(t.Context())
+		require.NoError(t, err)
+		t.Cleanup(idx.Close)
+		srv := httptest.NewServer(code_indexer.PodHandler(idx))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	content := httptest.NewServer(code_indexer.ContentHandler())
+	t.Cleanup(content.Close)
+	t.Cleanup(test.MockVariableValue(&setting.Indexer.RepoSearchPods, []string{pod()}))
+	t.Cleanup(test.MockVariableValue(&setting.Indexer.RepoSearchPodsGreen, []string{pod()}))
+	t.Cleanup(test.MockVariableValue(&setting.Indexer.RepoContentURL, content.URL))
+
+	// most fixture repositories have no git data, which would keep the rebuild pending: index two of them
+	_, err := db.Exec(db.DefaultContext, "UPDATE repository SET is_empty = ? WHERE id NOT IN (1, 2)", true)
+	require.NoError(t, err)
 }

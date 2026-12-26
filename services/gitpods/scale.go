@@ -138,6 +138,14 @@ func touchInFlight(ctx context.Context) {
 // and never reads the request). Without Git pods (none yet, no volume, the state can't be read) git runs on the main
 // instances' own mount. A wake that fails or times out wraps gitpod.ErrUnavailable. done ends the request.
 func Use(ctx context.Context, share string) (inPod bool, done func(), err error) {
+	return use(ctx, share, true)
+}
+
+func init() {
+	gitpod.Use = use // the main instances' own git operations (gitpod.RunOp) ask through it
+}
+
+func use(ctx context.Context, share string, mayWake bool) (inPod bool, done func(), err error) {
 	activity.Lock()
 	activity.inFlight[share]++
 	activity.Unlock()
@@ -159,6 +167,9 @@ func Use(ctx context.Context, share string) (inPod bool, done func(), err error)
 	}
 	if row.State == repo_model.GitPodReady {
 		return true, done, nil
+	}
+	if !mayWake {
+		return false, done, nil
 	}
 	if err := wake(ctx, share); err != nil {
 		if errors.Is(err, errNoPods) {

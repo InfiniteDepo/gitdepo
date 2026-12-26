@@ -40,6 +40,7 @@ type IssuesOptions struct { //nolint
 	IsClosed           optional.Option[bool]
 	IsPull             optional.Option[bool]
 	LabelIDs           []int64
+	TypeID             int64 // issue type, 0 = any
 	IncludedLabelNames []string
 	ExcludedLabelNames []string
 	IncludeMilestones  []string
@@ -300,6 +301,10 @@ func applyConditions(sess *xorm.Session, opts *IssuesOptions, unitCond builder.C
 	}
 
 	applyLabelsCondition(sess, opts)
+
+	if opts.TypeID != 0 {
+		sess.And("issue.type_id = ?", opts.TypeID)
+	}
 
 	if opts.User != nil {
 		cond := issuePullAccessibleRepoCond("issue.repo_id", opts.User.ID, opts.Org, opts.Team, opts.IsPull.ValueOrZeroValue())

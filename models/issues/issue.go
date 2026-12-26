@@ -106,6 +106,9 @@ type Issue struct {
 	Milestone         *Milestone             `xorm:"-"`
 	isMilestoneLoaded bool                   `xorm:"-"`
 	Project           *project_model.Project `xorm:"-"`
+	TypeID            int64                  `xorm:"INDEX NOT NULL DEFAULT 0"` // issue_type of the repository's owner
+	Type              *IssueType             `xorm:"-"`
+	FieldValues       []*IssueFieldValue     `xorm:"-"`
 	Priority          int
 	AssigneeID        int64            `xorm:"-"`
 	Assignee          *user_model.User `xorm:"-"`
