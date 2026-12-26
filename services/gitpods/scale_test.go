@@ -460,3 +460,35 @@ func TestAutoscaleLifecycle(t *testing.T) {
 	assert.Empty(t, kube.names(HPAs))
 	assert.Equal(t, 1, kube.replicas["gitdepo-git-p-1"])
 }
+
+// Personal shares scale to zero after PERSONAL_IDLE_TIMEOUT, the others after IDLE_TIMEOUT.
+func TestIdlePersonalShare(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.PersonalIdleTimeout, 15*time.Minute))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{
+		setting.GitPodShareOrgDirect: true, setting.GitPodSharePersonal: true,
+	}))
+	ctx := t.Context()
+	setShare(t, 1, "u-2")
+	setShare(t, 3, "o-3-direct")
+	require.NoError(t, Reconcile(ctx, kube))
+	idleFor(t, "u-2", 20*time.Minute)
+	idleFor(t, "o-3-direct", 20*time.Minute)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "u-2"))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "o-3-direct"), "IDLE_TIMEOUT is 2h")
+	assert.Equal(t, []string{"gitdepo-git-u-2=0"}, kube.scaled())
+
+	// the next request wakes it, like a project share
+	var ready atomic.Bool
+	ready.Store(true)
+	podServer(t, &ready)
+	inPod, done, err := Use(ctx, "u-2")
+	done()
+	require.NoError(t, err)
+	assert.True(t, inPod)
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "u-2"))
+	assert.Equal(t, []string{"gitdepo-git-u-2=0", "gitdepo-git-u-2=1"}, kube.scaled())
+}

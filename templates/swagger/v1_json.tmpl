@@ -41,6 +41,41 @@
         }
       }
     },
+    "/actions/run/test_results": {
+      "post": {
+        "description": "The automatic actions token must be used as the authentication mechanism (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e); other types of tokens cannot be used. The results are stored with the job of the token, which must be still running, and shown in the Tests tab of its run. The request body is the file, at most 8 MiB, sent with \u003ccode\u003eContent-Type: application/xml\u003c/code\u003e, never \u003ccode\u003eapplication/x-www-form-urlencoded\u003c/code\u003e (a form content type is read as a form); a job may upload at most 50 files with at most 50000 test cases and 50 MiB of messages, a run at most 200000 test cases and 200 MiB of messages. Not counted in quotas.\n",
+        "consumes": [
+          "application/xml"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "miscellaneous"
+        ],
+        "summary": "Upload a test result file (JUnit XML) for the job of a token",
+        "operationId": "uploadActionsTestResults",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the file, shown with its results",
+            "name": "name",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ActionTestReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/activitypub/actor": {
       "get": {
         "produces": [
@@ -992,6 +1027,438 @@
         }
       }
     },
+    "/admin/backup/notification-channels": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup notification channels",
+        "operationId": "adminListBackupNotificationChannels",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannelList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a backup notification channel",
+        "operationId": "adminCreateBackupNotificationChannel",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateBackupNotificationChannelOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get a backup notification channel",
+        "operationId": "adminGetBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a backup notification channel and its delivery history",
+        "operationId": "adminDeleteBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change a backup notification channel",
+        "operationId": "adminEditBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditBackupNotificationChannelOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationChannel"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}/deliveries": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the deliveries of a backup notification channel, newest first",
+        "operationId": "adminListBackupNotificationDeliveries",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationDeliveryList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/backup/notification-channels/{id}/test": {
+      "post": {
+        "description": "Sends a \"test\" event now, once, and returns its delivery (status code and class, never the response).",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Send a test notification to a backup notification channel",
+        "operationId": "adminTestBackupNotificationChannel",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the channel",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupNotificationDelivery"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/backup/policies": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the backup policies",
+        "operationId": "adminListBackupPolicies",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupPolicyList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Create a backup policy",
+        "operationId": "adminCreateBackupPolicy",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateBackupPolicyOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/BackupPolicy"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/policies/{name}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Delete a backup policy, its runs and the records of its objects; the objects in its target are kept",
+        "operationId": "adminDeleteBackupPolicy",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change a backup policy",
+        "operationId": "adminEditBackupPolicy",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditBackupPolicyOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupPolicy"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/backup/policies/{name}/runs": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the runs of a backup policy, newest first",
+        "operationId": "adminListBackupRuns",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "description": "the most runs to list (default 50)",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/BackupRunList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Queue a run of a backup policy now; a run that finds the policy running is skipped",
+        "operationId": "adminStartBackupRun",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
     "/admin/code_search": {
       "get": {
         "produces": [
@@ -1065,6 +1532,134 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the index sets of the code search pods",
+        "operationId": "adminListCodeSearchIndexSets",
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSets"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "description": "code search is not enabled"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/empty": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active",
+        "operationId": "adminCodeSearchIndexSetEmpty",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/rebuild": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Empty an index set that isn't active and index every repository into it",
+        "operationId": "adminCodeSearchIndexSetRebuild",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          }
+        }
+      }
+    },
+    "/admin/code_search/sets/{set}/switch": {
+      "post": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Make code search answer from an index set, once it is complete",
+        "operationId": "adminCodeSearchIndexSetSwitch",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the set",
+            "name": "set",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeSearchIndexSet"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
           }
         }
       }
@@ -2128,6 +2723,209 @@
         }
       }
     },
+    "/admin/projects/{id}/restores": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the latest restores (and dry runs) of a project's snapshots, newest first",
+        "operationId": "adminListProjectRestoreRuns",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRestoreRunList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/restores/{run}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Get a restore (or dry run) of a project's snapshot, with its progress and report",
+        "operationId": "adminGetProjectRestoreRun",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the run",
+            "name": "run",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRestoreRun"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/snapshots": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "List the snapshots of a project, newest first",
+        "operationId": "adminListProjectSnapshots",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectSnapshotList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          }
+        }
+      },
+      "post": {
+        "description": "Only a storage provider that takes snapshots (Azure Files) has them; another one answers 422.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Take a snapshot of a project's share now",
+        "operationId": "adminTakeProjectSnapshot",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/ProjectSnapshot"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
+          }
+        }
+      }
+    },
+    "/admin/projects/{id}/snapshots/{snapshot}/restore": {
+      "post": {
+        "description": "Restores the project's repositories (with their wikis when asked for) and the refs of pull requests that still exist, in place or into a new project; an in-place restore of a deleted project is refused (422). Every repository is checked first; a dry run reports what a restore would do and changes nothing. One restore of a project runs at a time (409). Follow the run with GET /admin/projects/{id}/restores/{run}.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Start a restore (or a dry run) of a project snapshot in the background",
+        "operationId": "adminRestoreProjectSnapshot",
+        "parameters": [
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot's project; it may be deleted",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the snapshot",
+            "name": "snapshot",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreProjectSnapshotOption"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/ProjectRestoreRun"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "503": {
+            "description": "the instance is in read-only maintenance mode"
+          }
+        }
+      }
+    },
     "/admin/quota/groups": {
       "get": {
         "produces": [
@@ -2700,6 +3498,45 @@
           },
           "409": {
             "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/admin/repo-bundles/restore-project": {
+      "post": {
+        "description": "Each repository goes back into its current project. An existing one is restored only if it is still in the project (one that moved elsewhere is never moved back); a deleted one is created again (private) in the project, or in target_project_id when the project is gone or the bundle doesn't record it. Every chosen chain is checked (checksum and git bundle verify) before any repository is changed. An existing repository with branches or tags is skipped unless force is set. With dry_run, the report shows what would happen and nothing changes. LFS objects, the wiki, issues and pull requests are not in the bundles.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "admin"
+        ],
+        "summary": "Restore every repository of a project from its backup bundles, deleted ones too",
+        "operationId": "adminRestoreProjectRepoBundles",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/RestoreProjectRepoBundlesOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/ProjectRepoBundleRestoreReport"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
           },
           "422": {
             "$ref": "#/responses/validationError"
@@ -7043,6 +7880,408 @@
         }
       }
     },
+    "/orgs/{org}/issue_fields": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List an organization's issue fields",
+        "operationId": "orgListIssueFields",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueFieldList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an issue field of an organization",
+        "operationId": "orgCreateIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateIssueFieldOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/IssueField"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_fields/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Get an issue field of an organization",
+        "operationId": "orgGetIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueField"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete an issue field of an organization with its values",
+        "operationId": "orgDeleteIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Edit an issue field of an organization. Options, when given, replace the field's options; options left out are deleted with their values.",
+        "operationId": "orgEditIssueField",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue field",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditIssueFieldOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueField"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_types": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "List an organization's issue types",
+        "operationId": "orgListIssueTypes",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueTypeList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "post": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Create an issue type of an organization",
+        "operationId": "orgCreateIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/CreateIssueTypeOption"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "$ref": "#/responses/IssueType"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/issue_types/{id}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Get an issue type of an organization",
+        "operationId": "orgGetIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueType"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organization"
+        ],
+        "summary": "Delete an issue type of an organization; its issues have no type afterwards",
+        "operationId": "orgDeleteIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Edit an issue type of an organization",
+        "operationId": "orgEditIssueType",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the issue type",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditIssueTypeOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/IssueType"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/orgs/{org}/keys": {
       "get": {
         "produces": [
@@ -9443,6 +10682,115 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a project (an agent's too)",
+        "operationId": "orgProjectEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "token_id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/projects/{id}/tokens/{token_id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable an access token of a project",
+        "operationId": "orgProjectDisableAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the project",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "token_id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
       }
     },
     "/orgs/{org}/projects/{id}/tokens/{token_id}/rotate": {
@@ -10291,6 +11639,99 @@
         ],
         "summary": "Delete (revoke) an access token of an organization",
         "operationId": "orgDeleteAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of an organization (an agent's too)",
+        "operationId": "orgEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "name of the organization",
+            "name": "org",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/orgs/{org}/tokens/{id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "organization"
+        ],
+        "summary": "Disable an access token of an organization",
+        "operationId": "orgDisableAccessToken",
         "parameters": [
           {
             "type": "string",
@@ -25728,7 +27169,7 @@
           },
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -27802,6 +29243,113 @@
             "$ref": "#/responses/notFound"
           }
         }
+      },
+      "patch": {
+        "description": "A disabled token grants nothing until it is enabled again. Enabling it or changing its allow-list needs a credential of your own.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Disable, enable or change the IP allow-list of an access token of a repository",
+        "operationId": "repoEditAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditOwnedAccessTokenOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/AccessToken"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/tokens/{id}/disable": {
+      "post": {
+        "description": "A disabled token grants nothing until it is enabled again (PATCH). Unlike enabling, this stays possible while the organization is archived and in read-only maintenance mode.",
+        "tags": [
+          "repository"
+        ],
+        "summary": "Disable an access token of a repository",
+        "operationId": "repoDisableAccessToken",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "id of the token",
+            "name": "id",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
       }
     },
     "/repos/{owner}/{repo}/tokens/{id}/rotate": {
@@ -28815,7 +30363,7 @@
         "parameters": [
           {
             "type": "string",
-            "description": "the search term, at most 256 characters",
+            "description": "the query, at most 256 characters: words, \"quoted text\", /regex/, AND, OR, NOT, parentheses and the filters repo:, -repo:, file:, -file:, lang:, case:yes, branch: and type:file. An indexer that can't search a part leaves it out and names it in the header `X-Search-Ignored` (space-separated).",
             "name": "q",
             "in": "query",
             "required": true
@@ -33349,6 +34897,16 @@
       "description": "AccessAccessToken is an access token of a repository, a project or an organization in an access report",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "whether the token is an agent (an automated agent's own identity)",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "disabled": {
+          "description": "whether the token is disabled; a disabled token's access is not applied",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
         "expires_at": {
           "type": "string",
           "format": "date-time",
@@ -33651,6 +35209,19 @@
       "description": "AccessToken represents an API access token",
       "type": "object",
       "properties": {
+        "agent": {
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time",
@@ -33665,6 +35236,22 @@
           "description": "What a token of an organization, a project or a repository is for, if its creator said",
           "type": "string",
           "x-go-name": "Description"
+        },
+        "disabled": {
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again",
+          "type": "boolean",
+          "x-go-name": "Disabled"
+        },
+        "disabled_at": {
+          "description": "When it was disabled, omitted unless disabled",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "DisabledAt"
+        },
+        "disabled_by": {
+          "description": "The login of who disabled it, omitted unless disabled",
+          "type": "string",
+          "x-go-name": "DisabledBy"
         },
         "expires_at": {
           "description": "When the token expires, omitted if never",
@@ -34631,6 +36218,48 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport is a test result file stored with a job",
+      "type": "object",
+      "properties": {
+        "duration": {
+          "description": "sum of the test durations, in milliseconds",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Duration"
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Failed"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "passed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Passed"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Skipped"
+        },
+        "total": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Total"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "ActionUsage": {
       "description": "ActionUsage is the Actions usage of the instance in a period",
       "type": "object",
@@ -35277,6 +36906,320 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "BackupNotificationChannel": {
+      "description": "BackupNotificationChannel is a place backup and restore events are sent to; header values and secrets are never\nreturned, only their names",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "description": "email",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "header_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "HeaderNames"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org": {
+          "description": "the organization whose policies may use the channel, empty for an instance channel (and for an organization in\nthe trash, which org_id still names)",
+          "type": "string",
+          "x-go-name": "Org"
+        },
+        "org_id": {
+          "description": "the organization's ID, 0 for an instance channel",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OrgID"
+        },
+        "org_owners": {
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secret_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "SecretNames"
+        },
+        "signed": {
+          "type": "boolean",
+          "x-go-name": "Signed"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "the payload template as stored, in plain text; a token belongs in the channel's secrets, never here",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "type": {
+          "type": "string",
+          "x-go-name": "Type"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        },
+        "url": {
+          "description": "http: of the URL only scheme and host are shown",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupNotificationDelivery": {
+      "description": "BackupNotificationDelivery is one event sent to a channel; it holds no response body",
+      "type": "object",
+      "properties": {
+        "class": {
+          "description": "the class of the last try: ok, status 4xx, status 429, status 5xx, timeout, connection failed, host not allowed, smtp temporary, ...",
+          "type": "string",
+          "x-go-name": "Class"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "event": {
+          "type": "string",
+          "x-go-name": "Event"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "next_try_at": {
+          "description": "when a delivery that is retrying is tried again",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Next"
+        },
+        "ref_id": {
+          "description": "the run or restore job, 0 for a test",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RefID"
+        },
+        "status": {
+          "description": "pending, sending, retrying, succeeded or failed",
+          "type": "string",
+          "x-go-name": "Status"
+        },
+        "status_code": {
+          "description": "the HTTP status or SMTP reply code of the last try, 0 if none",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "StatusCode"
+        },
+        "tries": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Tries"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupNotificationValue": {
+      "description": "BackupNotificationValue is a header or named secret; an empty value keeps the stored value of that name",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "value": {
+          "type": "string",
+          "x-go-name": "Value"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupPolicy": {
+      "description": "BackupPolicy is a scheduled backup of repositories and organizations to a storage profile",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-go-name": "Enabled"
+        },
+        "keep_days": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "KeepDays"
+        },
+        "keep_runs": {
+          "description": "the newest keep_runs completed runs and the runs of the last keep_days days are kept (a failed run only by its age); the newest completed run always is",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "KeepRuns"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "next_run": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "NextRun"
+        },
+        "orgs": {
+          "description": "organizations: every repository they have, now and later",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Orgs"
+        },
+        "prefix": {
+          "type": "string",
+          "x-go-name": "Prefix"
+        },
+        "profile": {
+          "description": "a [backup.profile.\u003cname\u003e] of app.ini",
+          "type": "string",
+          "x-go-name": "Profile"
+        },
+        "repos": {
+          "description": "repositories, as owner/name or owner/project/name",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Repos"
+        },
+        "schedule": {
+          "description": "cron schedule, in the server's time zone unless it starts with CRON_TZ=",
+          "type": "string",
+          "x-go-name": "Schedule"
+        },
+        "tier": {
+          "description": "storage tier of new bundles: Hot, Cool, Cold or Archive on Azure Blob, STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE on S3; empty for the storage's default",
+          "type": "string",
+          "x-go-name": "Tier"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupRun": {
+      "description": "BackupRun is one run of a backup policy",
+      "type": "object",
+      "properties": {
+        "bytes_uploaded": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BytesUploaded"
+        },
+        "catalog": {
+          "description": "key of the run's catalog below the policy's prefix",
+          "type": "string",
+          "x-go-name": "Catalog"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupRunError"
+          },
+          "x-go-name": "Errors"
+        },
+        "finished": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Finished"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "objects_uploaded": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ObjectsSent"
+        },
+        "repos_failed": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ReposFailed"
+        },
+        "repos_ok": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ReposOK"
+        },
+        "started": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Started"
+        },
+        "status": {
+          "description": "running, succeeded, partial or failed",
+          "type": "string",
+          "x-go-name": "Status"
+        },
+        "trigger": {
+          "description": "schedule or manual",
+          "type": "string",
+          "x-go-name": "Trigger"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "BackupRunError": {
+      "description": "BackupRunError is a repository a backup run could not back up, or the reason the run failed",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "bundle, no_bundle, source, upload or checksum for a repository; profile, catalog, disabled, interrupted or internal for the run",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "repo_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "BlockedUser": {
       "description": "BlockedUser represents a blocked user",
       "type": "object",
@@ -35905,6 +37848,69 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet is the state of an index set of the search pods",
+      "type": "object",
+      "properties": {
+        "busy": {
+          "description": "whether no action is possible on the set until its background work is done",
+          "type": "boolean",
+          "x-go-name": "Busy"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "pending": {
+          "description": "repositories still to index into the set while it is rebuilding or on standby",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pending"
+        },
+        "pods": {
+          "description": "the number of search pods of the set",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Pods"
+        },
+        "queueing": {
+          "description": "whether a rebuild is still queueing repositories",
+          "type": "boolean",
+          "x-go-name": "Queueing"
+        },
+        "ready": {
+          "description": "whether search can switch to the set",
+          "type": "boolean",
+          "x-go-name": "Ready"
+        },
+        "state": {
+          "description": "idle (empty), active (searched), clearing (being emptied), rebuilding or standby (complete, not searched)",
+          "type": "string",
+          "x-go-name": "State"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets are the index sets of the search pods",
+      "type": "object",
+      "properties": {
+        "no_active_set": {
+          "description": "search pods are configured but none of their sets is active, so nothing can be searched",
+          "type": "boolean",
+          "x-go-name": "NoActiveSet"
+        },
+        "sets": {
+          "description": "the sets, empty unless two are configured",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/CodeSearchIndexSet"
+          },
+          "x-go-name": "Sets"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CodeSearchIndexStatus": {
       "description": "CodeSearchIndexStatus is the state of the code search index",
       "type": "object",
@@ -36502,6 +38508,151 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateBackupNotificationChannelOption": {
+      "description": "CreateBackupNotificationChannelOption creates a notification channel",
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "description": "application/json if empty",
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "headers": {
+          "description": "sent with every request; the values are stored encrypted",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Headers"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "description": "lower-case letters, digits and dashes, unique per owner",
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org": {
+          "description": "the organization whose policies may use the channel; empty for an instance channel",
+          "type": "string",
+          "x-go-name": "Org"
+        },
+        "org_owners": {
+          "description": "the owners of the channel's organization",
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secrets": {
+          "description": "named secrets for the payload template ({{.Secrets.name}}), stored encrypted",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Secrets"
+        },
+        "signing_secret": {
+          "description": "signs the body with HMAC-SHA256 in X-Hub-Signature-256, and X-Backup-Timestamp + \".\" + body in\nX-Backup-Signature-256",
+          "type": "string",
+          "x-go-name": "SigningSecret"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "a Go text/template over the event; the default JSON payload if empty. It is stored and shown as plain text:\nnever write a token into it, put it in secrets and use {{.Secrets.name}}. range only over .Failures (not\nnested), no define, block or template, no variables but those of a range, no method with arguments, and only\nthe functions json, print, printf (without width or precision), println, and, or, not, eq, ne, lt, le, gt, ge,\nlen and index. For a JSON content type every text is JSON-escaped (put .Policy.Name in quotes, or write a\nwhole value with the json function) and the result must be valid JSON",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "type": {
+          "description": "email or http",
+          "type": "string",
+          "x-go-name": "Type"
+        },
+        "url": {
+          "description": "an http(s) URL; its address must be allowed by ALLOWED_HOST_LIST in the [webhook] section",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CreateBackupPolicyOption": {
+      "description": "CreateBackupPolicyOption creates a backup policy",
+      "type": "object",
+      "required": [
+        "name",
+        "schedule",
+        "profile"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "x-go-name": "Enabled"
+        },
+        "keep_days": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "KeepDays"
+        },
+        "keep_runs": {
+          "description": "the number of completed runs to keep",
+          "type": "integer",
+          "format": "int64",
+          "default": 30,
+          "x-go-name": "KeepRuns"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "orgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Orgs"
+        },
+        "prefix": {
+          "type": "string",
+          "x-go-name": "Prefix"
+        },
+        "profile": {
+          "type": "string",
+          "x-go-name": "Profile"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Repos"
+        },
+        "schedule": {
+          "type": "string",
+          "x-go-name": "Schedule"
+        },
+        "tier": {
+          "type": "string",
+          "x-go-name": "Tier"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateBranchProtectionOption": {
       "description": "CreateBranchProtectionOption options for creating a branch protection",
       "type": "object",
@@ -36999,6 +39150,38 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CreateIssueFieldOption": {
+      "description": "CreateIssueFieldOption options for creating an issue field",
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CreateIssueOption": {
       "description": "CreateIssueOption options to create one issue",
       "type": "object",
@@ -37031,6 +39214,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "custom field values by field name: an option name, a number, a date as YYYY-MM-DD, or text",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Fields"
+        },
         "labels": {
           "description": "list of label ids",
           "type": "array",
@@ -37053,6 +39244,35 @@
         "title": {
           "type": "string",
           "x-go-name": "Title"
+        },
+        "type": {
+          "description": "name of an issue type of the repository's owner",
+          "type": "string",
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CreateIssueTypeOption": {
+      "description": "CreateIssueTypeOption options for creating an issue type",
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color",
+          "example": "#e11d21"
+        },
+        "icon": {
+          "description": "an octicon name, such as octicon-bug",
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -37751,6 +39971,19 @@
         "permission"
       ],
       "properties": {
+        "agent": {
+          "description": "Organization and project tokens only: mark the token as an agent (an automated agent's own identity). An agent\ntoken needs an expiry of at most 365 days from today.",
+          "type": "boolean",
+          "x-go-name": "Agent"
+        },
+        "allowed_ips": {
+          "description": "Client addresses or prefixes (e.g. \"203.0.113.7\", \"10.0.0.0/8\", \"2001:db8::/32\") the token may be used from,\nat most 64; omitted or empty allows any address. A request whose client address is unknown or ambiguous is\nrefused when a list is set.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
         "description": {
           "description": "What the token is for, at most 255 characters",
           "type": "string",
@@ -39042,6 +41275,114 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "EditBackupNotificationChannelOption": {
+      "description": "EditBackupNotificationChannelOption changes a notification channel; fields left out stay as they are. A new URL\nneeds every header value, secret and the signing secret again.",
+      "type": "object",
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Addresses"
+        },
+        "content_type": {
+          "description": "application/json if empty",
+          "type": "string",
+          "x-go-name": "ContentType"
+        },
+        "headers": {
+          "description": "the complete list: a header left out is removed, one without a value keeps its stored value",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Headers"
+        },
+        "is_active": {
+          "type": "boolean",
+          "x-go-name": "IsActive"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "org_owners": {
+          "type": "boolean",
+          "x-go-name": "OrgOwners"
+        },
+        "secrets": {
+          "description": "the complete list: a secret left out is removed, one without a value keeps its stored value",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BackupNotificationValue"
+          },
+          "x-go-name": "Secrets"
+        },
+        "signing_secret": {
+          "description": "empty removes the signing secret",
+          "type": "string",
+          "x-go-name": "SigningSecret"
+        },
+        "site_admins": {
+          "type": "boolean",
+          "x-go-name": "SiteAdmins"
+        },
+        "template": {
+          "description": "stored and shown as plain text: never write a token into it, put it in secrets and use {{.Secrets.name}}",
+          "type": "string",
+          "x-go-name": "Template"
+        },
+        "url": {
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditBackupPolicyOption": {
+      "description": "EditBackupPolicyOption changes a backup policy; its profile and prefix can't change",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "x-go-name": "Enabled"
+        },
+        "keep_days": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "KeepDays"
+        },
+        "keep_runs": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "KeepRuns"
+        },
+        "orgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Orgs"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "Repos"
+        },
+        "schedule": {
+          "type": "string",
+          "x-go-name": "Schedule"
+        },
+        "tier": {
+          "type": "string",
+          "x-go-name": "Tier"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "EditBranchProtectionOption": {
       "description": "EditBranchProtectionOption options for editing a branch protection",
       "type": "object",
@@ -39423,6 +41764,25 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "EditIssueFieldOption": {
+      "description": "options left out are deleted with their values.",
+      "type": "object",
+      "title": "EditIssueFieldOption options for editing an issue field. Options, when given, replace the field's options:",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "EditIssueOption": {
       "description": "EditIssueOption options for editing an issue",
       "type": "object",
@@ -39448,6 +41808,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "custom field values to change by field name (an empty value removes it); fields left out keep their values",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "x-go-name": "Fields"
+        },
         "milestone": {
           "type": "integer",
           "format": "int64",
@@ -39465,6 +41833,11 @@
           "type": "string",
           "x-go-name": "Title"
         },
+        "type": {
+          "description": "name of an issue type of the repository's owner, empty to remove the type",
+          "type": "string",
+          "x-go-name": "Type"
+        },
         "unset_due_date": {
           "type": "boolean",
           "x-go-name": "RemoveDeadline"
@@ -39473,6 +41846,25 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditIssueTypeOption": {
+      "description": "EditIssueTypeOption options for editing an issue type",
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color"
+        },
+        "icon": {
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -39968,6 +42360,26 @@
         "website": {
           "type": "string",
           "x-go-name": "Website"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "EditOwnedAccessTokenOption": {
+      "description": "EditOwnedAccessTokenOption options to change an access token of an organization, a project or a repository",
+      "type": "object",
+      "properties": {
+        "allowed_ips": {
+          "description": "Replace the client addresses or prefixes the token may be used from; an empty list allows any address, omitted\nleaves the list as it is",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-go-name": "AllowedIPs"
+        },
+        "disabled": {
+          "description": "Disable (true) or enable again (false) the token; omitted leaves it as it is",
+          "type": "boolean",
+          "x-go-name": "Disabled"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -41644,6 +44056,14 @@
           "format": "date-time",
           "x-go-name": "Deadline"
         },
+        "fields": {
+          "description": "the issue's custom field values",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldValue"
+          },
+          "x-go-name": "Fields"
+        },
         "html_url": {
           "type": "string",
           "x-go-name": "HTMLURL"
@@ -41702,6 +44122,9 @@
         "title": {
           "type": "string",
           "x-go-name": "Title"
+        },
+        "type": {
+          "$ref": "#/definitions/IssueType"
         },
         "updated_at": {
           "type": "string",
@@ -41775,6 +44198,94 @@
           "type": "string",
           "format": "date-time",
           "x-go-name": "Deadline"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueField": {
+      "description": "IssueField is a custom field of the issues of an organization's repositories",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "options": {
+          "description": "the choices of a single_select field",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/IssueFieldSelectOption"
+          },
+          "x-go-name": "Options"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueFieldSelectOption": {
+      "description": "IssueFieldSelectOption is a choice of a single_select field",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "the option's ID; leave it out to add an option",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueFieldValue": {
+      "description": "IssueFieldValue is the value of a field on an issue",
+      "type": "object",
+      "properties": {
+        "field_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "FieldID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "option_id": {
+          "description": "the option of a single_select field",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "OptionID"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "single_select",
+            "text",
+            "number",
+            "date"
+          ],
+          "x-go-name": "Type"
+        },
+        "value": {
+          "description": "the option's name for a single_select field, a number, a date as YYYY-MM-DD, or text",
+          "type": "string",
+          "x-go-name": "Value"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -41923,6 +44434,30 @@
       "type": "array",
       "items": {
         "type": "string"
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "IssueType": {
+      "description": "IssueType is a type an issue of an organization's repositories can have",
+      "type": "object",
+      "properties": {
+        "color": {
+          "type": "string",
+          "x-go-name": "Color"
+        },
+        "icon": {
+          "type": "string",
+          "x-go-name": "Icon"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        }
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
@@ -43878,6 +46413,289 @@
         "name": {
           "type": "string",
           "x-go-name": "Name"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRepoBundleRestore": {
+      "description": "ProjectRepoBundleRestore is what a project restore did, or would do, with one repository",
+      "type": "object",
+      "properties": {
+        "action": {
+          "description": "\"replace refs\" (an existing repository), \"create\" (a deleted one, private) or \"skip\"",
+          "type": "string",
+          "x-go-name": "Action"
+        },
+        "bundle_created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "BundleCreated"
+        },
+        "bundle_id": {
+          "description": "the bundle chosen, absent when the repository has none at that time",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "BundleID"
+        },
+        "done": {
+          "description": "whether the restore applied the action",
+          "type": "boolean",
+          "x-go-name": "Done"
+        },
+        "new_repo_id": {
+          "description": "the repository a created one is",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "NewRepoID"
+        },
+        "reason": {
+          "description": "why the repository is skipped",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "refuses_run": {
+          "description": "a deleted repository the restore can't place as asked: a real run with one is refused whole",
+          "type": "boolean",
+          "x-go-name": "RefusesRun"
+        },
+        "repo_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "repo_name": {
+          "description": "the repository's full name when the chosen bundle was written",
+          "type": "string",
+          "x-go-name": "RepoName"
+        },
+        "target": {
+          "type": "string",
+          "x-go-name": "Target"
+        },
+        "target_project_id": {
+          "description": "the project and the full name the branches and tags go to",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport is the result of a project restore from backup bundles",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectRepoBundleRestore"
+          },
+          "x-go-name": "Repos"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRestoreOutcome": {
+      "description": "ProjectRestoreOutcome is what a project restore did with one repository",
+      "type": "object",
+      "properties": {
+        "fork_pull_refs": {
+          "description": "pull requests (by number) from forks whose refs a restore into a new project leaves out",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "x-go-name": "ForkPullRefs"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "new_repo_id": {
+          "description": "the repository a recreated one is now",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "NewRepoID"
+        },
+        "pull_refs": {
+          "description": "pull request refs (refs/pull/\u003cn\u003e/head) restored for pull requests that still exist",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "PullRefs"
+        },
+        "reason": {
+          "description": "why it was skipped",
+          "type": "string",
+          "x-go-name": "Reason"
+        },
+        "repo_id": {
+          "description": "the repository in the snapshot; 0 for one added since",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "RepoID"
+        },
+        "result": {
+          "description": "restored, recreated, skipped, partly restored or not restored (empty: not reached)",
+          "type": "string",
+          "x-go-name": "Result"
+        },
+        "wiki": {
+          "description": "the wiki was restored with it",
+          "type": "boolean",
+          "x-go-name": "Wiki"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRestoreReport": {
+      "description": "ProjectRestoreReport is what a project restore did with each repository of the snapshot",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "project_id": {
+          "description": "the project restored into; 0 for a dry run into a new project",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectRestoreOutcome"
+          },
+          "x-go-name": "Repos"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectRestoreRun": {
+      "description": "ProjectRestoreRun is a restore (or dry run) of a project snapshot that runs in the background",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "doer_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "DoerID"
+        },
+        "dry_run": {
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "error": {
+          "description": "the error a failed run stopped with",
+          "type": "string",
+          "x-go-name": "Error"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "new_project": {
+          "type": "string",
+          "x-go-name": "NewProject"
+        },
+        "project_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "report": {
+          "$ref": "#/definitions/ProjectRestoreReport"
+        },
+        "snapshot_id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SnapshotID"
+        },
+        "status": {
+          "description": "running, done or failed",
+          "type": "string",
+          "x-go-name": "Status"
+        },
+        "updated": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Updated"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectSnapshot": {
+      "description": "ProjectSnapshot is a snapshot gitdepo took of a project's share",
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "project_id": {
+          "description": "the project the snapshot is of; it may be deleted",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "repos": {
+          "description": "the repositories the snapshot holds",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ProjectSnapshotRepo"
+          },
+          "x-go-name": "Repos"
+        },
+        "share": {
+          "type": "string",
+          "x-go-name": "Share"
+        },
+        "snapshot": {
+          "description": "the storage provider's name of the snapshot",
+          "type": "string",
+          "x-go-name": "Snapshot"
+        },
+        "writes_paused": {
+          "description": "the writes of its repositories were paused, so they are at one consistent point; else it is crash-consistent",
+          "type": "boolean",
+          "x-go-name": "WritesPaused"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "ProjectSnapshotRepo": {
+      "description": "ProjectSnapshotRepo is a repository a project snapshot holds",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "purged": {
+          "description": "a secret purge cleaned the repository since: a restore never brings it back from this snapshot",
+          "type": "boolean",
+          "x-go-name": "Purged"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -46026,6 +48844,66 @@
         "owner": {
           "type": "string",
           "x-go-name": "Owner"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreProjectRepoBundlesOption": {
+      "description": "RestoreProjectRepoBundlesOption names the project to restore from its repositories' backup bundles",
+      "type": "object",
+      "required": [
+        "project_id"
+      ],
+      "properties": {
+        "at": {
+          "description": "restore each repository to its newest bundle written at or before this time; its newest bundle when not set",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "At"
+        },
+        "dry_run": {
+          "description": "report what the restore would do, change nothing",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "force": {
+          "description": "replace the branches and tags of existing repositories that have some",
+          "type": "boolean",
+          "x-go-name": "Force"
+        },
+        "project_id": {
+          "description": "the project; every repository with a bundle written while it was in it is restored, deleted ones too (the\nproject may be deleted)",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ProjectID"
+        },
+        "target_project_id": {
+          "description": "the project deleted repositories are created in when their project is gone or not recorded in the bundle;\nexisting repositories are never moved",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TargetProjectID"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "RestoreProjectSnapshotOption": {
+      "description": "RestoreProjectSnapshotOption chooses where a snapshot is restored",
+      "type": "object",
+      "properties": {
+        "dry_run": {
+          "description": "run every check and report what a restore would do, changing nothing",
+          "type": "boolean",
+          "x-go-name": "DryRun"
+        },
+        "new_project": {
+          "description": "restore into a new project of this name in the snapshot's organization; in place when empty",
+          "type": "string",
+          "x-go-name": "NewProject"
+        },
+        "wikis": {
+          "description": "restore each repository's wiki too; off by default, since a secret purge doesn't cover wikis and the\nsnapshot's copy of a wiki may hold history removed since",
+          "type": "boolean",
+          "x-go-name": "Wikis"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -48268,6 +51146,17 @@
     "AccessToken": {
       "description": "AccessToken represents an API access token",
       "headers": {
+        "agent": {
+          "type": "boolean",
+          "description": "Whether a token of an organization or a project is an agent: an automated agent's own identity, with a\nrequired expiry of at most 365 days"
+        },
+        "allowed_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The client addresses and prefixes the token may be used from, omitted for any address"
+        },
         "created_at": {
           "type": "string",
           "format": "date-time"
@@ -48279,6 +51168,19 @@
         "description": {
           "type": "string",
           "description": "What a token of an organization, a project or a repository is for, if its creator said"
+        },
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether the token is disabled: it grants nothing until it is enabled again"
+        },
+        "disabled_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "When it was disabled, omitted unless disabled"
+        },
+        "disabled_by": {
+          "type": "string",
+          "description": "The login of who disabled it, omitted unless disabled"
         },
         "expires_at": {
           "type": "string",
@@ -48461,6 +51363,12 @@
         }
       }
     },
+    "ActionTestReport": {
+      "description": "ActionTestReport",
+      "schema": {
+        "$ref": "#/definitions/ActionTestReport"
+      }
+    },
     "ActionUsage": {
       "description": "ActionUsage",
       "schema": {
@@ -48537,6 +51445,60 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/AuditEvent"
+        }
+      }
+    },
+    "BackupNotificationChannel": {
+      "description": "BackupNotificationChannel",
+      "schema": {
+        "$ref": "#/definitions/BackupNotificationChannel"
+      }
+    },
+    "BackupNotificationChannelList": {
+      "description": "BackupNotificationChannelList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupNotificationChannel"
+        }
+      }
+    },
+    "BackupNotificationDelivery": {
+      "description": "BackupNotificationDelivery",
+      "schema": {
+        "$ref": "#/definitions/BackupNotificationDelivery"
+      }
+    },
+    "BackupNotificationDeliveryList": {
+      "description": "BackupNotificationDeliveryList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupNotificationDelivery"
+        }
+      }
+    },
+    "BackupPolicy": {
+      "description": "BackupPolicy",
+      "schema": {
+        "$ref": "#/definitions/BackupPolicy"
+      }
+    },
+    "BackupPolicyList": {
+      "description": "BackupPolicyList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupPolicy"
+        }
+      }
+    },
+    "BackupRunList": {
+      "description": "BackupRunList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/BackupRun"
         }
       }
     },
@@ -48630,6 +51592,18 @@
           "format": "int64",
           "description": "Commits per page"
         }
+      }
+    },
+    "CodeSearchIndexSet": {
+      "description": "CodeSearchIndexSet",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSet"
+      }
+    },
+    "CodeSearchIndexSets": {
+      "description": "CodeSearchIndexSets",
+      "schema": {
+        "$ref": "#/definitions/CodeSearchIndexSets"
       }
     },
     "CodeSearchIndexStatus": {
@@ -49020,6 +51994,21 @@
         "$ref": "#/definitions/IssueDeadline"
       }
     },
+    "IssueField": {
+      "description": "IssueField",
+      "schema": {
+        "$ref": "#/definitions/IssueField"
+      }
+    },
+    "IssueFieldList": {
+      "description": "IssueFieldList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/IssueField"
+        }
+      }
+    },
     "IssueList": {
       "description": "IssueList",
       "schema": {
@@ -49044,6 +52033,21 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/IssueTemplate"
+        }
+      }
+    },
+    "IssueType": {
+      "description": "IssueType",
+      "schema": {
+        "$ref": "#/definitions/IssueType"
+      }
+    },
+    "IssueTypeList": {
+      "description": "IssueTypeList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/IssueType"
         }
       }
     },
@@ -49441,6 +52445,42 @@
         "type": "array",
         "items": {
           "$ref": "#/definitions/Project"
+        }
+      }
+    },
+    "ProjectRepoBundleRestoreReport": {
+      "description": "ProjectRepoBundleRestoreReport",
+      "schema": {
+        "$ref": "#/definitions/ProjectRepoBundleRestoreReport"
+      }
+    },
+    "ProjectRestoreRun": {
+      "description": "ProjectRestoreRun",
+      "schema": {
+        "$ref": "#/definitions/ProjectRestoreRun"
+      }
+    },
+    "ProjectRestoreRunList": {
+      "description": "ProjectRestoreRunList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProjectRestoreRun"
+        }
+      }
+    },
+    "ProjectSnapshot": {
+      "description": "ProjectSnapshot",
+      "schema": {
+        "$ref": "#/definitions/ProjectSnapshot"
+      }
+    },
+    "ProjectSnapshotList": {
+      "description": "ProjectSnapshotList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/ProjectSnapshot"
         }
       }
     },

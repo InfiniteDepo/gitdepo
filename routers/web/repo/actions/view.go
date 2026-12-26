@@ -62,9 +62,14 @@ func View(ctx *app_context.Context) {
 	// which uses 1-based numbering... would be confusing as "Index" if it later can't be used to index an slice/array.
 	attemptNumber := ctx.ParamsInt64("attempt")
 
-	job, _ := getRunJobs(ctx, runIndex, jobIndex)
+	job, jobs := getRunJobs(ctx, runIndex, jobIndex)
 	if ctx.Written() {
 		return
+	}
+	if summary := runTestSummary(ctx, jobs); ctx.Written() {
+		return
+	} else if summary.Reports > 0 {
+		ctx.Data["TestsSummary"] = ctx.Locale.TrString("actions.tests.summary", summary.Failed, summary.Passed, summary.Skipped)
 	}
 
 	workflowDefinitionCommitSHA := job.Run.CommitSHA

@@ -76,7 +76,10 @@ func ValidateOwnedAccessToken(t *auth_model.AccessToken, numRepos int) error {
 	} else if hasPackage && (t.OwnerType != auth_model.AccessTokenOwnerOrg || !t.ResourceAllRepos) {
 		return auth_model.ErrOwnedTokenPackageScope
 	}
-	if err := ValidateExpiry(setting.AccessTokenExpiry, t.ExpiresUnix); err != nil {
+	if err := auth_model.ValidateAgent(t); err != nil {
+		return err
+	}
+	if err := ValidateExpiry(OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix); err != nil {
 		return err
 	}
 	if err := ValidateScopePolicy(&user_model.User{}, t.Scope, t.ReachesAllRepos()); err != nil {
@@ -181,7 +184,7 @@ func RotateOwnedAccessToken(ctx context.Context, opts auth_model.FindOwnedAccess
 	if has, v := expires.Get(); has {
 		t.ExpiresUnix = v
 	} else {
-		t.ExpiresUnix = RotationExpiry(setting.AccessTokenExpiry, t.ExpiresUnix != 0)
+		t.ExpiresUnix = RotationExpiry(OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix != 0)
 	}
 	numRepos, err := db.GetEngine(ctx).Table("access_token_resource_repo").Where("token_id = ?", id).Count()
 	if err != nil {

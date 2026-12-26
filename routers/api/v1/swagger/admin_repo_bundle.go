@@ -13,3 +13,10 @@ type swaggerResponseRepoBundleList struct {
 	// in:body
 	Body []api.RepoBundle `json:"body"`
 }
+
+// ProjectRepoBundleRestoreReport
+// swagger:response ProjectRepoBundleRestoreReport
+type swaggerResponseProjectRepoBundleRestoreReport struct {
+	// in:body
+	Body api.ProjectRepoBundleRestoreReport `json:"body"`
+}

@@ -45,6 +45,7 @@ type OwnedTokenRow struct {
 	Repos         []*repo_model.Repository // the selected repositories of an organization token
 	ExpiresSoon   bool                     // expires within 7 days
 	ExpiresInDays int                      // days left, rounded up, when ExpiresSoon
+	DisabledBy    *user_model.User         // who disabled it, when disabled
 	RotateExpires string                   // the expiry date a rotation gives it as the rows show dates, "" for none
 }
 
@@ -62,6 +63,9 @@ func newOwnedTokenRows(ctx *context.Context, tokens []*auth_model.AccessToken) (
 		userIDs = append(userIDs, t.CreatorID)
 		if t.RotatedByID > 0 {
 			userIDs = append(userIDs, t.RotatedByID)
+		}
+		if t.DisabledByID > 0 {
+			userIDs = append(userIDs, t.DisabledByID)
 		}
 	}
 	users, err := user_model.GetPossibleUserByIDs(ctx, userIDs)
@@ -91,10 +95,13 @@ func newOwnedTokenRows(ctx *context.Context, tokens []*auth_model.AccessToken) (
 		if !row.RotatedSelf {
 			row.RotatedBy = userByID(t.RotatedByID)
 		}
+		if t.IsDisabled() {
+			row.DisabledBy = userByID(t.DisabledByID)
+		}
 		if row.ExpiresSoon {
 			row.ExpiresInDays = int((time.Duration(t.ExpiresUnix-timeutil.TimeStampNow())*time.Second + 24*time.Hour - 1) / (24 * time.Hour))
 		}
-		if expires := authz.RotationExpiry(setting.AccessTokenExpiry, t.ExpiresUnix != 0); expires != 0 {
+		if expires := authz.RotationExpiry(authz.OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix != 0); expires != 0 {
 			row.RotateExpires = expires.AsTime().Format("Jan 2, 2006") // what <absolute-date> shows the rows in English
 		}
 		slices.SortFunc(row.Repos, func(a, b *repo_model.Repository) int { return strings.Compare(a.FullName(), b.FullName()) })
@@ -146,6 +153,8 @@ func LoadOwnedTokens(ctx *context.Context, level OwnedTokenLevel) bool {
 		ctx.Data["token_scopes"] = []string{"read:repository"}
 		ctx.Data["TokenScopeAll"] = true
 	}
+	ctx.Data["OwnedTokenAgentLevel"] = level.Opts.OwnerType != auth_model.AccessTokenOwnerRepo // agents are org and project tokens
+	ctx.Data["AgentMaxLifetimeDays"] = auth_model.AgentMaxLifetimeDays
 	ctx.Data["TokenExpiryRequired"] = setting.AccessTokenExpiry.Required || setting.AccessTokenExpiry.MaxLifetimeDays > 0
 	ctx.Data["TokenExpiryMaxDate"] = authz.MaxExpiryDate(setting.AccessTokenExpiry)
 	ctx.Data["TokenExpiryMaxDays"] = setting.AccessTokenExpiry.MaxLifetimeDays
@@ -178,6 +187,8 @@ type OwnedTokenForm struct {
 	Scopes      []string
 	ExpiresAt   string
 	SelfRotate  bool
+	Agent       bool
+	AllowedIPs  string // one address or prefix per line or comma
 }
 
 // ReadOwnedTokenForm reads the create form and puts it back into the page data.
@@ -189,7 +200,11 @@ func ReadOwnedTokenForm(ctx *context.Context) OwnedTokenForm {
 		Scopes:      slices.DeleteFunc(ctx.Req.Form["token_scopes"], func(s string) bool { return s == "" }),
 		ExpiresAt:   ctx.FormString("token_expires_at"),
 		SelfRotate:  ctx.FormBool("token_self_rotate"),
+		Agent:       ctx.FormBool("token_agent"),
+		AllowedIPs:  ctx.FormString("token_allowed_ips"),
 	}
+	ctx.Data["token_agent"] = f.Agent
+	ctx.Data["token_allowed_ips"] = f.AllowedIPs
 	ctx.Data["token_name"] = f.Name
 	ctx.Data["token_description"] = f.Description
 	ctx.Data["token_self_rotate"] = f.SelfRotate
@@ -228,7 +243,15 @@ func CreateOwnedToken(ctx *context.Context, level OwnedTokenLevel, f OwnedTokenF
 	if err != nil || scope == "" {
 		return noScope()
 	}
-	expires, expiryErr := ParseExpiryForm(ctx.Base, setting.AccessTokenExpiry, f.ExpiresAt)
+	allowedIPs, err := auth_model.ParseAllowedIPs(strings.FieldsFunc(f.AllowedIPs, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }))
+	if err != nil {
+		ctx.Data["Err_TokenAllowedIPs"] = true
+		return refuse(ctx.Locale.TrString("owned_token.error.allowed_ips"))
+	}
+	if f.Agent && level.Opts.OwnerType == auth_model.AccessTokenOwnerRepo {
+		return refuse(ctx.Locale.TrString("owned_token.error.agent_owner"))
+	}
+	expires, expiryErr := ParseExpiryForm(ctx.Base, authz.OwnedTokenExpiryPolicy(f.Agent), f.ExpiresAt)
 	if has, msg := expiryErr.Get(); has {
 		ctx.Data["Err_TokenExpiresAt"] = true
 		return refuse(msg)
@@ -248,6 +271,8 @@ func CreateOwnedToken(ctx *context.Context, level OwnedTokenLevel, f OwnedTokenF
 		CreatorID:        ctx.Doer.ID,
 		ExpiresUnix:      expires,
 		ResourceAllRepos: allRepos,
+		IsAgent:          f.Agent,
+		AllowedIPs:       allowedIPs,
 	}
 	if err := authz.CreateOwnedAccessToken(ctx, t, repoIDs); err != nil {
 		switch {
@@ -391,4 +416,29 @@ func DeleteOwnedToken(ctx *context.Context, level OwnedTokenLevel) {
 		ctx.Flash.Success(ctx.Tr("owned_token.revoked"))
 	}
 	ctx.JSONRedirect(level.Link)
+}
+
+// SetOwnedTokenDisabled disables (enable=false) or enables again the token of the form's id of level, the one-click
+// switch of the list; a token of another owner is not found. Enabling gives access back, so it is an own act, and it
+// has its own route: disabling stays open, as revoking does, where enabling does not (permissions.CredentialRevokeRoutes).
+func SetOwnedTokenDisabled(ctx *context.Context, level OwnedTokenLevel, enable bool) {
+	if enable {
+		if err := audit_model.CheckOwnAct(ctx); err != nil {
+			ctx.Flash.Error(ctx.Tr("settings.credential_not_own_act"))
+			ctx.Redirect(level.Link + "#access-tokens")
+			return
+		}
+	}
+	if err := auth_model.SetOwnedAccessTokenDisabled(ctx, level.Opts, ctx.FormInt64("id"), !enable, ctx.Doer.ID, nil); err != nil {
+		if !auth_model.IsErrAccessTokenNotExist(err) {
+			ctx.ServerError("SetOwnedAccessTokenDisabled", err)
+			return
+		}
+		ctx.Flash.Error(ctx.Tr("error.not_found"))
+	} else if enable {
+		ctx.Flash.Success(ctx.Tr("owned_token.enabled"))
+	} else {
+		ctx.Flash.Success(ctx.Tr("owned_token.disabled"))
+	}
+	ctx.Redirect(level.Link + "#access-tokens")
 }

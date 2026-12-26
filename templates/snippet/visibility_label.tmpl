@@ -1,0 +1,5 @@
+{{if eq .Visibility.Effective.String "private"}}
+	<span class="ui basic label">{{ctx.Locale.Tr "snippets.visibility.private"}}</span>
+{{else if eq .Visibility.Effective.String "internal"}}
+	<span class="ui basic label">{{ctx.Locale.Tr "snippets.visibility.internal"}}</span>
+{{end}}
