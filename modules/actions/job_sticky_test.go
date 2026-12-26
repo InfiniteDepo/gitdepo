@@ -4,6 +4,7 @@
 package actions
 
 import (
+	"fmt"
 	"testing"
 
 	"forgejo.org/modules/util"
@@ -118,4 +119,62 @@ jobs:
     stepz: [{run: echo}]
 `))
 	require.Error(t, err)
+}
+
+func TestReadWorkflowStrictStickyLines(t *testing.T) {
+	// the line numbers of what is read are those of the file, with or without sticky
+	w, err := ReadWorkflowStrict([]byte(`jobs:
+
+  build:
+    sticky: true
+    runs-on: docker
+    steps: [{run: echo}]
+
+on: push
+`))
+	require.NoError(t, err)
+	assert.Equal(t, 8, w.RawOn.Line)
+	assert.Equal(t, 5, w.Jobs["build"].RawRunsOn.Line)
+
+	file := `on: push
+jobs:
+
+  build:
+    runs-on: docker
+    %s
+    steps: [{run: echo}]
+
+  test:
+    runs-on: docker
+    stepz: [{run: echo}]
+`
+	_, want := ReadWorkflowStrict(fmt.Appendf(nil, file, "# not sticky"))
+	require.Error(t, want)
+	_, err = ReadWorkflowStrict(fmt.Appendf(nil, file, "sticky: true"))
+	require.Error(t, err)
+	assert.Equal(t, want.Error(), err.Error(), "a schema error names the line of the file")
+}
+
+func TestStickyAliases(t *testing.T) {
+	workflow := []byte(`on: push
+jobs:
+  build:
+    runs-on: docker
+    sticky: &sticky {fallback: any}
+    steps: [{run: echo}]
+  test:
+    runs-on: docker
+    sticky: *sticky
+    steps: [{run: echo}]
+`)
+	sws, err := JobParser(workflow)
+	require.NoError(t, err)
+	for _, sw := range sws {
+		id, _ := sw.Job()
+		sticky, err := GetJobSticky(sw)
+		require.NoError(t, err)
+		assert.Equal(t, &JobSticky{Fallback: StickyFallbackAny}, sticky, id)
+	}
+	_, err = ReadWorkflowStrict(workflow)
+	require.NoError(t, err)
 }

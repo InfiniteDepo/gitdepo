@@ -107,9 +107,9 @@ const (
 )
 
 // stickyRunnerLost returns the first of the waiting sticky jobs of run that its sticky runner can't take, and why: the
-// first job when the runner was deleted, has been offline for STICKY_RUNNER_LOST_AFTER (counted from the start of this
-// process at the earliest, so that a restart doesn't count as offline) or no longer serves the run's repository by the
-// dispatcher's rule. nil means the runner can still take them all.
+// first job when the runner was deleted, has been offline for STICKY_RUNNER_LOST_AFTER or no longer serves the run's
+// repository by the dispatcher's rule. nil means the runner can still take them all. Every call of a runner updates its
+// last_online and the cron task doesn't run at start, so runners that waited for a restart have reported back by then.
 func stickyRunnerLost(ctx context.Context, run *actions_model.ActionRun, jobs []*actions_model.ActionRunJob) (*actions_model.ActionRunJob, string) {
 	if len(jobs) == 0 {
 		return nil, ""
@@ -121,8 +121,7 @@ func stickyRunnerLost(ctx context.Context, run *actions_model.ActionRun, jobs []
 		log.Error("sticky runner %d of run %d: %v", run.StickyRunnerID, run.ID, err)
 		return nil, ""
 	}
-	seen := max(runner.LastOnline, timeutil.TimeStamp(setting.AppStartTime.Unix()))
-	if seen < timeutil.TimeStampNow().AddDuration(-setting.Actions.StickyRunnerLostAfter) {
+	if runner.LastOnline < timeutil.TimeStampNow().AddDuration(-setting.Actions.StickyRunnerLostAfter) {
 		return jobs[0], stickyLostOffline
 	}
 	if runner.RepoID != 0 && runner.RepoID != run.RepoID {

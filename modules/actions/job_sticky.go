@@ -30,6 +30,7 @@ type JobSticky struct {
 
 // parseJobSticky reads the value of a `sticky:` key; nil means the job isn't sticky.
 func parseJobSticky(id string, n *yaml.Node) (*JobSticky, error) {
+	n = resolveAlias(n)
 	switch n.Kind {
 	case 0:
 		return nil, nil //nolint:nilnil // no key: not sticky
@@ -48,10 +49,11 @@ func parseJobSticky(id string, n *yaml.Node) (*JobSticky, error) {
 	case yaml.MappingNode:
 		sticky := &JobSticky{Fallback: StickyFallbackFail}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			if n.Content[i].Value != "fallback" || n.Content[i+1].Kind != yaml.ScalarNode {
+			value := resolveAlias(n.Content[i+1])
+			if n.Content[i].Value != "fallback" || value.Kind != yaml.ScalarNode {
 				return nil, util.NewInvalidArgumentErrorf("job %q: sticky only takes a fallback", id)
 			}
-			switch v := n.Content[i+1].Value; v {
+			switch v := value.Value; v {
 			case StickyFallbackFail, StickyFallbackAny:
 				sticky.Fallback = v
 			default:
@@ -61,6 +63,14 @@ func parseJobSticky(id string, n *yaml.Node) (*JobSticky, error) {
 		return sticky, nil
 	}
 	return nil, util.NewInvalidArgumentErrorf("job %q: sticky must be true, false or a map with a fallback", id)
+}
+
+// resolveAlias returns the node an alias stands for.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode && n.Alias != nil {
+		return n.Alias
+	}
+	return n
 }
 
 // attachJobSticky reads the `sticky:` of every job of the workflow in content and sets it on the single workflows
@@ -113,8 +123,8 @@ func GetJobSticky(sw *jobparser.SingleWorkflow) (*JobSticky, error) {
 }
 
 // ReadWorkflowStrict is model.ReadWorkflow with the runner's strict schema, which doesn't know `sticky:`: the key is
-// checked like JobParser does and taken out of the jobs first. A workflow without it is read as it is, so the line
-// numbers of a schema error stay those of the file.
+// checked like JobParser does and taken out of the parsed jobs, which are then decoded as they are, so the line numbers
+// of what is read and of a schema error stay those of the file.
 func ReadWorkflowStrict(content []byte) (*model.Workflow, error) {
 	var doc yaml.Node
 	if yaml.Unmarshal(content, &doc) != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
@@ -128,7 +138,7 @@ func ReadWorkflowStrict(content []byte) (*model.Workflow, error) {
 	for i := 0; root.Kind == yaml.MappingNode && i+1 < len(root.Content); i += 2 {
 		if jobs := root.Content[i+1]; root.Content[i].Value == "jobs" && jobs.Kind == yaml.MappingNode {
 			for j := 1; j < len(jobs.Content); j += 2 {
-				job := jobs.Content[j]
+				job := resolveAlias(jobs.Content[j])
 				for k := 0; job.Kind == yaml.MappingNode && k+1 < len(job.Content); k += 2 {
 					if job.Content[k].Value == stickyKey {
 						job.Content = append(job.Content[:k:k], job.Content[k+2:]...)
@@ -139,10 +149,10 @@ func ReadWorkflowStrict(content []byte) (*model.Workflow, error) {
 			}
 		}
 	}
-	if found {
-		if stripped, err := yaml.Marshal(&doc); err == nil {
-			content = stripped
-		}
+	if !found {
+		return model.ReadWorkflow(bytes.NewReader(content), true)
 	}
-	return model.ReadWorkflow(bytes.NewReader(content), true)
+	w := new(model.WorkflowValidate)
+	err := doc.Decode(w)
+	return (*model.Workflow)(w), err
 }

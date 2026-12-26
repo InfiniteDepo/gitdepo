@@ -5,6 +5,7 @@ package actions
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"forgejo.org/models/db"
@@ -45,21 +46,29 @@ func (run *ActionRun) MayPin(runner *ActionRunner) bool {
 	return !runner.Ephemeral && !slices.Contains(run.PreExecutionWarningCodes, WarningCodeStickyRunnerReleased)
 }
 
-// ClaimStickyRun is how a runner that takes a sticky job of a run checks, in the transaction that takes it, that the
-// run isn't pinned to another runner: with pin, it pins the run to runnerID unless it is pinned to another runner,
-// otherwise it only checks that the run isn't pinned. A conditional UPDATE, so that a runner that read the run before
-// a pin committed can't take the job. False means another runner holds the run.
-func ClaimStickyRun(ctx context.Context, runID, runnerID int64, pin bool) (bool, error) {
-	var res interface{ RowsAffected() (int64, error) }
-	var err error
-	if pin {
-		res, err = db.GetEngine(ctx).Exec("UPDATE action_run SET sticky_runner_id = ? WHERE id = ? AND sticky_runner_id IN (0, ?)", runnerID, runID, runnerID)
-	} else {
-		res, err = db.GetEngine(ctx).Exec("UPDATE action_run SET sticky_runner_id = 0 WHERE id = ? AND sticky_runner_id = 0", runID)
+// ClaimStickyRun is how runner, taking a sticky job of run in the transaction that takes it, makes sure the run isn't
+// held by another runner. When MayPin, it pins the run to the runner through the run's optimistic lock, so that a copy
+// read before another runner pinned the run, or before the run was released, pins nothing and no copy read before the
+// pin can undo it. Otherwise a conditional UPDATE checks that the run isn't pinned to another runner. ErrNoJobUpdated
+// means the run changed since it was read; pinned tells if the run is now pinned to runner by this call.
+func ClaimStickyRun(ctx context.Context, run *ActionRun, runner *ActionRunner) (pinned bool, err error) {
+	if run.MayPin(runner) && run.StickyRunnerID != runner.ID {
+		run.StickyRunnerID = runner.ID
+		if err := UpdateRun(ctx, run, "sticky_runner_id"); errors.Is(err, ErrActionRunOutOfDate) {
+			return false, ErrNoJobUpdated
+		} else if err != nil {
+			return false, err
+		}
+		return true, nil
 	}
+	res, err := db.GetEngine(ctx).Exec("UPDATE action_run SET sticky_runner_id = sticky_runner_id WHERE id = ? AND sticky_runner_id IN (0, ?)", run.ID, runner.ID)
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	if n, err := res.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, ErrNoJobUpdated // another runner pinned the run since it was read
+	}
+	return false, nil
 }

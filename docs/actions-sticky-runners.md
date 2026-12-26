@@ -43,8 +43,9 @@ runner. The runner is lost when:
 
 - it was deleted;
 - it has been offline for `[actions] STICKY_RUNNER_LOST_AFTER` (default `10m`, at least `1m`), counted from its last
-  contact or from the start of the gitdepo instance, whichever is later, so a restart or a short network problem
-  doesn't count;
+  contact with any gitdepo instance, so a short network problem doesn't count. Runners contact gitdepo every few
+  seconds, and the check doesn't run when an instance starts, so runners that waited for a restart have reported
+  back before it runs;
 - it no longer serves the run's repository, for example a repository or organization runner after the repository
   was transferred to another owner;
 - its labels don't cover the `runs-on` of a waiting sticky job (the warning names that job).

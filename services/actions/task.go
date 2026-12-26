@@ -661,16 +661,12 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 	}
 
 	// the first sticky job pins the run to its runner, unless MayPin says no
-	sticky := job.Sticky != actions_model.StickyNone
-	pin := sticky && job.Run.MayPin(runner)
-	if sticky {
-		if ok, err := actions_model.ClaimStickyRun(ctx, job.RunID, runner.ID, pin); err != nil {
+	pinned := false
+	if job.Sticky != actions_model.StickyNone {
+		if pinned, err = actions_model.ClaimStickyRun(ctx, job.Run, runner); errors.Is(err, actions_model.ErrNoJobUpdated) {
+			return nil, err
+		} else if err != nil {
 			return nil, fmt.Errorf("could not claim run %d of job %d: %w", job.RunID, job.ID, err)
-		} else if !ok {
-			return nil, actions_model.ErrNoJobUpdated // another runner pinned the run since it was read
-		}
-		if pin {
-			job.Run.StickyRunnerID = runner.ID
 		}
 	}
 	if job.Run.Started.IsZero() {
@@ -681,7 +677,7 @@ func CreateTaskForRunner(ctx context.Context, runner *actions_model.ActionRunner
 			return nil, fmt.Errorf("could not update run %d of job %d: %w", job.RunID, job.ID, err)
 		}
 	}
-	if pin {
+	if pinned {
 		// the other waiting sticky jobs of the run are now only this runner's: make it ask again, it would otherwise
 		// see an unchanged tasks version when it has room for them
 		if err := actions_model.IncreaseTaskVersion(ctx, job.OwnerID, job.RepoID); err != nil {
