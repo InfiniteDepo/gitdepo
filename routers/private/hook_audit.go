@@ -22,13 +22,14 @@ import (
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/web"
+	auth_method "forgejo.org/services/auth/method"
 	app_context "forgejo.org/services/context"
 )
 
 // hookActor is who pushes, for the audit log: the pusher, the deploy key or the Actions task the hook was given, with
 // the credential the server set for the push (GITEA_AUDIT_CREDENTIAL). That value is checked again here: a type
-// that isn't allowed, or a credential that doesn't exist or isn't the pusher's, is recorded as unknown. It never
-// decides the push.
+// that isn't allowed, or a credential that doesn't exist or isn't the pusher's, is recorded as unknown. It decides
+// the push only through pushTokenScope, which can only narrow it: a confirmed token's scope.
 func hookActor(ctx context.Context, repo *repo_model.Repository, opts *private.HookOptions) *audit_model.Actor {
 	a := &audit_model.Actor{Type: audit_model.ActorUser, ID: opts.UserID, Name: opts.UserName, RequestID: audit_model.Text(opts.AuditRequestID, 32)}
 	if addr, err := netip.ParseAddr(opts.AuditIP); err == nil {
@@ -94,6 +95,42 @@ func hookCredential(ctx context.Context, uid int64, value string) audit_model.Cr
 		}
 	}
 	return unknown
+}
+
+// pushTokenScope returns the scope of the token in c, a credential hookActor confirmed as the pusher's (or the
+// sudoer's); false for a credential that isn't a token.
+func pushTokenScope(ctx context.Context, c audit_model.Credential) (bool, auth_model.AccessTokenScope, error) {
+	switch c.Type {
+	case audit_model.CredentialAccessToken:
+		t, has, err := db.GetByID[auth_model.AccessToken](ctx, c.ID)
+		if err != nil || !has {
+			return true, "", err
+		}
+		return true, t.Scope, nil
+	case audit_model.CredentialOAuth2Grant:
+		g, has, err := db.GetByID[auth_model.OAuth2Grant](ctx, c.ID)
+		if err != nil || !has {
+			return true, "", err
+		}
+		return true, auth_method.GrantScope(g), nil
+	case audit_model.CredentialAuthorizedIntegration:
+		i, has, err := db.GetByID[auth_model.AuthorizedIntegration](ctx, c.ID)
+		if err != nil || !has {
+			return true, "", err
+		}
+		return true, i.Scope, nil
+	}
+	return false, "", nil
+}
+
+// isTokenCredential reports whether value, the credential the server set for a push, names a token type.
+func isTokenCredential(value string) bool {
+	typ, _, _ := strings.Cut(value, ":")
+	switch typ {
+	case audit_model.CredentialAccessToken, audit_model.CredentialOAuth2Grant, audit_model.CredentialAuthorizedIntegration:
+		return true
+	}
+	return false
 }
 
 // recordPushRefused records a push to the hook's repository that the hook refused.

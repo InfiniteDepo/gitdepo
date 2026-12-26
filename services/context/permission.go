@@ -64,13 +64,17 @@ func RequireRepoReader(unitType unit.Type) func(ctx *Context) {
 		// scope.
 		hasScope, scope := ctx.Authentication.Scope().Get()
 		if hasScope {
-			allow, err := scope.HasScope(auth_model.AccessTokenScopeReadRepository)
+			required := auth_model.AccessTokenScopeReadRepository
+			if unitType == unit.TypeCode {
+				required = auth_model.AccessTokenScopeCodeRead
+			}
+			allow, err := scope.HasScope(required)
 			if err != nil {
 				ctx.ServerError("checking scope failed", err)
 				return
 			}
 			if !allow {
-				ctx.Error(http.StatusForbidden, "scopedAccessCheck", fmt.Sprintf("token does not have at least one of required scope(s): %v", auth_model.AccessTokenScopeReadRepository))
+				ctx.Error(http.StatusForbidden, "scopedAccessCheck", fmt.Sprintf("token does not have at least one of required scope(s): %v", required))
 				return
 			}
 		}
@@ -140,12 +144,38 @@ func CheckRepoDelegateActionTrust(ctx *Context) bool {
 	return ctx.Repo.IsAdmin() || (ctx.IsSigned && ctx.Doer.IsAdmin) || ctx.Repo.CanWrite(unit.TypeActions)
 }
 
-// CheckRepoScopedToken check whether personal access token has repo scope
+// CheckRepoScopedToken check whether personal access token has repo scope (code:read or code:write, which
+// read:repository and write:repository hold)
 func CheckRepoScopedToken(ctx *Context, repo *repo_model.Repository, level auth_model.AccessTokenScopeLevel) {
+	checkRepoScopedToken(ctx, repo, level, false)
+}
+
+// CheckWikiScopedToken is CheckRepoScopedToken for the wiki repository (wiki:read or wiki:write)
+func CheckWikiScopedToken(ctx *Context, repo *repo_model.Repository, level auth_model.AccessTokenScopeLevel) {
+	checkRepoScopedToken(ctx, repo, level, true)
+}
+
+func checkRepoScopedToken(ctx *Context, repo *repo_model.Repository, level auth_model.AccessTokenScopeLevel, wiki bool) {
 	if hasScope, scope := ctx.Authentication.Scope().Get(); hasScope {
 		var scopeMatched bool
 
-		requiredScopes := auth_model.GetRequiredScopes(level, auth_model.AccessTokenScopeCategoryRepository)
+		var required auth_model.AccessTokenScope
+		switch {
+		case level == auth_model.Read && wiki:
+			required = auth_model.AccessTokenScopeWikiRead
+		case level == auth_model.Write && wiki:
+			required = auth_model.AccessTokenScopeWikiWrite
+		case level == auth_model.Read:
+			required = auth_model.AccessTokenScopeCodeRead
+		case level == auth_model.Write && repo == nil:
+			// a push that creates the repository needs what creating one through the API needs
+			required = auth_model.AccessTokenScopeWriteRepository
+		case level == auth_model.Write:
+			required = auth_model.AccessTokenScopeCodeWrite
+		default:
+			ctx.Error(http.StatusForbidden)
+			return
+		}
 
 		// check if scope only applies to public resources
 		publicOnly, err := scope.PublicOnly()
@@ -159,7 +189,7 @@ func CheckRepoScopedToken(ctx *Context, repo *repo_model.Repository, level auth_
 			return
 		}
 
-		scopeMatched, err = scope.HasScope(requiredScopes...)
+		scopeMatched, err = scope.HasScope(required)
 		if err != nil {
 			ctx.ServerError("HasScope", err)
 			return

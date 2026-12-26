@@ -432,10 +432,14 @@ jobs:
 			}
 			assert.Equal(t, before, unittest.GetCount(t, &actions_model.ActionRun{RepoID: repo.ID}), "none of them started a run")
 
-			// the names that exist, in their full and short form, still work; so does a commit ID
+			// a commit ID is no branch or tag
 			branch := new(api.Branch)
 			DecodeJSON(t, MakeRequest(t, NewRequest(t, http.MethodGet, fmt.Sprintf("/api/v1/repos/%s/%s/branches/main", user2.Name, repo.Name)).AddTokenAuth(token), http.StatusOK), branch)
-			for _, ref := range []string{"refs/heads/release/1", "release/1", "main", branch.Commit.ID} {
+			dispatch(branch.Commit.ID, http.StatusUnprocessableEntity)
+			assert.Equal(t, before, unittest.GetCount(t, &actions_model.ActionRun{RepoID: repo.ID}), "none of them started a run")
+
+			// the names that exist, in their full and short form, still work
+			for _, ref := range []string{"refs/heads/release/1", "release/1", "main"} {
 				dispatch(ref, http.StatusNoContent)
 				runner.execTask(t, runner.fetchTask(t), &mockTaskOutcome{result: runnerv1.Result_RESULT_SUCCESS})
 			}
