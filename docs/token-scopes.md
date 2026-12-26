@@ -15,11 +15,13 @@ A token can never do more than its owner's permissions allow: the scopes only na
 | `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Write can rename a branch, and renaming the default branch changes the repository's default branch. Manage covers branch and tag protection rules. |
 | `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Write can delete the token owner's own reviews. Manage covers merging (which may delete the head branch), the merge queue, dismissing reviews and, for a site admin, deleting other users' reviews. |
 | `commit_status` | repository   | read, write          | Commit statuses. |
-| `release`       | repository   | read, write, manage  | Releases and their assets. Manage covers deletes. Write can also create the release's tag (`target_commitish`) and read commit and pull request titles through `generate-notes`. |
 | `wiki`          | repository   | read, write, manage  | Wiki pages through the API and the wiki git repository. |
 | `actions_run`   | repository   | read, write, manage  | Actions runs, jobs, logs, artifacts and scheduled runs. Write can start a workflow by hand, now or later, on a branch or a tag only. Manage covers deleting runs and artifacts and keeping runs. |
 | `issue`         | issue        | read, write, manage  | Issues and comments. Write can also delete comments, tracked times and attachments (of issues and comments), as far as the owner's permissions allow. Manage covers labels, milestones, deleting issues, pins and locks. |
 | `package`       | package      | read, write, manage  | Packages (package registries and the API). Write can overwrite what is published where the registry allows it (conan, arch, helm, container tags, npm dist-tags). Manage covers deletes. |
+
+Releases and their assets have no fine-grained scope: reading them needs `read:repository`, and creating, editing,
+publishing or deleting them needs `write:repository`.
 
 ## Compatibility
 
@@ -77,7 +79,7 @@ These remain follow-ups:
   - `organization`, `user`, `notification`, `activitypub`;
   - and the `admin_*` resources.
 
-  These need a wider scope bitmap: 43 of 64 bits are in use.
+  These need a wider scope bitmap: 40 of 64 bits are in use.
 - The Bitbucket REST subset (`/rest`) and MCP still check category scopes only.
 - API routes that still take only their category scope:
   - `GET /repos/search`, `GET /search/code`;

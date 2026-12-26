@@ -98,10 +98,6 @@ const (
 	AccessTokenScopeCommitStatusRead  AccessTokenScope = "commit_status:read"
 	AccessTokenScopeCommitStatusWrite AccessTokenScope = "commit_status:write"
 
-	AccessTokenScopeReleaseRead   AccessTokenScope = "release:read"
-	AccessTokenScopeReleaseWrite  AccessTokenScope = "release:write"
-	AccessTokenScopeReleaseManage AccessTokenScope = "release:manage"
-
 	AccessTokenScopeWikiRead   AccessTokenScope = "wiki:read"
 	AccessTokenScopeWikiWrite  AccessTokenScope = "wiki:write"
 	AccessTokenScopeWikiManage AccessTokenScope = "wiki:manage"
@@ -134,7 +130,6 @@ var AccessTokenScopeResources = []AccessTokenScopeResource{
 	{"code", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopeCodeRead, AccessTokenScopeCodeWrite, AccessTokenScopeCodeManage}},
 	{"pull_request", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopePullRequestRead, AccessTokenScopePullRequestWrite, AccessTokenScopePullRequestManage}},
 	{"commit_status", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopeCommitStatusRead, AccessTokenScopeCommitStatusWrite}},
-	{"release", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopeReleaseRead, AccessTokenScopeReleaseWrite, AccessTokenScopeReleaseManage}},
 	{"wiki", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopeWikiRead, AccessTokenScopeWikiWrite, AccessTokenScopeWikiManage}},
 	{"actions_run", AccessTokenScopeCategoryRepository, []AccessTokenScope{AccessTokenScopeActionsRunRead, AccessTokenScopeActionsRunWrite, AccessTokenScopeActionsRunManage}},
 	{"issue", AccessTokenScopeCategoryIssue, []AccessTokenScope{AccessTokenScopeIssueRead, AccessTokenScopeIssueWrite, AccessTokenScopeIssueManage}},
@@ -213,10 +208,6 @@ const (
 	accessTokenScopeCommitStatusReadBits  accessTokenScopeBitmap = 1 << iota
 	accessTokenScopeCommitStatusWriteBits accessTokenScopeBitmap = 1<<iota | accessTokenScopeCommitStatusReadBits
 
-	accessTokenScopeReleaseReadBits   accessTokenScopeBitmap = 1 << iota
-	accessTokenScopeReleaseWriteBits  accessTokenScopeBitmap = 1<<iota | accessTokenScopeReleaseReadBits
-	accessTokenScopeReleaseManageBits accessTokenScopeBitmap = 1<<iota | accessTokenScopeReleaseWriteBits
-
 	accessTokenScopeWikiReadBits   accessTokenScopeBitmap = 1 << iota
 	accessTokenScopeWikiWriteBits  accessTokenScopeBitmap = 1<<iota | accessTokenScopeWikiReadBits
 	accessTokenScopeWikiManageBits accessTokenScopeBitmap = 1<<iota | accessTokenScopeWikiWriteBits
@@ -244,10 +235,10 @@ const (
 // The fine-grained scopes a repository category scope implies: its read scope the read level, its write scope all.
 const (
 	accessTokenScopeRepositoryFineReadBits = accessTokenScopeCodeReadBits | accessTokenScopePullRequestReadBits |
-		accessTokenScopeCommitStatusReadBits | accessTokenScopeReleaseReadBits | accessTokenScopeWikiReadBits |
+		accessTokenScopeCommitStatusReadBits | accessTokenScopeWikiReadBits |
 		accessTokenScopeActionsRunReadBits
 	accessTokenScopeRepositoryFineAllBits = accessTokenScopeCodeManageBits | accessTokenScopePullRequestManageBits |
-		accessTokenScopeCommitStatusWriteBits | accessTokenScopeReleaseManageBits | accessTokenScopeWikiManageBits |
+		accessTokenScopeCommitStatusWriteBits | accessTokenScopeWikiManageBits |
 		accessTokenScopeActionsRunManageBits
 )
 
@@ -267,7 +258,6 @@ var allAccessTokenScopes = []AccessTokenScope{
 	AccessTokenScopeCodeManage, AccessTokenScopeCodeWrite, AccessTokenScopeCodeRead,
 	AccessTokenScopePullRequestManage, AccessTokenScopePullRequestWrite, AccessTokenScopePullRequestRead,
 	AccessTokenScopeCommitStatusWrite, AccessTokenScopeCommitStatusRead,
-	AccessTokenScopeReleaseManage, AccessTokenScopeReleaseWrite, AccessTokenScopeReleaseRead,
 	AccessTokenScopeWikiManage, AccessTokenScopeWikiWrite, AccessTokenScopeWikiRead,
 	AccessTokenScopeActionsRunManage, AccessTokenScopeActionsRunWrite, AccessTokenScopeActionsRunRead,
 	AccessTokenScopeIssueManage, AccessTokenScopeIssueWrite, AccessTokenScopeIssueRead,
@@ -305,9 +295,6 @@ var allAccessTokenScopeBits = map[AccessTokenScope]accessTokenScopeBitmap{
 	AccessTokenScopePullRequestManage: accessTokenScopePullRequestManageBits,
 	AccessTokenScopeCommitStatusRead:  accessTokenScopeCommitStatusReadBits,
 	AccessTokenScopeCommitStatusWrite: accessTokenScopeCommitStatusWriteBits,
-	AccessTokenScopeReleaseRead:       accessTokenScopeReleaseReadBits,
-	AccessTokenScopeReleaseWrite:      accessTokenScopeReleaseWriteBits,
-	AccessTokenScopeReleaseManage:     accessTokenScopeReleaseManageBits,
 	AccessTokenScopeWikiRead:          accessTokenScopeWikiReadBits,
 	AccessTokenScopeWikiWrite:         accessTokenScopeWikiWriteBits,
 	AccessTokenScopeWikiManage:        accessTokenScopeWikiManageBits,

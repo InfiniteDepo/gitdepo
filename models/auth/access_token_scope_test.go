@@ -95,7 +95,7 @@ func TestAccessTokenScope_HasScope(t *testing.T) {
 func TestAccessTokenScope_FineGrained(t *testing.T) {
 	assert.Less(t, uint64(accessTokenScopeLastBit), uint64(1)<<63)
 
-	repoResources := []string{"code", "pull_request", "commit_status", "release", "wiki", "actions_run"}
+	repoResources := []string{"code", "pull_request", "commit_status", "wiki", "actions_run"}
 	for _, r := range AccessTokenScopeResources {
 		category := map[AccessTokenScopeCategory]string{
 			AccessTokenScopeCategoryRepository: "repository",
@@ -173,6 +173,10 @@ func TestAccessTokenScope_FineGrained(t *testing.T) {
 		{"commit_status:write,public-only", "public-only,commit_status:write", nil},
 		{"all,package:manage", "all", nil},
 		{"commit_status:manage", "", errors.New("invalid access token scope: commit_status:manage")},
+		// releases have no fine-grained scope
+		{"release:read", "", errors.New("invalid access token scope: release:read")},
+		{"release:write", "", errors.New("invalid access token scope: release:write")},
+		{"release:manage", "", errors.New("invalid access token scope: release:manage")},
 		{"code:admin", "", errors.New("invalid access token scope: code:admin")},
 		{"read:code", "", errors.New("invalid access token scope: read:code")},
 	} {

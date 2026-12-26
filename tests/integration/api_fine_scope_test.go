@@ -114,12 +114,11 @@ func TestAPIFineScopes(t *testing.T) {
 		{"commit_status:write", "POST", repo + "/statuses/" + sha, map[string]string{"state": "success", "context": "fine"}, http.StatusCreated},
 		{"commit_status:write", "GET", repo + "/pulls", nil, http.StatusForbidden},
 
-		// release
-		{"release:read", "GET", repo + "/releases", nil, http.StatusOK},
-		{"release:read", "POST", repo + "/releases", map[string]string{"tag_name": "fine-release", "target_commitish": "master"}, http.StatusForbidden},
-		{"release:write", "POST", repo + "/releases", map[string]string{"tag_name": "fine-release", "target_commitish": "master"}, http.StatusCreated},
-		{"release:write", "DELETE", repo + "/releases/tags/fine-release", nil, http.StatusForbidden},
-		{"release:manage", "DELETE", repo + "/releases/tags/fine-release", nil, http.StatusNoContent},
+		// releases have no fine-grained scope: they take the repository category scope
+		{"read:repository", "GET", repo + "/releases", nil, http.StatusOK},
+		{"read:repository", "POST", repo + "/releases", map[string]string{"tag_name": "fine-release", "target_commitish": "master"}, http.StatusForbidden},
+		{"write:repository", "POST", repo + "/releases", map[string]string{"tag_name": "fine-release", "target_commitish": "master"}, http.StatusCreated},
+		{"write:repository", "DELETE", repo + "/releases/tags/fine-release", nil, http.StatusNoContent},
 
 		// wiki
 		{"wiki:read", "GET", repo + "/wiki/pages", nil, http.StatusOK},

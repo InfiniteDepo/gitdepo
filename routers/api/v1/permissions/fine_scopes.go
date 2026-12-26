@@ -81,15 +81,6 @@ func init() {
 		"GET /statuses/{sha}", "GET /commits/{ref}/status", "GET /commits/{ref}/statuses")
 	repo(auth_model.AccessTokenScopeCommitStatusWrite, "POST /statuses/{sha}")
 
-	repo(auth_model.AccessTokenScopeReleaseRead,
-		"GET /releases", "GET /releases/latest", "GET /releases/{id}", "GET /releases/{id}/assets",
-		"GET /releases/{id}/assets/{attachment_id}", "GET /releases/tags/{tag}")
-	repo(auth_model.AccessTokenScopeReleaseWrite,
-		"POST /releases", "POST /releases/generate-notes", "PATCH /releases/{id}", "POST /releases/{id}/assets",
-		"PATCH /releases/{id}/assets/{attachment_id}")
-	repo(auth_model.AccessTokenScopeReleaseManage,
-		"DELETE /releases/{id}", "DELETE /releases/{id}/assets/{attachment_id}", "DELETE /releases/tags/{tag}")
-
 	repo(auth_model.AccessTokenScopeWikiRead,
 		"GET /wiki/page/{pageName}", "GET /wiki/revisions/{pageName}", "GET /wiki/pages")
 	repo(auth_model.AccessTokenScopeWikiWrite, "PATCH /wiki/page/{pageName}", "POST /wiki/new")

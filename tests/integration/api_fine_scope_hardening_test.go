@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	actions_model "forgejo.org/models/actions"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
@@ -265,4 +266,66 @@ func TestAPIDeleteReviewFineScopes(t *testing.T) {
 	deleteReview(create(userWrite), adminRepo, http.StatusNoContent)
 	deleteReview(create(userWrite), userWrite, http.StatusNoContent)
 	deleteReview(create(adminWrite), adminWrite, http.StatusNoContent)
+}
+
+// Releases have no fine-grained scope: a token holding every fine-grained scope at its highest level, but not the
+// repository category scope, can't create, edit or publish one.
+func TestAPIReleaseNeedsRepositoryScope(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+
+	const repo = "/api/v1/repos/user2/repo1"
+	var all []auth_model.AccessTokenScope
+	for _, r := range auth_model.AccessTokenScopeResources {
+		assert.NotEqual(t, "release", r.Name)
+		all = append(all, r.Levels[len(r.Levels)-1])
+	}
+	fine := getUserToken(t, "user2", all...)
+	full := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+
+	type state struct {
+		releases, runs int
+		draft          repo_model.Release
+	}
+	read := func(id int64) (s state) {
+		s.releases = unittest.GetCount(t, &repo_model.Release{RepoID: 1})
+		s.runs = unittest.GetCount(t, &actions_model.ActionRun{RepoID: 1})
+		if id != 0 {
+			s.draft = *unittest.AssertExistsAndLoadBean(t, &repo_model.Release{ID: id})
+		}
+		return s
+	}
+	noTag := func(tag string) {
+		MakeRequest(t, NewRequest(t, "GET", repo+"/tags/"+tag).AddTokenAuth(full), http.StatusNotFound)
+	}
+	create := map[string]any{"tag_name": "fine-rel", "target_commitish": "master", "name": "fine", "draft": true}
+	edit := map[string]any{"name": "edited"}
+	publish := map[string]any{"draft": false}
+
+	before := read(0)
+	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", create).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", map[string]any{"tag_name": "fine-rel", "target_commitish": "master"}).
+		AddTokenAuth(fine), http.StatusForbidden)
+	assert.Equal(t, before, read(0))
+	noTag("fine-rel")
+
+	var rel api.Release
+	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", create).AddTokenAuth(full), http.StatusCreated), &rel)
+	require.True(t, rel.IsDraft)
+	link := fmt.Sprintf("%s/releases/%d", repo, rel.ID)
+
+	before = read(rel.ID)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, edit).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, publish).AddTokenAuth(fine), http.StatusForbidden)
+	after := read(rel.ID)
+	assert.Equal(t, before, after)
+	assert.True(t, after.draft.IsDraft)
+	assert.Equal(t, "fine", after.draft.Title)
+	noTag("fine-rel")
+
+	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, edit).AddTokenAuth(full), http.StatusOK), &rel)
+	assert.Equal(t, "edited", rel.Title)
+	assert.True(t, rel.IsDraft)
+	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, publish).AddTokenAuth(full), http.StatusOK), &rel)
+	assert.False(t, rel.IsDraft)
+	MakeRequest(t, NewRequest(t, "GET", repo+"/tags/fine-rel").AddTokenAuth(full), http.StatusOK)
 }
