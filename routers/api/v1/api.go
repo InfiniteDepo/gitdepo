@@ -379,8 +379,10 @@ func requiredScopeLevel(ctx *context.APIContext) auth_model.AccessTokenScopeLeve
 func tokenRequiresScopes(requiredScopeCategories ...auth_model.AccessTokenScopeCategory) func(*context.APIContext) {
 	apiv1_permissions_testhelpers.RecordSignature(apiv1_permissions.TokenRequiresScopes, requiredScopeCategories)
 	return func(ctx *context.APIContext) {
-		fine := apiv1_permissions.FineScopeForRoute(ctx.Req.Method, chi.RouteContext(ctx.Req.Context()).RoutePattern())
-		apiv1_permissions.TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel(ctx), fine)
+		pattern := chi.RouteContext(ctx.Req.Context()).RoutePattern()
+		fine := apiv1_permissions.FineScopeForRoute(ctx.Req.Method, pattern)
+		also := apiv1_permissions.AlsoRequiredScopeForRoute(ctx.Req.Method, pattern)
+		apiv1_permissions.TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel(ctx), fine, also)
 	}
 }
 

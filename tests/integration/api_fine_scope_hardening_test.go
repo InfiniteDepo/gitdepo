@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 	"forgejo.org/modules/storage"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	repo_service "forgejo.org/services/repository"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -268,45 +270,90 @@ func TestAPIDeleteReviewFineScopes(t *testing.T) {
 	deleteReview(create(adminWrite), adminWrite, http.StatusNoContent)
 }
 
-// Releases have no fine-grained scope: a token holding every fine-grained scope at its highest level, but not the
-// repository category scope, can't create, edit or publish one.
-func TestAPIReleaseNeedsRepositoryScope(t *testing.T) {
-	defer tests.PrepareTestEnv(t)()
+// fineScopeMount is a repository as one of the API's repository mounts names it.
+type fineScopeMount struct {
+	api    string
+	repoID int64
+	branch string
+}
 
-	const repo = "/api/v1/repos/user2/repo1"
-	var all []auth_model.AccessTokenScope
+// fineScopeMounts returns user2/repo1 by name and by ID, and a new repository of org3 inside a project.
+func fineScopeMounts(t *testing.T) []fineScopeMount {
+	t.Helper()
+	user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
+	org := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	group, err := repo_model.CreateRepoGroup(t.Context(), org, "fine", "")
+	require.NoError(t, err)
+	repo, err := repo_service.CreateRepository(t.Context(), user2, org, repo_service.CreateRepoOptions{
+		Name: "scopes", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+	})
+	require.NoError(t, err)
+	return []fineScopeMount{
+		{"/api/v1/repos/user2/repo1", 1, "master"},
+		{"/api/v1/repos/org3/fine/scopes/-", repo.ID, "main"},
+		{"/api/v1/repositories/1", 1, "master"},
+	}
+}
+
+// allFineScopes returns every fine-grained scope at its highest level: all a token can hold without a category scope.
+func allFineScopes(t *testing.T) (all []auth_model.AccessTokenScope) {
+	t.Helper()
 	for _, r := range auth_model.AccessTokenScopeResources {
 		assert.NotEqual(t, "release", r.Name)
 		all = append(all, r.Levels[len(r.Levels)-1])
 	}
-	fine := getUserToken(t, "user2", all...)
-	full := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+	return all
+}
 
+// Releases have no fine-grained scope: a token holding every fine-grained scope at its highest level, but not the
+// repository category scope, can't create, edit, publish or delete one, nor touch its assets, under any mount.
+func TestAPIReleaseNeedsRepositoryScope(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
+		fine := getUserToken(t, "user2", allFineScopes(t)...)
+		full := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		for i, mount := range fineScopeMounts(t) {
+			t.Run(mount.api, func(t *testing.T) {
+				testAPIReleaseNeedsRepositoryScope(t, mount, fmt.Sprintf("fine-rel-%d", i), fine, full)
+			})
+		}
+	})
+}
+
+func testAPIReleaseNeedsRepositoryScope(t *testing.T, mount fineScopeMount, tag, fine, full string) {
+	repo := mount.api
 	type state struct {
-		releases, runs int
-		draft          repo_model.Release
+		releases, runs, assets int
+		draft                  repo_model.Release
 	}
 	read := func(id int64) (s state) {
-		s.releases = unittest.GetCount(t, &repo_model.Release{RepoID: 1})
-		s.runs = unittest.GetCount(t, &actions_model.ActionRun{RepoID: 1})
+		s.releases = unittest.GetCount(t, &repo_model.Release{RepoID: mount.repoID})
+		s.runs = unittest.GetCount(t, &actions_model.ActionRun{RepoID: mount.repoID})
 		if id != 0 {
 			s.draft = *unittest.AssertExistsAndLoadBean(t, &repo_model.Release{ID: id})
+			s.assets = unittest.GetCount(t, &repo_model.Attachment{ReleaseID: id})
 		}
 		return s
 	}
-	noTag := func(tag string) {
+	noTag := func() {
 		MakeRequest(t, NewRequest(t, "GET", repo+"/tags/"+tag).AddTokenAuth(full), http.StatusNotFound)
 	}
-	create := map[string]any{"tag_name": "fine-rel", "target_commitish": "master", "name": "fine", "draft": true}
+	create := map[string]any{"tag_name": tag, "target_commitish": mount.branch, "name": "fine", "draft": true}
 	edit := map[string]any{"name": "edited"}
 	publish := map[string]any{"draft": false}
+	notes := map[string]any{"tag_name": tag}
+	body := &bytes.Buffer{}
+	contentType := tests.WriteImageBody(t, generateImg(), "fine.png", body)
+	upload := func(link, token string) *RequestWrapper {
+		return NewRequestWithBody(t, "POST", link+"/assets", bytes.NewReader(body.Bytes())).AddTokenAuth(token).SetHeader("Content-Type", contentType)
+	}
 
 	before := read(0)
 	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", create).AddTokenAuth(fine), http.StatusForbidden)
-	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", map[string]any{"tag_name": "fine-rel", "target_commitish": "master"}).
+	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", map[string]any{"tag_name": tag, "target_commitish": mount.branch}).
 		AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases/generate-notes", notes).AddTokenAuth(fine), http.StatusForbidden)
 	assert.Equal(t, before, read(0))
-	noTag("fine-rel")
+	noTag()
 
 	var rel api.Release
 	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", create).AddTokenAuth(full), http.StatusCreated), &rel)
@@ -316,16 +363,43 @@ func TestAPIReleaseNeedsRepositoryScope(t *testing.T) {
 	before = read(rel.ID)
 	MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, edit).AddTokenAuth(fine), http.StatusForbidden)
 	MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, publish).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, upload(link, fine), http.StatusForbidden)
+	MakeRequest(t, NewRequest(t, "DELETE", link).AddTokenAuth(fine), http.StatusForbidden)
 	after := read(rel.ID)
 	assert.Equal(t, before, after)
 	assert.True(t, after.draft.IsDraft)
 	assert.Equal(t, "fine", after.draft.Title)
-	noTag("fine-rel")
+	assert.Zero(t, after.assets)
+	noTag()
 
+	MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases/generate-notes", notes).AddTokenAuth(full), http.StatusOK)
 	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, edit).AddTokenAuth(full), http.StatusOK), &rel)
 	assert.Equal(t, "edited", rel.Title)
 	assert.True(t, rel.IsDraft)
 	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", link, publish).AddTokenAuth(full), http.StatusOK), &rel)
 	assert.False(t, rel.IsDraft)
-	MakeRequest(t, NewRequest(t, "GET", repo+"/tags/fine-rel").AddTokenAuth(full), http.StatusOK)
+	MakeRequest(t, NewRequest(t, "GET", repo+"/tags/"+tag).AddTokenAuth(full), http.StatusOK)
+
+	// its assets, and deleting it by ID or by tag
+	var asset api.Attachment
+	DecodeJSON(t, MakeRequest(t, upload(link, full), http.StatusCreated), &asset)
+	assetLink := fmt.Sprintf("%s/assets/%d", link, asset.ID)
+	before = read(rel.ID)
+	MakeRequest(t, NewRequestWithJSON(t, "PATCH", assetLink, map[string]any{"name": "renamed.png"}).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequest(t, "DELETE", assetLink).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequest(t, "DELETE", link).AddTokenAuth(fine), http.StatusForbidden)
+	MakeRequest(t, NewRequest(t, "DELETE", repo+"/releases/tags/"+tag).AddTokenAuth(fine), http.StatusForbidden)
+	assert.Equal(t, before, read(rel.ID))
+	assert.Equal(t, "fine.png", unittest.AssertExistsAndLoadBean(t, &repo_model.Attachment{ID: asset.ID}).Name)
+	MakeRequest(t, NewRequest(t, "GET", repo+"/tags/"+tag).AddTokenAuth(full), http.StatusOK)
+
+	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "PATCH", assetLink, map[string]any{"name": "renamed.png"}).AddTokenAuth(full), http.StatusCreated), &asset)
+	assert.Equal(t, "renamed.png", asset.Name)
+	MakeRequest(t, NewRequest(t, "DELETE", repo+"/releases/tags/"+tag).AddTokenAuth(full), http.StatusNoContent)
+	assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Release{ID: rel.ID}).IsTag, "the release is gone, its tag stays")
+
+	// and by ID
+	DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", repo+"/releases", create).AddTokenAuth(full), http.StatusCreated), &rel)
+	MakeRequest(t, NewRequestf(t, "DELETE", "%s/releases/%d", repo, rel.ID).AddTokenAuth(full), http.StatusNoContent)
+	assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Release{ID: rel.ID}).IsTag, "the release is gone, its tag stays")
 }

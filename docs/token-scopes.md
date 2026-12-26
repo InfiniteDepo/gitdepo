@@ -12,16 +12,28 @@ A token can never do more than its owner's permissions allow: the scopes only na
 
 | Resource        | Category     | Levels               | What it covers |
 |-----------------|--------------|----------------------|----------------|
-| `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Write can rename a branch, and renaming the default branch changes the repository's default branch. Manage covers branch and tag protection rules. |
-| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Write can delete the token owner's own reviews. Manage covers merging (which may delete the head branch), the merge queue, dismissing reviews and, for a site admin, deleting other users' reviews. |
+| `code`          | repository   | read, write, manage  | Contents, branches, tags, commits, git HTTP and LFS (clone, push). Write can rename a branch, and renaming the default branch changes the repository's default branch. Deleting a tag, also by git push, turns its release into a draft. Manage only adds reading branch and tag protection rules (see below). |
+| `pull_request`  | repository   | read, write, manage  | Pull requests and reviews. Write can delete the token owner's own reviews. Manage covers merging (which may delete the head branch), the merge queue, dismissing reviews and, for a site admin, deleting other users' reviews. Merging also needs `code:write` (see below). |
 | `commit_status` | repository   | read, write          | Commit statuses. |
 | `wiki`          | repository   | read, write, manage  | Wiki pages through the API and the wiki git repository. |
 | `actions_run`   | repository   | read, write, manage  | Actions runs, jobs, logs, artifacts and scheduled runs. Write can start a workflow by hand, now or later, on a branch or a tag only. Manage covers deleting runs and artifacts and keeping runs. |
 | `issue`         | issue        | read, write, manage  | Issues and comments. Write can also delete comments, tracked times and attachments (of issues and comments), as far as the owner's permissions allow. Manage covers labels, milestones, deleting issues, pins and locks. |
 | `package`       | package      | read, write, manage  | Packages (package registries and the API). Write can overwrite what is published where the registry allows it (conan, arch, helm, container tags, npm dist-tags). Manage covers deletes. |
 
-Releases and their assets have no fine-grained scope: reading them needs `read:repository`, and creating, editing,
-publishing or deleting them needs `write:repository`.
+Releases and their assets have no fine-grained scope, by design: reading them (the API and release downloads) needs
+`read:repository`, and creating, editing, publishing or deleting them or their assets needs `write:repository`.
+
+Two rules match GitHub's token permissions:
+
+- **Merging writes code.** A merge writes the target branch, so merging a pull request, scheduling an auto merge and
+  adding a pull request or a stack to the merge queue need `code:write` as well as `pull_request:manage`
+  (`POST /pulls/{index}/merge`, `/merge-queue` and `/stack/merge-queue`). Cancelling an auto merge and leaving the
+  merge queue write no code and need only `pull_request:manage`. `write:repository` holds both, so category tokens
+  work as before. The web merge pages take no token at all.
+- **Protection rules are repository settings.** Creating, editing or deleting a branch or tag protection rule needs
+  `write:repository` and repository admin; `code:manage` alone is refused. Reading the rules stays with
+  `code:manage` (and repository admin): a rule names users, teams and deploy keys, so `code:read` does not show it.
+  Organization and project rules need the organization scope, as before.
 
 ## Compatibility
 
@@ -88,7 +100,6 @@ These remain follow-ups:
   - the organization and instance Actions run lists (`/orgs/{org}/actions/runs`, `/admin/actions/runs`);
   - checks made in a handler with `HasScope` rather than through the route table, such as the `read:issue` check
     of secret scanning alerts found in issue and pull request text.
-- Web routes that accept tokens, apart from raw file and archive downloads (`code:read`): release downloads still
-  need `read:repository`. The wiki's raw files take no token at all.
-- Attachments of issues and releases.
+- The wiki's raw files take no token at all.
+- Attachments of issues.
 - Pull request comments made through the issue comment routes, which follow `issue:*`.

@@ -52,6 +52,59 @@ func TestFineScopeForRoute(t *testing.T) {
 	assert.Empty(t, FineScopeForRoute("GET", "/contents/*"))
 }
 
+// Releases have no fine-grained scope, and creating, editing or deleting a protection rule is a repository setting:
+// neither may come back into the lists unnoticed.
+func TestRoutesWithoutFineScope(t *testing.T) {
+	for route := range RepoRouteFineScopes {
+		method, pattern, _ := strings.Cut(route, " ")
+		assert.False(t, strings.HasPrefix(pattern, "/releases"), route)
+		if method != http.MethodGet {
+			assert.NotContains(t, pattern, "_protections", route)
+		}
+	}
+	for route := range RouteFineScopes {
+		method, pattern, _ := strings.Cut(route, " ")
+		assert.NotContains(t, pattern, "/releases", route)
+		if method != http.MethodGet {
+			assert.NotContains(t, pattern, "_protections", route)
+		}
+	}
+	for _, mount := range RepoRouteMounts {
+		for _, method := range []string{"POST", "PATCH", "DELETE"} {
+			for _, suffix := range []string{"/branch_protections", "/branch_protections/{name}", "/tag_protections", "/tag_protections/{id}"} {
+				assert.Empty(t, FineScopeForRoute(method, mount+suffix), "%s %s", method, suffix)
+			}
+		}
+		assert.Equal(t, auth_model.AccessTokenScopeCodeManage, FineScopeForRoute("GET", mount+"/branch_protections"))
+		assert.Equal(t, auth_model.AccessTokenScopeCodeManage, FineScopeForRoute("GET", mount+"/tag_protections/{id}"))
+	}
+}
+
+// Every route that merges a pull request, now or later, also needs code:write.
+func TestMergeRoutesAlsoNeedCodeWrite(t *testing.T) {
+	for route := range RepoRouteAlsoCodeWrite {
+		assert.Equal(t, auth_model.AccessTokenScopePullRequestManage, RepoRouteFineScopes[route], route)
+	}
+	for route := range RepoRouteFineScopes {
+		method, pattern, _ := strings.Cut(route, " ")
+		merges := method == http.MethodPost && strings.HasPrefix(pattern, "/pulls/") && strings.Contains(pattern, "/merge")
+		assert.Equal(t, merges, RepoRouteAlsoCodeWrite[route], route)
+	}
+	for _, mount := range RepoRouteMounts {
+		for _, suffix := range []string{"/pulls/{index}/merge", "/pulls/{index}/merge-queue", "/pulls/{index}/stack/merge-queue"} {
+			assert.Equal(t, auth_model.AccessTokenScopeCodeWrite, AlsoRequiredScopeForRoute("POST", mount+suffix), suffix)
+		}
+		// cancelling an auto merge, leaving the queue and reading write no code
+		assert.Empty(t, AlsoRequiredScopeForRoute("DELETE", mount+"/pulls/{index}/merge"))
+		assert.Empty(t, AlsoRequiredScopeForRoute("DELETE", mount+"/pulls/{index}/merge-queue"))
+		assert.Empty(t, AlsoRequiredScopeForRoute("GET", mount+"/pulls/{index}/merge"))
+		assert.Empty(t, AlsoRequiredScopeForRoute("POST", mount+"/pulls"))
+		assert.Empty(t, AlsoRequiredScopeForRoute("POST", mount+"x/pulls/{index}/merge"))
+	}
+	assert.Empty(t, AlsoRequiredScopeForRoute("POST", "/pulls/{index}/merge"))
+	assert.Empty(t, AlsoRequiredScopeForRoute("GET", "/api/v1/user"))
+}
+
 func TestScopeAllows(t *testing.T) {
 	repo := []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryRepository}
 	issue := []auth_model.AccessTokenScopeCategory{auth_model.AccessTokenScopeCategoryIssue}
