@@ -64,7 +64,10 @@ type ReviewLabelVote struct {
 	Value    int    `xorm:"NOT NULL"`
 	CommitID string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"` // the commit the review was given for
 	// Dismissed is set while a maintainer has dismissed the review (DismissReview): the vote counts for nothing.
-	Dismissed   bool               `xorm:"NOT NULL DEFAULT false"`
+	Dismissed bool `xorm:"NOT NULL DEFAULT false"`
+	// Stale is set when an update of the pull request made the vote stale, like an approval its rules dismiss or a vote
+	// of a label that resets on push: it never counts again.
+	Stale       bool               `xorm:"NOT NULL DEFAULT false"`
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 
@@ -75,6 +78,9 @@ func init() {
 
 // MaxReviewLabels is the number of review labels of a repository or an organization.
 const MaxReviewLabels = 20
+
+// MaxReviewLabelVoters is the number of users and teams that may be listed for a value of a review label.
+const MaxReviewLabelVoters = 50
 
 // VotersOf returns the entry of value, nil if there is none.
 func (l *ReviewLabel) VotersOf(value int) *ReviewLabelVoters {
@@ -162,8 +168,8 @@ func SaveReviewLabel(ctx context.Context, l *ReviewLabel, orgID int64) error {
 	switch {
 	case (l.OwnerID == 0) == (l.RepoID == 0):
 		return util.NewInvalidArgumentErrorf("a review label belongs to a repository or an organization")
-	case l.Name == "" || len(l.Name) > 255 || strings.ContainsFunc(l.Name, func(r rune) bool { return r < ' ' || r == 0x7f }):
-		return util.NewInvalidArgumentErrorf("a review label needs a name of at most 255 characters")
+	case !git_model.ValidReviewLabelName(l.Name):
+		return util.NewInvalidArgumentErrorf("a review label needs a name of at most 255 bytes without control or formatting characters")
 	case l.MinValue > 0 || l.MaxValue < 1 || l.MinValue < -git_model.MaxReviewLabelValue || l.MaxValue > git_model.MaxReviewLabelValue:
 		return util.NewInvalidArgumentErrorf("review label %q: values go from a minimum of 0 down to -%d to a maximum from 1 up to %d", l.Name, git_model.MaxReviewLabelValue, git_model.MaxReviewLabelValue)
 	case l.Veto && l.MinValue >= 0:
@@ -175,8 +181,8 @@ func SaveReviewLabel(ctx context.Context, l *ReviewLabel, orgID int64) error {
 		switch {
 		case v.Value == 0 || v.Value < l.MinValue || v.Value > l.MaxValue || seen[v.Value]:
 			return util.NewInvalidArgumentErrorf("review label %q: voters are listed once for each value other than 0 of the label", l.Name)
-		case len(v.UserIDs)+len(v.TeamIDs) == 0:
-			return util.NewInvalidArgumentErrorf("review label %q: value %s lists no voters", l.Name, FormatValue(v.Value))
+		case len(v.UserIDs)+len(v.TeamIDs) == 0 || len(v.UserIDs)+len(v.TeamIDs) > MaxReviewLabelVoters:
+			return util.NewInvalidArgumentErrorf("review label %q: value %s lists from 1 to %d voters", l.Name, FormatValue(v.Value), MaxReviewLabelVoters)
 		case len(v.TeamIDs) > 0 && orgID == 0:
 			return util.NewInvalidArgumentErrorf("review label %q: only an organization has teams", l.Name)
 		}
@@ -308,13 +314,21 @@ func (l *ReviewLabel) Allows(userID int64, rights VoterRights, value int) bool {
 }
 
 // LoadVoterRights returns the rights of the users in repo for the labels: one permission check per user and one query
-// for the teams. Only teams of the repository's owner count. Organization, project and repository tokens and the
-// Actions user get none.
+// for the teams. Only teams of the repository's owner count. Organization, project and repository tokens, the Actions
+// user and users the owner's 2FA requirement blocks get none.
 func LoadVoterRights(ctx context.Context, labels []*ReviewLabel, repo *repo_model.Repository, users []*user_model.User) (map[int64]VoterRights, error) {
+	if err := repo.LoadOwner(ctx); err != nil {
+		return nil, err
+	}
 	rights := make(map[int64]VoterRights, len(users))
 	var userIDs []int64
 	for _, u := range users {
 		if u.ID <= 0 || u.IsAccessTokenBot() {
+			continue
+		}
+		if blocked, err := u.TwoFactorBlocked(ctx, repo.Owner); err != nil {
+			return nil, err
+		} else if blocked {
 			continue
 		}
 		p, err := access_model.GetUserRepoPermission(ctx, repo, u)
@@ -422,7 +436,7 @@ func GetCurrentReviewLabelVotes(ctx context.Context, issueID int64) ([]*ReviewLa
 		k := key{v.LabelID, v.VoterID}
 		dup := seen[k]
 		seen[k] = true
-		return dup || v.Value == 0 || v.Dismissed
+		return dup || v.Value == 0 || v.Dismissed || v.Stale
 	})
 	slices.Reverse(votes)
 	return votes, nil
@@ -435,6 +449,28 @@ func SetReviewLabelVotesDismissed(ctx context.Context, reviewIDs []int64, dismis
 	}
 	_, err := db.GetEngine(ctx).In("review_id", reviewIDs).Cols("dismissed").Update(&ReviewLabelVote{Dismissed: dismissed})
 	return err
+}
+
+// FindLiveReviewLabelVotes returns the votes on the pull request issue that are not stale and not 0, also those of
+// dismissed reviews (a review can be dismissed no longer).
+func FindLiveReviewLabelVotes(ctx context.Context, issueID int64) ([]*ReviewLabelVote, error) {
+	var votes []*ReviewLabelVote
+	return votes, db.GetEngine(ctx).Where("issue_id = ? AND stale = ? AND value <> 0", issueID, false).Find(&votes)
+}
+
+// MarkReviewLabelVotesStale marks the votes as stale for good.
+func MarkReviewLabelVotesStale(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err := db.GetEngine(ctx).In("id", ids).Cols("stale").Update(&ReviewLabelVote{Stale: true})
+	return err
+}
+
+// HasOrgReviewLabelVotes returns whether votes on review labels of an organization were given with the reviews.
+func HasOrgReviewLabelVotes(ctx context.Context, reviewIDs []int64) (bool, error) {
+	return db.GetEngine(ctx).Table("review_label_vote").Join("INNER", "review_label", "review_label.id = review_label_vote.label_id").
+		Where(builder.In("review_label_vote.review_id", reviewIDs).And(builder.Eq{"review_label.repo_id": 0})).Exist()
 }
 
 // HasReviewLabelVotes returns whether votes were given with the review.

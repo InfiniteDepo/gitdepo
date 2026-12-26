@@ -29,6 +29,11 @@ func ListReviewLabels(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 
 	labels, err := issues_model.FindOwnReviewLabels(ctx, ctx.Org().Organization.ID, 0)
+	if !utils.IsOrgWideToken(ctx) { // a token limited to public or some repositories sees no members of the organization
+		for _, l := range labels {
+			l.Voters = nil
+		}
+	}
 	utils.WriteReviewLabels(ctx, labels, err)
 }
 

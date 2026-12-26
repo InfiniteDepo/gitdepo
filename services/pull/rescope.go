@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
@@ -44,19 +45,24 @@ func approvalDismissed(mode string, headMoved, stale bool, ownsChangedFile func(
 }
 
 // dismissOnUpdate dismisses the approvals of pr that the rules of its base branch drop after an update: a push to
-// the source branch (headMoved) or a move of its merge base. The stale flags must be up to date. gitRepo holds the
-// base repository's objects (nil opens it), mergeBase and head are the pull request's current ones.
+// the source branch (headMoved) or a move of its merge base, and marks the review label votes stale that the same rule
+// drops or that reset on push (markStaleVotes). The stale flags must be up to date. gitRepo holds the base
+// repository's objects (nil opens it), mergeBase and head are the pull request's current ones.
 func dismissOnUpdate(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest, gitRepo *git.Repository, mergeBase, head string, env []string, headMoved bool) {
 	dismiss, mode, err := baseDismissMode(ctx, pr)
 	if err != nil {
 		log.Error("%-v GetMatchedProtectedBranchRules: %v", pr, err)
 		return
 	}
-	if !dismiss {
+	votes, err := issues_model.FindLiveReviewLabelVotes(ctx, pr.IssueID)
+	if err != nil {
+		log.Error("%-v FindLiveReviewLabelVotes: %v", pr, err)
 		return
 	}
-	var owners *codeOwnerCheck
-	if mode == git_model.DismissApprovalsCodeOwners {
+	if !dismiss && len(votes) == 0 {
+		return
+	}
+	if len(votes) > 0 || mode == git_model.DismissApprovalsCodeOwners {
 		if err := pr.LoadBaseRepo(ctx); err != nil {
 			log.Error("%-v LoadBaseRepo: %v", pr, err)
 			return
@@ -73,14 +79,71 @@ func dismissOnUpdate(ctx context.Context, doer *user_model.User, pr *issues_mode
 				log.Error("%-v head: %v", pr, err)
 			}
 		}
+	}
+	var owners *codeOwnerCheck
+	if dismiss && mode == git_model.DismissApprovalsCodeOwners {
 		owners = &codeOwnerCheck{pr: pr, gitRepo: gitRepo, mergeBase: mergeBase, head: head, env: env}
 	}
-	if err := dismissApprovalReviewsWhere(ctx, doer, pr, func(r *issues_model.Review) bool {
-		// an approval of the new head itself saw everything there is
-		return approvalDismissed(mode, headMoved && r.CommitID != head, r.Stale, func() bool { return owners.ownsChangedFile(ctx, r) })
-	}); err != nil {
-		log.Error("DismissApprovalReviews: %v", err)
+	if dismiss {
+		if err := dismissApprovalReviewsWhere(ctx, doer, pr, func(r *issues_model.Review) bool {
+			// an approval of the new head itself saw everything there is
+			return approvalDismissed(mode, headMoved && r.CommitID != head, r.Stale, func() bool { return owners.ownsChangedFile(ctx, r) })
+		}); err != nil {
+			log.Error("DismissApprovalReviews: %v", err)
+		}
 	}
+	if err := markStaleVotes(ctx, gitRepo, votes, mergeBase, head, env, headMoved, dismiss, mode, owners); err != nil {
+		log.Error("%-v markStaleVotes: %v", pr, err)
+	}
+}
+
+// markStaleVotes marks the votes stale for good that an update makes stale: a vote of a label that resets on push
+// once the head moved past its commit, and a vote the dismiss stale approvals rule would drop if it were an approval
+// (its diff is checked like refreshReviewStaleness does, once per distinct reviewed merge base and commit). Dismissed
+// and superseded votes are marked too, so neither restoring a review nor deleting a newer one brings them back.
+func markStaleVotes(ctx context.Context, gitRepo *git.Repository, votes []*issues_model.ReviewLabelVote, mergeBase, head string, env []string, headMoved, dismiss bool, mode string, owners *codeOwnerCheck) error {
+	labelIDs, reviewIDs := make([]int64, 0, len(votes)), make([]int64, 0, len(votes))
+	for _, v := range votes {
+		labelIDs, reviewIDs = append(labelIDs, v.LabelID), append(reviewIDs, v.ReviewID)
+	}
+	labels, err := issues_model.GetReviewLabelsByIDs(ctx, labelIDs)
+	if err != nil {
+		return err
+	}
+	reviews, err := db.GetByIDs(ctx, "id", reviewIDs, &issues_model.Review{})
+	if err != nil {
+		return err
+	}
+	diffStale := map[string]bool{}
+	var ids []int64
+	for _, v := range votes {
+		r := reviews[v.ReviewID]
+		if r == nil {
+			continue
+		}
+		moved := headMoved && v.CommitID != head
+		stale := moved && labels[v.LabelID] != nil && labels[v.LabelID].ResetOnPush
+		if !stale && dismiss {
+			key := r.MergeBase + ":" + r.CommitID
+			changed, ok := diffStale[key]
+			if !ok {
+				changed = true // fail closed
+				if mergeBase != "" && r.MergeBase != "" && head != "" {
+					if differs, err := gitRepo.CheckIfDiffDiffers(r.MergeBase, r.CommitID, mergeBase, head, env); err != nil {
+						log.Error("CheckIfDiffDiffers: %v", err)
+					} else {
+						changed = differs
+					}
+				}
+				diffStale[key] = changed
+			}
+			stale = approvalDismissed(mode, moved, changed, func() bool { return owners.ownsChangedFile(ctx, r) })
+		}
+		if stale {
+			ids = append(ids, v.ID)
+		}
+	}
+	return issues_model.MarkReviewLabelVotesStale(ctx, ids)
 }
 
 // codeOwnerCheck tells whether the reviewer of an approval owns a file whose diff changed since the approval: they

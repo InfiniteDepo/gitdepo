@@ -1221,7 +1221,7 @@ func dismissReview(ctx *context.APIContext, msg string, isDismiss, dismissPriors
 
 	_, err := pull_service.DismissReview(ctx, review.ID, ctx.Repo().Repository.ID, msg, ctx.Doer(), isDismiss, dismissPriors)
 	if err != nil {
-		if pull_service.IsErrDismissRequestOnClosedPR(err) {
+		if pull_service.IsErrDismissRequestOnClosedPR(err) || errors.Is(err, util.ErrPermissionDenied) {
 			ctx.Error(http.StatusForbidden, "", err)
 			return
 		}

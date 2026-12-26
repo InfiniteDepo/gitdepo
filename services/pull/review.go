@@ -13,6 +13,7 @@ import (
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -450,6 +451,15 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	}
 
 	pr := issue.PullRequest
+	if len(votes) > 0 {
+		// a vote is for the commit the review names, which must be the head: a vote for another commit would count
+		// as if given for the head (or survive a reset on push)
+		if head, err := issues_model.PullHeadCommitID(ctx, pr); err != nil && !git.IsErrNotExist(err) {
+			return nil, nil, err
+		} else if head == "" || head != commitID {
+			return nil, nil, issues_model.ReviewLabelVoteError{Err: util.NewInvalidArgumentErrorf("review label votes are given for the head commit of the pull request")}
+		}
+	}
 	var stale bool
 	if reviewType != issues_model.ReviewTypeApprove && reviewType != issues_model.ReviewTypeReject {
 		stale = false
@@ -576,6 +586,38 @@ func dismissApprovals(ctx context.Context, doer *user_model.User, pull *issues_m
 	return nil
 }
 
+// checkMayDismissOrgVotes refuses a doer who is neither a site admin nor an acting owner of the organization to
+// dismiss or restore votes on its review labels: a repository admin must not lift an organization's veto. The
+// reviewer may dismiss their own reviews (they can take their votes back anyway).
+func checkMayDismissOrgVotes(ctx context.Context, doer *user_model.User, review *issues_model.Review, dismissPriors bool) error {
+	if doer.IsAdmin || doer.ID == review.ReviewerID {
+		return nil
+	}
+	ids := []int64{review.ID}
+	if dismissPriors {
+		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{IssueID: review.IssueID, ReviewerID: review.ReviewerID, Dismissed: optional.Some(false)})
+		if err != nil {
+			return err
+		}
+		for _, r := range reviews {
+			ids = append(ids, r.ID)
+		}
+	}
+	if has, err := issues_model.HasOrgReviewLabelVotes(ctx, ids); err != nil || !has {
+		return err
+	}
+	if err := review.Issue.LoadRepo(ctx); err != nil {
+		return err
+	}
+	if err := review.Issue.Repo.LoadOwner(ctx); err != nil {
+		return err
+	}
+	if owner, err := organization.OrgFromUser(review.Issue.Repo.Owner).IsActingOwner(ctx, doer); err != nil || owner {
+		return err
+	}
+	return util.NewPermissionDeniedErrorf("only an organization owner may dismiss votes on the organization's review labels")
+}
+
 // DismissReview dismissing stale review by repo admin
 func DismissReview(ctx context.Context, reviewID, repoID int64, message string, doer *user_model.User, isDismiss, dismissPriors bool) (comment *issues_model.Comment, err error) {
 	review, err := issues_model.GetReviewByID(ctx, reviewID)
@@ -615,6 +657,10 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 		if issue.PullRequest.HasMerged {
 			return nil, ErrDismissRequestOnClosedPR{}
 		}
+	}
+
+	if err := checkMayDismissOrgVotes(ctx, doer, review, dismissPriors); err != nil {
+		return nil, err
 	}
 
 	// the review and its label votes are dismissed together: a dismissed review's votes count for nothing (an

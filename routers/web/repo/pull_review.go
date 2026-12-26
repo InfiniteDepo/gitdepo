@@ -489,6 +489,20 @@ func DismissReview(ctx *context.Context) {
 			ctx.Status(http.StatusForbidden)
 			return
 		}
+		if errors.Is(err, util.ErrPermissionDenied) {
+			ctx.Flash.Error(ctx.Tr("repo.issues.dismiss_review.org_votes"))
+			review, err := issues_model.GetReviewByID(ctx, form.ReviewID)
+			if err != nil {
+				ctx.ServerError("GetReviewByID", err)
+				return
+			}
+			if err := review.LoadIssue(ctx); err != nil {
+				ctx.ServerError("LoadIssue", err)
+				return
+			}
+			ctx.Redirect(fmt.Sprintf("%s/pulls/%d", ctx.Repo.RepoLink, review.Issue.Index))
+			return
+		}
 		ctx.ServerError("pull_service.DismissReview", err)
 		return
 	}

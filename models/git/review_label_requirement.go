@@ -48,8 +48,8 @@ func ValidateReviewLabelRequirements(reqs []ReviewLabelRequirement) error {
 		r := &reqs[i]
 		r.Label, r.PathPatterns = strings.TrimSpace(r.Label), strings.TrimSpace(r.PathPatterns)
 		switch {
-		case r.Label == "" || len(r.Label) > 255:
-			return util.NewInvalidArgumentErrorf("a review label requirement needs a label name of at most 255 characters")
+		case !ValidReviewLabelName(r.Label):
+			return util.NewInvalidArgumentErrorf("a review label requirement needs a label name of at most 255 bytes without control or formatting characters")
 		case seen[strings.ToLower(r.Label)]:
 			return util.NewInvalidArgumentErrorf("review label %q is required twice", r.Label)
 		case r.MinValue < 0 || r.MinValue > MaxReviewLabelValue:
@@ -61,6 +61,12 @@ func ValidateReviewLabelRequirements(reqs []ReviewLabelRequirement) error {
 		}
 	}
 	return nil
+}
+
+// ValidReviewLabelName reports whether name can name a review label: not empty, without control, bidirectional or
+// zero-width characters, and at most 255 bytes also in lower case (labels are compared by it).
+func ValidReviewLabelName(name string) bool {
+	return name != "" && len(name) <= 255 && len(strings.ToLower(name)) <= 255 && util.StripFormatting(util.StripControl(name)) == name
 }
 
 // MaxReviewLabelValue bounds the values of a review label: from -MaxReviewLabelValue to MaxReviewLabelValue.

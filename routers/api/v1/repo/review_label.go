@@ -45,10 +45,11 @@ func ListReviewLabels(ctx *context.APIContext) {
 }
 
 // hideReviewLabelVoters clears the voters of the labels the doer doesn't manage: repository labels for those who
-// aren't repository admins, organization labels for those who aren't organization owners.
+// aren't repository admins, organization labels for those who aren't organization owners or whose token is limited to
+// public or some repositories.
 func hideReviewLabelVoters(ctx *context.APIContext, labels []*issues_model.ReviewLabel) error {
 	orgOwner := false
-	if ctx.Doer() != nil && ctx.Repo().Owner.IsOrganization() && slices.ContainsFunc(labels, func(l *issues_model.ReviewLabel) bool { return l.RepoID == 0 }) {
+	if ctx.Doer() != nil && utils.IsOrgWideToken(ctx) && ctx.Repo().Owner.IsOrganization() && slices.ContainsFunc(labels, func(l *issues_model.ReviewLabel) bool { return l.RepoID == 0 }) {
 		var err error
 		if orgOwner, err = organization.OrgFromUser(ctx.Repo().Owner).IsActingOwner(ctx, ctx.Doer()); err != nil {
 			return err

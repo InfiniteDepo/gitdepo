@@ -188,6 +188,7 @@ func TestReviewLabels(t *testing.T) {
 				vetoes := labelVetoes()
 				return len(vetoes) == 1 && vetoes[0] == `The review label "QA" needs a vote of +1`
 			}, 15*time.Second, 100*time.Millisecond, "Verified keeps its votes, QA resets")
+			require.Eventually(t, func() bool { return !pullTaskRunning() }, 15*time.Second, 50*time.Millisecond)
 		})
 
 		t.Run("label changes are audited, a deleted label fails its requirements", func(t *testing.T) {
@@ -195,7 +196,7 @@ func TestReviewLabels(t *testing.T) {
 			call(token, "PUT", fmt.Sprintf("%s/review_labels/%d", repoAPI, qa.ID), &api.ReviewLabelOption{Name: "QA", MaxValue: 1, Voters: qa.Voters}, http.StatusOK)
 			data := auditData(t, auditOne(t, since, "repo.review_label.updated"))
 			assert.Equal(t, map[string]any{"reset_on_push": false}, data["after"])
-			assert.Empty(t, labelVetoes(), "the vote counts again without the reset")
+			assert.Equal(t, []string{`The review label "QA" needs a vote of +1`}, labelVetoes(), "a vote the push made stale stays stale")
 
 			since = auditMaxID(t)
 			call(token, "DELETE", fmt.Sprintf("%s/review_labels/%d", repoAPI, qa.ID), nil, http.StatusNoContent)
