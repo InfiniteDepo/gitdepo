@@ -1,0 +1,317 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package gitpod
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"forgejo.org/modules/git"
+	"forgejo.org/modules/log"
+	"forgejo.org/modules/repostorage"
+
+	"github.com/golang-jwt/jwt/v5"
+)
+
+// The typed operations a main instance runs in a Git pod (docs/git-pods.md, "The main instances' git work"). Each is
+// one function of modules/git with checked arguments: there is no way to run any other git command.
+const (
+	OpArchive  = "archive"   // git archive of Commit in Format (zip, tar.gz), with the prefix when Prefix
+	OpBundle   = "bundle"    // a bundle of the history of Commit (git.Repository.CreateBundle)
+	OpRawDiff  = "raw-diff"  // git.GetRawDiff of Commit, Type diff or patch
+	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
+)
+
+// Op is one typed operation on a repository folder of a share.
+type Op struct {
+	Name   string
+	Commit string // a commit ID, full or abbreviated (OpArchive, OpBundle, OpRawDiff)
+	Base   string // a commit ID (OpPullDiff)
+	Pull   int64  // a pull request index (OpPullDiff)
+	Format string // zip or tar.gz (OpArchive)
+	Type   string // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
+	Prefix bool   // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
+}
+
+// commitID is what an operation takes as a commit: hex only, so it can never be read as an option or a ref.
+var commitID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
+
+func (op Op) encode() string {
+	v := url.Values{"op": {op.Name}}
+	set := func(k, s string) {
+		if s != "" {
+			v.Set(k, s)
+		}
+	}
+	set("commit", op.Commit)
+	set("base", op.Base)
+	set("format", op.Format)
+	set("type", op.Type)
+	if op.Pull != 0 {
+		v.Set("pull", strconv.FormatInt(op.Pull, 10))
+	}
+	if op.Prefix {
+		v.Set("prefix", "1")
+	}
+	return v.Encode()
+}
+
+// Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
+func (op Op) Valid() bool {
+	switch op.Name {
+	case OpArchive:
+		return commitID.MatchString(op.Commit) && (op.Format == "zip" || op.Format == "tar.gz") &&
+			op.Base == "" && op.Pull == 0 && op.Type == ""
+	case OpBundle:
+		return commitID.MatchString(op.Commit) && op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
+	case OpRawDiff:
+		return commitID.MatchString(op.Commit) && (op.Type == string(git.RawDiffNormal) || op.Type == string(git.RawDiffPatch)) &&
+			op.Base == "" && op.Pull == 0 && op.Format == "" && !op.Prefix
+	case OpPullDiff:
+		return commitID.MatchString(op.Base) && op.Pull > 0 && (op.Type == "diff" || op.Type == "binary" || op.Type == "patch") &&
+			op.Commit == "" && op.Format == "" && !op.Prefix
+	}
+	return false
+}
+
+func decodeOp(encoded string) (Op, error) {
+	v, err := url.ParseQuery(encoded)
+	if err != nil {
+		return Op{}, err
+	}
+	for k, vs := range v {
+		if len(vs) != 1 {
+			return Op{}, fmt.Errorf("repeated %q", k)
+		}
+	}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Prefix: v.Get("prefix") == "1"}
+	if p := v.Get("pull"); p != "" {
+		if op.Pull, err = strconv.ParseInt(p, 10, 64); err != nil {
+			return Op{}, err
+		}
+	}
+	if !op.Valid() || op.encode() != encoded {
+		return Op{}, errors.New("invalid operation")
+	}
+	return op, nil
+}
+
+const opAudience = "gitdepo-git-pod-op" // main instance -> Git pod: one typed operation
+
+// NewOpToken returns a token for exactly op on one repository folder of share, valid from now for TokenLifetime.
+func NewOpToken(share, folder string, op Op, now time.Time) (string, error) {
+	return newToken(claims{
+		RegisteredClaims: jwt.RegisteredClaims{Audience: jwt.ClaimStrings{opAudience}, Subject: share},
+		Folder:           folder, Service: op.Name, Env: envHash(op.encode()),
+	}, now)
+}
+
+func verifyOpToken(token, share, folder, encoded string, op Op, now time.Time) (id string, expires time.Time, err error) {
+	c, err := verifyToken(token, opAudience, now)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if c.Subject != share || c.Folder != folder || c.Service != op.Name || c.Env != envHash(encoded) {
+		return "", time.Time{}, errors.New("token is for another share, repository or operation")
+	}
+	return c.ID, c.ExpiresAt.Time, nil
+}
+
+const opHeader = "Gitdepo-Op"
+
+// Use routes one operation of share (services/gitpods: modules can't import it, so it sets this): inPod when its Git
+// pods take it, after waking them when they are scaled to zero and mayWake; done ends the operation's activity on
+// the share. Nil (Git pods code not linked): every operation runs locally.
+var Use func(ctx context.Context, share string, mayWake bool) (inPod bool, done func(), err error)
+
+// RunOp runs one of the main instances' own git operations (docs/git-pods.md, "The main instances' git work") on a
+// repository folder of share, its wiki when wiki, and writes its output to w. The caller has checked permissions.
+// For a routed share (gitpod.Routed: Git pods on and its kind in SHARE_KINDS) whose Git pods are ready (woken first when mayWake), op runs there; otherwise, and when
+// the pod can't be reached before any output, local runs it here, writing the same bytes to w.
+func RunOp(ctx context.Context, share, folder string, wiki bool, op Op, mayWake bool, w io.Writer, local func() error) error {
+	if !Routed(share) || folder == "" || !op.Valid() || Use == nil {
+		return local()
+	}
+	inPod, done, err := Use(ctx, share, mayWake)
+	if err != nil {
+		log.Warn("Git pods: %s on %s runs here, the share didn't wake: %v", op.Name, share, err)
+		inPod = false
+	}
+	if !inPod {
+		done()
+		return local()
+	}
+	if wiki {
+		folder = repostorage.WikiPath(folder)
+	}
+	rc, err := Open(ctx, share, folder, op)
+	if errors.Is(err, ErrUnavailable) {
+		log.Warn("Git pods: %s on %s runs here: %v", op.Name, share, err)
+		done()
+		return local()
+	}
+	defer done() // the operation's activity on the share ends with its output
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(w, rc)
+	return err
+}
+
+// Open runs op on a repository folder of share in its Git pod and returns its output. Errors come before any
+// output: a pod that can't be reached, is busy, refuses the token, lacks the repository or fails before any output
+// is ErrUnavailable (the caller runs the operation locally), a commit the pod doesn't find is a git.ErrNotExist. A failure while the output streams is the reader's error at its end, so a
+// truncated output is never taken for a whole one.
+func Open(ctx context.Context, share, folder string, op Op) (io.ReadCloser, error) {
+	if !op.Valid() {
+		return nil, fmt.Errorf("invalid git pod operation %+v", op)
+	}
+	token, err := NewOpToken(share, folder, op, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Address(share)+"/op?"+url.Values{"folder": {folder}}.Encode(), http.NoBody)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(opHeader, op.encode())
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return &opReader{body: resp.Body, resp: resp, op: op.Name, share: share}, nil
+	}
+	defer resp.Body.Close()
+	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	switch {
+	case resp.StatusCode == http.StatusNotFound: // only for a commit (or pull request ref) the repository lacks
+		return nil, git.ErrNotExist{ID: op.Commit + op.Base}
+	case resp.StatusCode == http.StatusServiceUnavailable: // busy or starting
+		return nil, fmt.Errorf("%w: %s", ErrUnavailable, msg)
+	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusMisdirectedRequest, resp.StatusCode >= 500:
+		// a refused token (another share key), a repository the pod doesn't have or a failure before any output:
+		// the main instance can still run it, but something is wrong with the pod
+		log.Error("Git pod %s answered %d to %s: %s", share, resp.StatusCode, op.Name, msg)
+		return nil, fmt.Errorf("%w: answered %d", ErrUnavailable, resp.StatusCode)
+	}
+	return nil, fmt.Errorf("git pod %s answered %d to %s: %s", share, resp.StatusCode, op.Name, msg)
+}
+
+type opReader struct {
+	body      io.ReadCloser
+	resp      *http.Response
+	op, share string
+}
+
+func (r *opReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if err == io.EOF {
+		// the pod sends the result after the output, as a trailer
+		if e := r.resp.Trailer.Get(errorTrailer); e != "" {
+			return n, fmt.Errorf("%s in pod %s: %s", r.op, r.share, e)
+		}
+	}
+	return n, err
+}
+
+func (r *opReader) Close() error { return r.body.Close() }
+
+// lazyWriter answers 200 only with the first byte of output, so an error before it can still get its own status.
+type lazyWriter struct {
+	w       http.ResponseWriter
+	started bool
+}
+
+func (l *lazyWriter) Write(p []byte) (int, error) {
+	if !l.started {
+		l.started = true
+		l.w.Header().Set("Trailer", errorTrailer)
+		l.w.Header().Set("Content-Type", "application/octet-stream")
+		l.w.WriteHeader(http.StatusOK)
+	}
+	return l.w.Write(p)
+}
+
+func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, slots chan struct{}) {
+	select {
+	case slots <- struct{}{}: // [git_pods] MAX_OPERATIONS at once; the main instance runs any more itself
+		defer func() { <-slots }()
+	default:
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	folder := r.URL.Query().Get("folder")
+	encoded := r.Header.Get(opHeader)
+	op, err := decodeOp(encoded)
+	if err != nil || !repostorage.ValidFolder(folder) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	now := time.Now()
+	id, expires, err := verifyOpToken(token, share, folder, encoded, op, now)
+	if err == nil && !used.use(id, expires, now) {
+		err = errors.New("token used before")
+	}
+	if err != nil {
+		log.Warn("Git pod %s: refused %s on %s: %v", share, op.Name, folder, err)
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return
+	}
+	gitRepo, err := git.OpenRepository(r.Context(), repostorage.Path(share, folder))
+	if err != nil {
+		// not a 404, which means a missing commit: the main instance runs the operation itself
+		log.Error("Git pod %s: %s: %v", share, folder, err)
+		http.Error(w, "repository not on this pod", http.StatusMisdirectedRequest)
+		return
+	}
+	defer gitRepo.Close()
+
+	out := &lazyWriter{w: w}
+	err = runOp(r.Context(), gitRepo, op, out)
+	switch {
+	case err == nil && !out.started:
+		w.WriteHeader(http.StatusOK) // an empty output, such as the diff of an empty commit
+	case err == nil:
+	case out.started:
+		if !git.IsErrCanceledOrKilled(err) {
+			log.Error("Git pod %s: %s in %s: %v", share, op.Name, folder, err)
+		}
+		w.Header().Set(errorTrailer, "git failed")
+	case git.IsErrNotExist(err):
+		http.Error(w, "not found", http.StatusNotFound)
+	default:
+		log.Error("Git pod %s: %s in %s: %v", share, op.Name, folder, err)
+		http.Error(w, "git failed", http.StatusInternalServerError)
+	}
+}
+
+// runOp runs op with the same function of modules/git as the main instances, so the output is the same.
+func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error {
+	switch op.Name {
+	case OpArchive:
+		return repo.CreateArchive(ctx, git.ToArchiveType(op.Format), w, op.Prefix, op.Commit)
+	case OpBundle:
+		return repo.CreateBundle(ctx, op.Commit, w)
+	case OpRawDiff:
+		return git.GetRawDiff(repo, op.Commit, git.RawDiffType(op.Type), w)
+	case OpPullDiff:
+		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
+	}
+	return errors.New("unknown operation")
+}

@@ -21,7 +21,7 @@ Each theme imports the matching Forgejo theme and only overrides what changes th
 - Shape: `--radius-sm/md/lg/full`, `--shadow-sm/md`
 - Motion: `--duration-fast/normal`
 
-**Semantic** (set per theme): `--surface`, `--surface-raised`, `--surface-sunken`, `--text`, `--text-muted`, `--text-on-primary`, `--border`, `--border-strong`, `--primary`, `--primary-hover`, `--primary-active`, `--danger`, `--warning`, `--success` (each with `-bg` and `-text`), `--focus-ring`, `--code-bg`, `--diff-add-bg`, `--diff-add-word`, `--diff-del-bg`, `--diff-del-word`, `--label-text`, `--label-bg`.
+**Semantic** (set per theme): `--surface`, `--surface-raised`, `--surface-sunken`, `--text`, `--text-muted`, `--text-on-primary`, `--text-on-danger`, `--text-on-success`, `--border`, `--border-strong`, `--primary`, `--primary-hover`, `--primary-active`, `--danger`, `--warning`, `--success` (each with `-bg` and `-text`), `--focus-ring`, `--code-bg`, `--diff-add-bg`, `--diff-add-word`, `--diff-del-bg`, `--diff-del-word`, `--label-text`, `--label-bg`.
 
 `tokens.css` maps Forgejo's variables (`--color-primary*`, `--color-body`, `--color-text*`, `--color-error-*`, `--color-diff-*`, `--border-radius`, …) onto the semantic tokens, so existing templates use them without changes.
 

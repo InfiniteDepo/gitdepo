@@ -19,6 +19,7 @@ import (
 	"forgejo.org/services/auth"
 	automerge_service "forgejo.org/services/automerge"
 	"forgejo.org/services/azurestorage"
+	backup_service "forgejo.org/services/backup"
 	dependency_service "forgejo.org/services/dependency"
 	logshipping_service "forgejo.org/services/logshipping"
 	"forgejo.org/services/mailer"
@@ -128,6 +129,16 @@ func registerRepoBundles() {
 		Schedule:   "@every 1h",
 	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
 		return repobundle.Run(ctx)
+	})
+}
+
+func registerBackupPolicies() {
+	RegisterTaskFatal("backup_policies", &BaseConfig{
+		Enabled:    true,
+		RunAtStart: false,
+		Schedule:   "@every 1m",
+	}, func(ctx context.Context, _ *user_model.User, _ Config) error {
+		return backup_service.StartDue(ctx)
 	})
 }
 
@@ -373,6 +384,7 @@ func initBasicTasks() {
 	registerRepoMoves()
 	if setting.Backups.Enabled {
 		registerRepoBundles()
+		registerBackupPolicies()
 	}
 	if setting.RepoStorage.Provider == "azure" {
 		registerAzureStorageProvision()
