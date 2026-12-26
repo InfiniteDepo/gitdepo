@@ -90,7 +90,10 @@ func loadBackupsFrom(rootCfg ConfigProvider) (err error) {
 	if Backups.Storage, err = getStorage(rootCfg, "backups", "", sec); err != nil {
 		return err
 	}
-	return loadOffClusterBackupsFrom(rootCfg)
+	if err := loadOffClusterBackupsFrom(rootCfg); err != nil {
+		return err
+	}
+	return loadBackupProfilesFrom(rootCfg)
 }
 
 // OffClusterBackups is the opt-in copy of every bundle to a separate Azure Blob storage account
@@ -126,12 +129,9 @@ func loadOffClusterBackupsFrom(rootCfg ConfigProvider) (err error) {
 	return checkOffClusterStorage(c.Storage, Backups.Storage)
 }
 
-// checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
-// (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
-// allowed), or that is the storage account of the local bundles.
-// azureAccount names the storage account of an endpoint: host, port (the scheme's default if none) and path, which
+// endpointAccount names the storage account of an endpoint: host, port (the scheme's default if none) and path, which
 // holds the account on path-style endpoints such as Azurite's.
-func azureAccount(endpoint string) string {
+func endpointAccount(endpoint string) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return strings.ToLower(endpoint)
@@ -143,6 +143,29 @@ func azureAccount(endpoint string) string {
 	return strings.ToLower(u.Hostname() + ":" + port + "/" + strings.Trim(u.Path, "/"))
 }
 
+// Place names where an Azure Blob or S3 storage keeps its objects, however its endpoint is written: the type, the
+// account (endpointAccount) and the container or bucket. It is empty for local storage.
+func (storage *Storage) Place() string {
+	switch storage.Type {
+	case AzureBlobStorageType:
+		return "azureblob\x00" + endpointAccount(storage.AzureBlobConfig.Endpoint) + "\x00" + storage.AzureBlobConfig.Container
+	case MinioStorageType:
+		endpoint := storage.MinioConfig.Endpoint // host[:port]
+		if !strings.Contains(endpoint, "://") {
+			scheme := "http://"
+			if storage.MinioConfig.UseSSL {
+				scheme = "https://"
+			}
+			endpoint = scheme + endpoint
+		}
+		return "minio\x00" + endpointAccount(endpoint) + "\x00" + storage.MinioConfig.Bucket
+	}
+	return ""
+}
+
+// checkOffClusterStorage refuses an off-cluster store that isn't Azure Blob, that would sign in with a stored secret
+// (an account key or a SAS token in the endpoint: only the default Azure credential, such as workload identity, is
+// allowed), or that is the storage account of the local bundles.
 func checkOffClusterStorage(s, local *Storage) error {
 	if s.Type != AzureBlobStorageType {
 		return fmt.Errorf("[storage.backups_offcluster] STORAGE_TYPE must be %s, not %q", AzureBlobStorageType, s.Type)
@@ -154,7 +177,7 @@ func checkOffClusterStorage(s, local *Storage) error {
 	if strings.ContainsAny(cfg.Endpoint, "?#") {
 		return errors.New("[storage.backups_offcluster] AZURE_BLOB_ENDPOINT must not carry a query (a SAS token): it signs in with the default Azure credential, such as workload identity")
 	}
-	if local != nil && local.Type == AzureBlobStorageType && azureAccount(local.AzureBlobConfig.Endpoint) == azureAccount(cfg.Endpoint) {
+	if local != nil && local.Type == AzureBlobStorageType && endpointAccount(local.AzureBlobConfig.Endpoint) == endpointAccount(cfg.Endpoint) {
 		return errors.New("[storage.backups_offcluster] must be another storage account than the [backups] storage")
 	}
 	return nil

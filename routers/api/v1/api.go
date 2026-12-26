@@ -1576,6 +1576,20 @@ func Routes() *web.Route {
 					Patch(reqToken(), reqOrgOwnership(), bind(api.EditLabelOption{}), org.EditLabel).
 					Delete(reqToken(), reqOrgOwnership(), org.DeleteLabel)
 			})
+			m.Group("/issue_types", func() {
+				m.Get("", org.ListIssueTypes)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueTypeOption{}), org.CreateIssueType)
+				m.Combo("/{id}").Get(org.GetIssueType).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueTypeOption{}), org.EditIssueType).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueType)
+			}, org.HideInvisibleOrg)
+			m.Group("/issue_fields", func() {
+				m.Get("", org.ListIssueFields)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueFieldOption{}), org.CreateIssueField)
+				m.Combo("/{id}").Get(org.GetIssueField).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueFieldOption{}), org.EditIssueField).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueField)
+			}, org.HideInvisibleOrg)
 			m.Group("/hooks", func() {
 				m.Combo("").Get(org.ListHooks).
 					Post(bind(api.CreateHookOption{}), org.CreateHook)
@@ -1748,6 +1762,12 @@ func Routes() *web.Route {
 			m.Group("/repo-bundles", func() {
 				m.Get("", admin.ListRepoBundles)
 				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
+				m.Post("/restore-project", bind(api.RestoreProjectRepoBundlesOption{}), admin.RestoreProjectRepoBundles)
+			})
+			m.Group("/backup/policies", func() {
+				m.Combo("").Get(admin.ListBackupPolicies).Post(bind(api.CreateBackupPolicyOption{}), admin.CreateBackupPolicy)
+				m.Combo("/{name}").Patch(bind(api.EditBackupPolicyOption{}), admin.EditBackupPolicy).Delete(admin.DeleteBackupPolicy)
+				m.Combo("/{name}/runs").Get(admin.ListBackupRuns).Post(admin.StartBackupRun)
 			})
 			m.Group("/projects/{id}", func() {
 				m.Combo("/snapshots").Get(admin.ListProjectSnapshots).Post(admin.TakeProjectSnapshot)
@@ -1790,6 +1810,15 @@ func Routes() *web.Route {
 				Put(bind(api.EditMaintenanceOption{}), admin.EditMaintenance)
 			m.Combo("/ip-allowlist").Get(admin.GetIPAllowlist).
 				Put(bind(api.EditIPAllowlistOption{}), admin.EditIPAllowlist)
+			m.Group("/backup/notification-channels", func() {
+				m.Combo("").Get(admin.ListBackupNotificationChannels).
+					Post(bind(api.CreateBackupNotificationChannelOption{}), admin.CreateBackupNotificationChannel)
+				m.Combo("/{id}").Get(admin.GetBackupNotificationChannel).
+					Patch(bind(api.EditBackupNotificationChannelOption{}), admin.EditBackupNotificationChannel).
+					Delete(admin.DeleteBackupNotificationChannel)
+				m.Post("/{id}/test", admin.TestBackupNotificationChannel)
+				m.Get("/{id}/deliveries", admin.ListBackupNotificationDeliveries)
+			})
 			m.Group("/log-shipping/destinations", func() {
 				m.Combo("").Get(admin.ListLogShippingDestinations).
 					Post(bind(api.CreateLogShippingDestinationOption{}), admin.CreateLogShippingDestination)

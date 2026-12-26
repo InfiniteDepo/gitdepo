@@ -21,7 +21,11 @@ type RepoBundle struct { //revive:disable-line:exported
 	RepoID int64 `xorm:"INDEX NOT NULL"`
 	FullID int64 `xorm:"INDEX NOT NULL DEFAULT 0"`
 	// RepoName is the repository's full name when the bundle was written, to find a deleted repository's bundles.
-	RepoName      string `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
+	RepoName string `xorm:"VARCHAR(512) NOT NULL DEFAULT ''"`
+	// OwnerID and GroupID are the repository's owner and project (0 for the owner's root) when the bundle was written,
+	// to find a project's repositories, deleted ones too; OwnerID 0 marks a bundle written before they were recorded.
+	OwnerID       int64  `xorm:"NOT NULL DEFAULT 0"`
+	GroupID       int64  `xorm:"INDEX NOT NULL DEFAULT 0"`
 	ObjectFormat  string `xorm:"VARCHAR(16) NOT NULL DEFAULT ''"`
 	DefaultBranch string `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"`
 	// Refs are every branch and tag tip of the repository at this point (an incremental bundle's header lists only
@@ -100,6 +104,14 @@ func GetRepoBundleAt(ctx context.Context, repoID int64, at timeutil.TimeStamp) (
 func FindRepoBundles(ctx context.Context, repoID int64) ([]*RepoBundle, error) {
 	bundles := make([]*RepoBundle, 0, 8)
 	return bundles, db.GetEngine(ctx).Where("repo_id = ?", repoID).Asc("id").Find(&bundles)
+}
+
+// FindRepoIDsWithBundlesInGroup lists the repositories, deleted ones too, with a bundle written while they were in the
+// project groupID, by ascending ID.
+func FindRepoIDsWithBundlesInGroup(ctx context.Context, groupID int64) ([]int64, error) {
+	ids := make([]int64, 0, 8)
+	return ids, db.GetEngine(ctx).Table("repo_bundle").Where("group_id = ? AND owner_id <> 0", groupID).
+		Distinct("repo_id").Asc("repo_id").Find(&ids)
 }
 
 // GetRepoBundleChain returns the bundles a restore to b applies, in order: its chain's full bundle, then the

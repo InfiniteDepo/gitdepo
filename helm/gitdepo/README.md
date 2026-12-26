@@ -34,6 +34,7 @@ See [`values.yaml`](values.yaml). The main ones:
 | `ingress.*` | `className`, `annotations`, `hosts`, `tls` |
 | `serviceAccount.annotations` | Workload identity |
 | `replicaCount`, `ha.*` | Several instances, see below |
+| `standby.enabled` | A warm standby in a second region: 0 instances and search pods until failover ([disaster recovery](../../docs/disaster-recovery.md)) |
 | `networkPolicy.*` | Lets only `httpFrom` (the ingress controller) and the release's pods reach the instances' HTTP port |
 | `pgbouncer.*` | PgBouncer in front of PostgreSQL, see below |
 | `topologySpreadConstraints` | Spread of the instances (e.g. across zones); their label selector is filled in |

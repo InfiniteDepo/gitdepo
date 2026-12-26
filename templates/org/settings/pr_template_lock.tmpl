@@ -1,0 +1,14 @@
+<div class="divider"></div>
+<form class="ui form" id="pull-request-template-lock" action="{{.Link}}/pull_request_template_lock" method="post">
+	<div class="field">
+		<label>{{ctx.Locale.Tr "org.settings.pull_request_template_lock"}}</label>
+		<div class="ui checkbox">
+			<input type="checkbox" id="pull_request_template_locked" name="locked" {{if .PullRequestTemplateLocked}}checked{{end}}>
+			<label for="pull_request_template_locked">{{ctx.Locale.Tr "org.settings.pull_request_template_lock.locked"}}</label>
+		</div>
+		<p class="help">{{ctx.Locale.Tr "org.settings.pull_request_template_lock.desc"}}</p>
+	</div>
+	<div class="field">
+		<button class="ui primary button">{{ctx.Locale.Tr "org.settings.pull_request_template_lock.save"}}</button>
+	</div>
+</form>

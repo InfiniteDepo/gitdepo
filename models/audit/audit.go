@@ -123,6 +123,8 @@ var Fields = map[string][]string{
 	"upload":            {"kind", "op", "bytes", "object"},
 	"dependency_search": {"kind", "ecosystem", "name", "advisory", "owner", "state", "total"},
 	"secret_pattern":    {"name", "pattern_sha256", "keyword_count", "previous_name", "previous_pattern_sha256"},
+	"issue_type":        {"name", "icon", "color", "counts"},
+	"issue_field":       {"name", "type", "options", "counts"},
 	"dependency_export": {"kind", "format", "ecosystem", "name", "version", "range", "direct", "advisory", "owner", "project", "state", "severity", "count"},
 	"secret_export":     {"kind", "format", "state", "reason", "type", "owner", "project", "q", "count"},
 	"download":          {"kind", "bytes", "object"},
@@ -141,6 +143,10 @@ var Fields = map[string][]string{
 		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id", "placeholder",
 		"allow_git_hook", "allow_import_local", "max_repo_creation", "personal_repo_size_limit", "category_id",
 	},
+	"backup_policy": {
+		"name", "schedule", "profile", "prefix", "tier", "keep_runs", "keep_days", "enabled", "repo_ids", "org_ids",
+		"run_id", "status", "trigger", "bytes", "reasons", "counts", "pruned",
+	},
 	"instance":     {"version", "config_sha256"},
 	"login_source": {"name", "type", "is_active", "is_sync_enabled", "config_changed", "counts"},
 	"user_group": {
@@ -157,6 +163,11 @@ var Fields = map[string][]string{
 	"ai": {
 		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
 		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
+	},
+	"backup_channel": {
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
+		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
+		"template_changed", "url_changed",
 	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
