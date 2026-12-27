@@ -35,7 +35,9 @@
 				{{if and .ReviewLabels (not $showSelfTooltip)}}
 					<div class="field review-labels">
 						<label>{{ctx.Locale.Tr "repo.diff.review.labels"}}</label>
-						{{range .ReviewLabels}}
+						{{if not .ReviewAtHead}}
+							<p class="help">{{ctx.Locale.Tr "repo.diff.review.labels.head_only"}}</p>
+						{{else}}{{range .ReviewLabels}}
 							{{$id := .ID}}
 							<label class="tw-mr-2">{{.Name}}
 								<select name="label_votes">
@@ -43,7 +45,7 @@
 									{{range .Choices}}<option value="{{$id}}:{{.Value}}">{{.Text}}</option>{{end}}
 								</select>
 							</label>
-						{{end}}
+						{{end}}{{end}}
 					</div>
 				{{end}}
 				<div class="divider"></div>

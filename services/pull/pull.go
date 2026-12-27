@@ -355,7 +355,7 @@ func changeTargetBranch(ctx context.Context, pr *issues_model.PullRequest, doer 
 	}
 	// the approvals that were stale before count on the new base as its rules say (a refresh already dismissed them)
 	if !refreshed {
-		dismissOnUpdate(ctx, doer, pr, nil, pr.MergeBase, "", nil, false)
+		dismissOnUpdate(ctx, doer, pr, nil, pr.MergeBase, "", nil, false, true)
 	}
 
 	// Create comment
@@ -615,7 +615,7 @@ func refreshReviewStaleness(ctx context.Context, doer *user_model.User, pr *issu
 		}
 	}
 
-	dismissOnUpdate(ctx, doer, pr, gitRepo, mergeBase, head, env, headMoved)
+	dismissOnUpdate(ctx, doer, pr, gitRepo, mergeBase, head, env, headMoved, true)
 }
 
 // isMergedParentHead reports whether commit is the head commit of parent, a pull request that has been merged.

@@ -123,7 +123,7 @@ func TestReviewLabelsHardening(t *testing.T) {
 			assert.Equal(t, []string{needsVerified, needsTeam}, labelVetoes(1), "the docs/** requirement doesn't apply")
 		})
 
-		t.Run("a voter who loses write access, team membership or their account stops counting", func(t *testing.T) {
+		t.Run("a positive vote stops counting when its voter loses write access, team membership or their account", func(t *testing.T) {
 			vote(writer, 1, "Verified")
 			vote(member, 1, "Team")
 			assert.Empty(t, labelVetoes(1))

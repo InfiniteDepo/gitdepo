@@ -498,6 +498,17 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	if err != nil {
 		return nil, nil, err
 	}
+	if len(votes) > 0 {
+		// hardening: a push that moved the head while the votes were stored may have missed them, so they get the
+		// same marking again against the head as it is now (the check above read a cached head)
+		if head, err := git.GetFullCommitID(ctx, pr.BaseRepo.RepoPath(), pr.GetGitRefName()); err != nil || head != commitID {
+			if pr, err := issues_model.GetPullRequestByID(ctx, pr.ID); err != nil {
+				log.Error("GetPullRequestByID: %v", err)
+			} else {
+				dismissOnUpdate(ctx, doer, pr, nil, pr.MergeBase, "", nil, true, false)
+			}
+		}
+	}
 
 	mentions, err := issues_model.FindAndUpdateIssueMentions(ctx, issue, doer, comm.Content)
 	if err != nil {
@@ -589,21 +600,22 @@ func dismissApprovals(ctx context.Context, doer *user_model.User, pull *issues_m
 // checkMayDismissOrgVotes refuses a doer who is neither a site admin nor an acting owner of the organization to
 // dismiss or restore votes on its review labels: a repository admin must not lift an organization's veto. The
 // reviewer may dismiss their own reviews (they can take their votes back anyway).
-func checkMayDismissOrgVotes(ctx context.Context, doer *user_model.User, review *issues_model.Review, dismissPriors bool) error {
+func checkMayDismissOrgVotes(ctx context.Context, doer *user_model.User, review *issues_model.Review, isDismiss, dismissPriors bool) error {
 	if doer.IsAdmin || doer.ID == review.ReviewerID {
 		return nil
 	}
-	ids := []int64{review.ID}
-	if dismissPriors {
-		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{IssueID: review.IssueID, ReviewerID: review.ReviewerID, Dismissed: optional.Some(false)})
-		if err != nil {
-			return err
-		}
-		for _, r := range reviews {
-			ids = append(ids, r.ID)
+	has, err := issues_model.HasOrgReviewLabelVotes(ctx, []int64{review.ID}, !isDismiss)
+	if err == nil && !has && dismissPriors {
+		var reviews issues_model.ReviewList
+		if reviews, err = issues_model.FindReviews(ctx, issues_model.FindReviewOptions{IssueID: review.IssueID, ReviewerID: review.ReviewerID, Dismissed: optional.Some(false)}); err == nil {
+			ids := make([]int64, 0, len(reviews))
+			for _, r := range reviews {
+				ids = append(ids, r.ID)
+			}
+			has, err = issues_model.HasOrgReviewLabelVotes(ctx, ids, false)
 		}
 	}
-	if has, err := issues_model.HasOrgReviewLabelVotes(ctx, ids); err != nil || !has {
+	if err != nil || !has {
 		return err
 	}
 	if err := review.Issue.LoadRepo(ctx); err != nil {
@@ -659,7 +671,7 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 		}
 	}
 
-	if err := checkMayDismissOrgVotes(ctx, doer, review, dismissPriors); err != nil {
+	if err := checkMayDismissOrgVotes(ctx, doer, review, isDismiss, dismissPriors); err != nil {
 		return nil, err
 	}
 

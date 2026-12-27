@@ -5143,6 +5143,7 @@
 	"repo.diff.review.labels": "Review labels",
 	"repo.diff.review.labels.no_vote": "No vote",
 	"repo.diff.review.labels.refused": "You may not give one of these review label votes.",
+	"repo.diff.review.labels.head_only": "Review label votes are given on the latest commit: open the changes of all commits to vote.",
 	"repo.issues.dismiss_review.org_votes": "Only an organization owner can dismiss votes on the organization's review labels.",
 	"repo.pulls.veto.review_labels": "A review label requirement is not met.",
 	"repo.pulls.veto.requested_changes": "A reviewer requested changes (needs work).",

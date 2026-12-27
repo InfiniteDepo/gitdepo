@@ -261,3 +261,177 @@ func TestReviewLabelsRules(t *testing.T) {
 		})
 	})
 }
+
+// Hardening of review label vetoes: a veto stays through pushes under any dismiss rule and through lower access of
+// its voter, a repository admin may dismiss approvals of a reviewer whose organization votes no longer count, and the
+// review form offers votes only on the head.
+func TestReviewLabelsVetoHardening(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		owner := loginUser(t, "user2")
+		token := getTokenForLoggedInUser(t, owner, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization, auth_model.AccessTokenScopeWriteUser)
+		adminToken := getUserToken(t, "user1", auth_model.AccessTokenScopeAll)
+		tokenOf := func(name string) string {
+			return getTokenForLoggedInUser(t, loginUser(t, name), auth_model.AccessTokenScopeWriteRepository)
+		}
+		repoAdmin, writer, vetoer, member := tokenOf("user4"), tokenOf("user5"), tokenOf("user8"), tokenOf("user10")
+		call := func(token, method, path string, body any, status int) *httptest.ResponseRecorder {
+			t.Helper()
+			return MakeRequest(t, NewRequestWithJSON(t, method, path, body).AddTokenAuth(token), status)
+		}
+		repoAPI := "/api/v1/repos/org3/rlv"
+		var created api.Repository
+		DecodeJSON(t, call(token, "POST", "/api/v1/orgs/org3/repos", &api.CreateRepoOption{Name: "rlv", AutoInit: true, Readme: "Default"}, http.StatusCreated), &created)
+		base := created.DefaultBranch
+		admin, write, read := "admin", "write", "read"
+		call(token, "PUT", repoAPI+"/collaborators/user4", &api.AddCollaboratorOption{Permission: &admin}, http.StatusNoContent)
+		call(token, "PUT", repoAPI+"/collaborators/user5", &api.AddCollaboratorOption{Permission: &write}, http.StatusNoContent)
+		call(token, "PUT", repoAPI+"/collaborators/user8", &api.AddCollaboratorOption{Permission: &write}, http.StatusNoContent)
+		var team api.Team
+		DecodeJSON(t, call(token, "POST", "/api/v1/orgs/org3/teams", &api.CreateTeamOption{
+			Name: "rlv-voters", Permission: "write", UnitsMap: map[string]string{"repo.code": "write", "repo.pulls": "write"},
+		}, http.StatusCreated), &team)
+		teamMember := fmt.Sprintf("/api/v1/teams/%d/members/user10", team.ID)
+		teamRepo := fmt.Sprintf("/api/v1/teams/%d/repos/org3/rlv", team.ID)
+		call(token, "PUT", teamMember, nil, http.StatusNoContent)
+		call(token, "PUT", teamRepo, nil, http.StatusNoContent)
+
+		dir := t.TempDir()
+		v := *u
+		v.Path = "org3/rlv.git"
+		v.User = url.UserPassword("user2", userPassword)
+		doGitClone(dir, &v)(t)
+		doGitCreateBranch(dir, "feature")(t)
+		doGitAddSomeCommits(dir, "feature")(t)
+		_, err := gitPush(t, dir, "origin", "feature")
+		require.NoError(t, err)
+		firstHead, _, gitErr := git.NewCommand(git.DefaultContext, "rev-parse", "HEAD").RunStdString(&git.RunOpts{Dir: dir})
+		require.NoError(t, gitErr)
+		call(token, "POST", repoAPI+"/pulls", &api.CreatePullRequestOption{Head: "feature", Base: base, Title: "feature"}, http.StatusCreated)
+		repo, err := repo_model.GetRepositoryByOwnerAndName(db.DefaultContext, "org3", "rlv")
+		require.NoError(t, err)
+		settled := func() {
+			t.Helper()
+			require.Eventually(t, func() bool {
+				pr, err := issues_model.GetPullRequestByIndex(db.DefaultContext, repo.ID, 1)
+				return err == nil && pr.Status != issues_model.PullRequestStatusChecking && !pullTaskRunning()
+			}, 15*time.Second, 50*time.Millisecond)
+		}
+		settled()
+
+		var label api.ReviewLabel
+		DecodeJSON(t, call(token, "POST", "/api/v1/orgs/org3/review_labels", &api.ReviewLabelOption{Name: "OrgVeto", MinValue: -1, MaxValue: 1, Veto: true}, http.StatusCreated), &label)
+		t.Cleanup(func() {
+			MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/orgs/org3/review_labels/%d", label.ID)).AddTokenAuth(token), http.StatusNoContent)
+		})
+		call(token, "POST", "/api/v1/orgs/org3/branch_protections", &api.CreateOrgBranchProtectionOption{
+			CreateBranchProtectionOption: api.CreateBranchProtectionOption{RuleName: base, ReviewLabelRequirements: []*api.ReviewLabelRequirement{{Label: "OrgVeto", MinValue: 1}}},
+			ApplyToSelectedRepos:         true, Repos: []string{"rlv"},
+		}, http.StatusCreated)
+		t.Cleanup(func() {
+			MakeRequest(t, NewRequest(t, "DELETE", "/api/v1/orgs/org3/branch_protections/"+base).AddTokenAuth(token), http.StatusNoContent)
+		})
+
+		labelVetoes := func() []string {
+			t.Helper()
+			var check api.PullMergeCheck
+			DecodeJSON(t, call(adminToken, "GET", repoAPI+"/pulls/1/merge-check", nil, http.StatusOK), &check)
+			msgs := []string{}
+			for _, v := range check.Vetoes {
+				if v.Check == "review_labels" {
+					msgs = append(msgs, v.Message)
+				}
+			}
+			return msgs
+		}
+		review := func(token string, event api.ReviewStateType, votes ...*api.ReviewLabelVote) api.PullReview {
+			t.Helper()
+			var r api.PullReview
+			DecodeJSON(t, call(token, "POST", repoAPI+"/pulls/1/reviews", &api.CreatePullReviewOptions{Event: event, Labels: votes}, http.StatusOK), &r)
+			return r
+		}
+		vote := func(token string, value int) api.PullReview {
+			t.Helper()
+			return review(token, api.ReviewStateComment, &api.ReviewLabelVote{Label: "OrgVeto", Value: value})
+		}
+		dismiss := func(token string, id int64, status int) {
+			t.Helper()
+			call(token, "POST", fmt.Sprintf("%s/pulls/1/reviews/%d/dismissals", repoAPI, id), &api.DismissPullReviewOptions{Message: "x", Priors: true}, status)
+		}
+		setUser := func(id int64, col string, value bool) {
+			t.Helper()
+			_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE `user` SET "+col+" = ? WHERE id = ?", value, id)
+			require.NoError(t, err)
+		}
+		vetoed := []string{`The review label "OrgVeto" has a veto`}
+		needsVote := []string{`The review label "OrgVeto" needs a vote of +1`}
+
+		t.Run("hardening: a repository dismiss rule leaves vetoes alone", func(t *testing.T) {
+			veto := vote(vetoer, -1)
+			vote(writer, 1)
+			assert.Equal(t, vetoed, labelVetoes())
+			yes, diff, always := true, "", "always"
+			call(repoAdmin, "POST", repoAPI+"/branch_protections", &api.CreateBranchProtectionOption{RuleName: base, DismissStaleApprovals: true, DismissStaleApprovalsMode: diff}, http.StatusCreated)
+			doGitAddSomeCommits(dir, "feature")(t)
+			_, err := gitPush(t, dir, "origin", "feature")
+			require.NoError(t, err)
+			settled()
+			assert.Equal(t, vetoed, labelVetoes())
+			plus := vote(repoAdmin, 1) // without the veto this vote would allow the merge
+			call(writer, "POST", repoAPI+"/pulls/1/merge", map[string]string{"Do": "merge"}, http.StatusMethodNotAllowed)
+			call(repoAdmin, "PATCH", repoAPI+"/branch_protections/"+base, &api.EditBranchProtectionOption{DismissStaleApprovals: &yes, DismissStaleApprovalsMode: &always}, http.StatusOK)
+			assert.Equal(t, vetoed, labelVetoes(), "dismissing always")
+
+			dismiss(token, veto.ID, http.StatusOK)
+			dismiss(repoAdmin, plus.ID, http.StatusOK)
+			assert.Equal(t, needsVote, labelVetoes(), "the positive vote of before the push went stale")
+			approval := review(writer, api.ReviewStateApproved)
+			dismiss(repoAdmin, approval.ID, http.StatusOK) // the earlier organization vote is stale
+			call(repoAdmin, "DELETE", repoAPI+"/branch_protections/"+base, nil, http.StatusNoContent)
+		})
+
+		t.Run("hardening: a taken back organization vote doesn't hold up a dismissal", func(t *testing.T) {
+			vote(writer, 1)
+			vote(writer, 0)
+			approval := review(writer, api.ReviewStateApproved)
+			dismiss(repoAdmin, approval.ID, http.StatusOK)
+		})
+
+		t.Run("hardening: a veto outlives lower access of its voter", func(t *testing.T) {
+			veto := vote(writer, -1)
+			call(token, "PUT", repoAPI+"/collaborators/user5", &api.AddCollaboratorOption{Permission: &read}, http.StatusNoContent)
+			assert.Equal(t, vetoed, labelVetoes(), "read access")
+			call(token, "DELETE", repoAPI+"/collaborators/user5", nil, http.StatusNoContent)
+			assert.Equal(t, vetoed, labelVetoes(), "no longer a collaborator")
+			dismiss(token, veto.ID, http.StatusOK)
+
+			veto = vote(member, -1)
+			call(token, "DELETE", teamRepo, nil, http.StatusNoContent)
+			assert.Equal(t, vetoed, labelVetoes(), "team removed from the repository")
+			call(token, "PUT", teamRepo, nil, http.StatusNoContent)
+			call(token, "DELETE", teamMember, nil, http.StatusNoContent)
+			assert.Equal(t, vetoed, labelVetoes(), "voter removed from the team")
+			dismiss(token, veto.ID, http.StatusOK)
+			assert.Equal(t, needsVote, labelVetoes())
+		})
+
+		t.Run("hardening: a veto ends with its voter's account", func(t *testing.T) {
+			vote(vetoer, -1)
+			assert.Equal(t, vetoed, labelVetoes())
+			setUser(8, "is_active", false)
+			assert.Equal(t, needsVote, labelVetoes(), "deactivated")
+			setUser(8, "is_active", true)
+			setUser(8, "prohibit_login", true)
+			assert.Equal(t, needsVote, labelVetoes(), "prohibited from login")
+			setUser(8, "prohibit_login", false)
+		})
+
+		t.Run("hardening: the review form offers votes on the head only", func(t *testing.T) {
+			session := loginUser(t, "user4")
+			body := session.MakeRequest(t, NewRequest(t, "GET", "/org3/rlv/pulls/1/files"), http.StatusOK).Body.String()
+			assert.Contains(t, body, `name="label_votes"`)
+			body = session.MakeRequest(t, NewRequest(t, "GET", "/org3/rlv/pulls/1/files/"+strings.TrimSpace(firstHead)), http.StatusOK).Body.String()
+			assert.NotContains(t, body, `name="label_votes"`)
+			assert.Contains(t, body, "Review label votes are given on the latest commit")
+		})
+	})
+}

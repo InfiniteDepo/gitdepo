@@ -1158,6 +1158,7 @@ func viewPullFiles(ctx *context.Context, specifiedStartCommit, specifiedEndCommi
 	}
 
 	ctx.Data["AfterCommitID"] = endCommitID
+	ctx.Data["ReviewAtHead"] = endCommitID == headCommitID // votes on review labels are for the head
 	ctx.Data["BeforeCommitID"] = startCommitID
 	ctx.Data["Username"] = ctx.Repo.Owner.Name
 	ctx.Data["Reponame"] = ctx.Repo.Repository.Name

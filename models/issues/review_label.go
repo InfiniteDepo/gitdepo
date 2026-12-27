@@ -202,6 +202,14 @@ func SaveReviewLabel(ctx context.Context, l *ReviewLabel, orgID int64) error {
 		}
 	}
 	return db.WithTx(ctx, func(ctx context.Context) error {
+		// the scope's row lock (a no-op UPDATE) makes the name check and the count of labels hold until the commit
+		lock, id := "UPDATE `user` SET id = id WHERE id = ?", l.OwnerID
+		if l.RepoID != 0 {
+			lock, id = "UPDATE repository SET id = id WHERE id = ?", l.RepoID
+		}
+		if _, err := db.Exec(ctx, lock, id); err != nil {
+			return err
+		}
 		taken, err := db.GetEngine(ctx).Where(ownScope(l.OwnerID, l.RepoID)).And("lower_name = ? AND id <> ?", l.LowerName, l.ID).Exist(new(ReviewLabel))
 		if err != nil {
 			return err
@@ -467,10 +475,13 @@ func MarkReviewLabelVotesStale(ctx context.Context, ids []int64) error {
 	return err
 }
 
-// HasOrgReviewLabelVotes returns whether votes on review labels of an organization were given with the reviews.
-func HasOrgReviewLabelVotes(ctx context.Context, reviewIDs []int64) (bool, error) {
+// HasOrgReviewLabelVotes returns whether votes on review labels of an organization that dismissing (dismissed
+// false) or restoring (true) the reviews changes were given with them: current votes other than 0 that aren't stale.
+func HasOrgReviewLabelVotes(ctx context.Context, reviewIDs []int64, dismissed bool) (bool, error) {
 	return db.GetEngine(ctx).Table("review_label_vote").Join("INNER", "review_label", "review_label.id = review_label_vote.label_id").
-		Where(builder.In("review_label_vote.review_id", reviewIDs).And(builder.Eq{"review_label.repo_id": 0})).Exist()
+		Where(builder.In("review_label_vote.review_id", reviewIDs).And(builder.Eq{"review_label.repo_id": 0}).
+			And(builder.Expr("review_label_vote.stale = ? AND review_label_vote.dismissed = ? AND review_label_vote.value <> 0", false, dismissed)).
+			And(builder.Expr("NOT EXISTS (SELECT 1 FROM review_label_vote newer WHERE newer.issue_id = review_label_vote.issue_id AND newer.label_id = review_label_vote.label_id AND newer.voter_id = review_label_vote.voter_id AND newer.id > review_label_vote.id)"))).Exist()
 }
 
 // HasReviewLabelVotes returns whether votes were given with the review.

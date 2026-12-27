@@ -34,11 +34,13 @@ type LabelVotes struct {
 }
 
 // CountedReviewLabelVotes returns every review label of the pull request's base repository with the current votes
-// that count now: of an active user that isn't the poster, may still vote the value (issues_model.ReviewLabel.Allows)
-// and whose review wasn't dismissed, and, on a label that resets on push or when a rule of the base branch dismisses
-// stale approvals always, given for the head of the pull request. A vote above the label's maximum doesn't count, one
-// below its minimum counts as the minimum (the veto). Computed once per request and head; the rules' diff and code
-// owner dismissal modes don't apply to votes.
+// that count now: of an active user that isn't the poster and whose review wasn't dismissed and that isn't stale, on
+// a label that resets on push given for the head of the pull request, and a positive vote given for the head too when
+// a rule of the base branch dismisses stale approvals always. A positive vote counts while its voter may still vote
+// the value (issues_model.ReviewLabel.Allows); a vote at or below the label's minimum keeps counting whatever access
+// its voter has now, until it is dismissed or its voter is deactivated or prohibited from login. A vote above the
+// label's maximum doesn't count, one below its minimum counts as the minimum (the veto). Computed once per request
+// and head.
 func CountedReviewLabelVotes(ctx context.Context, pr *issues_model.PullRequest) ([]*LabelVotes, error) {
 	if err := pr.LoadIssue(ctx); err != nil {
 		return nil, err
@@ -87,11 +89,11 @@ func CountedReviewLabelVotes(ctx context.Context, pr *issues_model.PullRequest) 
 			for _, v := range votes {
 				i := slices.IndexFunc(voters, func(u *user_model.User) bool { return u.ID == v.VoterID })
 				if v.LabelID != l.ID || i < 0 || v.Value > l.MaxValue ||
-					((l.ResetOnPush || resetAll) && (head == "" || v.CommitID != head)) {
+					((l.ResetOnPush || resetAll && v.Value > 0) && (head == "" || v.CommitID != head)) {
 					continue
 				}
 				value := max(v.Value, l.MinValue)
-				if l.Allows(v.VoterID, rights[v.VoterID], value) {
+				if value <= l.MinValue || l.Allows(v.VoterID, rights[v.VoterID], value) { // hardening: vetoes stay
 					lv.Votes = append(lv.Votes, CountedVote{Voter: voters[i], Value: value})
 				}
 			}

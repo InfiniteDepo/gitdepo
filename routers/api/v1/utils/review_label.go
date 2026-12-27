@@ -5,8 +5,10 @@ package utils
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	user_model "forgejo.org/models/user"
@@ -48,6 +50,10 @@ func SaveReviewLabel(ctx *context.APIContext, ownerID, repoID, orgID, id int64) 
 	for _, v := range form.Voters {
 		if v == nil {
 			ctx.Error(http.StatusUnprocessableEntity, "", errors.New("voters must not be null"))
+			return
+		}
+		if len(form.Voters) > 2*git_model.MaxReviewLabelValue+1 || len(v.Usernames)+len(v.Teams) > issues_model.MaxReviewLabelVoters {
+			ctx.Error(http.StatusUnprocessableEntity, "", fmt.Errorf("voters list each value once, with at most %d users and teams", issues_model.MaxReviewLabelVoters))
 			return
 		}
 		voters := issues_model.ReviewLabelVoters{Value: v.Value}
