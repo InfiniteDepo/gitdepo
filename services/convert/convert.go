@@ -265,6 +265,7 @@ func toBranchProtection(ctx context.Context, bp *git_model.ProtectedBranch, read
 		ForcePushAllowlistTeams:        getWhitelistEntities(teamReaders, bp.ForcePushAllowlistTeamIDs),
 		ForcePushAllowlistDeployKeyIDs: append([]int64{}, bp.ForcePushAllowlistDeployKeyIDs...),
 		ApprovalRules:                  approvalRules,
+		ReviewLabelRequirements:        toReviewLabelRequirements(bp.ReviewLabelRequirements),
 		Created:                        bp.CreatedUnix.AsTime(),
 		Updated:                        bp.UpdatedUnix.AsTime(),
 	}
