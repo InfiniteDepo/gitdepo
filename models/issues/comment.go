@@ -147,6 +147,8 @@ const (
 	CommentTypePRBranchKept // 53 the head branch was not deleted after the merge although the setting always deletes it (Content is AutoMergeInfo with the reason code)
 
 	CommentTypePullRequestRescoped // 54 the target branch (NewRef) moved and changed the pull request's diff (Content is PushActionContent with the added and removed commits)
+
+	CommentTypeIssueTypeFields // 55 the issue's type or field values changed (Content is IssueTypeFieldsChange)
 )
 
 var commentStrings = []string{
@@ -205,6 +207,7 @@ var commentStrings = []string{
 	"pull_merge_queue_removed",
 	"pull_branch_kept",
 	"pull_rescoped",
+	"issue_type_fields",
 }
 
 func (t CommentType) String() string {

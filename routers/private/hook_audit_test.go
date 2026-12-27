@@ -10,11 +10,15 @@ import (
 	"testing"
 
 	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/private"
+	app_context "forgejo.org/services/context"
+	"forgejo.org/services/contexttest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -168,4 +172,33 @@ func TestHookActorSudo(t *testing.T) {
 
 	// deploy-key and Actions pushes ignore the key
 	assert.Zero(t, hookActor(t.Context(), repo, &private.HookOptions{UserID: user_model.ActionsUserID, ActionTaskID: 1, AuditSudoByID: 1}).SudoByID)
+}
+
+func TestPushTokenAllows(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1})
+	token := &auth_model.AccessToken{UID: 2, Name: "push scope", Scope: "code:write"}
+	require.NoError(t, auth_model.NewAccessToken(audit_model.WithCLI(db.DefaultContext), token, nil))
+
+	allows := func(uid int64, c string, scope auth_model.AccessTokenScope) bool {
+		t.Helper()
+		ctx, _ := contexttest.MockPrivateContext(t, "/")
+		ctx.Repo = &app_context.Repository{Repository: repo}
+		ok, err := (&preReceiveContext{PrivateContext: ctx, opts: &private.HookOptions{UserID: uid, AuditCredential: c}}).pushTokenAllows(scope)
+		require.NoError(t, err)
+		return ok
+	}
+	own := fmt.Sprintf("access_token:%d", token.ID)
+	assert.True(t, allows(2, own, auth_model.AccessTokenScopeCodeWrite))
+	assert.False(t, allows(2, own, auth_model.AccessTokenScopePullRequestWrite))
+
+	// a token that can't be confirmed as the pusher's has no scope to go by
+	for _, c := range []string{"access_token:1", "access_token:999", "oauth2_grant:999", "authorized_integration:999"} {
+		assert.False(t, allows(2, c, auth_model.AccessTokenScopeCodeWrite), c)
+	}
+
+	// other credentials have no token scope
+	for _, c := range []string{"session:0", "password:0", "ssh_key:1", "system:0", "", "bogus:1"} {
+		assert.True(t, allows(2, c, auth_model.AccessTokenScopeWriteRepository), c)
+	}
 }

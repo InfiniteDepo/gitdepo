@@ -250,6 +250,18 @@ func TestMCPOAuth(t *testing.T) {
 		assert.NotContains(t, tools, "pr_review", "no write tools")
 	})
 
+	t.Run("a scope of invalid API scopes only gets nothing", func(t *testing.T) {
+		session := loginUser(t, "user10")
+		access, _ := mcpOAuthToken(t, session, nativeApp, "b", "openid code:admin")
+		grants, err := auth_model.GetOAuth2GrantsByUserID(db.DefaultContext, 10)
+		require.NoError(t, err)
+		require.Len(t, grants, 1)
+		assert.Equal(t, "openid code:admin", grants[0].Scope)
+		tools := mcpTools(t, mcpSession(t, "Bearer "+access))
+		assert.NotContains(t, tools, "git_repo_get")
+		assert.NotContains(t, tools, "pr_review")
+	})
+
 	t.Run("API and MCP grants of one application", func(t *testing.T) {
 		session := loginUser(t, "user8")
 		verifier, challenge := pkceS256("api8")

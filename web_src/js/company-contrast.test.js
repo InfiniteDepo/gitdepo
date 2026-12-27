@@ -23,7 +23,7 @@ function color(vars, name) {
 const text = [
   ['--text', '--surface'], ['--text', '--surface-raised'], ['--text', '--surface-sunken'], ['--text', '--code-bg'],
   ['--text-muted', '--surface'], ['--text-muted', '--surface-raised'], ['--text-muted', '--surface-sunken'],
-  ['--primary', '--surface'], ['--text-on-primary', '--primary'], ['--text-on-primary', '--primary-hover'],
+  ['--primary', '--surface'], ['--text-on-primary', '--primary'], ['--text-on-primary', '--primary-hover'], ['--text-on-success', '--success'],
   ['--danger', '--surface'], ['--warning', '--surface'], ['--success', '--surface'],
   ['--danger-text', '--danger-bg'], ['--warning-text', '--warning-bg'], ['--success-text', '--success-bg'],
   ['--text', '--diff-add-bg'], ['--text', '--diff-add-word'], ['--text', '--diff-del-bg'], ['--text', '--diff-del-word'],

@@ -3,6 +3,7 @@ import {renderMath} from './math.js';
 import {renderCodeCopy} from './codecopy.js';
 import {renderAsciicast} from './asciicast.js';
 import {renderExternal} from './external.js';
+import {renderDrawio} from './drawio.js';
 import {initMarkupTasklist} from './tasklist.js';
 import {renderSuggestions} from './suggestion.js';
 
@@ -12,6 +13,7 @@ export function initMarkupContent() {
   renderMath();
   renderCodeCopy();
   renderAsciicast();
+  renderDrawio();
   renderExternal();
 }
 

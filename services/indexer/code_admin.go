@@ -23,6 +23,10 @@ type CodeIndexStatus struct {
 	repo_model.CodeIndexStats
 	// Queued is the number of repositories waiting in this instance's queue.
 	Queued int
+	// Sets are the index sets of the search pods, with two of them (blue/green).
+	Sets []*code_indexer.IndexSetStatus
+	// NoActiveSet: search pods are configured but none of their sets is active, so nothing can be searched.
+	NoActiveSet bool
 }
 
 // GetCodeIndexStatus returns the state of the code index; it fails with ErrCodeSearchDisabled while it is off.
@@ -30,7 +34,11 @@ func GetCodeIndexStatus(ctx context.Context) (*CodeIndexStatus, error) {
 	if !setting.Indexer.RepoIndexerEnabled {
 		return nil, ErrCodeSearchDisabled
 	}
-	stats, err := repo_model.GetCodeIndexStats(ctx)
+	stats, err := repo_model.GetCodeIndexStats(code_indexer.ActiveSetContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	sets, err := code_indexer.IndexSets(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +47,33 @@ func GetCodeIndexStatus(ctx context.Context) (*CodeIndexStatus, error) {
 		Available:      code_indexer.IsAvailable(ctx),
 		CodeIndexStats: *stats,
 		Queued:         code_indexer.QueueLength(),
+		Sets:           sets,
+		NoActiveSet:    code_indexer.NoActiveSet(ctx),
 	}, nil
+}
+
+// ChangeCodeIndexSet runs an action on an index set of the search pods: rebuild (empty it and index every
+// repository into it), switch (make search answer from it, once complete) or empty. It is recorded before it runs;
+// code_indexer.ErrIndexSetNotReady when the set's state forbids it, code_indexer.ErrUnknownIndexSet for a set
+// that isn't configured.
+func ChangeCodeIndexSet(ctx context.Context, set, action string) error {
+	if !setting.Indexer.RepoIndexerEnabled {
+		return ErrCodeSearchDisabled
+	}
+	run, record := map[string]func(context.Context, string, func(context.Context) error) error{
+		"rebuild": code_indexer.StartRebuild,
+		"switch":  code_indexer.SwitchSet,
+		"empty":   code_indexer.EmptySet,
+	}[action], map[string]string{
+		"rebuild": "admin.code_search.set_rebuild_started",
+		"switch":  "admin.code_search.set_switched",
+		"empty":   "admin.code_search.set_emptied",
+	}[action]
+	if run == nil {
+		return code_indexer.ErrUnknownIndexSet
+	}
+	// recorded in the transaction that changes the set's state, so only an action that happens is recorded
+	return run(ctx, set, func(ctx context.Context) error { return recordCodeIndex(ctx, record, set, nil) })
 }
 
 // ReindexCode queues repo (nil: every repository) to be dropped from the code index and indexed again, and

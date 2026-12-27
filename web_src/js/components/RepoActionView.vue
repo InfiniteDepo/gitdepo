@@ -57,6 +57,10 @@ export default {
       type: String,
       required: true,
     },
+    testsSummary: {
+      type: String,
+      default: '',
+    },
     locale: {
       type: Object,
       required: true,
@@ -672,6 +676,14 @@ export default {
               </span>
             </a>
           </div>
+        </div>
+        <div class="job-artifacts job-tests" v-if="testsSummary">
+          <div class="job-artifacts-title">
+            {{ locale.testsTitle }}
+          </div>
+          <a class="job-artifacts-link job-tests-link" :href="actionsURL+'/runs/'+runIndex+'/tests'">
+            <SvgIcon name="octicon-checkbox" class="ui text black job-artifacts-icon"/>{{ testsSummary }}
+          </a>
         </div>
         <div class="job-artifacts" v-if="artifacts.length > 0">
           <div class="job-artifacts-title">

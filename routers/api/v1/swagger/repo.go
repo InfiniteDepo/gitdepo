@@ -667,6 +667,13 @@ type swaggerDeleteActionRunsResult struct {
 	Body api.DeleteActionRunsResult `json:"body"`
 }
 
+// ActionTestReport
+// swagger:response ActionTestReport
+type swaggerActionTestReport struct {
+	// in:body
+	Body api.ActionTestReport `json:"body"`
+}
+
 // ActionRun
 // swagger:response ActionRun
 type swaggerActionRun struct {
