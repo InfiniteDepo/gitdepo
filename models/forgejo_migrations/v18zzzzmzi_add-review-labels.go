@@ -23,18 +23,18 @@ type v18zzzzmziReviewLabelVoters struct {
 }
 
 type v18zzzzmziReviewLabel struct {
-	ID          int64                        `xorm:"pk autoincr"`
-	OwnerID     int64                        `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
-	RepoID      int64                        `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
-	LowerName   string                       `xorm:"VARCHAR(255) UNIQUE(s) NOT NULL"`
-	Name        string                       `xorm:"VARCHAR(255) NOT NULL"`
-	MinValue    int                          `xorm:"NOT NULL DEFAULT 0"`
-	MaxValue    int                          `xorm:"NOT NULL DEFAULT 1"`
-	Veto        bool                         `xorm:"NOT NULL DEFAULT false"`
-	ResetOnPush bool                         `xorm:"NOT NULL DEFAULT false"`
+	ID          int64                         `xorm:"pk autoincr"`
+	OwnerID     int64                         `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
+	RepoID      int64                         `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
+	LowerName   string                        `xorm:"VARCHAR(255) UNIQUE(s) NOT NULL"`
+	Name        string                        `xorm:"VARCHAR(255) NOT NULL"`
+	MinValue    int                           `xorm:"NOT NULL DEFAULT 0"`
+	MaxValue    int                           `xorm:"NOT NULL DEFAULT 1"`
+	Veto        bool                          `xorm:"NOT NULL DEFAULT false"`
+	ResetOnPush bool                          `xorm:"NOT NULL DEFAULT false"`
 	Voters      []v18zzzzmziReviewLabelVoters `xorm:"JSON TEXT"`
-	CreatedUnix timeutil.TimeStamp           `xorm:"created"`
-	UpdatedUnix timeutil.TimeStamp           `xorm:"updated"`
+	CreatedUnix timeutil.TimeStamp            `xorm:"created"`
+	UpdatedUnix timeutil.TimeStamp            `xorm:"updated"`
 }
 
 func (v18zzzzmziReviewLabel) TableName() string {
