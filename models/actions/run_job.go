@@ -65,6 +65,7 @@ type ActionRunJob struct {
 	Needs                []LocalJobIdentifier `xorm:"JSON TEXT"`
 	RunsOn               []string             `xorm:"JSON TEXT"`
 	EnvironmentName      string               `xorm:"VARCHAR(255) NOT NULL DEFAULT ''"` // `environment:` of the job as written (maybe an expression), cut to the column; not empty: the job passes the environment gate
+	Sticky               StickyMode           `xorm:"NOT NULL DEFAULT 0"`               // `sticky:` of the job: it runs on the run's StickyRunnerID
 	TaskID               int64                // the latest task of the job
 	Status               Status               `xorm:"index"`
 	Started              timeutil.TimeStamp

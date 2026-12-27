@@ -89,6 +89,8 @@ type ActionRun struct {
 	PreExecutionErrorDetails   []any `xorm:"JSON LONGTEXT"`
 	PreExecutionWarningCodes   []PreExecutionWarning
 	PreExecutionWarningDetails [][]any `xorm:"JSON LONGTEXT"`
+	// StickyRunnerID is the runner that picked the first sticky job of this attempt: later sticky jobs only go to it.
+	StickyRunnerID int64 `xorm:"NOT NULL DEFAULT 0"`
 
 	// Priority defines the numerical order in which tasks should be processed (best effort). Tasks with the highest
 	// numbers are processed first. The value range is between -128 and +127; 0 is the default value.
@@ -297,6 +299,14 @@ func (run *ActionRun) PrepareNextAttempt() error {
 	run.Stopped = 0
 	run.Priority = DefaultRunPriority
 	run.Prioritize = false
+	run.StickyRunnerID = 0 // a new attempt picks its runner anew
+	codes, details := run.PreExecutionWarningCodes[:0:0], run.PreExecutionWarningDetails[:0:0]
+	for i, code := range run.PreExecutionWarningCodes {
+		if !isAttemptWarning(code) {
+			codes, details = append(codes, code), append(details, run.PreExecutionWarningDetails[i])
+		}
+	}
+	run.PreExecutionWarningCodes, run.PreExecutionWarningDetails = codes, details
 
 	return nil
 }
