@@ -76,21 +76,23 @@ func RequiredWorkflowReason(err error) string {
 	return RequiredReasonSourceMissing
 }
 
-// branchProtectsFile reports whether the branch protection rules (repository, project or organization) of branch keep
-// the file at path from changing without review: a rule must restrict pushes without leaving the file to its
-// unprotected file patterns, and a rule must restrict merges (a merge allow-list or required approvals). A branch pin
-// trusts exactly those who may still change the file.
-func branchProtectsFile(ctx context.Context, repoID int64, branch, path string) (bool, error) {
+// branchProtectsFiles reports whether the branch protection rules (repository, project or organization) of branch keep
+// the files at paths from changing without review: one rule must restrict pushes without leaving any of the files to
+// its unprotected file patterns, and a rule must restrict merges: a merge allow-list, or required approvals while the
+// rules dismiss stale approvals (otherwise an approval still counts for what is pushed after it). A branch pin trusts
+// exactly those who may still change the files.
+func branchProtectsFiles(ctx context.Context, repoID int64, branch string, paths ...string) (bool, error) {
 	rules, err := git_model.GetMatchedProtectedBranchRules(ctx, repoID, branch)
 	if err != nil {
 		return false, err
 	}
+	dismissesStale, _ := git_model.StrictestDismissMode(rules)
 	pushes, merges := false, false
 	for _, rule := range rules {
-		if (!rule.CanPush || rule.EnableWhitelist) && !rule.IsUnprotectedFile(nil, path) {
+		if (!rule.CanPush || rule.EnableWhitelist) && !slices.ContainsFunc(paths, func(p string) bool { return rule.IsUnprotectedFile(nil, p) }) {
 			pushes = true
 		}
-		if rule.EnableMergeWhitelist || rule.RequiredApprovals > 0 {
+		if rule.EnableMergeWhitelist || (rule.RequiredApprovals > 0 && dismissesStale) {
 			merges = true
 		}
 	}
@@ -125,7 +127,7 @@ func resolveRequiredWorkflowCommit(ctx context.Context, srcID int64, gitRepo *gi
 		commit, err = gitRepo.GetCommit(ref)
 	case strings.HasPrefix(ref, git.BranchPrefix):
 		branch := strings.TrimPrefix(ref, git.BranchPrefix)
-		if ok, err := branchProtectsFile(ctx, srcID, branch, path); err != nil {
+		if ok, err := branchProtectsFiles(ctx, srcID, branch, path); err != nil {
 			return nil, err
 		} else if !ok {
 			return nil, sourceErr(RequiredReasonSourceUnprotected, fmt.Errorf("no protection rule restricts pushes and merges to %q for %s", branch, path))
@@ -149,7 +151,8 @@ func resolveRequiredWorkflowCommit(ctx context.Context, srcID int64, gitRepo *gi
 }
 
 // RequiredWorkflowSource returns the source repository of rw, which must still belong to rw's owner (a repository
-// transferred out of the organization is no source: its new owner could change the file).
+// transferred out of the organization is no source: its new owner could change the file). A pull mirror is a source
+// for a commit pin only: its branches and tags follow the remote, and a sync doesn't go through the protection rules.
 func RequiredWorkflowSource(ctx context.Context, rw *actions_model.RequiredWorkflow) (*repo_model.Repository, error) {
 	repo, err := repo_model.GetRepositoryByID(ctx, rw.RepoID)
 	if err != nil {
@@ -161,34 +164,43 @@ func RequiredWorkflowSource(ctx context.Context, rw *actions_model.RequiredWorkf
 	if repo.IsEmpty || repo.IsBeingCreated() {
 		return nil, sourceErr(RequiredReasonSourceMissing, errors.New("the source repository is empty"))
 	}
+	if repo.IsMirror && !actions_model.IsFullCommitID(rw.Ref) {
+		return nil, sourceErr(RequiredReasonSourceUnprotected, errors.New("the source repository is a mirror, which takes a full commit ID only, no branch or tag"))
+	}
 	return repo, nil
 }
 
-// ResolveRequiredWorkflow returns the commit of the source repository that the file of rw is read at now. repos
-// caches the opened source repositories by ID; the caller closes them.
-func ResolveRequiredWorkflow(ctx context.Context, rw *actions_model.RequiredWorkflow, repos map[int64]*git.Repository) (*git.Commit, *git.Repository, error) {
+// ResolveRequiredWorkflow returns the commit of the source repository that the file of rw is read at now and the
+// file's content, after every check of the source, the pin and the file. repos caches the opened source repositories
+// by ID; the caller closes them.
+func ResolveRequiredWorkflow(ctx context.Context, rw *actions_model.RequiredWorkflow, repos map[int64]*git.Repository) (*git.Commit, []byte, error) {
+	src, err := RequiredWorkflowSource(ctx, rw)
+	if err != nil {
+		return nil, nil, err
+	}
 	gitRepo, ok := repos[rw.RepoID]
 	if !ok {
-		src, err := RequiredWorkflowSource(ctx, rw)
-		if err != nil {
-			return nil, nil, err
-		}
 		if gitRepo, err = gitrepo.OpenRepository(ctx, src); err != nil {
 			return nil, nil, sourceErr(RequiredReasonSourceMissing, err)
 		}
 		repos[rw.RepoID] = gitRepo
 	}
 	commit, err := resolveRequiredWorkflowCommit(ctx, rw.RepoID, gitRepo, rw.Ref, rw.Path)
-	return commit, gitRepo, err
+	if err != nil {
+		return nil, nil, err
+	}
+	content, err := readRequiredWorkflow(ctx, commit, rw)
+	return commit, content, err
 }
 
 // checkRequiredWorkflowContent refuses a required workflow file that doesn't parse or doesn't run on pull_request, and
 // anything in it, or in a local workflow it calls (read with read from the same commit of the source, each once, at
 // most maxUnexpandedCallFiles), that would come from the pull request's own checkout instead: a step that uses a local
-// action (./…), and a call of a local workflow from a job with runs-on, which the server doesn't expand.
-func checkRequiredWorkflowContent(content []byte, read func(path string) ([]byte, error)) error {
-	invalid := func(format string, args ...any) error {
-		return sourceErr(RequiredReasonSourceMissing, util.NewInvalidArgumentErrorf(format, args...))
+// action (./…), and a call of a local workflow from a job with runs-on, which the server doesn't expand. It returns
+// the paths of the called local workflows it read.
+func checkRequiredWorkflowContent(content []byte, read func(path string) ([]byte, error)) ([]string, error) {
+	invalid := func(format string, args ...any) ([]string, error) {
+		return nil, sourceErr(RequiredReasonSourceMissing, util.NewInvalidArgumentErrorf(format, args...))
 	}
 	if _, err := jobparser.Parse(content, false); err != nil {
 		return invalid("the workflow file is invalid: %v", err)
@@ -211,6 +223,9 @@ func checkRequiredWorkflowContent(content []byte, read func(path string) ([]byte
 				if step != nil && (strings.HasPrefix(step.Uses, "./") || strings.HasPrefix(step.Uses, ".\\")) {
 					return invalid("job %q uses a local action (%s), which would come from the pull request", name, step.Uses)
 				}
+			}
+			if strings.HasPrefix(job.Uses, ".\\") {
+				return invalid("job %q calls a local workflow by a path with a backslash (%s): write ./…", name, job.Uses)
 			}
 			if !strings.HasPrefix(job.Uses, "./") {
 				continue
@@ -236,16 +251,32 @@ func checkRequiredWorkflowContent(content []byte, read func(path string) ([]byte
 			files = append(files, calledWorkflow)
 		}
 	}
-	return nil
+	called := make([]string, 0, len(seen))
+	for uses := range seen {
+		called = append(called, path.Clean(uses))
+	}
+	return called, nil
 }
 
-// readRequiredWorkflow reads and checks the file of rw at commit.
-func readRequiredWorkflow(commit *git.Commit, rw *actions_model.RequiredWorkflow) ([]byte, error) {
+// readRequiredWorkflow reads and checks the file of rw at commit. The local workflows it calls run too, so a branch
+// pin must protect them together with the file.
+func readRequiredWorkflow(ctx context.Context, commit *git.Commit, rw *actions_model.RequiredWorkflow) ([]byte, error) {
 	content, err := readLocalWorkflow(commit, rw.Path)
 	if err != nil {
 		return nil, sourceErr(RequiredReasonSourceMissing, err)
 	}
-	return content, checkRequiredWorkflowContent(content, func(path string) ([]byte, error) { return readLocalWorkflow(commit, path) })
+	called, err := checkRequiredWorkflowContent(content, func(path string) ([]byte, error) { return readLocalWorkflow(commit, path) })
+	if err != nil {
+		return nil, err
+	}
+	if branch, ok := strings.CutPrefix(rw.Ref, git.BranchPrefix); ok && len(called) > 0 {
+		if ok, err := branchProtectsFiles(ctx, rw.RepoID, branch, append(called, rw.Path)...); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, sourceErr(RequiredReasonSourceUnprotected, fmt.Errorf("no protection rule restricts pushes to %q for %s and every workflow it calls", branch, rw.Path))
+		}
+	}
+	return content, nil
 }
 
 // detectRequiredWorkflows returns the required workflows that apply to the pull request event of input. Their files
@@ -276,14 +307,9 @@ func detectRequiredWorkflows(ctx context.Context, input *NotifyInput) (detected 
 	}
 	for _, rw := range rws {
 		// a workflow that can't be read stays without a run, so the pull request can't merge; the merge box says why
-		commit, _, err := ResolveRequiredWorkflow(ctx, rw, repos)
+		commit, content, err := ResolveRequiredWorkflow(ctx, rw, repos)
 		if err != nil {
-			log.Warn("required workflow %d: source repository %d at %q: %v", rw.ID, rw.RepoID, rw.Ref, err)
-			continue
-		}
-		content, err := readRequiredWorkflow(commit, rw)
-		if err != nil {
-			log.Warn("required workflow %d: reading %s at %q: %v", rw.ID, rw.Path, rw.Ref, err)
+			log.Warn("required workflow %d: %s of source repository %d at %q: %v", rw.ID, rw.Path, rw.RepoID, rw.Ref, err)
 			continue
 		}
 		detected = append(detected, &actions_module.DetectedWorkflow{
@@ -369,14 +395,18 @@ func CreateRequiredWorkflow(ctx context.Context, doerID, ownerID int64, opts Cre
 	if err := rw.Validate(); err != nil {
 		return nil, err
 	}
+	unprotected := util.NewInvalidArgumentErrorf("a branch pin needs branch protection that restricts pushes (not leaving the workflow file or a workflow it calls unprotected) and merges (a merge allow-list, or required approvals with stale approvals dismissed); a tag pin needs a tag protection rule")
 	commit, err := resolveRequiredWorkflowCommit(ctx, src.ID, gitRepo, rw.Ref, rw.Path)
 	if err != nil {
 		if RequiredWorkflowReason(err) == RequiredReasonSourceUnprotected {
-			return nil, util.NewInvalidArgumentErrorf("a branch pin needs branch protection that restricts pushes (not leaving the workflow file unprotected) and merges (a merge allow-list or required approvals); a tag pin needs a tag protection rule")
+			return nil, unprotected
 		}
 		return nil, util.NewInvalidArgumentErrorf("%q names no branch, tag or commit", rw.Ref)
 	}
-	if _, err := readRequiredWorkflow(commit, rw); err != nil {
+	if _, err := readRequiredWorkflow(ctx, commit, rw); err != nil {
+		if RequiredWorkflowReason(err) == RequiredReasonSourceUnprotected {
+			return nil, unprotected
+		}
 		if errors.Is(err, util.ErrInvalidArgument) {
 			return nil, errors.Unwrap(err)
 		}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"forgejo.org/models"
+	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -39,6 +40,9 @@ var (
 	// ErrStackBaseIsHead is returned when the target branch of the stack is the head branch of one of its pull requests.
 	ErrStackBaseIsHead = errors.New("the target branch is the head branch of a pull request of the stack")
 
+	// ErrStackRequiredWorkflows is returned for a stack of several pull requests into a base branch with required
+	// workflows: they run for a pull request only once it targets that branch, so the pull requests merge one at a time.
+	ErrStackRequiredWorkflows = errors.New("the target branch has required workflows: merge the pull requests one at a time")
 	// ErrStackMergeQueue is returned when the target branch of the stack merges only through the merge queue.
 	ErrStackMergeQueue = errors.New("the target branch requires the merge queue")
 
@@ -266,6 +270,13 @@ func CheckStackPulls(ctx context.Context, doer *user_model.User, perm *access_mo
 		return err
 	}
 	defer gitRepo.Close()
+	if len(chain) > 1 {
+		if rws, err := actions_model.MatchRequiredWorkflows(ctx, chain[0].BaseRepo, chain[0].BaseBranch); err != nil {
+			return err
+		} else if len(rws) > 0 {
+			return ErrStackRequiredWorkflows
+		}
+	}
 	for i, p := range chain {
 		if err := checkStackPull(ctx, doer, perm, gitRepo, chain, p, expected[i].HeadCommitID, chain[0].BaseBranch, style); err != nil {
 			return ErrStackMerge{Index: p.Index, Err: err}

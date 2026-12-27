@@ -24,8 +24,12 @@ from those statuses (anyone with write access can post a status under any name):
 **now**, and made since the pull request last changed its base branch. So a new head, a moved branch or tag pin, or
 another base branch needs a new run (push a commit or close and reopen the pull request; a change of the base branch
 starts one by itself). A renamed base branch keeps its runs. Site and repository admins have no exemption, auto merge
-waits for it like for any other required check, and the stack panel counts it for every pull request of a stack as if
-it were on the stack's base branch.
+waits for it like for any other required check.
+
+A required run starts for a pull request only once it targets the branch the workflow covers. So "Merge stack" (and
+"Add stack to the merge queue") is off for a stack of two or more pull requests into such a branch, and the stack
+panel says why: merge the pull requests one at a time. Each one moves onto the base branch when the one below it
+merges and gets its run then.
 
 Required workflows gate pull request merges only. Marking a pull request as manually merged and pushing to the
 branch directly are not held back by them: restrict those with a branch protection rule of the organization or the
@@ -56,11 +60,15 @@ is both a branch and a tag is refused; write it qualified. A pin trusts everyone
   tag; who the rule allows is who you trust;
 - a branch trusts whoever may push it or merge into it, and the admins of the source repository, who can change its
   rules. A branch pin needs branch protection (repository, project or organization rules) that restricts pushes
-  without listing the workflow file among the unprotected files, and that restricts merges with a merge allow-list or
-  required approvals.
+  without listing the workflow file, or any local workflow it calls, among the unprotected files (one rule must
+  cover them all), and that restricts merges with a merge allow-list, or with required approvals while the rules
+  dismiss stale approvals (otherwise an approval would still count for commits pushed after it).
 
 The protection is checked when the required workflow is added and again for every run and every merge. Use a commit
 ID when nobody but the organization's owners should be able to change what runs.
+
+A source repository that is a pull mirror takes a commit ID only: a mirror sync updates its branches and tags
+without going through the protection rules.
 
 ## What the run gets
 
@@ -77,6 +85,14 @@ ID when nobody but the organization's owners should be able to change what runs.
   local actions out of them.
 - Its ID token and context carry `job_workflow_ref` (`<source>/<path>@<ref>`) and `job_workflow_sha` (the commit the
   file was read at), so a cloud trust policy can tell it from the repository's own workflows.
+
+What the workflow does beyond that is its author's choice, and the checks above don't look at it:
+
+- `docker://` images and container images of jobs and services: pin them by digest;
+- actions and reusable workflows of other repositories: pin them to a commit; they aren't read, so a local action
+  (`./…`) inside a remote composite action or a remote workflow resolves in the pull request's checkout;
+- a step that checks out the pull request and runs its code (a build, a test, a script of the repository) runs what
+  the pull request's author wrote, with what the job was given. Keep secrets out of such jobs.
 
 The file itself isn't secret: the pull request's code can read the steps it runs. Target repository users get no
 access to the rest of the source repository, and the run page links to the file only for users who can read it.

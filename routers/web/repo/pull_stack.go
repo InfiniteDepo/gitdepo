@@ -55,7 +55,7 @@ type stackRow struct {
 	Review       stackState
 	Check        stackState
 	Conflict     bool
-	Block        string // what the merge would refuse: "conflict", "checks_pending", "checks_failed", "review" or ""
+	Block        string // what the merge would refuse: "conflict", "required_workflows", "checks_pending", "checks_failed", "review" or ""
 	Warn         string // what the merge allows but the viewer should know: "checks", "review" or ""
 }
 
@@ -162,6 +162,8 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 		switch {
 		case row.Conflict:
 			row.Block = "conflict"
+		case st.OneAtATime:
+			row.Block = "required_workflows"
 		case st.RequiredCheck != "" && st.RequiredCheck.IsPending():
 			row.Block = "checks_pending"
 		case st.RequiredCheck != "" && !st.RequiredCheck.IsSuccess():
@@ -211,7 +213,14 @@ func prepareStack(ctx *context.Context, pull *issues_model.PullRequest, allowMer
 	view.ChainLinks = stackLinks(ctx, chainIndexes)
 	view.MaxMerge = pull_service.MaxMergeStackSize
 	view.TooLong = len(view.Chain) > view.MaxMerge
+	// required workflows of the base run for a pull request only once it targets the base: no state of the rows changes that
+	if slices.ContainsFunc(view.Chain, func(row *stackRow) bool { return row.Block == "required_workflows" }) {
+		view.Blocked = ctx.Tr("repo.pulls.stack.blocked_required_workflows")
+	}
 	for _, row := range view.Chain {
+		if view.Blocked != "" {
+			break
+		}
 		link := stackLink(ctx, row.Index)
 		switch row.Block {
 		case "conflict":
@@ -418,6 +427,8 @@ func stackCause(ctx *context.Context, issue *issues_model.Issue, stopped int64, 
 	switch {
 	case errors.Is(cause, pull_service.ErrStackChanged):
 		return ctx.Tr("repo.pulls.stack.changed"), true, true
+	case errors.Is(cause, pull_service.ErrStackRequiredWorkflows):
+		return ctx.Tr("repo.pulls.stack.required_workflows"), true, true
 	case errors.Is(cause, pull_service.ErrStackTooLong):
 		return ctx.Tr("repo.pulls.stack.too_long"), true, true
 	case errors.Is(cause, mergequeue.ErrNotRequired):

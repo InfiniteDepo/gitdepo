@@ -32,6 +32,9 @@ type StackStatus struct {
 	Check        api.CommitStatusState // empty if the head has no checks
 	// RequiredCheck is the state of the checks the rules of the stack base require, empty if they require none
 	RequiredCheck api.CommitStatusState
+	// OneAtATime is whether the stack base has required workflows and the pull request doesn't target it yet: its
+	// required run starts once it does, so Merge stack can't take it
+	OneAtATime bool
 	// ReviewBlocks is whether the rules of the stack base refuse a merge while changes are requested
 	ReviewBlocks bool
 }
@@ -104,11 +107,10 @@ func StackStatuses(ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 				st.Review = StackReviewApproved
 			}
 		}
-		// the required workflows of the stack base, which a merge of the stack waits for like for the rules' checks
-		if requiredWorkflows {
-			onBase := *e.PR
-			onBase.BaseRepo, onBase.BaseBranch = repo, stack.BaseBranch
-			_, state, err := RequiredWorkflowChecks(ctx, &onBase)
+		// the required workflows of the stack base, which a merge waits for like for the rules' checks; a pull request
+		// that targets another branch has no run for the base yet
+		if st.OneAtATime = requiredWorkflows && e.PR.BaseBranch != stack.BaseBranch; requiredWorkflows && !st.OneAtATime {
+			_, state, err := RequiredWorkflowChecks(ctx, e.PR)
 			if err != nil {
 				return nil, err
 			}

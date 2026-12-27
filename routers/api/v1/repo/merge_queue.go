@@ -412,6 +412,8 @@ func stackMergeQueueError(ctx *context.APIContext, pr *issues_model.PullRequest,
 		ctx.Error(http.StatusMethodNotAllowed, "AddStackToMergeQueue", "the base branch of the stack has no merge queue")
 	case errors.Is(err, pull_service.ErrStackChanged):
 		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", "pull_requests is not the stack from its bottom up to this pull request")
+	case errors.Is(err, pull_service.ErrStackRequiredWorkflows):
+		ctx.Error(http.StatusConflict, "AddStackToMergeQueue", "the base branch has required workflows, which run for one pull request at a time: add the pull requests one at a time")
 	case errors.Is(err, pull_service.ErrStackTooLong):
 		ctx.Error(http.StatusUnprocessableEntity, "AddStackToMergeQueue", fmt.Sprintf("the stack has more than %d pull requests", pull_service.MaxMergeStackSize))
 	case errors.As(err, &quota_model.ErrPersonalRepoLimit{}):

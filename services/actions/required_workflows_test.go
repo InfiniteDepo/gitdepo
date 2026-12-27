@@ -5,6 +5,7 @@ package actions
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	actions_model "forgejo.org/models/actions"
@@ -44,17 +45,28 @@ func TestCheckRequiredWorkflowContent(t *testing.T) {
 	}
 	const calls = "on: pull_request\njobs:\n  call:\n    uses: "
 
-	require.NoError(t, checkRequiredWorkflowContent([]byte("on: [pull_request, push]\n"+jobs+"      - uses: actions/checkout@v4\n      - run: make lint\n"), read))
-	require.NoError(t, checkRequiredWorkflowContent([]byte(calls+"./ok.yml\n  again:\n    uses: ./ok.yml\n"), read))
+	check := func(content string) []string {
+		t.Helper()
+		called, err := checkRequiredWorkflowContent([]byte(content), read)
+		require.NoError(t, err)
+		slices.Sort(called)
+		return called
+	}
+	assert.Empty(t, check("on: [pull_request, push]\n"+jobs+"      - uses: actions/checkout@v4\n      - run: make lint\n"))
+	assert.Equal(t, []string{"ok.yml"}, check(calls+"./ok.yml\n  again:\n    uses: ./ok.yml\n"))
 	assert.Equal(t, 1, reads, "a called file is read once")
-	require.NoError(t, checkRequiredWorkflowContent([]byte(calls+"./loop.yml\n"), read), "a loop ends")
-	require.NoError(t, checkRequiredWorkflowContent([]byte(calls+"org/repo/.forgejo/workflows/x.yml@v1\n"), read))
+	assert.Equal(t, []string{"loop.yml"}, check(calls+"./loop.yml\n"), "a loop ends")
+	assert.Empty(t, check(calls+"org/repo/.forgejo/workflows/x.yml@v1\n"))
+	files["./sub/../ok.yml"] = files["./ok.yml"]
+	files["./outer.yml"] = "on: workflow_call\njobs:\n  inner:\n    uses: ./sub/../ok.yml\n"
+	assert.Equal(t, []string{"ok.yml", "outer.yml"}, check(calls+"./outer.yml\n"), "every file read, by its clean path")
 
 	for name, content := range map[string]string{
 		"no pull_request":                  "on: push\n" + jobs + "      - run: make lint\n",
 		"local action":                     "on: pull_request\n" + jobs + "      - uses: ./.forgejo/actions/lint\n",
 		"invalid":                          "on: pull_request\njobs: [\n",
 		"local call with runs-on":          "on: pull_request\njobs:\n  call:\n    runs-on: docker\n    uses: ./ok.yml\n",
+		"local call with a backslash":      "on: pull_request\njobs:\n  call:\n    uses: .\\ok.yml\n",
 		"local action in a called file":    calls + "./action.yml\n",
 		"local action two calls down":      calls + "./nested.yml\n",
 		"runs-on call in a called file":    calls + "./runson.yml\n",
@@ -62,7 +74,7 @@ func TestCheckRequiredWorkflowContent(t *testing.T) {
 		"called file invalid":              calls + "./broken.yml\n",
 		"more called files than the bound": calls + "./chain0.yml\n",
 	} {
-		err := checkRequiredWorkflowContent([]byte(content), read)
+		_, err := checkRequiredWorkflowContent([]byte(content), read)
 		require.ErrorIs(t, err, util.ErrInvalidArgument, name)
 		assert.Equal(t, RequiredReasonSourceMissing, RequiredWorkflowReason(err), name)
 	}
@@ -77,20 +89,22 @@ func TestRequiredWorkflowPinProtection(t *testing.T) {
 		rule.RepoID, rule.RuleName = repo.ID, "pinned"
 		require.NoError(t, git_model.UpdateProtectBranch(db.DefaultContext, repo, &rule, git_model.WhitelistOptions{}))
 		defer func() { require.NoError(t, git_model.DeleteProtectedBranch(db.DefaultContext, repo, rule.ID, true)) }()
-		ok, err := branchProtectsFile(db.DefaultContext, repo.ID, "pinned", path)
+		ok, err := branchProtectsFiles(db.DefaultContext, repo.ID, "pinned", path, "ci/lib.yml")
 		require.NoError(t, err)
 		return ok
 	}
-	ok, err := branchProtectsFile(db.DefaultContext, repo.ID, "pinned", path)
+	ok, err := branchProtectsFiles(db.DefaultContext, repo.ID, "pinned", path)
 	require.NoError(t, err)
 	assert.False(t, ok, "no rule")
-	assert.True(t, protects(git_model.ProtectedBranch{RequiredApprovals: 1}), "no pushes, approvals")
+	assert.True(t, protects(git_model.ProtectedBranch{RequiredApprovals: 1, DismissStaleApprovals: true}), "no pushes, approvals")
+	assert.False(t, protects(git_model.ProtectedBranch{RequiredApprovals: 1}), "approvals that outlive a push")
 	assert.True(t, protects(git_model.ProtectedBranch{CanPush: true, EnableWhitelist: true, EnableMergeWhitelist: true}), "allow-lists")
 	assert.False(t, protects(git_model.ProtectedBranch{CanPush: true, RequiredApprovals: 1}), "anyone may push")
 	assert.False(t, protects(git_model.ProtectedBranch{}), "any writer may merge")
 	assert.False(t, protects(git_model.ProtectedBranch{CanPush: true, EnableWhitelist: true}), "any writer may merge, with a push allow-list")
-	assert.False(t, protects(git_model.ProtectedBranch{RequiredApprovals: 1, UnprotectedFilePatterns: ".forgejo/**"}), "the file is unprotected")
-	assert.True(t, protects(git_model.ProtectedBranch{RequiredApprovals: 1, UnprotectedFilePatterns: "docs/**"}), "other files are unprotected")
+	assert.False(t, protects(git_model.ProtectedBranch{EnableMergeWhitelist: true, UnprotectedFilePatterns: ".forgejo/**"}), "the file is unprotected")
+	assert.False(t, protects(git_model.ProtectedBranch{EnableMergeWhitelist: true, UnprotectedFilePatterns: "ci/**"}), "a called file is unprotected")
+	assert.True(t, protects(git_model.ProtectedBranch{EnableMergeWhitelist: true, UnprotectedFilePatterns: "docs/**"}), "other files are unprotected")
 
 	// a tag pin needs a tag protection rule that covers the tag
 	gitRepo, err := gitrepo.OpenRepository(db.DefaultContext, repo)

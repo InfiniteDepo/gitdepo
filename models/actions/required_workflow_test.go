@@ -172,7 +172,7 @@ func TestRenameRequiredWorkflowRunBase(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, RenameRequiredWorkflowRunBase(db.DefaultContext, 4, "main", "trunk"))
-	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: required.ID, RequiredWorkflowBaseBranch: "trunk"})
+	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: required.ID, RequiredWorkflowBaseBranch: "trunk", Version: 3})
 	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: otherBase.ID, RequiredWorkflowBaseBranch: "next"})
 	unittest.AssertExistsAndLoadBean(t, &ActionRun{ID: otherRepo.ID, RequiredWorkflowBaseBranch: "main"})
 }

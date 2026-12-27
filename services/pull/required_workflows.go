@@ -32,7 +32,7 @@ type RequiredWorkflowCheck struct {
 
 // RequiredWorkflowChecks returns the required workflows that apply to pr and their worst state, "" when none applies.
 // The state comes from the run of each workflow for this pull request at its head commit, with the file read at the
-// commit the workflow's ref names now, never from commit statuses, which a repository writer or a job token can post
+// commit the workflow's ref names now (and checked again as for a run), never from commit statuses, which a repository writer or a job token can post
 // under any name; a workflow without such a run is pending, or failed with a reason when no run can exist. The result
 // is cached for the request.
 func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) ([]*RequiredWorkflowCheck, structs.CommitStatusState, error) {
@@ -40,7 +40,7 @@ func RequiredWorkflowChecks(ctx context.Context, pr *issues_model.PullRequest) (
 		checks []*RequiredWorkflowCheck
 		state  structs.CommitStatusState
 	}
-	// keyed by the base branch too: a stack evaluates its pull requests as if they were on its base
+	// keyed by the base branch too: the checks of a pull request can run on a copy that targets another branch
 	r, err := cache.GetWithContextCache(ctx, "required_workflow_checks", fmt.Sprintf("%d:%s", pr.ID, pr.BaseBranch), func() (result, error) {
 		checks, state, err := requiredWorkflowChecks(ctx, pr)
 		return result{checks, state}, err
