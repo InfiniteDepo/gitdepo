@@ -62,6 +62,9 @@ var (
 	ErrSecureFileNotFound    = util.NewNotExistErrorf("secure file does not exist")
 )
 
+// secureFileBeforeWrite runs between reading a file and changing it, for tests.
+var secureFileBeforeWrite = func(context.Context, *ActionSecureFile) {}
+
 // maxSecureFileDescription is the longest description, in characters.
 const maxSecureFileDescription = 1024
 
@@ -122,6 +125,18 @@ func GetSecureFile(ctx context.Context, ownerID, repoID int64, name string, with
 	return f, nil
 }
 
+// lockSecureFile locks the row of the file name (a no-op UPDATE: a row lock, the write lock on SQLite), so that a
+// replace and a delete of it run one after the other, and returns it without its content.
+func lockSecureFile(ctx context.Context, ownerID, repoID int64, name string) (*ActionSecureFile, error) {
+	if repoID != 0 {
+		ownerID = 0 // secureFileScope
+	}
+	if _, err := db.GetEngine(ctx).Exec("UPDATE action_secure_file SET maskable = maskable WHERE owner_id = ? AND repo_id = ? AND name = ?", ownerID, repoID, name); err != nil {
+		return nil, err
+	}
+	return GetSecureFile(ctx, ownerID, repoID, name, false)
+}
+
 // recordSecureFile records action for the file's level, with its name and size, never its content or its digest (a
 // short file could be guessed from it).
 func recordSecureFile(ctx context.Context, actions audit_model.LevelActions, f *ActionSecureFile, data map[string]any) error {
@@ -157,11 +172,14 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 	var created, inserting bool
 	put := func(ctx context.Context) error {
 		var err error
-		f, err = GetSecureFile(ctx, ownerID, repoID, name, false)
+		f, err = lockSecureFile(ctx, ownerID, repoID, name)
 		if err != nil && !errors.Is(err, ErrSecureFileNotFound) {
 			return err
 		}
 		e := db.GetEngine(ctx)
+		if f != nil {
+			secureFileBeforeWrite(ctx, f)
+		}
 		if f == nil {
 			// count-then-insert: a soft cap, concurrent uploads can pass it together
 			n, err := e.Where(secureFileScope(ownerID, repoID)).Count(new(ActionSecureFile))
@@ -184,8 +202,10 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 		f.Maskable = isMaskable(content)
 		f.UploadedByID = doerID
 		f.Data = keying.ActionSecureFile.Encrypt(content, keying.ColumnAndID("data", f.ID))
-		if _, err := e.ID(f.ID).Cols("description", "size", "sha256", "maskable", "uploaded_by_id", "data").Update(f); err != nil {
+		if n, err := e.ID(f.ID).Cols("description", "size", "sha256", "maskable", "uploaded_by_id", "data").Update(f); err != nil {
 			return err
+		} else if n != 1 {
+			return ErrSecureFileNotFound // deleted meanwhile
 		}
 		f.Data = nil
 		if created {
@@ -210,15 +230,17 @@ func PutSecureFile(ctx context.Context, ownerID, repoID int64, name, description
 // DeleteSecureFile deletes the file name of a repository (ownerID 0) or an organization (repoID 0).
 func DeleteSecureFile(ctx context.Context, ownerID, repoID int64, name string) error {
 	return db.WithTx(ctx, func(ctx context.Context) error {
-		f, err := GetSecureFile(ctx, ownerID, repoID, name, false)
+		f, err := lockSecureFile(ctx, ownerID, repoID, name)
 		if err != nil {
 			return err
 		}
-		if err := recordSecureFile(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.deleted", Org: "org.actions_secure_file.deleted"}, f, nil); err != nil {
+		secureFileBeforeWrite(ctx, f)
+		if n, err := db.DeleteByID[ActionSecureFile](ctx, f.ID); err != nil {
 			return err
+		} else if n != 1 {
+			return ErrSecureFileNotFound // deleted meanwhile
 		}
-		_, err = db.DeleteByID[ActionSecureFile](ctx, f.ID)
-		return err
+		return recordSecureFile(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.deleted", Org: "org.actions_secure_file.deleted"}, f, nil)
 	})
 }
 
@@ -241,17 +263,22 @@ func GetSecureFileForRepo(ctx context.Context, repo *repo_model.Repository, name
 	return f, err
 }
 
-// RecordSecureFileDownload records that the job of task downloaded f and sets its last use. It fails closed: a
-// download that can't be recorded is refused.
-func RecordSecureFileDownload(ctx context.Context, f *ActionSecureFile, task *ActionTask) error {
-	return db.WithTx(ctx, func(ctx context.Context) error {
-		if _, err := db.GetEngine(ctx).Exec("UPDATE action_secure_file SET last_used_unix = ? WHERE id = ?", timeutil.TimeStampNow(), f.ID); err != nil {
-			return err
-		}
-		return recordSecureFile(ctx, audit_model.LevelActions{Repo: "repo.actions_secure_file.downloaded", Org: "org.actions_secure_file.downloaded"}, f, map[string]any{
-			"task_id": task.ID, "job_id": task.JobID, "repo_id": task.RepoID,
-		})
-	})
+// RecordSecureFileDownload records that the job of task in repo downloaded f, aggregated per file and task (a job may
+// download a file many times), and sets its last use. Like any activity it fails open.
+func RecordSecureFileDownload(ctx context.Context, repo *repo_model.Repository, f *ActionSecureFile, task *ActionTask) error {
+	if _, err := db.GetEngine(ctx).Exec("UPDATE action_secure_file SET last_used_unix = ? WHERE id = ?", timeutil.TimeStampNow(), f.ID); err != nil {
+		return err
+	}
+	ev := audit_model.Event{
+		Action: "org.actions_secure_file.downloaded", Result: audit_model.ResultSuccess, OwnerID: f.OwnerID,
+		TargetType: "actions_secure_file", TargetID: f.ID, TargetName: f.Name,
+		Data: map[string]any{"name": f.Name, "size": f.Size, "task_id": task.ID, "job_id": task.JobID, "repo_id": task.RepoID},
+	}
+	if f.RepoID != 0 {
+		ev.Action, ev.OwnerID, ev.GroupID, ev.RepoID = "repo.actions_secure_file.downloaded", repo.OwnerID, repo.GroupID, repo.ID
+	}
+	audit_model.RecordAggregated(ctx, ev, fmt.Sprintf("%d|%d", f.ID, task.ID))
+	return nil
 }
 
 // isMaskable reports whether content is text the runner can mask: valid UTF-8 without NUL, at most the size of a

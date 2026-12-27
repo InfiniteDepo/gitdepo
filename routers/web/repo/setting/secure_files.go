@@ -11,6 +11,7 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
+	quota_model "forgejo.org/models/quota"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
@@ -58,6 +59,14 @@ func SecureFiles(ctx *context.Context) {
 func SecureFilePost(ctx *context.Context) {
 	sCtx := secureFilesCtx(ctx)
 	if sCtx == nil {
+		return
+	}
+	// the files count against the owner's quota (assets)
+	owner := ctx.ContextUser
+	if sCtx.IsRepo {
+		owner = ctx.Repo.Owner
+	}
+	if !ctx.CheckQuota(quota_model.LimitSubjectSizeAssetsAll, owner.ID, owner.Name) {
 		return
 	}
 	link := ctx.Link

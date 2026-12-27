@@ -17,11 +17,12 @@ import (
 // ErrNoSecureFiles is the refusal of a secure file to a task that gets none.
 var ErrNoSecureFiles = errors.New("this job gets no secure files")
 
-// SecureFilesJob reports whether the job can get the secure files of its repository and its owner: as with secrets,
-// a job of a pull request from a fork gets none, and neither does a job of a reusable workflow (whose caller names the
-// secrets it passes; secure files are not passed yet). job must have its run loaded.
-func SecureFilesJob(job *actions_model.ActionRunJob) (bool, error) {
-	if isForkRun(job.Run) {
+// SecureFilesJob reports whether the job of task can get the secure files of its repository and its owner: as with
+// secrets, a job of a pull request from a fork gets none, and neither does a job of a reusable workflow (whose caller
+// names the secrets it passes; secure files are not passed yet), nor one whose `permissions:` don't grant
+// `secure-files`. job must have its run loaded.
+func SecureFilesJob(task *actions_model.ActionTask, job *actions_model.ActionRunJob) (bool, error) {
+	if isForkRun(job.Run) || !task.MayReadSecureFiles() {
 		return false, nil
 	}
 	inner, err := job.IsWorkflowCallInnerJob()
@@ -32,8 +33,7 @@ func SecureFilesJob(job *actions_model.ActionRunJob) (bool, error) {
 }
 
 // GetSecureFileForTask returns the secure file name, with its content, for task, which must be running and get secure
-// files (SecureFilesJob); a repository's own file wins over its owner's. It records the download, and refuses the file
-// if that fails.
+// files (SecureFilesJob); a repository's own file wins over its owner's. It records the download.
 func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, name string) (*actions_model.ActionSecureFile, []byte, error) {
 	if task.Status != actions_model.StatusRunning {
 		return nil, nil, ErrNoSecureFiles
@@ -44,7 +44,7 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	} else if err != nil {
 		return nil, nil, err
 	}
-	if ok, err := SecureFilesJob(task.Job); err != nil {
+	if ok, err := SecureFilesJob(task, task.Job); err != nil {
 		return nil, nil, err
 	} else if !ok {
 		return nil, nil, ErrNoSecureFiles
@@ -62,7 +62,7 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := actions_model.RecordSecureFileDownload(ctx, f, task); err != nil {
+	if err := actions_model.RecordSecureFileDownload(ctx, task.Job.Run.Repo, f, task); err != nil {
 		return nil, nil, err
 	}
 	return f, content, nil
@@ -71,7 +71,7 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 // withSecureFileMasks adds the content of the maskable secure files of the job of task to secrets, so that the runner
 // masks them like the secrets, and records it (the job can read them from the secrets context).
 func withSecureFileMasks(ctx context.Context, task *actions_model.ActionTask, job *actions_model.ActionRunJob, secrets map[string]string) error {
-	if ok, err := SecureFilesJob(job); err != nil || !ok {
+	if ok, err := SecureFilesJob(task, job); err != nil || !ok {
 		return err
 	}
 	if err := job.Run.LoadRepo(ctx); err != nil {

@@ -4,9 +4,20 @@
 package repo
 
 import (
+	"net/http"
+
 	"forgejo.org/routers/api/v1/utils"
+	"forgejo.org/services/auth"
 	"forgejo.org/services/context"
 )
+
+// SecureFileToken refuses a public-only token and the credentials others hold for the user (OAuth2 grants,
+// authorized integrations), as the organization's secure files do (org.EnvironmentToken).
+func SecureFileToken(ctx *context.APIContext) {
+	if ctx.PublicOnly() || !auth.IsHeldByUser(ctx.Authentication()) {
+		ctx.Error(http.StatusForbidden, "SecureFileToken", "this credential can't manage secure files")
+	}
+}
 
 // ListRepoSecureFiles lists the Actions secure files of a repository
 func ListRepoSecureFiles(ctx *context.APIContext) {

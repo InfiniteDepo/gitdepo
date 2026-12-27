@@ -4,10 +4,12 @@
 package actions
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
 
+	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"xorm.io/builder"
 )
 
 // Organization 3 owns repository 3.
@@ -94,4 +97,39 @@ func TestSecureFiles(t *testing.T) {
 
 	require.NoError(t, DeleteSecureFile(ctx, 0, repo.ID, "key.pem"))
 	require.ErrorIs(t, DeleteSecureFile(ctx, 0, repo.ID, "key.pem"), util.ErrNotExist)
+}
+
+// A replace or a delete that finds the file gone after it read it (a delete that committed in between; the hook runs
+// in the same transaction, which the failure rolls back) never reports success for a row that is not there.
+func TestSecureFileRaces(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := auditCtx()
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+	gone := func(ctx context.Context, f *ActionSecureFile) {
+		_, err := db.DeleteByID[ActionSecureFile](ctx, f.ID)
+		require.NoError(t, err)
+	}
+
+	t.Run("replace", func(t *testing.T) {
+		_, _, err := PutSecureFile(ctx, 0, repo.ID, "race.txt", "", []byte("first"), 2)
+		require.NoError(t, err)
+		restore := test.MockVariableValue(&secureFileBeforeWrite, gone)
+		_, _, err = PutSecureFile(ctx, 0, repo.ID, "race.txt", "", []byte("second"), 2)
+		restore()
+		require.ErrorIs(t, err, ErrSecureFileNotFound)
+		content, err := unittest.AssertExistsAndLoadBean(t, &ActionSecureFile{RepoID: repo.ID, Name: "race.txt"}).Content()
+		require.NoError(t, err)
+		assert.Equal(t, "first", string(content))
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		_, _, err := PutSecureFile(ctx, 0, repo.ID, "race.txt", "", []byte("first"), 2)
+		require.NoError(t, err)
+		since := auditMax(t)
+		defer test.MockVariableValue(&secureFileBeforeWrite, gone)()
+		require.ErrorIs(t, DeleteSecureFile(ctx, 0, repo.ID, "race.txt"), ErrSecureFileNotFound)
+		// nothing was deleted by this call: no entry
+		unittest.AssertExistsAndLoadBean(t, &ActionSecureFile{RepoID: repo.ID, Name: "race.txt"})
+		assert.Zero(t, unittest.GetCount(t, &audit_model.Entry{}, builder.Gt{"id": since}))
+	})
 }

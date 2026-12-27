@@ -969,7 +969,7 @@ func Routes() *web.Route {
 					m.Combo("/{filename}").Get(repo.GetRepoSecureFile).
 						Put(mustNotBeArchived(), repo.PutRepoSecureFile).
 						Delete(mustNotBeArchived(), repo.DeleteRepoSecureFile)
-				}, reqToken(), reqOwner(unit.TypeActions))
+				}, reqToken(), reqOwner(unit.TypeActions), repo.SecureFileToken)
 				// environments follow the repository's Actions secrets: the owner (or a site admin) manages them
 				m.Group("/actions/environments", func() {
 					m.Get("", repo.ListActionEnvironments)

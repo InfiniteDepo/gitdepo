@@ -8,13 +8,18 @@ import (
 	"fmt"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	"forgejo.org/models/perm"
+	access_model "forgejo.org/models/perm/access"
+	quota_model "forgejo.org/models/quota"
 	repo_model "forgejo.org/models/repo"
 	unit_model "forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
@@ -72,6 +77,22 @@ func TestActionsSecureFiles(t *testing.T) {
 			f := new(api.ActionSecureFile)
 			DecodeJSON(t, resp, f)
 			return f
+		}
+
+		// webUpload posts a file on a settings page; the page redirects whatever the outcome
+		webUpload := func(t *testing.T, session *TestSession, link, name, content string) *httptest.ResponseRecorder {
+			t.Helper()
+			body := &bytes.Buffer{}
+			w := multipart.NewWriter(body)
+			require.NoError(t, w.WriteField("name", name))
+			part, err := w.CreateFormFile("file", name)
+			require.NoError(t, err)
+			_, err = part.Write([]byte(content))
+			require.NoError(t, err)
+			require.NoError(t, w.Close())
+			req := NewRequestWithBody(t, "POST", link, body)
+			req.Header.Add("Content-Type", w.FormDataContentType())
+			return session.MakeRequest(t, req, NoExpectedStatus)
 		}
 
 		// a binary file must not be mistaken for text
@@ -143,6 +164,70 @@ func TestActionsSecureFiles(t *testing.T) {
 			assert.Equal(t, map[string]any{"name": "kube.conf", "size": float64(len(kubeconfig))}, auditData(t, updated[0]))
 		})
 
+		t.Run("quota", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Quota.Enabled, true)()
+			ctx := db.DefaultContext
+			// the stored secure files alone are over this limit
+			_, err := quota_model.CreateRule(ctx, "secure-files-limit", 1, quota_model.LimitSubjects{quota_model.LimitSubjectSizeAssetsAll})
+			require.NoError(t, err)
+			defer func() { require.NoError(t, quota_model.DeleteRuleByName(ctx, "secure-files-limit")) }()
+			group, err := quota_model.CreateGroup(ctx, "secure-files-group")
+			require.NoError(t, err)
+			defer func() { require.NoError(t, quota_model.DeleteGroupByName(ctx, "secure-files-group")) }()
+			require.NoError(t, group.AddRuleByName(ctx, "secure-files-limit"))
+			require.NoError(t, group.AddUserByID(ctx, org3.ID))
+			defer func() { require.NoError(t, group.RemoveUserByID(ctx, org3.ID)) }()
+
+			used, err := quota_model.GetUsedForUser(ctx, org3.ID)
+			require.NoError(t, err)
+			assert.EqualValues(t, len(repoCert)+len(repoShadow)+len(orgCert)+len(kubeconfig)+len("org-shadow-text-ABCDEFGH"), used.Size.Assets.SecureFiles)
+
+			upload(t, repoURL+"/quota.bin", token, []byte("x"), "", http.StatusRequestEntityTooLarge)
+			upload(t, orgURL+"/quota.bin", token, []byte("x"), "", http.StatusRequestEntityTooLarge)
+			webUpload(t, loginUser(t, user2.Name), "/"+repo.FullName()+"/settings/actions/secure_files", "quota.bin", "x")
+			unittest.AssertNotExistsBean(t, &actions_model.ActionSecureFile{Name: "quota.bin"})
+		})
+
+		t.Run("permissions", func(t *testing.T) {
+			// repository: its owner (or a site admin) manages them; a writer or a reader of the repository doesn't
+			_, err := db.GetEngine(db.DefaultContext).Insert(&repo_model.Collaboration{RepoID: repo.ID, UserID: 4, Mode: perm.AccessModeWrite})
+			require.NoError(t, err)
+			_, err = db.GetEngine(db.DefaultContext).Insert(&repo_model.Collaboration{RepoID: repo.ID, UserID: 5, Mode: perm.AccessModeRead})
+			require.NoError(t, err)
+			require.NoError(t, access_model.RecalculateAccesses(db.DefaultContext, repo))
+			defer func() {
+				_, err := db.GetEngine(db.DefaultContext).Where("repo_id = ?", repo.ID).Delete(new(repo_model.Collaboration))
+				require.NoError(t, err)
+				require.NoError(t, access_model.RecalculateAccesses(db.DefaultContext, repo))
+			}()
+			scopes := []auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization}
+			admin := getUserToken(t, "user1", scopes...)
+			writer := getUserToken(t, "user4", scopes...)
+			reader := getUserToken(t, "user5", scopes...)
+			for _, url := range []string{repoURL, orgURL} {
+				MakeRequest(t, NewRequest(t, "GET", url).AddTokenAuth(admin), http.StatusOK)
+				upload(t, url+"/perm.txt", admin, []byte("admin"), "", http.StatusCreated)
+				MakeRequest(t, NewRequest(t, "DELETE", url+"/perm.txt").AddTokenAuth(admin), http.StatusNoContent)
+				for who, tok := range map[string]string{"writer": writer, "reader": reader} {
+					assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "GET", url).AddTokenAuth(tok), NoExpectedStatus).Code, who)
+					assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "GET", url+"/cert.p12").AddTokenAuth(tok), NoExpectedStatus).Code, who)
+					upload(t, url+"/perm.txt", tok, []byte("x"), "", http.StatusForbidden)
+					assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "DELETE", url+"/cert.p12").AddTokenAuth(tok), NoExpectedStatus).Code, who)
+				}
+			}
+			for _, link := range []string{"/" + repo.FullName() + "/settings/actions/secure_files", "/org/org3/settings/actions/secure_files"} {
+				loginUser(t, "user1").MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+				for _, who := range []string{"user4", "user5"} {
+					session := loginUser(t, who)
+					session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+					webUpload(t, session, link, "perm.txt", "x")
+					session.MakeRequest(t, NewRequest(t, "POST", link+"/cert.p12/delete"), http.StatusNotFound)
+				}
+			}
+			unittest.AssertNotExistsBean(t, &actions_model.ActionSecureFile{Name: "perm.txt"})
+			unittest.AssertExistsAndLoadBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID, Name: "cert.p12"})
+		})
+
 		t.Run("credentials", func(t *testing.T) {
 			scopes := []auth_model.AccessTokenScope{auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteOrganization}
 			// organization files apply to every repository of the organization: only an organization-wide credential
@@ -155,6 +240,15 @@ func TestActionsSecureFiles(t *testing.T) {
 				MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(tok), NoExpectedStatus)
 				assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "GET", orgURL).AddTokenAuth(tok), NoExpectedStatus).Code, who)
 				upload(t, orgURL+"/stolen", tok, []byte("x"), "", http.StatusForbidden)
+			}
+			// the repository's files: no credential another party holds for the user
+			for who, tok := range map[string]string{
+				"public-only":  getUserToken(t, user2.Name, append(scopes, auth_model.AccessTokenScopePublicOnly)...),
+				"OAuth2 grant": createOAuth2Token(t, loginUser(t, user2.Name), scopes),
+			} {
+				assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "GET", repoURL).AddTokenAuth(tok), NoExpectedStatus).Code, who)
+				upload(t, repoURL+"/stolen", tok, []byte("x"), "", http.StatusForbidden)
+				assert.Equal(t, http.StatusForbidden, MakeRequest(t, NewRequest(t, "DELETE", repoURL+"/cert.p12").AddTokenAuth(tok), NoExpectedStatus).Code, who)
 			}
 			// a token restricted to another repository doesn't reach this one
 			other := createFineGrainedRepoAccessToken(t, user2.Name, scopes, []int64{1})
@@ -227,6 +321,7 @@ func TestActionsSecureFiles(t *testing.T) {
 		}
 
 		t.Run("download", func(t *testing.T) {
+			audit_model.ResetActivity()
 			since := auditSinceID(t)
 			assert.Equal(t, repoCert, download(t, "cert.p12", jobToken, http.StatusOK), "the repository's file wins")
 			assert.Equal(t, kubeconfig, string(download(t, "kube.conf", jobToken, http.StatusOK)))
@@ -234,12 +329,24 @@ func TestActionsSecureFiles(t *testing.T) {
 			download(t, "cert.p12", token, http.StatusForbidden)
 			download(t, "cert.p12", "", http.StatusForbidden)
 
+			// more downloads of the same file in the same minute are aggregated, not one entry each
+			download(t, "cert.p12", jobToken, http.StatusOK)
+			download(t, "cert.p12", jobToken, http.StatusOK)
+			download(t, "cert.p12", jobToken, http.StatusOK)
+			download(t, "kube.conf", jobToken, http.StatusOK)
 			entries := auditActions(t, since, "repo.actions_secure_file.downloaded")
 			require.Len(t, entries, 1)
 			data := auditData(t, entries[0])
 			assert.Equal(t, "cert.p12", data["name"])
 			assert.InDelta(t, task.Id, data["task_id"], 0)
 			assert.Len(t, auditActions(t, since, "org.actions_secure_file.downloaded"), 1)
+			audit_model.FlushAggregated(t.Context(), true)
+			aggregated := auditActions(t, since, "repo.actions_secure_file.downloaded.aggregated")
+			require.Len(t, aggregated, 1)
+			assert.EqualValues(t, 3, auditData(t, aggregated[0])["count"])
+			aggregated = auditActions(t, since, "org.actions_secure_file.downloaded.aggregated")
+			require.Len(t, aggregated, 1)
+			assert.EqualValues(t, 1, auditData(t, aggregated[0])["count"])
 			assert.NotZero(t, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionSecureFile{RepoID: repo.ID, Name: "cert.p12"}).LastUsedUnix)
 
 			// the job token can't manage secure files
@@ -257,6 +364,28 @@ func TestActionsSecureFiles(t *testing.T) {
 				}()
 				download(t, "cert.p12", jobToken, http.StatusForbidden)
 			}()
+
+			// a `permissions:` block must grant secure-files (the stored token permissions, as CreateTaskForRunner
+			// writes them for each block)
+			for _, tc := range []struct {
+				name   string
+				perms  actions_model.TokenPermissions
+				status int
+			}{
+				{"secure-files read", actions_model.TokenPermissions{actions_model.TokenSecureFiles: perm.AccessModeRead}, http.StatusOK},
+				{"block without secure-files", actions_model.TokenPermissions{unit_model.TypeCode: perm.AccessModeWrite}, http.StatusForbidden},
+				{"secure-files none", actions_model.TokenPermissions{}, http.StatusForbidden},
+			} {
+				func() {
+					_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_task SET token_permissions = ? WHERE id = ?", tc.perms.Encode(), task.Id)
+					require.NoError(t, err)
+					defer func() {
+						_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_task SET token_permissions = '' WHERE id = ?", task.Id)
+						require.NoError(t, err)
+					}()
+					download(t, "cert.p12", jobToken, tc.status)
+				}()
+			}
 
 			// nor does a job of a reusable workflow
 			func() {

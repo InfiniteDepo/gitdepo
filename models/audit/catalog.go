@@ -211,6 +211,10 @@ var Actions = map[string]string{
 	"activity.dependency_graph.searched":            CategoryActivity,
 	"activity.dependency_graph.searched.aggregated": CategoryActivity,
 
+	// downloads by jobs, aggregated per file and job
+	"org.actions_secure_file.downloaded.aggregated":  CategoryOrg,
+	"repo.actions_secure_file.downloaded.aggregated": CategoryRepo,
+
 	"audit.chain.started":    CategoryAudit,
 	"audit.exported":         CategoryAudit,
 	"audit.instance.started": CategoryAudit,

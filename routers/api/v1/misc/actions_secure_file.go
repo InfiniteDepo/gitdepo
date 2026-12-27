@@ -23,7 +23,8 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	//   Only the automatic actions token of a running job can be used
 	//   (<code>Authorization: Bearer $&#x7b;&#x7b; forgejo.token &#x7d;&#x7d;</code>). The repository's own file
 	//   of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get
-	//   none. Every download is recorded in the audit log.
+	//   none, and so does a job whose <code>permissions:</code> don't grant <code>secure-files: read</code>.
+	//   Downloads are recorded in the audit log (aggregated per file and job).
 	// produces:
 	// - application/octet-stream
 	// parameters:

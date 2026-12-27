@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	actions_model "forgejo.org/models/actions"
+	quota_model "forgejo.org/models/quota"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
@@ -76,6 +77,14 @@ func PutSecureFile(ctx *context.APIContext, ownerID, repoID int64) {
 	name := ctx.Params("filename")
 	if err := actions_model.ValidateSecureFileName(name); err != nil {
 		secureFileError(ctx, err)
+		return
+	}
+	// the files count against the owner's quota (assets)
+	owner := ctx.Repo().Owner
+	if repoID == 0 {
+		owner = ctx.Org().Organization.AsUser()
+	}
+	if !ctx.CheckQuota(quota_model.LimitSubjectSizeAssetsAll, owner.ID, owner.Name) {
 		return
 	}
 	file, _, err := ctx.Req.FormFile("file")
