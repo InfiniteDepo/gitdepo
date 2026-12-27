@@ -1,0 +1,246 @@
+{{- define "gitdepo.pgbouncerIni" -}}
+{{- $pg := .Values.pgbouncer }}
+{{- $host := .Values.database.host }}
+{{- $port := "5432" }}
+{{- with regexFind ":[0-9]+$" $host }}{{ $port = trimPrefix ":" . }}{{ $host = trimSuffix . $host }}{{ end }}
+{{- $host = trimPrefix "[" (trimSuffix "]" $host) }}
+{{- $db := regexReplaceAll "\\?.*$" .Values.database.name "" -}}
+[databases]
+{{ $db }} = host={{ $host }} port={{ $port }} dbname={{ $db }}
+
+[pgbouncer]
+listen_addr = *
+listen_port = 6432
+; no Unix socket: the root file system is read-only
+unix_socket_dir =
+auth_type = scram-sha-256
+; written at start from database.existingSecret (user and password); PgBouncer logs in to the server with it
+auth_file = /run/pgbouncer/userlist.txt
+pool_mode = {{ $pg.poolMode }}
+default_pool_size = {{ $pg.poolSize }}
+min_pool_size = {{ $pg.minPoolSize }}
+reserve_pool_size = {{ $pg.reservePoolSize }}
+max_client_conn = {{ $pg.maxClientConn }}
+; protocol-level prepared statements (pgx's statement cache) in transaction mode
+max_prepared_statements = {{ $pg.maxPreparedStatements }}
+server_tls_sslmode = {{ .Values.database.sslMode }}
+server_tls_ca_file = {{ $pg.serverTlsCaFile }}
+{{- if $pg.tlsSecret }}
+client_tls_sslmode = require
+client_tls_cert_file = /etc/pgbouncer-tls/tls.crt
+client_tls_key_file = /etc/pgbouncer-tls/tls.key
+{{- else }}
+client_tls_sslmode = disable
+{{- end }}
+ignore_startup_parameters = extra_float_digits
+{{- end -}}
+{{- if .Values.pgbouncer.enabled }}
+{{- $pg := .Values.pgbouncer }}
+{{- $name := include "gitdepo.pgbouncerName" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+data:
+  pgbouncer.ini: |
+    {{- include "gitdepo.pgbouncerIni" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  replicas: {{ $pg.replicas }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "gitdepo.pgbouncerSelector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gitdepo.pgbouncerSelector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "gitdepo.pgbouncerIni" . | sha256sum | trunc 16 }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        # the image's pgbouncer user
+        runAsUser: 998
+        runAsGroup: 996
+        fsGroup: 996
+        seccompProfile:
+          type: RuntimeDefault
+      # long enough for the transactions in flight to finish after the SIGINT below
+      terminationGracePeriodSeconds: 60
+      initContainers:
+        # the credentials only from the Secret, never in values or the ConfigMap; a " is written as "" (userlist.txt)
+        - name: userlist
+          image: "{{ $pg.image.repository }}:{{ $pg.image.tag }}"
+          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          command: [/bin/sh, -c]
+          args:
+            - |
+              umask 077
+              q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/"/""/g')"; }
+              printf '%s %s\n' "$(q "$DB_USER")" "$(q "$DB_PASSWORD")" >/run/pgbouncer/userlist.txt
+          env:
+            - {name: DB_USER, value: {{ .Values.database.user | quote }}}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.secretKey }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 32Mi}
+          volumeMounts:
+            - {name: run, mountPath: /run/pgbouncer}
+      containers:
+        - name: pgbouncer
+          image: "{{ $pg.image.repository }}:{{ $pg.image.tag }}"
+          imagePullPolicy: {{ $pg.image.pullPolicy }}
+          args: [/etc/pgbouncer/pgbouncer.ini]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          ports:
+            - {name: pgbouncer, containerPort: 6432}
+          readinessProbe:
+            tcpSocket: {port: pgbouncer}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: pgbouncer}
+            periodSeconds: 20
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              # SIGTERM would wait for every client to disconnect, and the instances keep theirs: after the endpoint
+              # is gone, SIGINT ("safe shutdown") lets the transactions in flight finish, then closes the rest
+              exec:
+                command: [/bin/sh, -c, "sleep 5 && kill -INT 1 && sleep 50"]
+          {{- with $pg.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/pgbouncer, readOnly: true}
+            - {name: run, mountPath: /run/pgbouncer}
+            {{- if $pg.tlsSecret }}
+            - {name: tls, mountPath: /etc/pgbouncer-tls, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- with $pg.tlsSecret }}
+        - name: tls
+          secret:
+            secretName: {{ . }}
+            defaultMode: 0440
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "gitdepo.pgbouncerSelector" . | nindent 20 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "gitdepo.pgbouncerSelector" . | nindent 14 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gitdepo.pgbouncerSelector" . | nindent 4 }}
+  ports:
+    - {name: pgbouncer, port: 6432, targetPort: pgbouncer}
+{{- if gt (int $pg.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "gitdepo.pgbouncerSelector" . | nindent 6 }}
+{{- end }}
+{{- if $pg.networkPolicy.enabled }}
+---
+# Only the gitdepo instances and search pods connect to PgBouncer.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gitdepo.labels" . | nindent 4 }}
+    app.kubernetes.io/component: pgbouncer
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gitdepo.pgbouncerSelector" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "gitdepo.selector" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "gitdepo.searchSelector" . | nindent 14 }}
+      ports:
+        - {port: pgbouncer}
+{{- end }}
+{{- end }}

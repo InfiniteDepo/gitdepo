@@ -51,7 +51,11 @@ func index(ctx context.Context, indexer internal.Indexer, repoID int64, reindex 
 	// one run per repository on any instance: the unique queue forgets an ID once it is popped, and two runs both
 	// start from the stored indexer status, so the one that finishes last could store an older commit as indexed.
 	// A repository being indexed elsewhere goes back to the queue instead of holding a worker here.
-	locked, held, release, err := globallock.TryLock(ctx, fmt.Sprintf("code_indexer_%d", repoID))
+	lockKey := fmt.Sprintf("code_indexer_%d", repoID)
+	if set := repo_model.CodeIndexSetOf(ctx); set != "" {
+		lockKey += "_" + set // each index set has its own state
+	}
+	locked, held, release, err := globallock.TryLock(ctx, lockKey)
 	defer release()
 	if err != nil {
 		return err
@@ -323,20 +327,21 @@ func Init() {
 	case "bleve", "elasticsearch", "zoekt":
 		handler := func(items ...*internal.IndexerData) (unhandled []*internal.IndexerData) {
 			indexer := currentIndexer()
-			pods, onPods := indexer.(*searchPods)
+			_, onPods := indexer.(*searchPods)
 			// make it a process to allow for cancellation (especially during integration tests where no global shutdown happens)
 			batchCtx, _, finished := process.GetManager().AddContext(ctx, "CodeIndexer batch")
 			defer finished()
 			for _, indexerData := range items {
 				log.Trace("IndexerData Process Repo: %d", indexerData.RepoID)
 				var err error
+				retry := indexerData
 				if onPods {
-					err = pods.indexOnPod(batchCtx, indexerData.RepoID, indexerData.Reindex)
+					retry, err = indexOnSets(batchCtx, indexerData) // retries only the sets that failed
 				} else {
 					err = index(batchCtx, indexer, indexerData.RepoID, indexerData.Reindex)
 				}
 				if err != nil {
-					unhandled = append(unhandled, indexerData)
+					unhandled = append(unhandled, retry)
 					if !setting.IsInTesting && !errors.Is(err, errIndexBusy) {
 						log.Error("Codes indexer handler: index error for repo %v: %v", indexerData.RepoID, err)
 					}
@@ -357,6 +362,9 @@ func Init() {
 		// the index is on the search pods (currentIndexer): this instance runs the queue and hands each item to its pod
 		log.Info("PID: %d Repository Indexer on %d search pods", os.Getpid(), len(setting.Indexer.RepoSearchPods))
 		go graceful.GetManager().RunWithCancel(indexerQueue)
+		if !setting.IsInTesting {
+			go graceful.GetManager().RunWithShutdownContext(watchPods)
+		}
 		waitChannel <- 0
 		close(waitChannel)
 		return
@@ -434,8 +442,8 @@ func Init() {
 		globalIndexer.Store(&rIndexer)
 
 		if setting.Indexer.RepoSearchPod {
-			// a search pod indexes only what the instances hand it, and isn't populated by itself: a new pod's
-			// repositories are indexed again by an administrator's "Reindex all repositories"
+			// a search pod indexes only what the instances hand it, and isn't populated by itself: the instances
+			// queue its repositories when it tells them it started empty (watchPods)
 			log.Info("PID: %d Repository Indexer serves as a search pod", os.Getpid())
 		} else {
 			// Start processing the queue
@@ -509,34 +517,21 @@ func push(data *internal.IndexerData) error {
 // ReindexAll queues every repository that isn't empty or trashed for ReindexRepo, and the repositories the index
 // still holds documents of that are gone or trashed (IndexLeftovers) to be dropped, and returns how many.
 func ReindexAll(ctx context.Context) (int, error) {
-	n := 0
-	for afterID := int64(0); ; {
-		var ids []int64
-		if err := db.GetEngine(ctx).Table("repository").Where("id > ? AND is_empty = ? AND trashed_unix = 0", afterID, false).
-			Cols("id").OrderBy("id").Limit(1000).Find(&ids); err != nil {
+	n, err := reindexRepos(ctx, "", 0, func(int64) bool { return true }, nil)
+	if err != nil {
+		return n, err
+	}
+	leftovers, err := IndexLeftovers(ctx)
+	if err != nil {
+		return n, err
+	}
+	for _, id := range leftovers {
+		if err := ReindexRepo(id); err != nil {
 			return n, err
 		}
-		if len(ids) == 0 {
-			leftovers, err := IndexLeftovers(ctx)
-			if err != nil {
-				return n, err
-			}
-			for _, id := range leftovers {
-				if err := ReindexRepo(id); err != nil {
-					return n, err
-				}
-				n++
-			}
-			return n, nil
-		}
-		for _, id := range ids {
-			if err := ReindexRepo(id); err != nil {
-				return n, err
-			}
-			n++
-		}
-		afterID = ids[len(ids)-1]
+		n++
 	}
+	return n, nil
 }
 
 // PurgeOrphans queues the repositories that are deleted or in the trash but whose documents the index may still
@@ -578,14 +573,32 @@ func PurgeOrphans(ctx context.Context) (int, error) {
 // IndexLeftovers lists the repositories the index holds documents of and returns those that are gone or in the
 // trash; nil when the indexer can't list them.
 func IndexLeftovers(ctx context.Context) ([]int64, error) {
-	lister, ok := currentIndexer().(internal.RepoLister)
-	if !ok {
-		return nil, nil
+	listers := []internal.Indexer{*globalIndexer.Load()}
+	if len(setting.Indexer.RepoSearchPods) > 0 {
+		// every set that is indexed into: an empty or emptied one holds nothing a queue item would reach
+		sets, err := liveSets(ctx)
+		if err != nil {
+			return nil, err
+		}
+		listers = listers[:0]
+		for _, s := range sets {
+			listers = append(listers, s.indexer())
+		}
 	}
-	ids, err := lister.IndexedRepoIDs(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list the repositories of the code index: %w", err)
+	found := make(container.Set[int64])
+	for _, idx := range listers {
+		lister, ok := idx.(internal.RepoLister)
+		if !ok {
+			continue
+		}
+		ids, err := lister.IndexedRepoIDs(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list the repositories of the code index: %w", err)
+		}
+		found.AddMultiple(ids...)
 	}
+	ids := found.Values()
+	slices.Sort(ids)
 	return repo_model.FilterGoneOrTrashed(ctx, ids)
 }
 
@@ -599,7 +612,8 @@ func QueueLength() int {
 
 // IsAvailable checks if issue indexer is available
 func IsAvailable(ctx context.Context) bool {
-	return currentIndexer().Ping(ctx) == nil
+	idx, err := activeIndexer(ctx)
+	return err == nil && idx.Ping(ctx) == nil
 }
 
 // populateRepoIndexer populate the repo indexer with pre-existing data. This

@@ -1,0 +1,23 @@
+{{template "base/alert" .}}
+{{if .CanCreateSnippet}}
+	<div class="tw-flex tw-justify-end tw-mb-4">
+		<a class="ui small primary button" href="{{AppSubUrl}}/-/snippets/new?owner={{.ContextUser.ID}}">{{ctx.Locale.Tr "snippets.new"}}</a>
+	</div>
+{{end}}
+<div class="flex-list" id="snippet-list">
+	{{range .Snippets}}
+		<div class="flex-item">
+			<div class="flex-item-main">
+				<div class="flex-item-title">
+					<a href="{{.Link}}">{{.Owner.Name}} / {{.Title}}</a>
+					{{template "snippet/visibility_label" .}}
+				</div>
+				{{if .Description}}<div class="flex-item-body">{{.Description}}</div>{{end}}
+				<div class="flex-item-body">{{ctx.Locale.Tr "snippets.updated" (DateUtils.TimeSince .UpdatedUnix)}}</div>
+			</div>
+		</div>
+	{{else}}
+		<div class="empty-placeholder">{{ctx.Locale.Tr "snippets.none"}}</div>
+	{{end}}
+</div>
+{{template "base/paginate" .}}

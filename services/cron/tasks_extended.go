@@ -9,11 +9,13 @@ import (
 
 	activities_model "forgejo.org/models/activities"
 	asymkey_model "forgejo.org/models/asymkey"
+	backup_model "forgejo.org/models/backup"
 	"forgejo.org/models/system"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	issue_indexer "forgejo.org/modules/indexer/issues"
 	"forgejo.org/modules/setting"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/updatechecker"
 	"forgejo.org/services/auth/clientmetadata"
 	moderation_service "forgejo.org/services/moderation"
@@ -174,6 +176,22 @@ func registerDeleteOldActions() {
 	})
 }
 
+// registerCleanupBackupNotifications deletes the history of backup notifications that ended long ago.
+func registerCleanupBackupNotifications() {
+	RegisterTaskFatal("cleanup_backup_notifications", &OlderThanConfig{
+		BaseConfig: BaseConfig{
+			Enabled:    true,
+			RunAtStart: false,
+			Schedule:   "@every 24h",
+		},
+		OlderThan: 90 * 24 * time.Hour,
+	}, func(ctx context.Context, _ *user_model.User, config Config) error {
+		before := time.Now().Add(-config.(*OlderThanConfig).OlderThan)
+		_, err := backup_model.DeleteFinishedDeliveries(ctx, timeutil.TimeStamp(before.Unix()))
+		return err
+	})
+}
+
 type UpdateCheckerConfig struct {
 	BaseConfig
 	HTTPEndpoint string
@@ -292,6 +310,7 @@ func initExtendedTasks() {
 	registerDeleteMissingRepositories()
 	registerRemoveRandomAvatars()
 	registerDeleteOldActions()
+	registerCleanupBackupNotifications()
 	registerCleanupOAuth2MetadataClients()
 	registerUpdateGiteaChecker()
 	registerDeleteOldSystemNotices()

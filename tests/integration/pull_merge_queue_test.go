@@ -281,6 +281,9 @@ jobs:
 				Files:     []*files_service.ChangeRepoFile{{Operation: "create", TreePath: "direct.txt", ContentReader: strings.NewReader("direct")}},
 			})
 			require.NoError(t, err)
+			// the push starts a pass, which returns at once when another pass (the cron task, a pull request check) holds
+			// the branch; that one then rebuilds in its own time
+			settleMergeQueues(t)
 			after := entry(a)
 			require.NotNil(t, after)
 			assert.Equal(t, mainTip(), after.BaseCommitID)

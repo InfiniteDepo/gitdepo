@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	auth_model "forgejo.org/models/auth"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
@@ -426,6 +427,13 @@ func DeletePullReview(ctx *context.APIContext) {
 	if !ctx.IsUserSiteAdmin() && ctx.Doer().ID != review.ReviewerID {
 		ctx.Error(http.StatusForbidden, "only admin and user itself can delete a review", nil)
 		return
+	}
+	// deleting someone else's review works like dismissing it, which a token may do only at manage level
+	if has, scope := ctx.Authentication().Scope().Get(); has && ctx.Doer().ID != review.ReviewerID {
+		if ok, err := scope.HasScope(auth_model.AccessTokenScopePullRequestManage); err != nil || !ok {
+			ctx.Error(http.StatusForbidden, "tokenRequiresScope", "deleting another user's review needs the scope pull_request:manage")
+			return
+		}
 	}
 
 	if err := issues_model.DeleteReview(ctx, review); err != nil {

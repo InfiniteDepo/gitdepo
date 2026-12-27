@@ -95,13 +95,25 @@ func loadAccessTokenCreateData(ctx *context.Context, owner *user_model.User) {
 		ctx.ServerError("AllowedScopes", err)
 		return
 	}
+	ctx.Data["FineScopeResources"] = auth_model.AccessTokenScopeResources
 	var disallowed []string
 	if allowed != nil {
+		scopes := []string{}
 		for _, category := range categories {
-			for _, scope := range []string{"read:" + category, "write:" + category} {
-				if !slices.Contains(allowed, scope) {
-					disallowed = append(disallowed, scope)
-				}
+			scopes = append(scopes, "read:"+category, "write:"+category)
+		}
+		for _, r := range auth_model.AccessTokenScopeResources {
+			for _, level := range r.Levels {
+				scopes = append(scopes, string(level))
+			}
+		}
+		allowedScope := auth_model.AccessTokenScope(strings.Join(allowed, ","))
+		for _, scope := range scopes {
+			if has, err := allowedScope.HasScope(auth_model.AccessTokenScope(scope)); err != nil {
+				ctx.ServerError("HasScope", err)
+				return
+			} else if !has {
+				disallowed = append(disallowed, scope)
 			}
 		}
 	}
