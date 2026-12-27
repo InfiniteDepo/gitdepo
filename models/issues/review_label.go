@@ -369,18 +369,6 @@ func LoadVoterRights(ctx context.Context, labels []*ReviewLabel, repo *repo_mode
 	return rights, nil
 }
 
-// MayVote returns whether user may vote value on label in repo now (ReviewLabel.Allows).
-func MayVote(ctx context.Context, label *ReviewLabel, repo *repo_model.Repository, user *user_model.User, value int) (bool, error) {
-	if value == 0 {
-		return true, nil
-	}
-	rights, err := LoadVoterRights(ctx, []*ReviewLabel{label}, repo, []*user_model.User{user})
-	if err != nil {
-		return false, err
-	}
-	return label.Allows(user.ID, rights[user.ID], value), nil
-}
-
 // CheckReviewLabelVotes checks that doer may give the votes on the pull request issue (labels by ID), and returns
 // them ready to be stored with the review. A refused vote is a ReviewLabelVoteError.
 func CheckReviewLabelVotes(ctx context.Context, doer *user_model.User, issue *Issue, votes map[int64]int) ([]*ReviewLabelVote, error) {
