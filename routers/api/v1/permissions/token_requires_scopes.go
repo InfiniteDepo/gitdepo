@@ -11,12 +11,13 @@ import (
 )
 
 func TokenRequiresScopes(ctx Context, requiredScopeCategories []auth_model.AccessTokenScopeCategory, requiredScopeLevel auth_model.AccessTokenScopeLevel) {
-	TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel, "")
+	TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel, "", "")
 }
 
 // TokenRequiresScopesOrFine is TokenRequiresScopes where the fine-grained scope fine (see FineScopeForRoute), if not
-// empty, also satisfies the requirement of its own category.
-func TokenRequiresScopesOrFine(ctx Context, requiredScopeCategories []auth_model.AccessTokenScopeCategory, requiredScopeLevel auth_model.AccessTokenScopeLevel, fine auth_model.AccessTokenScope) {
+// empty, also satisfies the requirement of its own category. The token must hold the scope also, if not empty, as
+// well (see AlsoRequiredScopeForRoute).
+func TokenRequiresScopesOrFine(ctx Context, requiredScopeCategories []auth_model.AccessTokenScopeCategory, requiredScopeLevel auth_model.AccessTokenScopeLevel, fine, also auth_model.AccessTokenScope) {
 	// no scope required
 	if len(requiredScopeCategories) == 0 {
 		return
@@ -39,6 +40,13 @@ func TokenRequiresScopesOrFine(ctx Context, requiredScopeCategories []auth_model
 	if !allow {
 		ctx.Error(http.StatusForbidden, "tokenRequiresScope", fmt.Sprintf("token does not have at least one of required scope(s): %v", requiredScopes))
 		return
+	}
+
+	if also != "" {
+		if allow, err := scope.HasScope(also); err != nil || !allow {
+			ctx.Error(http.StatusForbidden, "tokenRequiresScope", fmt.Sprintf("token does not have the required scope: %s", also))
+			return
+		}
 	}
 
 	ctx.SetRequiredScopeCategories(requiredScopeCategories)

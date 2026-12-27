@@ -27,6 +27,16 @@ var RepoRouteFineScopes = map[string]auth_model.AccessTokenScope{}
 // pattern after /api/v1.
 var RouteFineScopes = map[string]auth_model.AccessTokenScope{}
 
+// RepoRouteAlsoCodeWrite lists the repository routes that merge a pull request, now or later (auto merge, the merge
+// queue), keyed like RepoRouteFineScopes. A merge writes the target branch, so a token needs code:write there on top
+// of the route's own scope, as on GitHub. The repository category scope holds code:write, so category tokens are
+// unaffected. Cancelling an auto merge or leaving the queue writes no code and is not listed.
+var RepoRouteAlsoCodeWrite = map[string]bool{
+	"POST /pulls/{index}/merge":             true,
+	"POST /pulls/{index}/merge-queue":       true,
+	"POST /pulls/{index}/stack/merge-queue": true,
+}
+
 func addFineScope(list map[string]auth_model.AccessTokenScope, scope auth_model.AccessTokenScope, routes ...string) {
 	for _, r := range routes {
 		if _, ok := list[r]; ok {
@@ -53,11 +63,10 @@ func init() {
 		"POST /tags", "DELETE /tags/*",
 		"POST /contents", "POST /contents/*", "PUT /contents/*", "DELETE /contents/*", "POST /diffpatch",
 		"POST /git/notes/{sha}", "DELETE /git/notes/{sha}")
+	// Reading protection rules only: creating, editing and deleting them is a repository setting, so those routes are
+	// not listed and need write:repository (TestProtectionWritesHaveNoFineScope).
 	repo(auth_model.AccessTokenScopeCodeManage,
-		"GET /branch_protections", "POST /branch_protections",
-		"GET /branch_protections/{name}", "PATCH /branch_protections/{name}", "DELETE /branch_protections/{name}",
-		"GET /tag_protections", "POST /tag_protections",
-		"GET /tag_protections/{id}", "PATCH /tag_protections/{id}", "DELETE /tag_protections/{id}")
+		"GET /branch_protections", "GET /branch_protections/{name}", "GET /tag_protections", "GET /tag_protections/{id}")
 
 	repo(auth_model.AccessTokenScopePullRequestRead,
 		"GET /pulls", "GET /pulls/pinned", "GET /pulls/{index}", "GET /pulls/{index}.{diffType:diff|patch}",
@@ -145,21 +154,39 @@ func init() {
 	other(auth_model.AccessTokenScopePackageManage, "DELETE /packages/{username}/{type}/{name}/{version}")
 }
 
-// FineScopeForRoute returns the fine-grained scope listed for the request's method and route pattern, "" if none.
-func FineScopeForRoute(method, pattern string) auth_model.AccessTokenScope {
-	if method == http.MethodHead {
-		method = http.MethodGet
-	}
+// repoRouteKey returns the key of RepoRouteFineScopes for the request's method and route pattern, "" outside the
+// repository mounts.
+func repoRouteKey(method, pattern string) string {
 	for _, mount := range RepoRouteMounts {
 		if suffix, ok := strings.CutPrefix(pattern, mount); ok && (suffix == "" || suffix[0] == '/') {
 			if suffix == "" {
 				suffix = "/"
 			}
-			return RepoRouteFineScopes[method+" "+suffix]
+			return method + " " + suffix
 		}
+	}
+	return ""
+}
+
+// FineScopeForRoute returns the fine-grained scope listed for the request's method and route pattern, "" if none.
+func FineScopeForRoute(method, pattern string) auth_model.AccessTokenScope {
+	if method == http.MethodHead {
+		method = http.MethodGet
+	}
+	if key := repoRouteKey(method, pattern); key != "" {
+		return RepoRouteFineScopes[key]
 	}
 	if rest, ok := strings.CutPrefix(pattern, "/api/v1/"); ok {
 		return RouteFineScopes[method+" /"+rest]
+	}
+	return ""
+}
+
+// AlsoRequiredScopeForRoute returns the scope a token must hold on top of the route's own, "" if none
+// (see RepoRouteAlsoCodeWrite).
+func AlsoRequiredScopeForRoute(method, pattern string) auth_model.AccessTokenScope {
+	if RepoRouteAlsoCodeWrite[repoRouteKey(method, pattern)] {
+		return auth_model.AccessTokenScopeCodeWrite
 	}
 	return ""
 }
