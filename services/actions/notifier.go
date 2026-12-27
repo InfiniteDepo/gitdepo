@@ -67,6 +67,13 @@ func (n *actionsNotifier) IssueChangeTitle(ctx context.Context, doer *user_model
 	n.issueChange(ctx, doer, issue)
 }
 
+// IssueChangeTypeFields is an issue edit (issues: [edited]).
+func (n *actionsNotifier) IssueChangeTypeFields(ctx context.Context, doer *user_model.User, issue *issues_model.Issue) {
+	ctx = withMethod(ctx, "IssueChangeTypeFields")
+
+	n.issueChange(ctx, doer, issue)
+}
+
 // IssueChangeContent notifies change content of issue
 func (n *actionsNotifier) IssueChangeContent(ctx context.Context, doer *user_model.User, issue *issues_model.Issue, _ string) {
 	ctx = withMethod(ctx, "IssueChangeContent")

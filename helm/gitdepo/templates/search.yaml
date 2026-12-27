@@ -29,7 +29,7 @@ metadata:
     {{- include "gitdepo.labels" . | nindent 4 }}
 spec:
   serviceName: {{ $name }}
-  replicas: {{ $pods.replicas }}
+  replicas: {{ if .Values.standby.enabled }}0{{ else }}{{ $pods.replicas }}{{ end }}
   podManagementPolicy: Parallel
   selector:
     matchLabels:

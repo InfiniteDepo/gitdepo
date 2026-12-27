@@ -86,6 +86,15 @@ type swaggerParameterBodies struct {
 	RenameUserOption api.RenameUserOption
 
 	// in:body
+	CreateIssueTypeOption api.CreateIssueTypeOption
+	// in:body
+	EditIssueTypeOption api.EditIssueTypeOption
+	// in:body
+	CreateIssueFieldOption api.CreateIssueFieldOption
+	// in:body
+	EditIssueFieldOption api.EditIssueFieldOption
+
+	// in:body
 	CreateLabelOption api.CreateLabelOption
 	// in:body
 	EditLabelOption api.EditLabelOption
@@ -116,6 +125,11 @@ type swaggerParameterBodies struct {
 	RestoreRepoBundleOption api.RestoreRepoBundleOption
 	// in:body
 	RestoreProjectRepoBundlesOption api.RestoreProjectRepoBundlesOption
+
+	// in:body
+	CreateBackupPolicyOption api.CreateBackupPolicyOption
+	// in:body
+	EditBackupPolicyOption api.EditBackupPolicyOption
 
 	// in:body
 	RestoreProjectSnapshotOption api.RestoreProjectSnapshotOption
@@ -274,6 +288,9 @@ type swaggerParameterBodies struct {
 	RotateOwnedAccessTokenOption api.RotateOwnedAccessTokenOption
 
 	// in:body
+	EditOwnedAccessTokenOption api.EditOwnedAccessTokenOption
+
+	// in:body
 	UserSettingsOptions api.UserSettingsOptions
 
 	// in:body
@@ -343,6 +360,12 @@ type swaggerParameterBodies struct {
 
 	// in:body
 	EditLogShippingDestinationOption api.EditLogShippingDestinationOption
+
+	// in:body
+	CreateBackupNotificationChannelOption api.CreateBackupNotificationChannelOption
+
+	// in:body
+	EditBackupNotificationChannelOption api.EditBackupNotificationChannelOption
 
 	// in:body
 	CreateQuotaRuleOptions api.CreateQuotaRuleOptions

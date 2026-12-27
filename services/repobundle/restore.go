@@ -214,7 +214,7 @@ func prepare(ctx context.Context, tmp, staging string, chain []*repo_model.RepoB
 			continue // only refs changed
 		}
 		files[i] = filepath.Join(tmp, fmt.Sprintf("%d.bundle", c.ID))
-		if err := download(c, files[i]); err != nil {
+		if err := Download(c, files[i]); err != nil {
 			return err
 		}
 	}
@@ -246,9 +246,9 @@ func prepare(ctx context.Context, tmp, staging string, chain []*repo_model.RepoB
 	return nil
 }
 
-// download copies a bundle from the bundle store, or from its off-cluster copy when the local file is gone, to file
+// Download copies a bundle from the bundle store, or from its off-cluster copy when the local file is gone, to file
 // and checks its size and checksum.
-func download(b *repo_model.RepoBundle, file string) error {
+func Download(b *repo_model.RepoBundle, file string) error {
 	var obj storage.Object
 	err := os.ErrNotExist
 	if !b.LocalGone {

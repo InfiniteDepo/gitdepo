@@ -98,6 +98,7 @@ import (
 
 	"code.forgejo.org/go-chi/binding"
 	ap "github.com/go-ap/activitypub"
+	"github.com/go-chi/chi/v5"
 )
 
 func sudo() func(ctx *context.APIContext) {
@@ -378,7 +379,10 @@ func requiredScopeLevel(ctx *context.APIContext) auth_model.AccessTokenScopeLeve
 func tokenRequiresScopes(requiredScopeCategories ...auth_model.AccessTokenScopeCategory) func(*context.APIContext) {
 	apiv1_permissions_testhelpers.RecordSignature(apiv1_permissions.TokenRequiresScopes, requiredScopeCategories)
 	return func(ctx *context.APIContext) {
-		apiv1_permissions.TokenRequiresScopes(ctx, requiredScopeCategories, requiredScopeLevel(ctx))
+		pattern := chi.RouteContext(ctx.Req.Context()).RoutePattern()
+		fine := apiv1_permissions.FineScopeForRoute(ctx.Req.Method, pattern)
+		also := apiv1_permissions.AlsoRequiredScopeForRoute(ctx.Req.Method, pattern)
+		apiv1_permissions.TokenRequiresScopesOrFine(ctx, requiredScopeCategories, requiredScopeLevel(ctx), fine, also)
 	}
 }
 
@@ -1124,8 +1128,9 @@ func Routes() *web.Route {
 				m.Group("/tokens", func() {
 					m.Combo("").Get(repo.ListAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), repo.CreateAccessToken)
-					m.Delete("/{id}", repo.DeleteAccessToken)
+					m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), repo.EditAccessToken).Delete(repo.DeleteAccessToken)
 					m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), repo.RotateAccessToken)
+					m.Post("/{id}/disable", repo.DisableAccessToken)
 				}, reqToken(), reqAdmin())
 				m.Group("/times", func() {
 					m.Combo("").Get(repo.ListTrackedTimesByRepository)
@@ -1582,6 +1587,20 @@ func Routes() *web.Route {
 					Patch(reqToken(), reqOrgOwnership(), bind(api.EditLabelOption{}), org.EditLabel).
 					Delete(reqToken(), reqOrgOwnership(), org.DeleteLabel)
 			})
+			m.Group("/issue_types", func() {
+				m.Get("", org.ListIssueTypes)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueTypeOption{}), org.CreateIssueType)
+				m.Combo("/{id}").Get(org.GetIssueType).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueTypeOption{}), org.EditIssueType).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueType)
+			}, org.HideInvisibleOrg)
+			m.Group("/issue_fields", func() {
+				m.Get("", org.ListIssueFields)
+				m.Post("", reqToken(), reqOrgOwnership(), bind(api.CreateIssueFieldOption{}), org.CreateIssueField)
+				m.Combo("/{id}").Get(org.GetIssueField).
+					Patch(reqToken(), reqOrgOwnership(), bind(api.EditIssueFieldOption{}), org.EditIssueField).
+					Delete(reqToken(), reqOrgOwnership(), org.DeleteIssueField)
+			}, org.HideInvisibleOrg)
 			m.Group("/hooks", func() {
 				m.Combo("").Get(org.ListHooks).
 					Post(bind(api.CreateHookOption{}), org.CreateHook)
@@ -1604,8 +1623,9 @@ func Routes() *web.Route {
 			m.Group("/tokens", func() {
 				m.Combo("").Get(org.ListAccessTokens).
 					Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateAccessToken)
-				m.Delete("/{id}", org.DeleteAccessToken)
+				m.Combo("/{id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditAccessToken).Delete(org.DeleteAccessToken)
 				m.Post("/{id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateAccessToken)
+				m.Post("/{id}/disable", org.DisableAccessToken)
 			}, reqToken(), org.HideInvisibleOrg, reqOrgOwnership())
 			m.Group("/projects", func() {
 				m.Get("", org.ListProjects)
@@ -1622,8 +1642,9 @@ func Routes() *web.Route {
 						Delete(org.DeleteProjectDeployKey)
 					m.Combo("/{id}/tokens").Get(org.ListProjectAccessTokens).
 						Post(bind(api.CreateOwnedAccessTokenOption{}), org.CreateProjectAccessToken)
-					m.Delete("/{id}/tokens/{token_id}", org.DeleteProjectAccessToken)
+					m.Combo("/{id}/tokens/{token_id}").Patch(bind(api.EditOwnedAccessTokenOption{}), org.EditProjectAccessToken).Delete(org.DeleteProjectAccessToken)
 					m.Post("/{id}/tokens/{token_id}/rotate", bind(api.RotateOwnedAccessTokenOption{}), org.RotateProjectAccessToken)
+					m.Post("/{id}/tokens/{token_id}/disable", org.DisableProjectAccessToken)
 					m.Group("/{id}/branch_protections", func() {
 						m.Combo("").Get(org.ListProjectBranchProtections).
 							Post(bind(api.CreateOrgBranchProtectionOption{}), org.CreateProjectBranchProtection)
@@ -1754,6 +1775,11 @@ func Routes() *web.Route {
 				m.Post("/restore", bind(api.RestoreRepoBundleOption{}), admin.RestoreRepoBundle)
 				m.Post("/restore-project", bind(api.RestoreProjectRepoBundlesOption{}), admin.RestoreProjectRepoBundles)
 			})
+			m.Group("/backup/policies", func() {
+				m.Combo("").Get(admin.ListBackupPolicies).Post(bind(api.CreateBackupPolicyOption{}), admin.CreateBackupPolicy)
+				m.Combo("/{name}").Patch(bind(api.EditBackupPolicyOption{}), admin.EditBackupPolicy).Delete(admin.DeleteBackupPolicy)
+				m.Combo("/{name}/runs").Get(admin.ListBackupRuns).Post(admin.StartBackupRun)
+			})
 			m.Group("/projects/{id}", func() {
 				m.Combo("/snapshots").Get(admin.ListProjectSnapshots).Post(admin.TakeProjectSnapshot)
 				m.Post("/snapshots/{snapshot}/restore", bind(api.RestoreProjectSnapshotOption{}), admin.RestoreProjectSnapshot)
@@ -1795,6 +1821,15 @@ func Routes() *web.Route {
 				Put(bind(api.EditMaintenanceOption{}), admin.EditMaintenance)
 			m.Combo("/ip-allowlist").Get(admin.GetIPAllowlist).
 				Put(bind(api.EditIPAllowlistOption{}), admin.EditIPAllowlist)
+			m.Group("/backup/notification-channels", func() {
+				m.Combo("").Get(admin.ListBackupNotificationChannels).
+					Post(bind(api.CreateBackupNotificationChannelOption{}), admin.CreateBackupNotificationChannel)
+				m.Combo("/{id}").Get(admin.GetBackupNotificationChannel).
+					Patch(bind(api.EditBackupNotificationChannelOption{}), admin.EditBackupNotificationChannel).
+					Delete(admin.DeleteBackupNotificationChannel)
+				m.Post("/{id}/test", admin.TestBackupNotificationChannel)
+				m.Get("/{id}/deliveries", admin.ListBackupNotificationDeliveries)
+			})
 			m.Group("/log-shipping/destinations", func() {
 				m.Combo("").Get(admin.ListLogShippingDestinations).
 					Post(bind(api.CreateLogShippingDestinationOption{}), admin.CreateLogShippingDestination)
