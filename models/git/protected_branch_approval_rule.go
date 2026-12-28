@@ -129,13 +129,8 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 			return util.NewInvalidArgumentErrorf("approval rule %q: source branch pattern: %v", r.Name, err)
 		}
 		names[r.Name] = true
-		if len(r.PathPatterns) > MaxPathPatternBytes || strings.Count(r.PathPatterns, ";") >= maxPathPatterns {
-			return util.NewInvalidArgumentErrorf("approval rule %q: at most %d path patterns and %d bytes are allowed", r.Name, maxPathPatterns, MaxPathPatternBytes)
-		}
-		for expr := range strings.SplitSeq(r.PathPatterns, ";") {
-			if err := ValidateGlobPattern(strings.TrimSpace(expr), '.', '/'); err != nil {
-				return util.NewInvalidArgumentErrorf("approval rule %q: invalid path pattern %q: %v", r.Name, expr, err)
-			}
+		if err := validatePathPatterns("approval rule", r.Name, r.PathPatterns); err != nil {
+			return err
 		}
 		// an organization never approves; the owner of the repository would even pass the write access check
 		if len(r.UserIDs) > 0 {
@@ -166,6 +161,19 @@ func setApprovalRules(ctx context.Context, protectedBranchID int64, rules []*App
 		}
 		return nil
 	})
+}
+
+// validatePathPatterns checks the path patterns of the kind of rule named name (see ApprovalRule.PathPatterns).
+func validatePathPatterns(kind, name, patterns string) error {
+	if len(patterns) > MaxPathPatternBytes || strings.Count(patterns, ";") >= maxPathPatterns {
+		return util.NewInvalidArgumentErrorf("%s %q: at most %d path patterns and %d bytes are allowed", kind, name, maxPathPatterns, MaxPathPatternBytes)
+	}
+	for expr := range strings.SplitSeq(patterns, ";") {
+		if err := ValidateGlobPattern(strings.TrimSpace(expr), '.', '/'); err != nil {
+			return util.NewInvalidArgumentErrorf("%s %q: invalid path pattern %q: %v", kind, name, expr, err)
+		}
+	}
+	return nil
 }
 
 // HasApprovers returns true if the rule names users or teams. Without them any user able to approve is eligible,

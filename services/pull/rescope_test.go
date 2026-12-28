@@ -91,7 +91,7 @@ func TestDismissOnUpdateAlwaysKeepsApprovalOfNewHead(t *testing.T) {
 	before := approve(4, oldHead)
 	onHead := approve(5, newHead)
 
-	dismissOnUpdate(ctx, &user_model.User{ID: 2}, pr, nil, "", newHead, nil, true)
+	dismissOnUpdate(ctx, &user_model.User{ID: 2}, pr, nil, "", newHead, nil, true, true)
 
 	assert.True(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: before.ID}).Dismissed)
 	assert.False(t, unittest.AssertExistsAndLoadBean(t, &issues_model.Review{ID: onHead.ID}).Dismissed)
