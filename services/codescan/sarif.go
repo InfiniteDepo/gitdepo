@@ -10,7 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	stdjson "encoding/json" //nolint:depguard // the token stream, which modules/json has not
+	"encoding/json" //nolint:depguard // member names are matched exactly, and the token stream
 	"io"
 	"net/url"
 	"path"
@@ -22,7 +22,6 @@ import (
 	"unicode/utf8"
 
 	codescan_model "forgejo.org/models/codescan"
-	"forgejo.org/modules/json"
 	"forgejo.org/modules/util"
 )
 
@@ -71,6 +70,7 @@ type sarifRule struct {
 
 type sarifComponent struct {
 	Name            string      `json:"name"`
+	GUID            string      `json:"guid"`
 	Version         string      `json:"version"`
 	SemanticVersion string      `json:"semanticVersion"`
 	Rules           []sarifRule `json:"rules"`
@@ -98,7 +98,9 @@ type sarifResult struct {
 		ID            string `json:"id"`
 		Index         *int   `json:"index"`
 		ToolComponent *struct {
-			Index *int `json:"index"`
+			Index *int   `json:"index"`
+			Name  string `json:"name"`
+			GUID  string `json:"guid"`
 		} `json:"toolComponent"`
 	} `json:"rule"`
 	Level     string    `json:"level"`
@@ -169,6 +171,8 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 	if err := checkShape(data); err != nil {
 		return nil, err
 	}
+	// decoded by encoding/json (hardening): it fills a field only from a member of exactly its name (in any case),
+	// which is what checkShape counts
 	var log sarifLog
 	if err := json.Unmarshal(data, &log); err != nil {
 		return nil, invalid("not valid JSON")
@@ -204,11 +208,13 @@ func ParseSARIF(data []byte, checkoutURI string) ([]*Run, error) {
 		seen[k] = true
 
 		comps := append([]sarifComponent{*driver}, r.Tool.Extensions...) // the counts of checkShape bound them
-		rules := map[string]*sarifRule{}
+		rules := map[ruleKey]*sarifRule{}                                // the first rule of an ID in each component, and in any (anyComponent)
 		for c := range comps {
 			for j := range comps[c].Rules {
-				if _, ok := rules[comps[c].Rules[j].ID]; !ok {
-					rules[comps[c].Rules[j].ID] = &comps[c].Rules[j]
+				for _, k := range []ruleKey{{c, comps[c].Rules[j].ID}, {anyComponent, comps[c].Rules[j].ID}} {
+					if _, ok := rules[k]; !ok {
+						rules[k] = &comps[c].Rules[j]
+					}
 				}
 			}
 		}
@@ -247,7 +253,7 @@ func checkShape(data []byte) error {
 		key   string // the key of this array or object in its parent object
 		n     int    // members so far, of an object
 	}
-	dec := stdjson.NewDecoder(bytes.NewReader(data))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	var stack []frame
 	counts := map[string]int{}
 	key, wantKey := "", false
@@ -259,7 +265,7 @@ func checkShape(data []byte) error {
 		if err != nil {
 			return invalid("not valid JSON")
 		}
-		if d, ok := tok.(stdjson.Delim); ok && (d == '}' || d == ']') {
+		if d, ok := tok.(json.Delim); ok && (d == '}' || d == ']') {
 			stack = stack[:len(stack)-1]
 			wantKey = len(stack) > 0 && !stack[len(stack)-1].array
 			continue
@@ -285,7 +291,7 @@ func checkShape(data []byte) error {
 				own = key
 			}
 		}
-		if d, ok := tok.(stdjson.Delim); ok {
+		if d, ok := tok.(json.Delim); ok {
 			stack = append(stack, frame{array: d == '[', key: own})
 			wantKey = d == '{'
 		} else {
@@ -295,16 +301,40 @@ func checkShape(data []byte) error {
 	return nil
 }
 
-func finding(res *sarifResult, comps []sarifComponent, rules map[string]*sarifRule, base string) (*codescan_model.Finding, error) {
+// ruleKey is a rule ID in the component of that index in a run's components (the driver, then the extensions).
+type ruleKey struct {
+	comp int
+	id   string
+}
+
+// anyComponent is the ruleKey component of a result that names none; noComponent is a named one the run has not.
+const anyComponent, noComponent = -1, -2
+
+func finding(res *sarifResult, comps []sarifComponent, rules map[ruleKey]*sarifRule, base string) (*codescan_model.Finding, error) {
 	id := res.RuleID
 	if id == "" && res.Rule != nil {
 		id = res.Rule.ID
 	}
-	idx, comp := res.RuleIndex, 0 // a rule index is in the driver unless rule.toolComponent names an extension
+	// a rule index is in the driver, and a rule ID in any component, unless rule.toolComponent names a component: by
+	// its index among the extensions, else by its guid, else by its name; the rule is then that component's only
+	idx, comp, byID := res.RuleIndex, 0, anyComponent
 	if res.Rule != nil {
 		idx = cmp.Or(idx, res.Rule.Index)
-		if tc := res.Rule.ToolComponent; tc != nil && tc.Index != nil {
-			comp = *tc.Index + 1
+		if tc := res.Rule.ToolComponent; tc != nil {
+			switch {
+			case tc.Index != nil:
+				comp = *tc.Index + 1
+			case tc.GUID != "":
+				comp = slices.IndexFunc(comps, func(c sarifComponent) bool { return strings.EqualFold(c.GUID, tc.GUID) })
+			case tc.Name != "":
+				comp = slices.IndexFunc(comps, func(c sarifComponent) bool { return c.Name == tc.Name })
+			}
+			if tc.Index == nil && (tc.GUID != "" || tc.Name != "") {
+				if comp < 0 {
+					comp = noComponent
+				}
+				byID = comp
+			}
 		}
 	}
 	var rule *sarifRule
@@ -314,7 +344,7 @@ func finding(res *sarifResult, comps []sarifComponent, rules map[string]*sarifRu
 		}
 	}
 	if rule == nil && id != "" {
-		rule = rules[id]
+		rule = rules[ruleKey{byID, id}]
 	}
 	if id == "" || !utf8.ValidString(id) || len(id) > maxRuleID || strings.ContainsFunc(id, unicode.IsControl) {
 		return nil, invalid("a result needs a rule ID of at most %d bytes", maxRuleID)

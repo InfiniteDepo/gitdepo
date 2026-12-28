@@ -10,6 +10,7 @@
 package codescan
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -190,7 +191,7 @@ func CountAlertsByState(ctx context.Context, repoID int64, ref string) (map[stri
 }
 
 // SetRefState sets on alerts that are not dismissed their state on ref (open if an instance there is open, else
-// fixed, with that instance's commit and time), as AlertSearchOptions.Ref selects them (one query).
+// fixed, with the commit and time of the instance fixed last), as AlertSearchOptions.Ref selects them (one query).
 func SetRefState(ctx context.Context, alerts []*Alert, ref string) error {
 	ids := make([]int64, 0, len(alerts))
 	for _, a := range alerts {
@@ -214,12 +215,13 @@ func SetRefState(ctx context.Context, alerts []*Alert, ref string) error {
 		if a.State == StateDismissed || len(ins) == 0 {
 			continue
 		}
-		a.State, a.FixedCommit, a.FixedUnix = StateFixed, ins[0].FixedCommit, ins[0].UpdatedUnix
-		for _, in := range ins {
-			if in.State == StateOpen {
-				a.State, a.FixedCommit, a.FixedUnix = StateOpen, "", 0
-				break
-			}
+		// fixed since the latest of its instances was (the one written last, of several at the same time)
+		last := slices.MaxFunc(ins, func(x, y *Instance) int {
+			return cmp.Or(cmp.Compare(x.UpdatedUnix, y.UpdatedUnix), cmp.Compare(x.ID, y.ID))
+		})
+		a.State, a.FixedCommit, a.FixedUnix = StateFixed, last.FixedCommit, last.UpdatedUnix
+		if slices.ContainsFunc(ins, func(in *Instance) bool { return in.State == StateOpen }) {
+			a.State, a.FixedCommit, a.FixedUnix = StateOpen, "", 0
 		}
 	}
 	return nil

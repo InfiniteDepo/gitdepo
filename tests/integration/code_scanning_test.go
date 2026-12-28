@@ -146,6 +146,11 @@ func TestCodeScanning(t *testing.T) {
 		assert.Equal(t, "CVE-2026-00001", list[0].Rule.ID)
 		do(t, "GET", api1+"/alerts?state=bogus", owner, nil, http.StatusUnprocessableEntity)
 		do(t, "GET", api1+"/alerts?severity=bogus", owner, nil, http.StatusUnprocessableEntity)
+		// a ref is text: valid UTF-8 without control characters
+		for _, ref := range []string{"refs/heads/%ff", "refs/heads/a%00b", "refs/heads/a%01", "refs/heads/" + strings.Repeat("a", 250)} {
+			do(t, "GET", api1+"/alerts?ref="+ref, owner, nil, http.StatusUnprocessableEntity)
+		}
+		do(t, "GET", api1+"/alerts?ref=refs/heads/zweig-%C3%A4", owner, nil, http.StatusOK)
 		do(t, "GET", api1+"/alerts/0", owner, nil, http.StatusNotFound)
 		do(t, "GET", api1+"/alerts/99", owner, nil, http.StatusNotFound)
 
@@ -220,6 +225,7 @@ func TestCodeScanning(t *testing.T) {
 		resp := session.MakeRequest(t, NewRequest(t, "GET", "/user2/repo1"), http.StatusOK)
 		assert.Contains(t, resp.Body.String(), `href="/user2/repo1/security/code-scanning"`)
 
+		session.MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/security/code-scanning?ref=refs/heads/%ff"), http.StatusOK) // no ref name: the default branch
 		resp = session.MakeRequest(t, NewRequest(t, "GET", "/user2/repo1/security/code-scanning?tool=Trivy"), http.StatusOK)
 		doc := NewHTMLParser(t, resp.Body)
 		assert.Equal(t, 3, doc.Find(".repo-code-scanning-table .repo-security-row:not(.repo-security-head)").Length())
@@ -281,6 +287,8 @@ func TestCodeScanningAccess(t *testing.T) {
 		t.Run("refs and commits", func(t *testing.T) {
 			upload(t, apiPriv, owner, head, "refs/heads/missing", http.StatusUnprocessableEntity)
 			upload(t, apiPriv, owner, head, "refs/pull/1/merge", http.StatusUnprocessableEntity)
+			upload(t, apiPriv, owner, head, "refs/heads/ma\u0001in", http.StatusUnprocessableEntity)
+			upload(t, apiPriv, owner, head, "refs/heads/main\u0085", http.StatusUnprocessableEntity)
 			// a commit of the repository that the ref doesn't hold
 			upload(t, "/api/v1/repos/user2/repo1/code-scanning", owner, "985f0301dba5e7b34be866819cd15ad3d8f508ee", "refs/heads/master", http.StatusUnprocessableEntity)
 		})

@@ -5,6 +5,7 @@ package codescan
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/globallock/globallocktest"
+	"forgejo.org/modules/util"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,5 +52,19 @@ func TestChangeWaitsForUpload(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, codescan_model.StateDismissed, unittest.AssertExistsAndLoadBean(t, &codescan_model.Alert{ID: alert.ID}).State)
 		})
+	}
+}
+
+// A ref that is not valid UTF-8 or holds control characters is refused before anything else is looked at.
+func TestUploadRefusesRefText(t *testing.T) {
+	for _, ref := range []string{"refs/heads/\xff", "refs/heads/a\xc3", "refs/heads/a\x00b", "refs/heads/a\x01", "refs/tags/v\u0085", "refs/heads/a\nb", "refs/heads/\x7f"} {
+		assert.False(t, ValidRef(ref), "%q", ref)
+		_, err := Upload(t.Context(), nil, nil, UploadOptions{CommitSHA: "1111111111111111111111111111111111111111", Ref: ref, SARIF: "!"})
+		require.ErrorIs(t, err, util.ErrInvalidArgument, "%q", ref)
+		require.ErrorContains(t, err, "ref must be", "%q", ref)
+	}
+	assert.False(t, ValidRef("refs/heads/"+strings.Repeat("a", 250)), "longer than the column")
+	for _, ref := range []string{"refs/heads/main", "refs/heads/zweig-ä", "refs/tags/v1.0", "refs/pull/3/head"} {
+		assert.True(t, ValidRef(ref), ref)
 	}
 }

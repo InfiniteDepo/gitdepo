@@ -187,8 +187,11 @@ func ListCodeScanningAlerts(ctx *context.APIContext) {
 	case opts.Severity != "" && !slices.Contains(codescan_model.SecuritySeverities, opts.Severity) && !slices.Contains(codescan_model.Levels, opts.Severity):
 		ctx.Error(http.StatusUnprocessableEntity, "", "unknown severity")
 		return
-	case len(opts.ToolName) > 128 || len(opts.Ref) > 255:
+	case len(opts.ToolName) > 128:
 		ctx.Error(http.StatusUnprocessableEntity, "", "the filter is too long")
+		return
+	case !codescan_service.ValidRef(opts.Ref):
+		ctx.Error(http.StatusUnprocessableEntity, "", "ref is not a ref name")
 		return
 	}
 	opts.SetDefaultValues()

@@ -251,3 +251,65 @@ func TestParseSecuritySeverity(t *testing.T) {
 	assert.Empty(t, runs[0].Findings[0].SecuritySeverity)
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(96<<20), "allocated bytes")
 }
+
+// Only the exact keys of the format are decoded (hardening): a member under any other name is skipped like every
+// unknown member, whatever it holds, and costs no memory.
+func TestParseSARIFExactKeys(t *testing.T) {
+	// keys that a decoder matching member names by a hash takes for the named ones
+	const likeRuns, likeExtensions = `\u0744\u0109\u03f2\u0398\u0100\u07df\u1e70`, `\u03f9\u014f\u00b0\u0605\u03af\u00cb\u052d`
+	fill := func(prefix, suffix string) []byte {
+		n := (MaxUncompressedBytes - len(prefix) - len(suffix)) / 3
+		return []byte(prefix + strings.TrimSuffix(strings.Repeat("{},", n), ",") + suffix)
+	}
+	run := `{"tool":{"driver":{"name":"t"}},"results":[{"ruleId":"r"}]}`
+	for name, data := range map[string][]byte{
+		"runs":       fill(`{"version":"2.1.0","runs":[`+run+`],"`+likeRuns+`":[`, `]}`),
+		"extensions": fill(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"t"},"`+likeExtensions+`":[`, `]},"results":[{"ruleId":"r"}]}]}`),
+		"more runs":  []byte(`{"version":"2.1.0","runs":[` + run + `],"` + likeRuns + `":[` + strings.TrimSuffix(strings.Repeat(`{"tool":{"driver":{"name":"u"}}},`, 2), ",") + `]}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			runs, err := ParseSARIF(data, "")
+			runtime.ReadMemStats(&after)
+			require.NoError(t, err)
+			require.Len(t, runs, 1)
+			assert.Equal(t, "t", runs[0].ToolName)
+			assert.Len(t, runs[0].Findings, 1)
+			assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "allocated bytes")
+		})
+	}
+}
+
+// A rule.toolComponent that names its component (by name or guid, without an index) means that component: its
+// rules are never looked up in the driver.
+func TestParseToolComponentByName(t *testing.T) {
+	log := func(rule string) string {
+		return `{"version":"2.1.0","runs":[{"tool":{
+			"driver":{"name":"t","rules":[{"id":"shared","name":"driver rule"},{"id":"only-driver","name":"driver rule"}]},
+			"extensions":[{"name":"ext","guid":"11111111-1111-4111-8111-111111111111","rules":[{"id":"ext-rule","name":"extension rule"},{"id":"shared","name":"extension rule"}]}]},
+			"results":[{"rule":` + rule + `}]}]}`
+	}
+	const guid = `"guid":"11111111-1111-4111-8111-111111111111"`
+	for rule, want := range map[string][2]string{
+		`{"index":0,"toolComponent":{"name":"ext"}}`:                                      {"ext-rule", "extension rule"},
+		`{"index":0,"toolComponent":{` + guid + `}}`:                                      {"ext-rule", "extension rule"},
+		`{"index":0,"toolComponent":{"name":"other",` + guid + `}}`:                       {"ext-rule", "extension rule"}, // the guid decides
+		`{"id":"shared","toolComponent":{"name":"ext"}}`:                                  {"shared", "extension rule"},
+		`{"id":"only-driver","toolComponent":{"name":"ext"}}`:                             {"only-driver", ""},
+		`{"id":"shared","index":0,"toolComponent":{"name":"missing"}}`:                    {"shared", ""},
+		`{"id":"shared","toolComponent":{"guid":"22222222-2222-4222-8222-222222222222"}}`: {"shared", ""},
+		`{"id":"shared","toolComponent":{"name":"t"}}`:                                    {"shared", "driver rule"}, // the driver, by its name
+		`{"id":"shared","toolComponent":{}}`:                                              {"shared", "driver rule"}, // no component named: the driver
+		`{"index":1,"toolComponent":{"index":0}}`:                                         {"shared", "extension rule"},
+	} {
+		runs, err := ParseSARIF([]byte(log(rule)), "")
+		require.NoError(t, err, rule)
+		f := runs[0].Findings[0]
+		assert.Equal(t, want, [2]string{f.RuleID, f.RuleName}, rule)
+	}
+	// a rule known only by its index in a component that is not there is no rule
+	_, err := ParseSARIF([]byte(log(`{"index":0,"toolComponent":{"name":"missing"}}`)), "")
+	require.ErrorIs(t, err, util.ErrInvalidArgument)
+}

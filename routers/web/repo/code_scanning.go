@@ -93,7 +93,7 @@ func CodeScanningAlerts(ctx *context.Context) {
 	// the default branch's alerts unless another ref is chosen, as the counts of the Security tab
 	defaultRef := git.BranchPrefix + repo.DefaultBranch
 	ref := ctx.FormString("ref") // any ref, also one past the 100 refs of the filter
-	if len(ref) > 255 || !strings.HasPrefix(ref, "refs/") {
+	if !codescan_service.ValidRef(ref) || !strings.HasPrefix(ref, "refs/") {
 		ref = defaultRef
 	}
 	for _, r := range []string{defaultRef, ref} {

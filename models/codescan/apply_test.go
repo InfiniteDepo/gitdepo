@@ -232,3 +232,41 @@ func TestAlertStateOnRef(t *testing.T) {
 	assert.Empty(t, find(main, codescan_model.StateFixed))
 	assert.Empty(t, find(feature, codescan_model.StateOpen))
 }
+
+// An alert fixed on a ref by several analyses (categories) is fixed there since the latest of them.
+func TestSetRefStateLatestFixed(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	const main = "refs/heads/main"
+	for _, category := range []string{"a", "b", "c"} {
+		upload(t, "cats", main, category, commit1, finding("r", "fa", 1))
+	}
+	fixedIn := map[string]string{"a": commit1, "b": commit2, "c": commit3}
+	for category, commit := range fixedIn {
+		upload(t, "cats", main, category, commit)
+	}
+	alerts := []*codescan_model.Alert{alertOf(t, 1)}
+	setTime := func(unix int, where string, args ...any) {
+		_, err := db.GetEngine(t.Context()).Exec(append([]any{"UPDATE code_scanning_alert_instance SET updated_unix = ? WHERE alert_id = ?" + where, unix, alerts[0].ID}, args...)...)
+		require.NoError(t, err)
+	}
+	for category, commit := range fixedIn { // whichever instance is the latest, in any order of the rows
+		setTime(1000, "")
+		setTime(3000, " AND analysis_key = ?", codescan_model.AnalysisKey("cats", main, category))
+		require.NoError(t, codescan_model.SetRefState(t.Context(), alerts, main))
+		assert.Equal(t, codescan_model.StateFixed, alerts[0].State)
+		assert.Equal(t, commit, alerts[0].FixedCommit, category)
+		assert.EqualValues(t, 3000, alerts[0].FixedUnix)
+	}
+
+	// fixed at the same time: the instance written last
+	setTime(3000, "")
+	require.NoError(t, codescan_model.SetRefState(t.Context(), alerts, main))
+	assert.Equal(t, commit3, alerts[0].FixedCommit)
+
+	// open again in one of them: open on the ref
+	upload(t, "cats", main, "a", commit3, finding("r", "fa", 1))
+	alerts = []*codescan_model.Alert{alertOf(t, 1)}
+	require.NoError(t, codescan_model.SetRefState(t.Context(), alerts, main))
+	assert.Equal(t, codescan_model.StateOpen, alerts[0].State)
+	assert.Empty(t, alerts[0].FixedCommit)
+}

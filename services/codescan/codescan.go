@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	audit_model "forgejo.org/models/audit"
@@ -32,6 +33,12 @@ var (
 	refPattern    = regexp.MustCompile(`^refs/(?:heads/.+|tags/.+|pull/[0-9]+/head)$`)
 )
 
+// ValidRef tells whether ref is text a ref of an analysis can be: at most 255 bytes of valid UTF-8 without control
+// characters. Any other value is refused (hardening): it is never stored and never searched for.
+func ValidRef(ref string) bool {
+	return len(ref) <= 255 && utf8.ValidString(ref) && !strings.ContainsFunc(ref, unicode.IsControl)
+}
+
 // UploadOptions are the fields of a SARIF upload, as GitHub's API names them.
 type UploadOptions struct {
 	CommitSHA   string
@@ -49,7 +56,7 @@ func Upload(ctx context.Context, repo *repo_model.Repository, doer *user_model.U
 	if !commitPattern.MatchString(opts.CommitSHA) {
 		return nil, util.NewInvalidArgumentErrorf("commit_sha must be a full commit ID")
 	}
-	if len(opts.Ref) > 255 || !refPattern.MatchString(opts.Ref) || !git.IsValidRefPattern(opts.Ref) {
+	if !ValidRef(opts.Ref) || !refPattern.MatchString(opts.Ref) || !git.IsValidRefPattern(opts.Ref) {
 		return nil, util.NewInvalidArgumentErrorf("ref must be refs/heads/<branch>, refs/tags/<tag> or refs/pull/<number>/head")
 	}
 	if opts.RunRef != "" && opts.Ref != opts.RunRef {
