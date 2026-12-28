@@ -58,7 +58,7 @@ func CheckTokenPublicOnly(ctx Context, user, org, packageOwner *user_model.User)
 			return
 		}
 	case auth_model.ContainsCategory(requiredScopeCategories, auth_model.AccessTokenScopeCategoryPackage):
-		if packageOwner != nil && packageOwner.Visibility.IsPrivate() {
+		if packageOwner != nil && !packageOwner.Visibility.IsPublic() {
 			ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to public packages")
 			return
 		}

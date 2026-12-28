@@ -245,7 +245,7 @@ func TestPackagesHonourTokenRepositoryLimits(t *testing.T) {
 		// one made from a password has none to name.
 		admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{Name: "user1"})
 		mint := func(cred audit_model.Credential) string {
-			token, err := packages_service.CreateAuthorizationToken(admin, "", optional.None[timeutil.TimeStamp](), cred)
+			token, err := packages_service.CreateAuthorizationToken(db.DefaultContext, admin, "", optional.None[timeutil.TimeStamp](), cred)
 			require.NoError(t, err)
 			return token
 		}
