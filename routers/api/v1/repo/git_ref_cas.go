@@ -30,7 +30,8 @@ func UpdateGitRef(ctx *context.APIContext) {
 	// description: The change is a push by the caller, so branch and tag protection, force-push rules (a move that
 	//   is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates
 	//   the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing
-	//   changes and the answer is 409 with the SHA it points at now.
+	//   changes and the answer is 409 with the SHA it points at now. A name that can't be used (reserved, a part
+	//   starting with `-`, taken by a branch or tag of the same name) is a 422.
 	// consumes:
 	// - application/json
 	// produces:
@@ -100,7 +101,7 @@ func UpdateGitRef(ctx *context.APIContext) {
 
 	res, err := repo_service.UpdateRefCAS(ctx, ctx.Doer(), taskID, repo, ctx.Repo().GitRepo, ref, opt.OldSHA, opt.NewSHA)
 	if err != nil {
-		var invalid repo_service.ErrRefInvalidSHA
+		var invalid repo_service.ErrRefInvalid
 		var moved repo_service.ErrRefMoved
 		switch {
 		case errors.Is(err, repo_service.ErrRefNotAllowed):
@@ -110,9 +111,9 @@ func UpdateGitRef(ctx *context.APIContext) {
 		case errors.As(err, &moved):
 			ctx.JSON(http.StatusConflict, api.GitRefConflict{Message: moved.Error(), CurrentSHA: moved.Current})
 		case models.IsErrTagAlreadyExists(err):
-			ctx.Error(http.StatusConflict, "", "A tag with the same name exists.")
+			ctx.Error(http.StatusUnprocessableEntity, "", "A tag with the same name exists.")
 		case git_model.IsErrBranchNameConflict(err):
-			ctx.Error(http.StatusConflict, "", "The branch name conflicts with an existing branch.")
+			ctx.Error(http.StatusUnprocessableEntity, "", "The branch name conflicts with an existing branch.")
 		case git_model.IsErrBranchNameReserved(err):
 			ctx.Error(http.StatusUnprocessableEntity, "", "The branch name is reserved.")
 		default:
@@ -134,7 +135,7 @@ func UpdateGitRef(ctx *context.APIContext) {
 	if res.Created {
 		status = http.StatusCreated
 	}
-	sha := strings.ToLower(opt.NewSHA)
+	sha := res.SHA
 	ctx.JSON(status, &api.Reference{
 		Ref: ref,
 		URL: repo.APIURL() + "/git/" + util.PathEscapeSegments(ref),
@@ -147,7 +148,7 @@ func UpdateGitRef(ctx *context.APIContext) {
 }
 
 // pushRefusal returns the message of a push the pre-receive hook refused, else "": a hook that failed reports an
-// "Internal Server ..." message, and a push git itself rejected has no hook message.
+// "Internal Server ..." or "Error checking ..." message, and a push git itself rejected has no hook message.
 func pushRefusal(err error) string {
 	rejected, ok := err.(*git.ErrPushRejected)
 	if !ok {
@@ -155,9 +156,9 @@ func pushRefusal(err error) string {
 	}
 	rejected.GenerateMessage()
 	line, _, _ := strings.Cut(rejected.Message, "\n")
-	_, msg, ok := strings.Cut(line, ": ") // the hook writes "<name>: <message>"
+	msg, ok := strings.CutPrefix(line, "Forgejo: ") // what the hook's Fail writes
 	msg = strings.TrimSpace(msg)
-	if !ok || msg == "" || strings.HasPrefix(msg, "Internal Server") {
+	if !ok || msg == "" || strings.HasPrefix(msg, "Internal Server") || strings.HasPrefix(msg, "Error checking") {
 		return ""
 	}
 	return msg

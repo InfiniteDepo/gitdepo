@@ -5,14 +5,17 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"testing"
 
 	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
@@ -20,8 +23,13 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
+	"forgejo.org/services/branchworkflow"
+	repo_service "forgejo.org/services/repository"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +39,8 @@ func TestAPIGitRefCAS(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 1}) // user2/repo1
 		token := getUserToken(t, "user2", auth_model.AccessTokenScopeWriteRepository)
+		// the actor of the changes this test makes itself (rules, tokens, projects)
+		sys := audit_model.WithSystem(db.DefaultContext, "test")
 
 		gitRepo, err := gitrepo.OpenRepository(t.Context(), repo)
 		require.NoError(t, err)
@@ -54,6 +64,7 @@ func TestAPIGitRefCAS(t *testing.T) {
 			if status == http.StatusOK || status == http.StatusCreated {
 				var ref api.Reference
 				DecodeJSON(t, resp, &ref)
+				require.NotNil(t, ref.Object)
 				assert.Equal(t, newSHA, ref.Object.SHA)
 			}
 			return nil
@@ -65,6 +76,20 @@ func TestAPIGitRefCAS(t *testing.T) {
 				return ""
 			}
 			return sha
+		}
+
+		// newCommit makes a commit on top of master that no ref points at
+		newCommit := func(t *testing.T, message string) string {
+			t.Helper()
+			stdout, _, err := git.NewCommand(t.Context(), "commit-tree", "-p").AddDynamicArguments(parent).AddOptionValues("-m", message).AddDynamicArguments(head.Tree.ID.String()).
+				RunStdString(&git.RunOpts{Dir: repo.RepoPath(), Env: []string{"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com"}})
+			require.NoError(t, err)
+			return strings.TrimSpace(stdout)
+		}
+		// setRef moves a ref behind the API's back, as another push would
+		setRef := func(ref, sha string) {
+			_, _, err := git.NewCommand(db.DefaultContext, "update-ref").AddDynamicArguments("refs/"+ref, sha).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+			assert.NoError(t, err)
 		}
 
 		t.Run("create, move, delete", func(t *testing.T) {
@@ -98,6 +123,145 @@ func TestAPIGitRefCAS(t *testing.T) {
 			assert.Equal(t, []string{"repo.branch.created", "repo.branch.updated", "repo.branch.updated", "repo.branch.deleted"}, actions)
 		})
 
+		t.Run("the pusher is recorded", func(t *testing.T) {
+			since := auditSinceID(t)
+			patch(t, token, "heads/cas-pusher", "", parent, http.StatusCreated)
+			var created *audit_model.Entry
+			for _, e := range auditSince(t, since) {
+				if e.Action == "repo.branch.created" {
+					created = e
+				}
+			}
+			require.NotNil(t, created)
+			assert.Equal(t, audit_model.ActorUser, created.ActorType)
+			assert.EqualValues(t, 2, created.ActorID)
+			assert.Equal(t, "user2", created.ActorName)
+			assert.Equal(t, audit_model.CredentialAccessToken, created.CredentialType)
+			assert.Equal(t, repo.ID, created.RepoID)
+			assert.Equal(t, parent, auditData(t, created)["commit"])
+			// the push itself is the user's too
+			branch, err := git_model.GetBranch(t.Context(), repo.ID, "cas-pusher")
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, branch.PusherID)
+		})
+
+		t.Run("the ref moves between the check and the push", func(t *testing.T) {
+			moved, moved2 := newCommit(t, "moved"), newCommit(t, "moved again")
+			race := func(t *testing.T, ref, oldSHA, newSHA, movedTo string) {
+				t.Helper()
+				defer test.MockVariableValue(&repo_service.RefCASBeforePush, func() { setRef(ref, movedTo) })()
+				assert.Equal(t, movedTo, patch(t, token, ref, oldSHA, newSHA, http.StatusConflict).CurrentSHA)
+				assert.Equal(t, movedTo, refAt(t, ref), "the other change stays")
+			}
+			patch(t, token, "heads/cas-lease", "", parent, http.StatusCreated)
+			t.Run("move", func(t *testing.T) { race(t, "heads/cas-lease", parent, tip, moved) })
+			t.Run("delete", func(t *testing.T) { race(t, "heads/cas-lease", moved, "", moved2) })
+			t.Run("create a tag", func(t *testing.T) { race(t, "tags/cas-lease-tag", "", tip, moved) })
+			t.Run("create a branch", func(t *testing.T) { race(t, "heads/cas-lease-new", "", tip, moved) })
+		})
+
+		t.Run("parallel updates to different SHAs", func(t *testing.T) {
+			patch(t, token, "heads/cas-race-many", "", parent, http.StatusCreated)
+			const n = 6
+			commits := make([]string, n)
+			for i := range n {
+				commits[i] = newCommit(t, fmt.Sprintf("racer %d", i))
+			}
+			resps := make([]*httptest.ResponseRecorder, n)
+			var wg sync.WaitGroup
+			for i := range n {
+				wg.Go(func() {
+					req := NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/repo1/git/refs/heads/cas-race-many", &api.UpdateGitRefOption{OldSHA: parent, NewSHA: commits[i]}).AddTokenAuth(token)
+					resps[i] = MakeRequest(t, req, NoExpectedStatus)
+				})
+			}
+			wg.Wait()
+			final := refAt(t, "heads/cas-race-many")
+			won := 0
+			for i, resp := range resps {
+				switch resp.Code {
+				case http.StatusOK:
+					won++
+					assert.Equal(t, commits[i], final, "the ref is at the winner's SHA")
+				case http.StatusConflict:
+					conflict := &api.GitRefConflict{}
+					DecodeJSON(t, resp, conflict)
+					assert.Equal(t, final, conflict.CurrentSHA)
+				default:
+					t.Errorf("unexpected status %d: %s", resp.Code, resp.Body.String())
+				}
+			}
+			assert.Equal(t, 1, won)
+		})
+
+		t.Run("a failed audit entry after the push", func(t *testing.T) {
+			insert := audit_model.InsertEntry
+			failed := false
+			defer test.MockVariableValue(&audit_model.InsertEntry, func(ctx context.Context, e *audit_model.Entry) error {
+				if e.Action == "repo.branch.created" && e.TargetName == "cas-audit" {
+					failed = true
+					return errors.New("audit down")
+				}
+				return insert(ctx, e)
+			})()
+			patch(t, token, "heads/cas-audit", "", parent, http.StatusCreated)
+			assert.True(t, failed)
+			assert.Equal(t, parent, refAt(t, "heads/cas-audit"))
+		})
+
+		t.Run("a push that fails after it was applied", func(t *testing.T) {
+			defer test.MockVariableValue(&repo_service.RefCASAfterPush, func(err error) error {
+				if err != nil {
+					return err
+				}
+				return errors.New("exit status 1")
+			})()
+			patch(t, token, "heads/cas-applied", "", parent, http.StatusCreated)
+			patch(t, token, "heads/cas-applied", parent, tip, http.StatusOK)
+			assert.Equal(t, tip, refAt(t, "heads/cas-applied"))
+			patch(t, token, "heads/cas-applied", tip, "", http.StatusNoContent)
+			assert.Empty(t, refAt(t, "heads/cas-applied"))
+		})
+
+		t.Run("the answer is what the repository holds", func(t *testing.T) {
+			moved := newCommit(t, "moved after the push")
+			defer test.MockVariableValue(&repo_service.RefCASAfterPush, func(err error) error {
+				setRef("heads/cas-echo", moved)
+				return err
+			})()
+			req := NewRequestWithJSON(t, "PATCH", "/api/v1/repos/user2/repo1/git/refs/heads/cas-echo", &api.UpdateGitRefOption{NewSHA: parent}).AddTokenAuth(token)
+			var ref api.Reference
+			DecodeJSON(t, MakeRequest(t, req, http.StatusCreated), &ref)
+			assert.Equal(t, moved, ref.Object.SHA)
+			assert.Equal(t, "commit", ref.Object.Type)
+			assert.Contains(t, ref.Object.URL, "/git/commits/"+moved)
+		})
+
+		t.Run("names", func(t *testing.T) {
+			for _, ref := range []string{"tags/-cas", "tags/--force", "heads/-cas", "heads/cas/-part", "tags/cas/--exec=x", "tags/HEAD", "tags/refs/heads/cas", "heads/HEAD", "heads/refs/tags/cas"} {
+				patch(t, token, ref, "", tip, http.StatusUnprocessableEntity)
+				assert.Empty(t, refAt(t, ref), ref)
+			}
+			// a name another kind of ref has, or that can't exist next to a branch
+			patch(t, token, "tags/master", "", tip, http.StatusUnprocessableEntity)
+			assert.Empty(t, refAt(t, "tags/master"))
+			patch(t, token, "heads/v1.1", "", tip, http.StatusUnprocessableEntity) // a tag of the fixture
+			assert.Empty(t, refAt(t, "heads/v1.1"))
+			patch(t, token, "heads/master/cas", "", tip, http.StatusUnprocessableEntity)
+			assert.Empty(t, refAt(t, "heads/master/cas"))
+		})
+
+		t.Run("branch naming", func(t *testing.T) {
+			require.NoError(t, branchworkflow.SetRepoModel(sys, repo, &repo_model.BranchingModel{RequireBranchType: true, ReleasePrefixes: []string{"release/"}}))
+			defer func() { require.NoError(t, branchworkflow.SetRepoModel(sys, repo, nil)) }()
+			patch(t, token, "heads/cas-untyped", "", tip, http.StatusUnprocessableEntity)
+			assert.Empty(t, refAt(t, "heads/cas-untyped"))
+			patch(t, token, "heads/release/9.9", "", tip, http.StatusCreated)
+			// a move or delete of an existing branch and tags are not bound by the branch names
+			patch(t, token, "heads/cas-audit", parent, tip, http.StatusOK)
+			patch(t, token, "tags/cas-untyped", "", tip, http.StatusCreated)
+		})
+
 		t.Run("tags", func(t *testing.T) {
 			since := auditSinceID(t)
 			patch(t, token, "tags/cas-v1", "0000000000000000000000000000000000000000", parent, http.StatusCreated)
@@ -115,9 +279,18 @@ func TestAPIGitRefCAS(t *testing.T) {
 			}
 			assert.Equal(t, []string{"repo.tag.created", "repo.tag.updated", "repo.tag.deleted"}, actions)
 
-			require.NoError(t, git_model.InsertProtectedTag(t.Context(), &git_model.ProtectedTag{RepoID: repo.ID, NamePattern: "cas-locked-*"}))
+			patch(t, token, "tags/cas-locked-0", "", parent, http.StatusCreated)
+			require.NoError(t, git_model.InsertProtectedTag(sys, &git_model.ProtectedTag{RepoID: repo.ID, NamePattern: "cas-locked-*"}))
 			patch(t, token, "tags/cas-locked-1", "", tip, http.StatusForbidden)
 			assert.Empty(t, refAt(t, "tags/cas-locked-1"))
+			// an existing protected tag is neither moved nor deleted
+			patch(t, token, "tags/cas-locked-0", parent, tip, http.StatusForbidden)
+			patch(t, token, "tags/cas-locked-0", parent, "", http.StatusForbidden)
+			assert.Equal(t, parent, refAt(t, "tags/cas-locked-0"))
+			// someone on the rule's allow-list may
+			require.NoError(t, git_model.InsertProtectedTag(sys, &git_model.ProtectedTag{RepoID: repo.ID, NamePattern: "cas-allowed-*", AllowlistUserIDs: []int64{2}}))
+			patch(t, token, "tags/cas-allowed-1", "", parent, http.StatusCreated)
+			patch(t, token, "tags/cas-allowed-1", parent, "", http.StatusNoContent)
 		})
 
 		t.Run("refused refs and values", func(t *testing.T) {
@@ -162,8 +335,8 @@ func TestAPIGitRefCAS(t *testing.T) {
 		t.Run("branch protection", func(t *testing.T) {
 			patch(t, token, "heads/cas-locked", "", parent, http.StatusCreated)
 			patch(t, token, "heads/cas-ff", "", tip, http.StatusCreated)
-			require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "cas-locked"}, git_model.WhitelistOptions{}))
-			require.NoError(t, git_model.UpdateProtectBranch(t.Context(), repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "cas-ff", CanPush: true}, git_model.WhitelistOptions{}))
+			require.NoError(t, git_model.UpdateProtectBranch(sys, repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "cas-locked"}, git_model.WhitelistOptions{}))
+			require.NoError(t, git_model.UpdateProtectBranch(sys, repo, &git_model.ProtectedBranch{RepoID: repo.ID, RuleName: "cas-ff", CanPush: true}, git_model.WhitelistOptions{}))
 
 			patch(t, token, "heads/cas-locked", parent, tip, http.StatusForbidden)
 			patch(t, token, "heads/cas-locked", parent, "", http.StatusForbidden)
@@ -215,6 +388,92 @@ func TestAPIGitRefCAS(t *testing.T) {
 				require.NoError(t, err)
 			}()
 			patch(t, token, fmt.Sprintf("heads/%s", "cas-archived"), "", tip, http.StatusLocked)
+		})
+	})
+}
+
+// Organization, project and repository tokens change refs only with write, only in what they cover, and are the
+// recorded pusher; the repository is in a project.
+func TestAPIGitRefCASOwnedTokens(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, _ *url.URL) {
+		sys := audit_model.WithSystem(db.DefaultContext, "test")
+		org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+		group, err := repo_model.CreateRepoGroup(sys, org3, "cas-proj", "")
+		require.NoError(t, err)
+		other, err := repo_model.CreateRepoGroup(sys, org3, "cas-other", "")
+		require.NoError(t, err)
+		leaf, err := repo_service.CreateRepository(sys, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2}), org3, repo_service.CreateRepoOptions{
+			Name: "leaf", IsPrivate: true, Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID,
+		})
+		require.NoError(t, err)
+		gitRepo, err := gitrepo.OpenRepository(t.Context(), leaf)
+		require.NoError(t, err)
+		defer gitRepo.Close()
+		sha, err := gitRepo.GetBranchCommitID("main")
+		require.NoError(t, err)
+
+		patch := func(t *testing.T, token *auth_model.AccessToken, ref, oldSHA, newSHA string, status int) {
+			t.Helper()
+			req := NewRequestWithJSON(t, "PATCH", "/api/v1/repos/org3/cas-proj/leaf/-/git/refs/"+ref, &api.UpdateGitRefOption{OldSHA: oldSHA, NewSHA: newSHA}).AddTokenAuth(token.Token)
+			MakeRequest(t, req, status)
+		}
+		exists := func(ref string) bool {
+			_, err := gitRepo.GetRefCommitID("refs/" + ref)
+			return err == nil
+		}
+		write, read := auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeReadRepository
+
+		for name, owner := range map[string]struct {
+			typ              auth_model.AccessTokenOwnerType
+			ownerID, groupID int64
+		}{
+			"organization": {auth_model.AccessTokenOwnerOrg, org3.ID, 0},
+			"project":      {auth_model.AccessTokenOwnerProject, org3.ID, group.ID},
+			"repository":   {auth_model.AccessTokenOwnerRepo, leaf.ID, 0},
+		} {
+			t.Run(name, func(t *testing.T) {
+				branch, tag := "heads/cas-"+name, "tags/cas-tag-"+name
+				// without write the repository's code isn't there for a write, as for a job token; without the scope: 403
+				for status, token := range map[int]*auth_model.AccessToken{
+					http.StatusNotFound:  newOwnedAccessToken(t, owner.typ, owner.ownerID, owner.groupID, perm.AccessModeRead, write),
+					http.StatusForbidden: newOwnedAccessToken(t, owner.typ, owner.ownerID, owner.groupID, perm.AccessModeWrite, read),
+				} {
+					patch(t, token, branch, "", sha, status)
+					patch(t, token, tag, "", sha, status)
+					patch(t, token, "heads/main", sha, "", status)
+				}
+				assert.False(t, exists(branch))
+				assert.False(t, exists(tag))
+
+				writer := newOwnedAccessToken(t, owner.typ, owner.ownerID, owner.groupID, perm.AccessModeWrite, write)
+				since := auditSinceID(t)
+				patch(t, writer, branch, "", sha, http.StatusCreated)
+				patch(t, writer, tag, "", sha, http.StatusCreated)
+				assert.True(t, exists(branch))
+				assert.True(t, exists(tag))
+				var recorded []string
+				for _, e := range auditSince(t, since) {
+					if strings.HasSuffix(e.Action, ".created") && e.RepoID == leaf.ID {
+						recorded = append(recorded, e.Action)
+						assert.Equal(t, user_model.AccessTokenBotID(writer.ID), e.ActorID)
+						assert.Equal(t, writer.ID, e.CredentialID)
+						assert.Equal(t, group.ID, e.GroupID)
+					}
+				}
+				assert.Equal(t, []string{"repo.branch.created", "repo.tag.created"}, recorded)
+				pushed, err := git_model.GetBranch(t.Context(), leaf.ID, "cas-"+name)
+				require.NoError(t, err)
+				assert.Equal(t, user_model.AccessTokenBotID(writer.ID), pushed.PusherID)
+				patch(t, writer, branch, sha, "", http.StatusNoContent)
+				patch(t, writer, tag, sha, "", http.StatusNoContent)
+				assert.False(t, exists(branch))
+			})
+		}
+
+		t.Run("a token of another project", func(t *testing.T) {
+			foreign := newOwnedAccessToken(t, auth_model.AccessTokenOwnerProject, org3.ID, other.ID, perm.AccessModeWrite, write)
+			patch(t, foreign, "heads/cas-foreign", "", sha, http.StatusNotFound)
+			assert.False(t, exists("heads/cas-foreign"))
 		})
 	})
 }

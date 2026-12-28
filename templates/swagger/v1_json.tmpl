@@ -19317,7 +19317,7 @@
         }
       },
       "patch": {
-        "description": "The change is a push by the caller, so branch and tag protection, force-push rules (a move that is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing changes and the answer is 409 with the SHA it points at now.",
+        "description": "The change is a push by the caller, so branch and tag protection, force-push rules (a move that is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing changes and the answer is 409 with the SHA it points at now. A name that can't be used (reserved, a part starting with `-`, taken by a branch or tag of the same name) is a 422.",
         "consumes": [
           "application/json"
         ],

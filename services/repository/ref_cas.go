@@ -11,10 +11,12 @@ import (
 	"strings"
 
 	audit_model "forgejo.org/models/audit"
+	git_model "forgejo.org/models/git"
 	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/services/branchworkflow"
@@ -23,10 +25,11 @@ import (
 // ErrRefNotAllowed: only branches (refs/heads/) and tags (refs/tags/) can be changed, and no merge queue build.
 var ErrRefNotAllowed = errors.New("only refs/heads/* and refs/tags/* can be updated")
 
-// ErrRefInvalidSHA: a SHA is not a full object ID of the repository, the object is missing, or it is of the wrong type.
-type ErrRefInvalidSHA struct{ Reason string }
+// ErrRefInvalid: the ref name can't be used (reserved, a segment starting with "-", taken by a ref of the other
+// kind), or a SHA is not a full object ID of the repository, the object is missing or of the wrong type.
+type ErrRefInvalid struct{ Reason string }
 
-func (e ErrRefInvalidSHA) Error() string { return e.Reason }
+func (e ErrRefInvalid) Error() string { return e.Reason }
 
 // ErrRefMoved: the ref is not at the expected SHA; Current is its SHA now ("" = it doesn't exist).
 type ErrRefMoved struct{ Current string }
@@ -36,8 +39,15 @@ func (e ErrRefMoved) Error() string { return "the ref is not at the expected SHA
 // RefUpdateResult says what UpdateRefCAS did.
 type RefUpdateResult struct {
 	Created, Deleted bool
-	Type             string // the object type of the new SHA: commit or tag
+	SHA, Type        string // what the ref points at after the push, and that object's type: commit or tag
 }
+
+// Test seams of UpdateRefCAS: RefCASBeforePush runs after the checks of the ref's value, RefCASAfterPush gets the
+// push's error and returns the one to go on with.
+var (
+	RefCASBeforePush func()
+	RefCASAfterPush  func(err error) error
+)
 
 // UpdateRefCAS sets ref from oldSHA to newSHA ("" or the zero ID: absent, so oldSHA "" creates and newSHA "" deletes)
 // only while ref is at oldSHA. The change is a push of doer from the repository to itself, so the pre-receive hook
@@ -57,6 +67,10 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 	}
 	if short == "" || !git.IsValidRefPattern(ref) || refName.IsBranch() && pull_model.IsMergeQueueBranch(short) {
 		return nil, ErrRefNotAllowed
+	}
+	// hardening: no part of the name can be read as an option by git
+	if strings.HasPrefix(short, "-") || strings.Contains(short, "/-") {
+		return nil, ErrRefInvalid{Reason: "no part of the ref name may start with \"-\""}
 	}
 
 	ctx, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, repo, gitRepo)
@@ -78,7 +92,7 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 			return "", nil
 		}
 		if len(sha) != objectFormat.FullLength() || !objectFormat.IsValid(sha) {
-			return "", ErrRefInvalidSHA{Reason: name + " is not a full " + objectFormat.Name() + " object ID"}
+			return "", ErrRefInvalid{Reason: name + " is not a full " + objectFormat.Name() + " object ID"}
 		}
 		return sha, nil
 	}
@@ -89,7 +103,7 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		return nil, err
 	}
 	if oldSHA == newSHA {
-		return nil, ErrRefInvalidSHA{Reason: "old_sha and new_sha are the same"}
+		return nil, ErrRefInvalid{Reason: "old_sha and new_sha are the same"}
 	}
 	var newType string
 	if newSHA != "" {
@@ -99,12 +113,12 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		}
 		typ, err := gitRepo.GetTagType(id)
 		if git.IsErrNotExist(err) {
-			return nil, ErrRefInvalidSHA{Reason: "new_sha does not exist in the repository"}
+			return nil, ErrRefInvalid{Reason: "new_sha does not exist in the repository"}
 		} else if err != nil {
 			return nil, err
 		}
 		if typ != "commit" && (refName.IsBranch() || typ != "tag") {
-			return nil, ErrRefInvalidSHA{Reason: "new_sha is a " + typ + ", not a commit"}
+			return nil, ErrRefInvalid{Reason: "new_sha is a " + typ + ", not a commit"}
 		}
 		newType = typ
 	}
@@ -116,14 +130,29 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 	if current != oldSHA {
 		return nil, ErrRefMoved{Current: current}
 	}
-	if oldSHA == "" && refName.IsBranch() {
+	if RefCASBeforePush != nil {
+		RefCASBeforePush()
+	}
+	switch {
+	case oldSHA != "":
+	case refName.IsBranch():
 		// what CreateNewBranchFromCommit checks before its push: names that clash with other refs, branch naming
-		if err := checkBranchName(ctx, repo, short); err != nil {
+		if err := checkBranchName(ctx, repo, short); git_model.IsErrBranchAlreadyExists(err) {
+			// created since the check above
+			if current, err = refValue(ctx, repo, ref); err != nil {
+				return nil, err
+			}
+			return nil, ErrRefMoved{Current: current}
+		} else if err != nil {
 			return nil, err
 		}
 		if _, err := branchworkflow.CheckNewBranch(ctx, repo, doer.ID, false, short); err != nil {
 			return nil, err
 		}
+	case git.IsReservedRefName(short):
+		return nil, ErrRefInvalid{Reason: "the tag name is reserved"}
+	case gitRepo.IsBranchExist(short):
+		return nil, ErrRefInvalid{Reason: "a branch with the same name exists"}
 	}
 
 	env := repo_module.PushingEnvironment(ctx, doer, repo)
@@ -138,26 +167,41 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		AddOptionFormat("--force-with-lease=%s", ref+":"+oldSHA).
 		AddDashesAndList(repo.RepoPath(), newSHA+":"+ref).
 		Run(&git.RunOpts{Env: env, Dir: repo.RepoPath(), Stdout: &outBuf, Stderr: &errBuf})
+	if RefCASAfterPush != nil {
+		err = RefCASAfterPush(err)
+	}
 	stdout, stderr := outBuf.String(), errBuf.String()
 	upToDate := err == nil && strings.Contains("\n"+stdout, "\n=\t")
+	current, readErr := refValue(ctx, repo, ref)
 	if err != nil || upToDate {
-		current, err2 := refValue(ctx, repo, ref)
-		if err2 != nil {
-			return nil, err2
+		if readErr != nil {
+			return nil, readErr
 		}
-		if current != oldSHA || upToDate {
-			return nil, ErrRefMoved{Current: current}
+		// a push git didn't report as rejected that left the ref at the new value was applied, whatever failed after
+		if err == nil || current != newSHA || strings.Contains("\n"+stdout, "\n!\t") {
+			if current != oldSHA || upToDate {
+				return nil, ErrRefMoved{Current: current}
+			}
+			if strings.Contains(stdout, "[remote rejected]") {
+				rejected := &git.ErrPushRejected{StdOut: stdout, StdErr: stderr, Err: err}
+				rejected.GenerateMessage()
+				return nil, rejected
+			}
+			return nil, fmt.Errorf("push: %w - %s", err, stderr)
 		}
-		if strings.Contains(stdout, "[remote rejected]") {
-			rejected := &git.ErrPushRejected{StdOut: stdout, StdErr: stderr, Err: err}
-			rejected.GenerateMessage()
-			return nil, rejected
-		}
-		return nil, fmt.Errorf("push: %w - %s", err, stderr)
+		log.Warn("UpdateRefCAS: %s of %-v was set to %q, but the push failed afterwards: %v - %s", ref, repo, newSHA, err, stderr)
 	}
 
 	// After the push: in a transaction around it, the hooks' writes would wait for this one's lock (SQLite).
-	res := &RefUpdateResult{Created: oldSHA == "", Deleted: newSHA == "", Type: newType}
+	res := &RefUpdateResult{Created: oldSHA == "", Deleted: newSHA == "", SHA: newSHA, Type: newType}
+	// the answer says what the repository holds now
+	if readErr == nil && current != "" && current != newSHA && newSHA != "" {
+		if id, err := git.NewIDFromString(current); err == nil {
+			if typ, err := gitRepo.GetTagType(id); err == nil {
+				res.SHA, res.Type = current, typ
+			}
+		}
+	}
 	kind := "branch"
 	if refName.IsTag() {
 		kind = "tag"
@@ -187,7 +231,8 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		}
 	}
 	if err := repo_model.RecordRepoTarget(ctx, repo, ev); err != nil {
-		return nil, fmt.Errorf("the ref was updated, but its audit entry failed: %w", err)
+		// the push is done and can't be taken back: an error here would make the caller repeat it
+		log.Error("UpdateRefCAS: %s of %-v was updated, but its audit entry failed: %v", ref, repo, err)
 	}
 	return res, nil
 }
