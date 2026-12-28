@@ -65,3 +65,24 @@ func TestIsScopelessToken(t *testing.T) {
 		assert.False(t, IsScopelessToken(&limitResult{scope: none, cred: typ}), typ)
 	}
 }
+
+// A login token carries only the scope, so it is made only when that keeps the credential's repository limit.
+func TestCarriesRepoLimit(t *testing.T) {
+	none := optional.None[auth_model.AccessTokenScope]()
+	scope := optional.Some[auth_model.AccessTokenScope]
+	for name, tc := range map[string]struct {
+		result  limitResult
+		carries bool
+	}{
+		"password":                                    {limitResult{scope: none}, true},
+		"token of every repository":                   {limitResult{scope: scope("write:package"), reducer: &authz.AllAccessAuthorizationReducer{}}, true},
+		"public-only token":                           {limitResult{scope: scope("public-only,write:package"), reducer: &authz.PublicReposAuthorizationReducer{}}, true},
+		"public-only login token":                     {limitResult{scope: scope("public-only,write:package")}, true},
+		"public reducer alone":                        {limitResult{scope: none, reducer: &authz.PublicReposAuthorizationReducer{}}, false},
+		"public reducer, a scope without public-only": {limitResult{scope: scope("write:package"), reducer: &authz.PublicReposAuthorizationReducer{}}, false},
+		"selected repositories":                       {limitResult{scope: scope("write:package"), reducer: &authz.SpecificReposAuthorizationReducer{}}, false},
+		"a scope that can't be parsed":                {limitResult{scope: scope("no-such-scope"), reducer: &authz.AllAccessAuthorizationReducer{}}, false},
+	} {
+		assert.Equal(t, tc.carries, CarriesRepoLimit(&tc.result), name)
+	}
+}

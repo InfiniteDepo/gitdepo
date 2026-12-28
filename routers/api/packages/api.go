@@ -98,7 +98,7 @@ func reqPackageAccessScope(accessMode perm.AccessMode, writeScope auth_model.Acc
 		case limit == packages_service.RepoLimitNoAccess:
 			ctx.Error(http.StatusForbidden, "reqToken", "token is limited to selected repositories")
 			return
-		case limit == packages_service.RepoLimitPublicOnly && (accessMode > perm.AccessModeRead || ctx.Package.Owner.Visibility.IsPrivate()):
+		case limit == packages_service.RepoLimitPublicOnly && (accessMode > perm.AccessModeRead || !ctx.Package.Owner.Visibility.IsPublic()):
 			ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to reading public packages")
 			return
 		}

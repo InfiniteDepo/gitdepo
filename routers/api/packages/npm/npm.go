@@ -249,10 +249,11 @@ func UploadPackage(ctx *context.Context) {
 	}
 
 	if repo != nil {
-		// link only a package without a link, with the checks of the link API (same owner, packages write)
+		// link only a package without a link, with the checks of the link API (same owner, packages write). No reducer:
+		// the route's gate (reqPackageAccess) lets only a credential without a repository limit write.
 		p, err := packages_model.GetPackageByID(ctx, pv.PackageID)
 		if err == nil && p.RepoID == 0 {
-			err = packages_service.LinkToRepository(ctx, p, repo, ctx.Doer)
+			err = packages_service.LinkToRepository(ctx, p, repo, ctx.Doer, nil)
 		}
 		if err != nil && !errors.Is(err, util.ErrPermissionDenied) && !errors.Is(err, util.ErrInvalidArgument) {
 			apiError(ctx, http.StatusInternalServerError, err)

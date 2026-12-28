@@ -4,6 +4,7 @@
 package packages
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
+	"forgejo.org/models/db"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/httplib"
 	"forgejo.org/modules/log"
@@ -52,6 +54,20 @@ func CredentialRepoLimit(ar auth.AuthenticationResult) RepoLimit {
 		return RepoLimitPublicOnly
 	}
 	return RepoLimitNoAccess
+}
+
+// CarriesRepoLimit reports whether a login token made from the credential keeps its repository limit: the token
+// carries only the scope, so the credential has no limit or its scope names public-only.
+func CarriesRepoLimit(ar auth.AuthenticationResult) bool {
+	switch CredentialRepoLimit(ar) {
+	case RepoLimitNone:
+		return true
+	case RepoLimitPublicOnly:
+		has, scope := ar.Scope().Get()
+		publicOnly, err := scope.PublicOnly()
+		return has && err == nil && publicOnly
+	}
+	return false
 }
 
 // IsScopelessToken reports a token credential (or a login token made from one) that names no scope at all. Every
@@ -140,12 +156,13 @@ func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenSc
 	return c.UserID, c.Scope, c.Cred, c.Rotated, nil
 }
 
-// TokenBotRefusal tells why a package JWT resolved to u may no longer be used, nil if it may. For an access token
+// LoginTokenRefusal tells why a package JWT resolved to u may no longer be used, nil if it may. For an access token
 // identity its token must still be usable (a JWT outlives a disable), be the secret the JWT was minted from (rotated
-// is the JWT's rotation claim) and allow the client's address (a JWT travels).
-func TokenBotRefusal(req *http.Request, u *user_model.User, rotated timeutil.TimeStamp) error {
+// is the JWT's rotation claim) and allow the client's address (a JWT travels). Any other JWT doesn't outlive the
+// credential it was minted with (cred, its credential claim): see sourceRefusal.
+func LoginTokenRefusal(req *http.Request, u *user_model.User, cred string, rotated timeutil.TimeStamp) error {
 	if !u.IsAccessTokenBot() {
-		return nil
+		return sourceRefusal(req.Context(), u, cred)
 	}
 	t := u.BotToken
 	switch {
@@ -157,6 +174,33 @@ func TokenBotRefusal(req *http.Request, u *user_model.User, rotated timeutil.Tim
 		return errors.New("access token rotated")
 	case !t.AllowsIP(httplib.ClientIP(req)):
 		return auth.ErrAccessTokenIPNotAllowed{TokenRef: t.Ref()}
+	}
+	return nil
+}
+
+// sourceRefusal is the one lookup of the credential a user's login token was minted with: a personal access token, an
+// OAuth2 grant or an authorized integration (unexpired) must still be there. None of them records when it last
+// changed, and a JWT without the claim, or made with another kind of credential, has nothing to look up.
+func sourceRefusal(ctx context.Context, u *user_model.User, claim string) error {
+	cred := audit_model.CredentialFromClaim(claim, u.ID)
+	var has bool
+	var err error
+	switch cred.Type {
+	case audit_model.CredentialAccessToken:
+		has, err = db.GetEngine(ctx).Where("id = ? AND uid = ?", cred.ID, u.ID).Exist(&auth_model.AccessToken{})
+	case audit_model.CredentialOAuth2Grant:
+		has, err = db.GetEngine(ctx).Where("id = ? AND user_id = ?", cred.ID, u.ID).Exist(&auth_model.OAuth2Grant{})
+	case audit_model.CredentialAuthorizedIntegration:
+		ai := &auth_model.AuthorizedIntegration{}
+		has, err = db.GetEngine(ctx).Where("id = ? AND user_id = ?", cred.ID, u.ID).Get(ai)
+		has = has && !ai.IsExpired()
+	default:
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("credential of the login token: %w", err)
+	} else if !has {
+		return fmt.Errorf("the %s the login token was made with is gone", cred.Type)
 	}
 	return nil
 }

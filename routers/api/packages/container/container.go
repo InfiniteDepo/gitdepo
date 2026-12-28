@@ -157,10 +157,8 @@ func Authenticate(ctx *context.Context) {
 	}
 
 	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
-	// scope at all, so none is made; nor from a credential whose repository limit leaves no package access, since the
-	// token couldn't carry that limit.
-	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" ||
-		packages_service.CredentialRepoLimit(ctx.Authentication) == packages_service.RepoLimitNoAccess {
+	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry.
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || !packages_service.CarriesRepoLimit(ctx.Authentication) {
 		APIUnauthorizedError(ctx)
 		return
 	}
