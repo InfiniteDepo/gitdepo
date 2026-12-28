@@ -4,6 +4,7 @@
 - [`branding.md`](branding.md): every place the rename from Forgejo touches, and how to keep it across upstream merges.
 - [`design-tokens.md`](design-tokens.md): the company design tokens and themes.
 - [`actions-projects.md`](actions-projects.md): secrets, variables, context names and OIDC claims for repositories in projects.
+- [`actions-secure-files.md`](actions-secure-files.md): files jobs download with their token, the `secure-files` job token permission, quotas and what is masked in logs.
 - [`actions-test-results.md`](actions-test-results.md): uploading JUnit test results from a job, the Tests tab of a run, flaky tests and test history.
 - [`actions-id-tokens.md`](actions-id-tokens.md): Actions ID token claims (`ref_protected`, `jti`), the recommended lifetime and rotating the signing key.
 - [`actions-sticky-runners.md`](actions-sticky-runners.md): `sticky:` jobs that stay on one runner per run, and what happens when it is lost.

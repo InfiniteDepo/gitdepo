@@ -49,6 +49,10 @@ var Actions = map[string]string{
 	"org.actions_env_variable.deleted":         CategoryOrg,
 	"org.actions_env_variable.updated":         CategoryOrg,
 	"org.actions_secret.created":               CategoryOrg,
+	"org.actions_secure_file.created":          CategoryOrg,
+	"org.actions_secure_file.updated":          CategoryOrg,
+	"org.actions_secure_file.deleted":          CategoryOrg,
+	"org.actions_secure_file.downloaded":       CategoryOrg,
 	"org.actions_secret.deleted":               CategoryOrg,
 	"org.actions_secret.updated":               CategoryOrg,
 	"org.actions_variable.created":             CategoryOrg,
@@ -84,6 +88,11 @@ var Actions = map[string]string{
 	"repo.actions_runs.cleaned":                CategoryRepo,
 	"repo.actions_runs.deleted_old":            CategoryRepo,
 	"repo.actions_secret.created":              CategoryRepo,
+	"repo.actions_secure_file.created":         CategoryRepo,
+	"repo.actions_secure_file.updated":         CategoryRepo,
+	"repo.actions_secure_file.deleted":         CategoryRepo,
+	"repo.actions_secure_file.downloaded":      CategoryRepo,
+	"repo.actions_secure_file.masked":          CategoryRepo,
 	"repo.actions_secret.deleted":              CategoryRepo,
 	"repo.actions_secret.updated":              CategoryRepo,
 	"repo.actions_variable.created":            CategoryRepo,
@@ -207,6 +216,10 @@ var Actions = map[string]string{
 	"activity.dependency_graph.connection_tested":   CategoryActivity,
 	"activity.dependency_graph.searched":            CategoryActivity,
 	"activity.dependency_graph.searched.aggregated": CategoryActivity,
+
+	// downloads by jobs, aggregated per file and job
+	"org.actions_secure_file.downloaded.aggregated":  CategoryOrg,
+	"repo.actions_secure_file.downloaded.aggregated": CategoryRepo,
 
 	"audit.chain.started":    CategoryAudit,
 	"audit.exported":         CategoryAudit,
