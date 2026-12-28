@@ -131,18 +131,18 @@ func CreateAuthorizationToken(ctx context.Context, u *user_model.User, scope aut
 	return tokenString, nil
 }
 
-// ParseAuthorizationToken returns the user ID, scope, credential claim and rotation claim (see LoginTokenRefusal) of
-// the request's package token; the user ID is 0 without one.
-func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenScope, string, timeutil.TimeStamp, error) {
+// ParseAuthorizationToken returns the user ID, scope, credential claim, rotation claim (see LoginTokenRefusal) and
+// expiry of the request's package token; the user ID is 0 without one.
+func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenScope, string, timeutil.TimeStamp, timeutil.TimeStamp, error) {
 	h := req.Header.Get("Authorization")
 	if h == "" {
-		return 0, "", "", 0, nil
+		return 0, "", "", 0, 0, nil
 	}
 
 	parts := strings.SplitN(h, " ", 2)
 	if len(parts) != 2 {
 		log.Error("split token failed: %s", h)
-		return 0, "", "", 0, errors.New("split token failed")
+		return 0, "", "", 0, 0, errors.New("split token failed")
 	}
 
 	token, err := jwt.ParseWithClaims(parts[1], &packageClaims{}, func(t *jwt.Token) (any, error) {
@@ -152,15 +152,19 @@ func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenSc
 		return setting.GetGeneralTokenSigningSecret(), nil
 	})
 	if err != nil {
-		return 0, "", "", 0, err
+		return 0, "", "", 0, 0, err
 	}
 
 	c, ok := token.Claims.(*packageClaims)
 	if !token.Valid || !ok {
-		return 0, "", "", 0, errors.New("invalid token claim")
+		return 0, "", "", 0, 0, errors.New("invalid token claim")
 	}
 
-	return c.UserID, c.Scope, c.Cred, c.Rotated, nil
+	var expires timeutil.TimeStamp
+	if c.ExpiresAt != nil {
+		expires = timeutil.TimeStamp(c.ExpiresAt.Unix())
+	}
+	return c.UserID, c.Scope, c.Cred, c.Rotated, expires, nil
 }
 
 // LoginTokenRefusal tells why a package JWT resolved to u may no longer be used, nil if it may. For an access token

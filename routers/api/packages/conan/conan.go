@@ -118,11 +118,10 @@ func Authenticate(ctx *context.Context) {
 	}
 
 	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
-	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry, nor from
-	// a login token, which would then outlive itself. The limit itself is checked by the route's gate
+	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry. One made
+	// with a login token ends when that one does (its ExpiresAt). The limit itself is checked by the route's gate
 	// (reqPackageAccess), which every route of this registry relies on.
-	_, renewal := ctx.Authentication.(*conanAuthenticationResult)
-	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || renewal || !packages_service.CarriesRepoLimit(ctx.Authentication) {
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || !packages_service.CarriesRepoLimit(ctx.Authentication) {
 		apiError(ctx, http.StatusUnauthorized, nil)
 		return
 	}

@@ -19,6 +19,7 @@ import (
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -27,6 +28,7 @@ import (
 	packages_service "forgejo.org/services/packages"
 	"forgejo.org/tests"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -353,11 +355,25 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 				loginToken := l.mint(t, token)
 				works(t, loginToken, true)
 
-				// a login token isn't renewed with itself, which would let it outlive what it was made with
-				MakeRequest(t, l.renew(loginToken), http.StatusUnauthorized)
-
 				row, err := auth_model.GetAccessTokenBySHA(db.DefaultContext, token)
 				require.NoError(t, err)
+
+				// a login token made with a login token ends when that one does
+				ends := timeutil.TimeStamp(time.Now().Add(time.Hour).Unix())
+				short, err := packages_service.CreateAuthorizationToken(ctx, user, auth_model.AccessTokenScopeReadPackage, optional.Some(ends),
+					audit_model.Credential{Type: audit_model.CredentialAccessToken, ID: row.ID, OwnerID: user.ID})
+				require.NoError(t, err)
+				renewed := strings.TrimSpace(MakeRequest(t, l.renew(short), http.StatusOK).Body.String())
+				if strings.HasPrefix(renewed, "{") {
+					var body struct{ Token string }
+					require.NoError(t, json.Unmarshal([]byte(renewed), &body))
+					renewed = body.Token
+				}
+				claims := jwt.RegisteredClaims{}
+				_, _, err = jwt.NewParser().ParseUnverified(renewed, &claims)
+				require.NoError(t, err)
+				assert.Equal(t, ends.AsTime().Unix(), claims.ExpiresAt.Unix())
+				works(t, renewed, true)
 
 				// regenerated: what was made before ends, what is made with the new secret works
 				fresh, err := auth_model.RegenerateAccessTokenByID(ctx, row.ID, user.ID)
