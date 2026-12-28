@@ -18,6 +18,7 @@ func TestMain(m *testing.M) {
 			"user.yml",
 			"email_address.yml",
 			"repository.yml",
+			"x509_trust_anchor.yml",
 			"org_deploy_key.yml",
 			"org_deploy_key_repo.yml",
 		},

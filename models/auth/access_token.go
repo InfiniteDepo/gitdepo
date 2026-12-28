@@ -405,8 +405,10 @@ func RegenerateAccessTokenByID(ctx context.Context, id, userID int64) (*AccessTo
 
 		// Reset the creation time, token is unused
 		t.UpdatedUnix = timeutil.TimeStampNow()
+		// what was made with the old secret (a package login token) ends with it
+		t.RotatedUnix = max(t.UpdatedUnix, t.RotatedUnix+1)
 
-		if _, err := db.GetEngine(ctx).ID(t.ID).Cols("token_salt", "token", "token_hash", "token_last_eight", "updated_unix").NoAutoTime().Update(t); err != nil {
+		if _, err := db.GetEngine(ctx).ID(t.ID).Cols("token_salt", "token", "token_hash", "token_last_eight", "updated_unix", "rotated_unix").NoAutoTime().Update(t); err != nil {
 			return err
 		}
 		return recordAccessToken(ctx, "regenerated", t, map[string]any{"name": t.Name})

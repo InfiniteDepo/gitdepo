@@ -269,7 +269,7 @@ func LinkPackage(ctx *context.APIContext) {
 	// a missing and a hidden repository answer the same plain 404
 	if err == nil {
 		var perms access_model.Permission
-		if perms, err = access_model.GetUserRepoPermission(ctx, repo, ctx.Doer()); err == nil && !perms.HasAccess() {
+		if perms, err = access_model.GetUserRepoPermissionWithReducer(ctx, repo, ctx.Doer(), ctx.Reducer()); err == nil && !perms.HasAccess() {
 			err = util.ErrNotExist
 		}
 	}
@@ -281,7 +281,7 @@ func LinkPackage(ctx *context.APIContext) {
 		return
 	}
 
-	err = packages_service.LinkToRepository(ctx, pkg, repo, ctx.Doer())
+	err = packages_service.LinkToRepository(ctx, pkg, repo, ctx.Doer(), ctx.Reducer())
 	if err != nil {
 		switch {
 		case errors.Is(err, util.ErrInvalidArgument):

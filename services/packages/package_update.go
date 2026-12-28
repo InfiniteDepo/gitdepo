@@ -15,9 +15,12 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/authz"
 )
 
-func LinkToRepository(ctx context.Context, pkg *packages_model.Package, repo *repo_model.Repository, doer *user_model.User) error {
+// LinkToRepository links pkg to repo as doer, whose credential's reducer (nil for none) limits the repositories it
+// reaches.
+func LinkToRepository(ctx context.Context, pkg *packages_model.Package, repo *repo_model.Repository, doer *user_model.User, reducer authz.AuthorizationReducer) error {
 	if pkg.OwnerID != repo.OwnerID {
 		return util.ErrPermissionDenied
 	}
@@ -25,7 +28,10 @@ func LinkToRepository(ctx context.Context, pkg *packages_model.Package, repo *re
 		return util.ErrInvalidArgument
 	}
 
-	perms, err := access_model.GetUserRepoPermission(ctx, repo, doer)
+	if reducer == nil {
+		reducer = &authz.AllAccessAuthorizationReducer{}
+	}
+	perms, err := access_model.GetUserRepoPermissionWithReducer(ctx, repo, doer, reducer)
 	if err != nil {
 		return fmt.Errorf("error getting permissions for user %d on repository %d: %w", doer.ID, repo.ID, err)
 	}
