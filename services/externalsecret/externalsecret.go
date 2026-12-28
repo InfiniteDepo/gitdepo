@@ -46,7 +46,7 @@ var reasonText = map[string]string{
 	ReasonTimeout:    "the store did not answer in time",
 	ReasonBlocked:    "the outbound host policy refuses the address",
 	ReasonTooLarge:   "the value is larger than 64 KiB",
-	ReasonBusy:       "too many secrets of this owner are being read at once; run the job again",
+	ReasonBusy:       "too many secrets of this owner were being read for too long; run the job again",
 	ReasonValue:      `its value is not a JSON object with "username" and "password"`,
 	ReasonError:      "the store could not be read",
 }
@@ -76,29 +76,44 @@ func Retryable(err error) bool {
 }
 
 // MaxConcurrentPerOwner is how many references of one owner (organization or user) are read from a store at a time,
-// over all tasks. One more fails at once as ReasonBusy: a slow vault of one owner never holds up the jobs of another.
+// over all tasks: a slow vault of one owner never holds up the jobs of another. One more waits for a slot.
 var MaxConcurrentPerOwner = 4
+
+type ownerSlot struct {
+	slots   chan struct{}
+	waiting int // the resolutions that hold or wait for a slot
+}
 
 var (
 	ownerSlotsMu sync.Mutex
-	ownerSlots   = map[int64]int{}
+	ownerSlots   = map[int64]*ownerSlot{}
 )
 
-// acquireOwner takes one of the owner's slots, or reports that none is free; release gives it back.
-func acquireOwner(ownerID int64) (release func(), ok bool) {
+// acquireOwner takes one of the owner's slots, waiting for one until ctx is done (then ok is false); release gives it
+// back.
+func acquireOwner(ctx context.Context, ownerID int64) (release func(), ok bool) {
 	ownerSlotsMu.Lock()
-	defer ownerSlotsMu.Unlock()
-	if ownerSlots[ownerID] >= MaxConcurrentPerOwner {
-		return nil, false
+	o := ownerSlots[ownerID]
+	if o == nil {
+		o = &ownerSlot{slots: make(chan struct{}, MaxConcurrentPerOwner)}
+		ownerSlots[ownerID] = o
 	}
-	ownerSlots[ownerID]++
-	return func() {
+	o.waiting++
+	ownerSlotsMu.Unlock()
+	leave := func() {
 		ownerSlotsMu.Lock()
 		defer ownerSlotsMu.Unlock()
-		if ownerSlots[ownerID]--; ownerSlots[ownerID] == 0 {
+		if o.waiting--; o.waiting == 0 {
 			delete(ownerSlots, ownerID)
 		}
-	}, true
+	}
+	select {
+	case o.slots <- struct{}{}:
+		return func() { <-o.slots; leave() }, true
+	case <-ctx.Done():
+		leave()
+		return nil, false
+	}
 }
 
 // Resolved is the value of a reference and the version it was read at.
@@ -151,18 +166,24 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	if p == nil {
 		return Resolved{}, fail(ReasonConnection)
 	}
+	// the wait for a slot of the owner and the request share the time that is left: the session's, else one request's
 	deadline := time.Now().Add(RequestTimeout)
-	if !s.Deadline.IsZero() && s.Deadline.Before(deadline) {
+	if !s.Deadline.IsZero() {
 		if !s.Deadline.After(time.Now()) {
 			return Resolved{}, fail(ReasonTimeout)
 		}
 		deadline = s.Deadline
 	}
-	release, ok := acquireOwner(scope.OwnerID)
+	wait, cancelWait := context.WithDeadline(ctx, deadline)
+	release, ok := acquireOwner(wait, scope.OwnerID)
+	cancelWait()
 	if !ok {
 		return Resolved{}, fail(ReasonBusy)
 	}
 	defer release()
+	if d := time.Now().Add(RequestTimeout); d.Before(deadline) {
+		deadline = d
+	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	r, err := p.Resolve(ctx, s, ref)

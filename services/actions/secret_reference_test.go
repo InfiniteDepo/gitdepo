@@ -51,14 +51,9 @@ func TestSecretReferences(t *testing.T) {
 	require.NoError(t, err)
 	fake.Set("db-json", "", `{"user":"alice"}`)
 
-	// the fixture repository has no git data: the run's workflow file and branch state are set here
-	blob, protected := "blob1", false
-	defer test.MockVariableValue(&workflowStateOfRun, func(context.Context, *actions_model.ActionRun) (string, bool, error) {
-		return blob, protected, nil
-	})()
 	// tick ticks secret for the workflow file of the fixture runs and a job without an ID (jobs 600 and 611)
 	tick := func(t *testing.T, secretID int64) *secret_model.ReferenceTick {
-		tk := &secret_model.ReferenceTick{RepoID: 63, WorkflowPath: ".forgejo/workflows/running.yaml", SecretID: secretID, TickedBlob: "blob1", TickedBy: 2}
+		tk := &secret_model.ReferenceTick{RepoID: 63, WorkflowPath: ".forgejo/workflows/running.yaml", SecretID: secretID, TickedBy: 2}
 		require.NoError(t, db.Insert(ctx, tk))
 		return tk
 	}
@@ -131,9 +126,9 @@ func TestSecretReferences(t *testing.T) {
 		assert.Equal(t, map[string]string{"SECRET_1": "the sky is blue", "DB": ""}, withoutTokens(secrets))
 		assert.Empty(t, fake.Gets(), "the store is not asked")
 		log := logOf(t, task)
-		assert.Contains(t, log, NotReleasedNotice)
+		assert.Equal(t, NotReleasedNotice(1)+"\n", log)
+		assert.Contains(t, log, "not released to this job: 1.")
 		assert.NotContains(t, log, "DB")
-		assert.NotContains(t, NotReleasedNotice, "DB")
 		assert.Empty(t, resolutions(t, audit_model.ResultSuccess))
 	})
 
@@ -150,35 +145,11 @@ func TestSecretReferences(t *testing.T) {
 			require.Empty(t, msg)
 			return secrets["DB"]
 		}
-		stored := func(t *testing.T) *secret_model.ReferenceTick {
-			return unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: refTick.ID})
-		}
-		defer func() { blob, protected = "blob1", false }()
-
-		assert.Equal(t, "hunter2", get(t, 600), "the ticked workflow file, outside a protected branch")
-		assert.Empty(t, stored(t).ProtectedBlob)
-
-		blob = "blob2"
-		assert.Empty(t, get(t, 600), "an edited workflow file, outside a protected branch")
-
-		protected = true
-		assert.Equal(t, "hunter2", get(t, 600), "an edited workflow file on a protected branch")
-		assert.Equal(t, "blob2", stored(t).ProtectedBlob, "and it is noted")
-		assert.Equal(t, "blob1", stored(t).TickedBlob)
-
-		protected = false
-		assert.Equal(t, "hunter2", get(t, 600), "the file that reached a protected branch, outside one")
-		blob = "blob1"
-		assert.Equal(t, "hunter2", get(t, 600), "the ticked file still")
-		blob = "blob3"
-		assert.Empty(t, get(t, 600))
-		blob = ""
-		protected = true
-		assert.Empty(t, get(t, 600), "a workflow file that can't be found")
+		// the fixture repository has no git data: a ticked job gets the value whatever its ref and workflow file are
+		assert.Equal(t, "hunter2", get(t, 600), "a ticked job")
 
 		// jobs 602 and 604 are runs of a pull request from a fork (pull_request_target and pull_request)
-		blob = "blob1"
-		assert.Empty(t, get(t, 602), "a pull request from a fork, even on a protected branch with the ticked file")
+		assert.Empty(t, get(t, 602), "a pull request from a fork, even of a ticked job")
 		assert.Empty(t, get(t, 604))
 
 		// a tick for another job of the same file doesn't count
@@ -275,14 +246,14 @@ __metadata:
 	t.Run("The references of a fetch request share a time budget", func(t *testing.T) {
 		defer test.MockVariableValue(&ResolveBudget, 0)()
 		_, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: the store did not answer in time.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it.", msg)
 
 		// a request's deadline is set once: a later task of the same request gets what is left of it, not a new one
 		rctx := WithResolveDeadline(ctx)
 		ResolveBudget = time.Hour
 		assert.True(t, ResolveDeadlinePassed(WithResolveDeadline(rctx)))
 		_, msg = resolveSecretReferences(rctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: the store did not answer in time.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it.", msg)
 		assert.False(t, ResolveDeadlinePassed(WithResolveDeadline(ctx)))
 	})
 
@@ -290,7 +261,8 @@ __metadata:
 		require.NoError(t, secret_model.DeleteGrant(ctx, g.ID))
 		secrets, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
 		assert.Nil(t, secrets)
-		assert.Equal(t, "The secret DB could not be read from Azure Key Vault: no grant allows this reference here (it may have been revoked).", msg)
+		assert.Equal(t, "Key vault secret 1 of this job could not be read: no grant allows this reference here (it may have been revoked). The audit log names it.", msg)
+		assert.NotContains(t, msg, "DB", "the log of a private repository names no secret either: it can be made public")
 		entries := resolutions(t, audit_model.ResultFailure)
 		require.NotEmpty(t, entries)
 		assert.Contains(t, entries[len(entries)-1].Data, `"reason":"no_grant"`)
@@ -305,7 +277,7 @@ func TestFailTaskForSecretAfterCancel(t *testing.T) {
 	task.LogFilename, task.LogSize, task.LogLength, task.LogIndexes = "fail-after-cancel.log", 0, 0, nil // the fixture's log file doesn't exist
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, failTaskForSecret(ctx, task, "The secret DB could not be read from Azure Key Vault: the store did not answer in time."))
+	require.NoError(t, failTaskForSecret(ctx, task, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it."))
 	task = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
 	assert.Equal(t, actions_model.StatusFailure, task.Status)
 	assert.EqualValues(t, 1, task.LogLength)
@@ -341,4 +313,33 @@ func TestMayTickReference(t *testing.T) {
 	ok, err := MayTickReference(ctx, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}), repo, &secret_model.Secret{ID: 3, OwnerID: 999})
 	require.NoError(t, err)
 	assert.False(t, ok)
+}
+
+// A task reads one key vault file at a time, and each reference a few times at most.
+func TestReferenceDownloadLimit(t *testing.T) {
+	ctx := t.Context()
+	for range MaxReferenceDownloadsPerTask {
+		release, err := referenceDownload(ctx, 9001, 10)
+		require.NoError(t, err)
+		release()
+	}
+	_, err := referenceDownload(ctx, 9001, 10)
+	require.ErrorIs(t, err, ErrTooManyReferenceDownloads)
+
+	// another reference of the task, and another task, have their own count
+	release, err := referenceDownload(ctx, 9001, 11)
+	require.NoError(t, err)
+
+	// while that lookup runs, the task's next one waits, another task's doesn't
+	other, err := referenceDownload(ctx, 9002, 10)
+	require.NoError(t, err)
+	other()
+	wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	_, err = referenceDownload(wctx, 9001, 12)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	release()
+	release, err = referenceDownload(ctx, 9001, 12)
+	require.NoError(t, err)
+	release()
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -71,41 +72,54 @@ func getSecretsOfJobNamed(ctx context.Context, job *actions_model.ActionRunJob) 
 		return nil, err
 	}
 
-	jobSecrets, err := secret_model.FetchActionSecrets(ctx, job.Run.Repo.OwnerID, job.Run.Repo.GroupID, job.Run.RepoID)
+	// the environment's secrets first: a reference of the same name that they override is then not asked for
+	environmentSecrets, err := namedEnvironmentSecrets(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	jobSecrets, err := secret_model.FetchActionSecrets(secret_model.WithOverriddenNames(ctx, slices.Collect(maps.Keys(environmentSecrets))),
+		job.Run.Repo.OwnerID, job.Run.Repo.GroupID, job.Run.RepoID)
 	if err != nil {
 		// Don't return error details, just in case they contain confidential details and error reaches a user;
 		// FetchActionSecrets logs all errors to the server log.
 		return nil, errors.New("failure to fetch secrets")
 	}
-	return withEnvironmentSecrets(ctx, job, jobSecrets)
+	maps.Copy(jobSecrets, environmentSecrets)
+	return jobSecrets, nil
 }
 
 // withEnvironmentSecrets adds the secrets of the environment that released the job that its payload names, which win
-// over the others; a job of a fork pull request gets none (the early return above), a job of a reusable workflow gets
-// those of its own payload.
+// over the others; a job of a reusable workflow gets those of its own payload.
 func withEnvironmentSecrets(ctx context.Context, job *actions_model.ActionRunJob, secrets map[string]string) (map[string]string, error) {
+	environmentSecrets, err := namedEnvironmentSecrets(ctx, job)
+	if err != nil || len(environmentSecrets) == 0 {
+		return secrets, err
+	}
+	if secrets == nil {
+		secrets = make(map[string]string, len(environmentSecrets))
+	}
+	maps.Copy(secrets, environmentSecrets)
+	return secrets, nil
+}
+
+// namedEnvironmentSecrets returns the secrets of the environment that released the job that its payload names; a job
+// of a fork pull request gets none.
+func namedEnvironmentSecrets(ctx context.Context, job *actions_model.ActionRunJob) (map[string]string, error) {
 	if job.EnvironmentName == "" || isForkRun(job.Run) {
-		return secrets, nil
+		return map[string]string{}, nil
 	}
 	// Only the environment secrets the job's own payload reads by name: a job that can read secrets another way
 	// (toJSON(secrets), secrets[expr], secrets: inherit) gets none, so a step can't dump a secret it never names.
 	names, dynamic, err := actions_module.ReferencedSecrets(job.WorkflowPayload)
 	if err != nil || dynamic || len(names) == 0 {
-		return secrets, nil
+		return map[string]string{}, nil
 	}
 	environmentSecrets, err := getEnvironmentSecrets(ctx, job)
 	if err != nil {
 		return nil, err
 	}
-	if secrets == nil {
-		secrets = make(map[string]string, len(names))
-	}
-	for name, v := range environmentSecrets {
-		if slices.Contains(names, strings.ToUpper(name)) {
-			secrets[name] = v
-		}
-	}
-	return secrets, nil
+	maps.DeleteFunc(environmentSecrets, func(name, _ string) bool { return !slices.Contains(names, strings.ToUpper(name)) })
+	return environmentSecrets, nil
 }
 
 func getSecretsOfInnerWorkflowCall(ctx context.Context, job *actions_model.ActionRunJob) (map[string]string, error) {

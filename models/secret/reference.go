@@ -76,10 +76,12 @@ type AzureConnection struct {
 	UpdatedUnix  timeutil.TimeStamp `xorm:"updated NOT NULL"`
 }
 
-// ReferenceGrant says which secrets of a vault of a connection may be referenced where: OwnerID alone is an
-// organization (or user) with all its projects and repositories, OwnerID and GroupID a project with its repositories,
-// RepoID a repository, with the owner and project it had when the grant was made. Nothing can be referenced without
-// one, and a grant allows nothing once its repository or project has moved to another owner.
+// ReferenceGrant says which secrets of a vault of a connection may be referenced where, by the level of the secret
+// that refers to them: OwnerID alone is the secrets of an organization (or user) and of its projects, OwnerID and
+// GroupID those of a project, RepoID those of a repository (its environments' too), with the owner and project it had
+// when the grant was made. A grant to an organization or a project allows no reference of a repository: who administers
+// a repository makes and ticks its references, so only a grant to that repository lets them. Nothing can be referenced
+// without one, and a grant allows nothing once its repository or project has moved to another owner.
 type ReferenceGrant struct {
 	ID            int64
 	ConnectionID  int64              `xorm:"INDEX NOT NULL"`
@@ -103,11 +105,13 @@ func init() {
 // {org, project, 0}, a repository's {owner, project of the repository, repo}.
 type Scope struct{ OwnerID, GroupID, RepoID int64 }
 
-// Covers tells if the grant allows references at scope s.
+// Covers tells if the grant allows references of the level s.
 func (g *ReferenceGrant) Covers(s Scope) bool {
 	switch {
 	case g.RepoID != 0:
 		return s.RepoID == g.RepoID && s.OwnerID == g.OwnerID && s.GroupID == g.GroupID
+	case s.RepoID != 0:
+		return false
 	case g.GroupID != 0:
 		return s.OwnerID == g.OwnerID && s.GroupID == g.GroupID
 	default:
@@ -159,7 +163,7 @@ func FindGrantsCovering(ctx context.Context, s Scope) ([]*ReferenceGrant, error)
 }
 
 // CheckGrant returns ErrNoGrant unless a grant allows ref at s; it runs when the reference is made and again each
-// time it is resolved, since a grant can be revoked.
+// time it is resolved, since a grant can be revoked (and an older reference may have one of another level only).
 func CheckGrant(ctx context.Context, s Scope, ref *Reference) error {
 	grants, err := FindGrantsCovering(ctx, s)
 	if err != nil {
@@ -192,7 +196,8 @@ func InsertSecretReference(ctx context.Context, ownerID, groupID, repoID, enviro
 		ref.Type = ""
 	}
 	if ref.Provider != ProviderAzureKeyVault || !ValidVaultSecretName(ref.Name) || !ValidVaultVersion(ref.Version) ||
-		!slices.Contains([]string{"", TypeUsernamePassword, TypeSSHKey, TypeFile}, ref.Type) {
+		!slices.Contains([]string{"", TypeUsernamePassword, TypeSSHKey, TypeFile}, ref.Type) ||
+		ref.IsFile() && environmentID != 0 { // a download is not behind an environment's gate
 		return nil, ErrInvalidReference
 	}
 	if ownerID != 0 && repoID != 0 {
@@ -253,6 +258,7 @@ type (
 	pendingReferencesKey struct{}
 	resolverKey          struct{}
 	namesKey             struct{}
+	overriddenKey        struct{}
 )
 
 type referencedNames struct {
@@ -279,6 +285,25 @@ func WithReferencedNames(ctx context.Context, names []string, all bool) context.
 	return context.WithValue(ctx, namesKey{}, referencedNames{names, all})
 }
 
+// WithOverriddenNames returns a context in which FetchActionSecrets leaves out the secrets with these names (upper
+// case), which the caller sets itself (those of the job's environment): a reference among them is not asked for.
+func WithOverriddenNames(ctx context.Context, names []string) context.Context {
+	return context.WithValue(ctx, overriddenKey{}, names)
+}
+
+// valueNames returns the names of what a job gets of the secret; a reference that is only downloaded gives none.
+func (s *Secret) valueNames() []string {
+	switch {
+	case s.Reference == nil:
+		return []string{s.Name}
+	case s.Reference.IsFile():
+		return nil
+	case s.Reference.Type == TypeUsernamePassword:
+		return []string{s.Name + "_USERNAME", s.Name + "_PASSWORD"}
+	}
+	return []string{s.Name}
+}
+
 // addValue adds the value of a fetched secret to secrets: its decrypted data, or what its reference gives. A
 // reference the job doesn't name is left out, and so is one that is only delivered by download. A reference whose
 // Resolver gives "" (not released to the job) is empty.
@@ -291,12 +316,9 @@ func addValue(ctx context.Context, secrets map[string]string, s *Secret) error {
 		secrets[s.Name] = value
 		return nil
 	}
-	if s.Reference.IsFile() {
+	names := s.valueNames()
+	if len(names) == 0 {
 		return nil
-	}
-	names := []string{s.Name}
-	if s.Reference.Type == TypeUsernamePassword {
-		names = []string{s.Name + "_USERNAME", s.Name + "_PASSWORD"}
 	}
 	if n, ok := ctx.Value(namesKey{}).(referencedNames); ok && !n.all && !slices.ContainsFunc(names, func(name string) bool { return slices.Contains(n.names, name) }) {
 		return nil

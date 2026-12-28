@@ -13,6 +13,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/container"
 	"forgejo.org/modules/keying"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/timeutil"
@@ -385,10 +386,29 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 		return nil, err
 	}
 
-	for _, secret := range slices.Concat(ownerSecrets, groupSecrets, repoSecrets) {
-		if err := addValue(ctx, secrets, secret); err != nil {
-			log.Error("%v", err)
-			return nil, err
+	// the closest level first: a secret whose names a closer level (or the job's environment) already gave is left
+	// out, so a reference that is overridden is never asked for
+	overridden, _ := ctx.Value(overriddenKey{}).([]string)
+	taken := container.SetOf(overridden...)
+	for _, level := range [][]*Secret{repoSecrets, groupSecrets, ownerSecrets} {
+		for _, secret := range level {
+			names := secret.valueNames()
+			if !slices.ContainsFunc(names, func(name string) bool { return !taken.Contains(name) }) {
+				continue
+			}
+			values := map[string]string{}
+			if err := addValue(ctx, values, secret); err != nil {
+				log.Error("%v", err)
+				return nil, err
+			}
+			for _, name := range names {
+				if value, ok := values[name]; ok && !taken.Contains(name) {
+					secrets[name] = value
+				}
+			}
+		}
+		for _, secret := range level {
+			taken.AddMultiple(secret.valueNames()...)
 		}
 	}
 

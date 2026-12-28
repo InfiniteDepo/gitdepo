@@ -27,7 +27,7 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	//   none, and so does a job whose <code>permissions:</code> don't grant <code>secure-files: read</code>.
 	//   Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault
 	//   secret with the type <code>file</code> or <code>ssh_key</code> is downloaded by its name in the same way, if
-	//   it is ticked for the job.
+	//   it is ticked for the job; one job gets each of them a few times at most, so keep the file.
 	// produces:
 	// - application/octet-stream
 	// parameters:
@@ -45,6 +45,8 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "429":
+	//     description: the job has downloaded this secret reference too often
 	//   "502":
 	//     description: the key vault of a secret reference could not be read
 	//   "503":
@@ -70,6 +72,9 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	switch {
 	case errors.Is(err, actions_service.ErrNoSecureFiles), errors.Is(err, actions_service.ErrReferenceNotReleased):
 		ctx.Error(http.StatusForbidden, "", err)
+		return
+	case errors.Is(err, actions_service.ErrTooManyReferenceDownloads):
+		ctx.Error(http.StatusTooManyRequests, "", err)
 		return
 	case externalsecret.Retryable(err):
 		ctx.Error(http.StatusServiceUnavailable, "", err)

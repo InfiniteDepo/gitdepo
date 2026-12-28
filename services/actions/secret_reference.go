@@ -7,17 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
-	git_model "forgejo.org/models/git"
 	secret_model "forgejo.org/models/secret"
 	actions_module "forgejo.org/modules/actions"
-	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/services/externalsecret"
 
@@ -76,23 +72,24 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	session.Deadline, _ = WithResolveDeadline(ctx).Value(resolveDeadlineKey{}).(time.Time)
 	release := &referenceRelease{task: task}
 	var msg string
-	refused := false
+	asked, refused := 0, 0
 	rctx := secret_model.WithResolver(ctx, func(_ context.Context, sec *secret_model.Secret) (string, error) {
 		if msg != "" {
 			return "", errSecretReference
 		}
+		asked++
 		if ok, err := release.released(ctx, sec); err != nil {
 			log.Error("release of secret %d to task %d: %v", sec.ID, task.ID, err)
 			msg = "The secrets of the job could not be read."
 			return "", errSecretReference
 		} else if !ok {
-			refused = true
+			refused++
 			return "", nil
 		}
 		r, err := session.Resolve(ctx, sec)
 		recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 		if err != nil {
-			msg = resolveFailure(task, sec, err)
+			msg = resolveFailure(asked, err)
 			return "", err
 		}
 		return r.Value, nil
@@ -101,9 +98,9 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	if msg != "" {
 		return nil, msg
 	}
-	if err == nil && refused && task.LogLength == 0 {
+	if err == nil && refused > 0 && task.LogLength == 0 {
 		// the first line of the job's log; the runner's own first line (which task it received) gives way to it
-		if err := appendTaskLog(context.WithoutCancel(ctx), task, NotReleasedNotice); err != nil {
+		if err := appendTaskLog(context.WithoutCancel(ctx), task, NotReleasedNotice(refused)); err != nil {
 			log.Error("write the notice of task %d: %v", task.ID, err)
 		}
 	}
@@ -114,33 +111,25 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	return secrets, ""
 }
 
-// NotReleasedNotice is the line in the log of a job that got an empty value for a secret reference. It names no
-// secret: the log may be public.
-const NotReleasedNotice = "A secret that is read from a key vault was not released to this job, so its value is empty: " +
-	"nobody ticked it for this job, or the workflow file changed since and has not reached a protected branch. " +
-	"Ask a repository admin or an organization owner to tick it (again) in the repository's Settings > Actions > Secrets."
-
-// resolveFailure is the log line of a job whose reference could not be read. It names the secret only in a private
-// repository: everyone can read the log of a public one.
-func resolveFailure(task *actions_model.ActionTask, sec *secret_model.Secret, err error) string {
-	if task.Job.Run.Repo.IsPrivate {
-		return fmt.Sprintf("The secret %s could not be read from Azure Key Vault: %v.", sec.Name, err)
-	}
-	return fmt.Sprintf("A secret could not be read from Azure Key Vault: %v.", err)
+// NotReleasedNotice is the line in the log of a job that got an empty value for n secret references. Like every line
+// about a reference, it names none: a log can be public, now or later. The audit log has the names.
+func NotReleasedNotice(n int) string {
+	return fmt.Sprintf("Key vault secrets not released to this job: %d. Their values are empty, because nobody ticked them for this job. "+
+		"Ask a repository admin or an organization owner to tick them in the repository's Settings > Actions > Secrets.", n)
 }
 
-// referenceRelease decides whether the secret references are released to the job of a task. A reference needs a tick
-// (secret_model.ReferenceTick) for the job's workflow file and job ID in the run's repository; a job of a reusable
-// workflow follows the job that calls it. With one, a run on a protected branch, or of a tag whose commit a protected
-// branch holds, gets it, and its workflow file is noted as one that reached a protected branch. Any other run gets it
-// only if its workflow file is the one that was ticked or noted. A pull request from a fork never does.
+// resolveFailure is the log line of a job whose reference could not be read: the n-th of those it asked for.
+func resolveFailure(n int, err error) string {
+	return fmt.Sprintf("Key vault secret %d of this job could not be read: %v. The audit log names it.", n, err)
+}
+
+// referenceRelease decides whether the secret references are released to the job of a task: a reference needs a tick
+// (secret_model.ReferenceTick) for the job's workflow file and job ID in the run's repository, whatever the run's
+// branch, tag or event is; a job of a reusable workflow follows the job that calls it. So whoever can write to the
+// repository can run a ticked job with a workflow file of their own. A pull request from a fork never gets one.
 type referenceRelease struct {
 	task *actions_model.ActionTask
-
-	loaded    bool
-	job       *actions_model.ActionRunJob // the job that decides
-	blob      string                      // the run's workflow file
-	protected bool
+	job  *actions_model.ActionRunJob // the job that decides
 }
 
 func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secret) (bool, error) {
@@ -156,22 +145,7 @@ func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secre
 		r.job = job
 	}
 	tick, err := secret_model.GetTick(ctx, run.RepoID, run.WorkflowPath(), string(r.job.JobID), sec.ID)
-	if err != nil || tick == nil {
-		return false, err
-	}
-	if !r.loaded {
-		if r.blob, r.protected, err = workflowStateOfRun(ctx, run); err != nil {
-			return false, err
-		}
-		r.loaded = true
-	}
-	if r.blob == "" {
-		return false, nil
-	}
-	if r.protected {
-		return true, secret_model.SetTickProtectedBlob(ctx, tick, r.blob)
-	}
-	return r.blob == tick.TickedBlob || r.blob == tick.ProtectedBlob, nil
+	return tick != nil, err
 }
 
 // callerJob returns the job of the run's own workflow file that job belongs to: itself, or the job that calls the
@@ -190,60 +164,6 @@ func callerJob(ctx context.Context, job *actions_model.ActionRunJob) (*actions_m
 		}
 	}
 	return nil, errors.New("workflow calls are nested too deep")
-}
-
-// workflowStateOfRun is runWorkflowState, a variable for tests without a git repository.
-var workflowStateOfRun = runWorkflowState
-
-// maxContainingBranches bounds the branches looked at for a tag's commit.
-const maxContainingBranches = 2000
-
-// runWorkflowState returns the git blob of the run's workflow file ("" if it can't be found) and whether the run is on
-// a protected branch: its ref is a branch a branch protection rule of the repository, its project or its organization
-// matches, or a tag whose commit is in such a branch as the branches are now.
-func runWorkflowState(ctx context.Context, run *actions_model.ActionRun) (blob string, protected bool, err error) {
-	if err := run.LoadRepo(ctx); err != nil {
-		return "", false, err
-	}
-	gitRepo, err := gitrepo.OpenRepository(ctx, run.Repo)
-	if err != nil {
-		return "", false, err
-	}
-	defer gitRepo.Close()
-	commit, err := gitRepo.GetCommit(run.GetWorkflowSourceCommit())
-	if err != nil {
-		return "", false, nil //nolint:nilerr // a commit that is gone: nothing is released
-	}
-	entry, err := commit.GetTreeEntryByPath(run.WorkflowPath())
-	if err != nil {
-		return "", false, nil //nolint:nilerr // as above
-	}
-	rules, err := git_model.FindProtectedBranchRulesForRepo(ctx, run.Repo)
-	if err != nil {
-		return "", false, err
-	}
-	ref := git.RefName(run.Ref)
-	switch {
-	case ref.IsBranch():
-		protected = rules.GetFirstMatched(ref.BranchName()) != nil
-	case ref.IsTag() && len(rules) > 0:
-		gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		stdout, _, gitErr := git.NewCommand(gctx, "for-each-ref", "--format=%(refname:strip=2)").
-			AddOptionFormat("--count=%d", maxContainingBranches).AddOptionFormat("--contains=%s", run.CommitSHA).
-			AddArguments("refs/heads").RunStdString(&git.RunOpts{Dir: gitRepo.Path})
-		if gitErr != nil {
-			log.Warn("branches that hold commit %s of repository %d: %v", run.CommitSHA, run.RepoID, gitErr)
-			break // not protected
-		}
-		for name := range strings.SplitSeq(stdout, "\n") {
-			if name != "" && rules.GetFirstMatched(name) != nil {
-				protected = true
-				break
-			}
-		}
-	}
-	return entry.ID.String(), protected, nil
 }
 
 func recordResolution(ctx context.Context, task *actions_model.ActionTask, sec *secret_model.Secret, version string, err error) {

@@ -44,15 +44,13 @@ type v18zzzzmcSecretReferenceGrant struct {
 func (v18zzzzmcSecretReferenceGrant) TableName() string { return "secret_reference_grant" }
 
 type v18zzzzmcSecretReferenceTick struct {
-	ID            int64
-	RepoID        int64              `xorm:"UNIQUE(tick) NOT NULL"`
-	WorkflowPath  string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
-	JobID         string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
-	SecretID      int64              `xorm:"UNIQUE(tick) INDEX NOT NULL"`
-	TickedBlob    string             `xorm:"VARCHAR(64) NOT NULL"`
-	ProtectedBlob string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
-	TickedBy      int64              `xorm:"NOT NULL DEFAULT 0"`
-	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
+	ID           int64
+	RepoID       int64              `xorm:"UNIQUE(tick) NOT NULL"`
+	WorkflowPath string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	JobID        string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	SecretID     int64              `xorm:"UNIQUE(tick) INDEX NOT NULL"`
+	TickedBy     int64              `xorm:"NOT NULL DEFAULT 0"`
+	CreatedUnix  timeutil.TimeStamp `xorm:"created NOT NULL"`
 }
 
 func (v18zzzzmcSecretReferenceTick) TableName() string { return "secret_reference_tick" }

@@ -131,7 +131,7 @@ jobs:
 		r.Close()
 		require.NoError(t, err)
 		// the repository is public: the log doesn't name the secret
-		assert.Contains(t, string(logText), "A secret could not be read from Azure Key Vault: no grant allows this reference here")
+		assert.Contains(t, string(logText), "Key vault secret 1 of this job could not be read: no grant allows this reference here")
 		assert.NotContains(t, string(logText), "DB")
 
 		// the connection: renamed (the client secret kept), tested, deleted with its grants

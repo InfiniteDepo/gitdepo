@@ -27,11 +27,12 @@ func TestGrantCovers(t *testing.T) {
 		{"organization secret", Scope{OwnerID: 3}, true, false, false},
 		{"project secret", Scope{OwnerID: 3, GroupID: 7}, true, true, false},
 		{"other project", Scope{OwnerID: 3, GroupID: 8}, true, false, false},
-		{"repository in the project", Scope{OwnerID: 3, GroupID: 7, RepoID: 5}, true, true, true},
-		{"repository at the root", Scope{OwnerID: 3, RepoID: 6}, true, false, false},
+		// a repository's reference needs a grant to that repository: one to its organization or project is not enough
+		{"repository in the project", Scope{OwnerID: 3, GroupID: 7, RepoID: 5}, false, false, true},
+		{"repository at the root", Scope{OwnerID: 3, RepoID: 6}, false, false, false},
 		{"other owner", Scope{OwnerID: 4, GroupID: 7, RepoID: 9}, false, false, false},
 		{"same repository moved to another owner", Scope{OwnerID: 4, GroupID: 7, RepoID: 5}, false, false, false},
-		{"same repository moved out of the project", Scope{OwnerID: 3, RepoID: 5}, true, false, false},
+		{"same repository moved out of the project", Scope{OwnerID: 3, RepoID: 5}, false, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.org, org.Covers(c.scope))
@@ -65,7 +66,17 @@ func TestInsertSecretReference(t *testing.T) {
 	_, err := InsertSecretReference(ctx, 0, 0, 1, 0, "DB", ref)
 	require.ErrorIs(t, err, ErrNoGrant)
 
-	g := &ReferenceGrant{ConnectionID: c.ID, Vault: ref.Vault, SecretPattern: "db-*", OwnerID: 2}
+	// a grant to the owner, or to a project, allows no reference of a repository
+	ownerGrant := &ReferenceGrant{ConnectionID: c.ID, Vault: ref.Vault, SecretPattern: "db-*", OwnerID: 2}
+	require.NoError(t, InsertGrant(ctx, ownerGrant))
+	_, err = InsertSecretReference(ctx, 0, 0, 1, 0, "DB", ref)
+	require.ErrorIs(t, err, ErrNoGrant, "the owner's grant")
+	require.NoError(t, InsertGrant(ctx, &ReferenceGrant{ConnectionID: c.ID, Vault: ref.Vault, SecretPattern: "db-*", OwnerID: 2, GroupID: 7}))
+	require.NoError(t, CheckGrant(ctx, Scope{OwnerID: 2, GroupID: 7}, ref))
+	require.ErrorIs(t, CheckGrant(ctx, Scope{OwnerID: 2, GroupID: 7, RepoID: 1}, ref), ErrNoGrant, "the project's grant")
+	unittest.AssertNotExistsBean(t, &Secret{RepoID: 1, Name: "DB"})
+
+	g := &ReferenceGrant{ConnectionID: c.ID, Vault: ref.Vault, SecretPattern: "db-*", OwnerID: 2, RepoID: 1}
 	require.NoError(t, InsertGrant(ctx, g))
 	_, err = InsertSecretReference(ctx, 0, 0, 1, 0, "DB", &Reference{Provider: ProviderAzureKeyVault, ConnectionID: c.ID, Vault: ref.Vault, Name: "db-password", Version: "../x"})
 	require.ErrorIs(t, err, ErrInvalidReference)
@@ -107,6 +118,49 @@ func TestInsertSecretReference(t *testing.T) {
 		secrets, err = FetchActionSecrets(WithReferencedNames(rctx, nil, true), 2, 0, 1)
 		require.NoError(t, err)
 		assert.Equal(t, "hunter2", secrets["DB"])
+	})
+
+	t.Run("An overridden reference is not asked for", func(t *testing.T) {
+		orgRef, err := InsertSecretReference(ctx, 2, 0, 0, 0, "SHARED", &Reference{Provider: ProviderAzureKeyVault, ConnectionID: c.ID, Vault: ref.Vault, Name: "db-shared"})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, DeleteSecret(ctx, orgRef)) }()
+		var asked []string
+		rctx := WithResolver(ctx, func(_ context.Context, sec *Secret) (string, error) {
+			asked = append(asked, sec.Name)
+			return "from the vault", nil
+		})
+		secrets, err := FetchActionSecrets(rctx, 2, 0, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "from the vault", secrets["SHARED"])
+		assert.ElementsMatch(t, []string{"DB", "SHARED"}, asked)
+
+		// the repository's secret of that name wins: the owner's reference is not read, noted or failed
+		own, err := InsertEncryptedSecret(ctx, 0, 0, 1, "SHARED", "the repository's")
+		require.NoError(t, err)
+		defer func() { require.NoError(t, DeleteSecret(ctx, own)) }()
+		asked = nil
+		failing := WithResolver(ctx, func(_ context.Context, sec *Secret) (string, error) {
+			asked = append(asked, sec.Name)
+			if sec.ID == orgRef.ID {
+				return "", assert.AnError
+			}
+			return "hunter2", nil
+		})
+		secrets, err = FetchActionSecrets(failing, 2, 0, 1)
+		require.NoError(t, err)
+		assert.Equal(t, "the repository's", secrets["SHARED"])
+		assert.Equal(t, []string{"DB"}, asked)
+		pctx, pending := WithPendingReferences(WithReferencedNames(ctx, []string{"SHARED"}, false))
+		_, err = FetchActionSecrets(pctx, 2, 0, 1)
+		require.NoError(t, err)
+		assert.False(t, pending.Found())
+
+		// and so does a secret of the job's environment (WithOverriddenNames)
+		asked = nil
+		secrets, err = FetchActionSecrets(WithOverriddenNames(failing, []string{"DB"}), 2, 0, 1)
+		require.NoError(t, err)
+		assert.NotContains(t, secrets, "DB")
+		assert.Empty(t, asked)
 	})
 
 	t.Run("A value replaces the reference", func(t *testing.T) {

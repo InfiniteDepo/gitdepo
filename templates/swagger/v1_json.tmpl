@@ -78,7 +78,7 @@
     },
     "/actions/secure_files/{filename}": {
       "get": {
-        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault secret with the type \u003ccode\u003efile\u003c/code\u003e or \u003ccode\u003essh_key\u003c/code\u003e is downloaded by its name in the same way, if it is ticked for the job.\n",
+        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault secret with the type \u003ccode\u003efile\u003c/code\u003e or \u003ccode\u003essh_key\u003c/code\u003e is downloaded by its name in the same way, if it is ticked for the job; one job gets each of them a few times at most, so keep the file.\n",
         "produces": [
           "application/octet-stream"
         ],
@@ -108,6 +108,9 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "429": {
+            "description": "the job has downloaded this secret reference too often"
           },
           "502": {
             "description": "the key vault of a secret reference could not be read"

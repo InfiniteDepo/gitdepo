@@ -258,7 +258,7 @@ var Fields = map[string][]string{
 	},
 	"actions_secret": {
 		"name", "value_changed", "environment_id", "provider", "connection_id", "vault", "vault_secret", "version", "type", "run_id", "job_id", "task_id",
-		"workflow", "job", "blob", "level",
+		"workflow", "job", "level",
 	},
 	// azure_connection, secret_reference_grant: Site administration's Key Vault settings, never a client secret
 	"azure_connection":       {"name", "cloud", "tenant_id", "client_id", "vaults", "auth", "secret_changed", "counts", "class"},

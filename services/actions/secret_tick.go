@@ -21,8 +21,8 @@ import (
 	"xorm.io/builder"
 )
 
-// TickJob is a job of a workflow file on the default branch of a repository, with the git blob of the file.
-type TickJob struct{ WorkflowPath, JobID, Blob string }
+// TickJob is a job of a workflow file on the default branch of a repository.
+type TickJob struct{ WorkflowPath, JobID string }
 
 // TickCell is whether a secret reference is ticked for a job, and whether the viewer may change it.
 type TickCell struct {
@@ -74,7 +74,7 @@ func ListTickJobs(ctx context.Context, repo *repo_model.Repository) ([]TickJob, 
 		ids := wf.GetJobIDs()
 		slices.Sort(ids)
 		for _, id := range ids {
-			jobs = append(jobs, TickJob{WorkflowPath: dir + "/" + entry.Name(), JobID: id, Blob: entry.ID.String()})
+			jobs = append(jobs, TickJob{WorkflowPath: dir + "/" + entry.Name(), JobID: id})
 		}
 	}
 	return jobs, nil
@@ -164,7 +164,7 @@ func TickReference(ctx context.Context, doer *user_model.User, repo *repo_model.
 	if j < 0 {
 		return util.ErrNotExist
 	}
-	return secret_model.Tick(ctx, repo, refs[i], workflowPath, jobID, jobs[j].Blob, doer.ID)
+	return secret_model.Tick(ctx, repo, refs[i], workflowPath, jobID, doer.ID)
 }
 
 // UntickReference takes the tick of the cell away; anyone who administers the repository may. No tick is

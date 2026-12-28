@@ -12,6 +12,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	actions_model "forgejo.org/models/actions"
 	secret_model "forgejo.org/models/secret"
@@ -101,6 +103,11 @@ func referenceFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	} else if !ok {
 		return nil, nil, ErrReferenceNotReleased
 	}
+	done, err := referenceDownload(ctx, task.ID, sec.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer done()
 	r, err := externalsecret.NewSession().Resolve(ctx, sec)
 	recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 	if err != nil {
@@ -112,6 +119,58 @@ func referenceFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	}
 	sum := sha256.Sum256([]byte(content))
 	return &actions_model.ActionSecureFile{Name: sec.Name, SHA256: hex.EncodeToString(sum[:])}, []byte(content), nil
+}
+
+// MaxReferenceDownloadsPerTask is how often one task reads one secret reference of the type file or ssh_key from its
+// store (on this instance). With one such lookup at a time per task, a job can't keep the lookups of its owner
+// (externalsecret.MaxConcurrentPerOwner) to itself. The value is not kept: every download reads the store.
+var MaxReferenceDownloadsPerTask = 5
+
+// ErrTooManyReferenceDownloads is the refusal of one more download than MaxReferenceDownloadsPerTask.
+var ErrTooManyReferenceDownloads = errors.New("this job has downloaded this key vault secret too often: keep the file instead of downloading it again")
+
+type taskDownloads struct {
+	busy   chan struct{} // holds one item while a lookup of the task runs
+	counts map[int64]int // lookups so far, by secret ID
+	used   time.Time
+}
+
+var (
+	referenceDownloadsMu sync.Mutex
+	referenceDownloads   = map[int64]*taskDownloads{}
+)
+
+// referenceDownloadsIdle is how long the count of a task is kept after its last download.
+const referenceDownloadsIdle = 24 * time.Hour
+
+// referenceDownload counts one more lookup of the reference secretID for the task (ErrTooManyReferenceDownloads past
+// the limit) and waits until no other lookup of the task runs, or ctx is done; done ends the lookup.
+func referenceDownload(ctx context.Context, taskID, secretID int64) (done func(), err error) {
+	referenceDownloadsMu.Lock()
+	now := time.Now()
+	d := referenceDownloads[taskID]
+	if d == nil {
+		for id, old := range referenceDownloads { // tasks that ended long ago
+			if now.Sub(old.used) > referenceDownloadsIdle {
+				delete(referenceDownloads, id)
+			}
+		}
+		d = &taskDownloads{busy: make(chan struct{}, 1), counts: map[int64]int{}}
+		referenceDownloads[taskID] = d
+	}
+	d.used = now
+	if d.counts[secretID] >= MaxReferenceDownloadsPerTask {
+		referenceDownloadsMu.Unlock()
+		return nil, ErrTooManyReferenceDownloads
+	}
+	d.counts[secretID]++
+	referenceDownloadsMu.Unlock()
+	select {
+	case d.busy <- struct{}{}:
+		return func() { <-d.busy }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // withSecureFileMasks adds the content of the maskable secure files of the job of task to secrets, so that the runner

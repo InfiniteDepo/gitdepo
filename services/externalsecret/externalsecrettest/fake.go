@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/test"
@@ -28,11 +29,27 @@ const VaultErrorText = "FAKE-VAULT-ERROR-TEXT"
 type Fake struct {
 	Server *httptest.Server
 
-	mu      sync.Mutex
-	secrets map[string]string // "<name>" (latest) or "<name>/<version>"
-	forms   []url.Values      // sign-in requests
-	gets    []string          // secret paths read
-	status  int               // if set, the answer to every secret request
+	mu                  sync.Mutex
+	secrets             map[string]string // "<name>" (latest) or "<name>/<version>"
+	forms               []url.Values      // sign-in requests
+	gets                []string          // secret paths read
+	status              int               // if set, the answer to every secret request
+	delay               time.Duration     // how long a secret request takes
+	reading, maxReading int               // secret requests being answered now, and the most at once
+}
+
+// SetDelay makes every secret request take d.
+func (f *Fake) SetDelay(d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delay = d
+}
+
+// MaxConcurrentGets returns the most secret requests that were being answered at once.
+func (f *Fake) MaxConcurrentGets() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.maxReading
 }
 
 // SetStatus makes every secret request answer status (0: the usual answers).
@@ -86,6 +103,14 @@ func (f *Fake) Gets() []string {
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
+	if delay := f.delay; delay > 0 && strings.HasPrefix(r.URL.Path, "/secrets/") {
+		f.reading++
+		f.maxReading = max(f.maxReading, f.reading)
+		f.mu.Unlock()
+		time.Sleep(delay)
+		f.mu.Lock()
+		f.reading--
+	}
 	defer f.mu.Unlock()
 	fail := func(status int) {
 		if status/100 == 3 {

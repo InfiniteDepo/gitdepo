@@ -14,20 +14,16 @@ import (
 	"xorm.io/builder"
 )
 
-// ReferenceTick releases a secret reference to one job of one workflow file of a repository: without one, a job gets
-// an empty value. TickedBlob is the git blob of the workflow file on the default branch when it was ticked and
-// ProtectedBlob the last one a run on a protected branch had: a run from anywhere else is released only for a
-// workflow file equal to one of them.
+// ReferenceTick releases a secret reference to one job of one workflow file of a repository, on every branch and tag
+// of it: without one, a job gets an empty value.
 type ReferenceTick struct {
-	ID            int64
-	RepoID        int64              `xorm:"UNIQUE(tick) NOT NULL"`
-	WorkflowPath  string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
-	JobID         string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
-	SecretID      int64              `xorm:"UNIQUE(tick) INDEX NOT NULL"`
-	TickedBlob    string             `xorm:"VARCHAR(64) NOT NULL"`
-	ProtectedBlob string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
-	TickedBy      int64              `xorm:"NOT NULL DEFAULT 0"`
-	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
+	ID           int64
+	RepoID       int64              `xorm:"UNIQUE(tick) NOT NULL"`
+	WorkflowPath string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	JobID        string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	SecretID     int64              `xorm:"UNIQUE(tick) INDEX NOT NULL"`
+	TickedBy     int64              `xorm:"NOT NULL DEFAULT 0"`
+	CreatedUnix  timeutil.TimeStamp `xorm:"created NOT NULL"`
 }
 
 // TableName is secret_reference_tick.
@@ -76,14 +72,14 @@ func recordTick(ctx context.Context, action string, repo *repo_model.Repository,
 	return audit_model.Record(ctx, audit_model.Event{
 		Action: action, OwnerID: repo.OwnerID, GroupID: repo.GroupID, RepoID: repo.ID,
 		TargetType: "actions_secret", TargetID: s.ID, TargetName: s.Name,
-		Data: map[string]any{"name": s.Name, "workflow": t.WorkflowPath, "job": t.JobID, "blob": t.TickedBlob, "level": level},
+		Data: map[string]any{"name": s.Name, "workflow": t.WorkflowPath, "job": t.JobID, "level": level},
 	})
 }
 
-// Tick releases the reference s to the job of the workflow file of repo, whose blob on the default branch is blob,
-// and records it; an earlier tick of the cell is replaced. The caller checked that doerID may tick s.
-func Tick(ctx context.Context, repo *repo_model.Repository, s *Secret, workflowPath, jobID, blob string, doerID int64) error {
-	t := &ReferenceTick{RepoID: repo.ID, WorkflowPath: workflowPath, JobID: jobID, SecretID: s.ID, TickedBlob: blob, TickedBy: doerID}
+// Tick releases the reference s to the job of the workflow file of repo and records it; an earlier tick of the cell
+// is replaced. The caller checked that doerID may tick s.
+func Tick(ctx context.Context, repo *repo_model.Repository, s *Secret, workflowPath, jobID string, doerID int64) error {
+	t := &ReferenceTick{RepoID: repo.ID, WorkflowPath: workflowPath, JobID: jobID, SecretID: s.ID, TickedBy: doerID}
 	return db.WithTx(ctx, func(ctx context.Context) error {
 		if _, err := db.GetEngine(ctx).Where(builder.Eq{"repo_id": repo.ID, "workflow_path": workflowPath, "job_id": jobID, "secret_id": s.ID}).Delete(new(ReferenceTick)); err != nil {
 			return err
@@ -103,16 +99,6 @@ func Untick(ctx context.Context, repo *repo_model.Repository, s *Secret, t *Refe
 		}
 		return recordTick(ctx, "repo.actions_secret.unticked", repo, s, t)
 	})
-}
-
-// SetTickProtectedBlob notes the workflow blob of a run on a protected branch.
-func SetTickProtectedBlob(ctx context.Context, t *ReferenceTick, blob string) error {
-	if t.ProtectedBlob == blob {
-		return nil
-	}
-	t.ProtectedBlob = blob
-	_, err := db.GetEngine(ctx).ID(t.ID).Cols("protected_blob").Update(t)
-	return err
 }
 
 // DropUninheritedTicks deletes the ticks of repo for references it no longer gets, after it moved to another owner or

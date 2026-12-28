@@ -67,7 +67,7 @@ func setup(t *testing.T) (*externalsecrettest.Fake, *secret_model.AzureConnectio
 	require.NoError(t, externalsecret.SaveConnection(t.Context(), c, "s3cret", false))
 	assert.Equal(t, []string{vault}, c.Vaults)
 	assert.NotContains(t, c.ClientSecret, "s3cret")
-	g := &secret_model.ReferenceGrant{ConnectionID: c.ID, Vault: vault, SecretPattern: "db-*", OwnerID: 2}
+	g := &secret_model.ReferenceGrant{ConnectionID: c.ID, Vault: vault, SecretPattern: "db-*", OwnerID: 2, RepoID: 1}
 	require.NoError(t, secret_model.InsertGrant(t.Context(), g))
 	s, err := secret_model.InsertSecretReference(t.Context(), 0, 0, 1, 0, "DB", &secret_model.Reference{
 		Provider: secret_model.ProviderAzureKeyVault, ConnectionID: c.ID, Vault: vault, Name: "db-password",
