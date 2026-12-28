@@ -883,6 +883,8 @@ func DispatchWorkflow(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "422":
+	//     "$ref": "#/responses/validationError"
 
 	opt := web.GetForm(ctx).(*api.DispatchWorkflowOption)
 	name := ctx.Params("workflowfilename")
@@ -898,6 +900,8 @@ func DispatchWorkflow(ctx *context.APIContext) {
 	workflow, err := actions_service.GetWorkflowFromCommit(ctx.Repo().GitRepo, opt.Ref, name)
 	if err != nil {
 		switch {
+		case errors.Is(err, actions_service.ErrDispatchRefNotAllowed):
+			ctx.Error(http.StatusUnprocessableEntity, "GetWorkflowFromCommit", err)
 		case errors.Is(err, util.ErrInvalidArgument):
 			ctx.Error(http.StatusBadRequest, "GetWorkflowFromCommit", err)
 		case errors.Is(err, util.ErrNotExist):

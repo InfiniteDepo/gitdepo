@@ -87,6 +87,10 @@ func TestRotateAndRevokeOwnedAccessToken(t *testing.T) {
 	assert.NotZero(t, got.RotatedUnix)
 	assert.Equal(t, "rotate-me", got.Name)
 	unittest.AssertExistsAndLoadBean(t, &audit_model.Entry{Action: "credential.access_token.rotated", TargetID: token.ID})
+	// package JWTs are bound to the rotation time, so two rotations within a second must differ
+	rotated, err = auth_model.RotateOwnedAccessToken(ctx, opts, token.ID, "", expires, 2)
+	require.NoError(t, err)
+	assert.Greater(t, rotated.RotatedUnix, got.RotatedUnix)
 
 	require.NoError(t, auth_model.DeleteOwnedAccessToken(ctx, opts, token.ID, 2))
 	_, err = auth_model.GetAccessTokenBySHA(ctx, rotated.Token)

@@ -134,12 +134,13 @@ func (r *indexerNotifier) deleteBranch(ctx context.Context, repo *repo_model.Rep
 	if !setting.Indexer.RepoIndexerEnabled || !refFullName.IsBranch() {
 		return
 	}
-	branches, err := repo_model.GetIndexerBranches(ctx, repo.ID)
+	// the set searched and the one being rebuilt can hold different branches
+	indexed, err := code_indexer.BranchIndexed(ctx, repo.ID, refFullName.BranchName())
 	if err != nil {
-		log.Error("GetIndexerBranches(%d) failed: %v", repo.ID, err)
+		log.Error("BranchIndexed(%d) failed: %v", repo.ID, err)
 		return
 	}
-	if _, ok := branches[refFullName.BranchName()]; ok {
+	if indexed {
 		code_indexer.UpdateRepoIndexer(repo)
 	}
 }
@@ -173,6 +174,10 @@ func (r *indexerNotifier) IssueChangeStatus(ctx context.Context, doer *user_mode
 }
 
 func (r *indexerNotifier) IssueChangeAssignee(ctx context.Context, doer *user_model.User, issue *issues_model.Issue, assignee *user_model.User, removed bool, comment *issues_model.Comment) {
+	issue_indexer.UpdateIssueIndexer(ctx, issue.ID)
+}
+
+func (r *indexerNotifier) IssueChangeTypeFields(ctx context.Context, doer *user_model.User, issue *issues_model.Issue) {
 	issue_indexer.UpdateIssueIndexer(ctx, issue.ID)
 }
 

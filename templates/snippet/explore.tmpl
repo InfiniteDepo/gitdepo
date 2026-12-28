@@ -1,0 +1,8 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content explore snippets">
+	{{template "explore/navbar" .}}
+	<div class="ui container">
+		{{template "snippet/list_items" .}}
+	</div>
+</div>
+{{template "base/footer" .}}

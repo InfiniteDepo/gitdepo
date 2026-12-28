@@ -19,6 +19,7 @@ import (
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
@@ -39,7 +40,15 @@ func DownloadDiffOrPatch(ctx context.Context, pr *issues_model.PullRequest, w io
 	}
 	defer closer.Close()
 
-	if err := gitRepo.GetDiffOrPatch(pr.MergeBase, pr.GetGitRefName(), w, patch, binary); err != nil {
+	op := gitpod.Op{Name: gitpod.OpPullDiff, Base: pr.MergeBase, Pull: pr.Index, Type: "diff"}
+	if patch {
+		op.Type = "patch"
+	} else if binary {
+		op.Type = "binary"
+	}
+	if err := gitpod.RunOp(ctx, pr.BaseRepo.StorageShare, pr.BaseRepo.StorageFolder, false, op, false, w, func() error {
+		return gitRepo.GetDiffOrPatch(pr.MergeBase, pr.GetGitRefName(), w, patch, binary)
+	}); err != nil {
 		log.Error("Unable to get patch file from %s to %s in %s Error: %v", pr.MergeBase, pr.HeadBranch, pr.BaseRepo.FullName(), err)
 		return fmt.Errorf("Unable to get patch file from %s to %s in %s Error: %w", pr.MergeBase, pr.HeadBranch, pr.BaseRepo.FullName(), err)
 	}

@@ -19,6 +19,7 @@ import (
 
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/graceful"
+	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/process"
 	"forgejo.org/modules/public"
@@ -346,6 +347,24 @@ func listen(m http.Handler, handleRedirector bool) error {
 
 		return err
 	})
+
+	if setting.Indexer.RepoIndexerEnabled && len(setting.Indexer.RepoSearchPods) > 0 {
+		// the search pods read the repositories through this listener, never through the public web port
+		if setting.Protocol == setting.HTTPUnix || setting.Protocol == setting.FCGIUnix {
+			log.Fatal("[indexer] REPO_INDEXER_SEARCH_PODS needs a TCP web listener: the content listener uses its address")
+		}
+		serverGroup.Go(func() error {
+			contentAddr := net.JoinHostPort(setting.HTTPAddr, setting.Indexer.RepoContentPort)
+			log.Info("Code search content listener: http://%s", contentAddr)
+			err := runHTTP("tcp", contentAddr, "Code search content", code_indexer.ContentHandler(), false)
+			if err != nil {
+				log.Critical("Failed to start the code search content listener: %v", err)
+			}
+			return err
+		})
+	} else {
+		graceful.GetManager().InformCleanup()
+	}
 
 	serverGroup.Go(func() error {
 		var err error

@@ -74,6 +74,9 @@ func TestWorkflowTokenPermissions(t *testing.T) {
 			want:     actions_model.TokenPermissions{unit.TypeIssues: read},
 		},
 		{name: "job empty replaces workflow", workflow: "permissions: write-all\njobs: {j: {runs-on: x, permissions: {}}}", want: actions_model.TokenPermissions{}},
+		{name: "secure-files read", workflow: "permissions: {secure-files: read}\njobs: {j: {runs-on: x}}", want: actions_model.TokenPermissions{actions_model.TokenSecureFiles: read}},
+		{name: "secure-files write", workflow: "permissions: {secure-files: write}\njobs: {j: {runs-on: x}}", want: actions_model.TokenPermissions{actions_model.TokenSecureFiles: read}},
+		{name: "secure-files none", workflow: "permissions: {secure-files: none, contents: read}\njobs: {j: {runs-on: x}}", want: contents(read)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			swfs, err := jobparser.Parse([]byte(tc.workflow), false)
@@ -94,6 +97,11 @@ func TestWorkflowTokenPermissions(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("all forms read secure files", func(t *testing.T) {
+		assert.Equal(t, read, allTokenPermissions(read)[actions_model.TokenSecureFiles])
+		assert.Equal(t, read, allTokenPermissions(write)[actions_model.TokenSecureFiles])
+	})
 
 	t.Run("alias", func(t *testing.T) {
 		got, ignored := parseTokenPermissions(&yaml.Node{Kind: yaml.AliasNode, Alias: &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "write-all"}})
@@ -208,6 +216,16 @@ func TestJobTokenPermissions(t *testing.T) {
 		assert.Equal(t, read, p[unit.TypeCode])
 		assert.Equal(t, write, p[unit.TypeIssues])
 		assert.Equal(t, perm.AccessModeNone, p[unit.TypeActions])
+	})
+	t.Run("inner caller without secure-files", func(t *testing.T) {
+		jobs := insertRun(t, false, "jobs: {outer: {uses: ./callee.yml, permissions: {contents: read}}}",
+			map[string]string{"./callee.yml": calleeWriteAll})
+		assert.Equal(t, perm.AccessModeNone, get(t, jobs["inner"])[actions_model.TokenSecureFiles])
+	})
+	t.Run("inner caller with secure-files", func(t *testing.T) {
+		jobs := insertRun(t, false, "jobs: {outer: {uses: ./callee.yml, permissions: {secure-files: read}}}",
+			map[string]string{"./callee.yml": calleeWriteAll})
+		assert.Equal(t, actions_model.TokenPermissions{actions_model.TokenSecureFiles: read}, get(t, jobs["inner"]))
 	})
 	t.Run("fork inner", func(t *testing.T) {
 		jobs := insertRun(t, true, "jobs: {outer: {uses: ./callee.yml, permissions: write-all}}", map[string]string{"./callee.yml": callee})

@@ -677,6 +677,12 @@ func ServCommand(ctx *context.PrivateContext) {
 		results.RepoName,
 		results.RepoID)
 
+	inPod, ok := wakeSSHGitPod(ctx, repo)
+	if !ok {
+		return
+	}
+	results.GitPod = inPod
+
 	results.RequestID = actor.RequestID
 	if verb := ctx.FormString("verb"); verb == "git-upload-pack" || verb == "git-upload-archive" {
 		// recorded before git runs, so the size is not known; never git-lfs-authenticate

@@ -159,6 +159,10 @@ func applyIssuesOptions(sess *xorm.Session, opts *IssuesOptions, issueIDs []int6
 
 	applyLabelsCondition(sess, opts)
 
+	if opts.TypeID != 0 {
+		sess.And("issue.type_id = ?", opts.TypeID)
+	}
+
 	applyMilestoneCondition(sess, opts)
 
 	applyProjectCondition(sess, opts)

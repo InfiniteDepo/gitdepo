@@ -1058,6 +1058,7 @@ func BranchProtectionFromCreateOption(ctx *context.APIContext, owner *user_model
 		UnprotectedFilePatterns:        form.UnprotectedFilePatterns,
 		BlockOnOutdatedBranch:          form.BlockOnOutdatedBranch,
 		ApplyToAdmins:                  form.ApplyToAdmins,
+		ReviewLabelRequirements:        reviewLabelRequirementsFromAPI(form.ReviewLabelRequirements),
 		BlockOnUnresolvedConversations: form.BlockOnUnresolvedConversations,
 		IgnoreOutdatedConversations:    form.IgnoreOutdatedConversations,
 		BlockOnIncompleteTasks:         form.BlockOnIncompleteTasks,
@@ -1210,6 +1211,9 @@ func ApplyEditBranchProtectionOption(ctx *context.APIContext, owner *user_model.
 		opts.ForcePushDeployKeyIDs = form.ForcePushAllowlistDeployKeyIDs
 	}
 
+	if form.ReviewLabelRequirements != nil {
+		protectBranch.ReviewLabelRequirements = reviewLabelRequirementsFromAPI(form.ReviewLabelRequirements)
+	}
 	if form.ApprovalRules != nil {
 		var ok bool
 		if opts.ApprovalRules, ok = approvalRulesFromAPI(ctx, owner, form.ApprovalRules); !ok {
@@ -1247,6 +1251,18 @@ func getAllowlistIDs(ctx *context.APIContext, owner *user_model.User, usernames,
 		}
 	}
 	return userIDs, teamIDs, true
+}
+
+// reviewLabelRequirementsFromAPI converts the requirements; a null one becomes an empty one, which is invalid.
+func reviewLabelRequirementsFromAPI(reqs []*api.ReviewLabelRequirement) []git_model.ReviewLabelRequirement {
+	result := make([]git_model.ReviewLabelRequirement, 0, len(reqs))
+	for _, r := range reqs {
+		if r == nil {
+			r = &api.ReviewLabelRequirement{}
+		}
+		result = append(result, git_model.ReviewLabelRequirement{Label: r.Label, MinValue: r.MinValue, PathPatterns: r.PathPatterns})
+	}
+	return result
 }
 
 // approvalRulesFromAPI resolves the names of the approval rules, teams in owner. On error it writes the response and returns false.

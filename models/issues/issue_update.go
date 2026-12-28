@@ -708,6 +708,11 @@ func DeleteIssuesByRepoID(ctx context.Context, repoID int64) (attachmentPaths []
 			return nil, err
 		}
 
+		_, err = sess.In("issue_id", issueIDs).Delete(&IssueFieldValue{})
+		if err != nil {
+			return nil, err
+		}
+
 		_, err = sess.In("issue_id", issueIDs).Delete(&IssueUser{})
 		if err != nil {
 			return nil, err
@@ -735,6 +740,10 @@ func DeleteIssuesByRepoID(ctx context.Context, repoID int64) (attachmentPaths []
 
 		_, err = sess.In("issue_id", issueIDs).Delete(&PullAttention{})
 		if err != nil {
+			return nil, err
+		}
+
+		if _, err = sess.In("issue_id", issueIDs).Delete(&ReviewLabelVote{}); err != nil {
 			return nil, err
 		}
 

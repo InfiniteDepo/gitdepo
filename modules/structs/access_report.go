@@ -57,6 +57,10 @@ type AccessAccessToken struct {
 	Scopes []string `json:"scopes"`
 	// swagger:strfmt date-time
 	Expires *time.Time `json:"expires_at,omitempty"`
+	// whether the token is an agent (an automated agent's own identity)
+	Agent bool `json:"agent,omitempty"`
+	// whether the token is disabled; a disabled token's access is not applied
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // AccessTeam is a team shown as one row, to a viewer outside the organization
