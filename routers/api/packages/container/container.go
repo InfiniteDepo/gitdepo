@@ -157,15 +157,17 @@ func Authenticate(ctx *context.Context) {
 	}
 
 	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
-	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry.
-	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || !packages_service.CarriesRepoLimit(ctx.Authentication) {
+	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry, nor from
+	// a login token, which would then outlive itself.
+	_, renewal := ctx.Authentication.(*containerAuthenticationResult)
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || renewal || !packages_service.CarriesRepoLimit(ctx.Authentication) {
 		APIUnauthorizedError(ctx)
 		return
 	}
 	scope := ctx.Authentication.Scope().ValueOrZeroValue()
 	exp := ctx.Authentication.ExpiresAt()
 
-	token, err := packages_service.CreateAuthorizationToken(u, scope, exp, ctx.Authentication.Credential())
+	token, err := packages_service.CreateAuthorizationToken(ctx, u, scope, exp, ctx.Authentication.Credential())
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -17,9 +19,12 @@ import (
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/routers"
+	packages_service "forgejo.org/services/packages"
 	"forgejo.org/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -275,6 +280,9 @@ func TestPackagesLimitedOwnerIsNotPublic(t *testing.T) {
 		req := NewRequest(t, "GET", "/v2/token")
 		req.Request.SetBasicAuth(user.Name, cred)
 		MakeRequest(t, req, http.StatusUnauthorized) // no login token is made from it
+		MakeRequest(t, NewRequestf(t, "GET", "/api/packages/%s/conan/v1/users/authenticate", public).AddTokenAuth(cred), http.StatusForbidden)
+		selected := limitedReposToken(t, user, auth_model.AccessTokenScopeWritePackage)
+		MakeRequest(t, NewRequestf(t, "GET", "/api/packages/%s/conan/v1/users/authenticate", public).AddTokenAuth(selected), http.StatusForbidden)
 	})
 }
 
@@ -298,6 +306,8 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 		name string
 		mint func(t *testing.T, cred string) string
 		read func(loginToken string) *RequestWrapper
+		// renew asks for a login token with a login token
+		renew func(loginToken string) *RequestWrapper
 	}
 	logins := []login{
 		{name: "conan", mint: func(t *testing.T, cred string) string {
@@ -305,6 +315,8 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 			return MakeRequest(t, NewRequestf(t, "GET", "/api/packages/%s/conan/v1/users/authenticate", owner).AddTokenAuth(cred), http.StatusOK).Body.String()
 		}, read: func(loginToken string) *RequestWrapper {
 			return NewRequestf(t, "GET", "/api/packages/%s/generic/%s/1.0/f.bin", owner, name).AddTokenAuth(loginToken)
+		}, renew: func(loginToken string) *RequestWrapper {
+			return NewRequestf(t, "GET", "/api/packages/%s/conan/v1/users/authenticate", owner).AddTokenAuth(loginToken)
 		}},
 		{name: "container", mint: func(t *testing.T, cred string) string {
 			t.Helper()
@@ -315,6 +327,8 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 			return body.Token
 		}, read: func(loginToken string) *RequestWrapper {
 			return NewRequestf(t, "GET", "/v2/%s/%s/blobs/%s", owner, name, digest).AddTokenAuth(loginToken)
+		}, renew: func(loginToken string) *RequestWrapper {
+			return NewRequest(t, "GET", "/v2/token").AddTokenAuth(loginToken)
 		}},
 	}
 
@@ -339,9 +353,48 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 				loginToken := l.mint(t, token)
 				works(t, loginToken, true)
 
+				// a login token isn't renewed with itself, which would let it outlive what it was made with
+				MakeRequest(t, l.renew(loginToken), http.StatusUnauthorized)
+
 				row, err := auth_model.GetAccessTokenBySHA(db.DefaultContext, token)
 				require.NoError(t, err)
+
+				// regenerated: what was made before ends, what is made with the new secret works
+				fresh, err := auth_model.RegenerateAccessTokenByID(ctx, row.ID, user.ID)
+				require.NoError(t, err)
+				works(t, loginToken, false)
+				loginToken = l.mint(t, fresh.Token)
+				works(t, loginToken, true)
+
+				// expired
+				setExpiry := func(unix int64) {
+					_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE access_token SET expires_unix = ? WHERE id = ?", unix, row.ID)
+					require.NoError(t, err)
+				}
+				setExpiry(time.Now().Unix() - 60)
+				works(t, loginToken, false)
+				MakeRequest(t, l.renew(loginToken), http.StatusUnauthorized)
+				setExpiry(0)
+				works(t, loginToken, true)
+
 				require.NoError(t, auth_model.DeleteAccessTokenByID(ctx, row.ID, user.ID))
+				works(t, loginToken, false)
+			})
+
+			t.Run("job token", func(t *testing.T) {
+				defer tests.PrintCurrentTest(t)()
+
+				task := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
+				setStatus := func(status actions_model.Status) {
+					_, err := db.GetEngine(db.DefaultContext).Exec("UPDATE action_task SET status = ? WHERE id = ?", status, task.ID)
+					require.NoError(t, err)
+				}
+				setStatus(actions_model.StatusRunning)
+				loginToken, err := packages_service.CreateAuthorizationToken(db.DefaultContext, user, auth_model.AccessTokenScopeReadPackage,
+					optional.None[timeutil.TimeStamp](), audit_model.Credential{Type: audit_model.CredentialActionsTask, ID: task.ID})
+				require.NoError(t, err)
+				works(t, loginToken, true)
+				setStatus(actions_model.StatusSuccess) // the job ended
 				works(t, loginToken, false)
 			})
 
@@ -354,6 +407,25 @@ func TestPackageLoginTokenFollowsItsCredential(t *testing.T) {
 				defer ait.close()
 				id := ait.authorizedIntegration.ID
 				loginToken := l.mint(t, ait.signedJWT())
+				works(t, loginToken, true)
+
+				set := func(sql string, args ...any) {
+					_, err := db.GetEngine(db.DefaultContext).Exec(append([]any{"UPDATE authorized_integration SET " + sql + " WHERE id = ?"}, append(args, id)...)...)
+					require.NoError(t, err)
+				}
+				// narrowed after the login token was made: another scope, or selected repositories
+				set("scope = ?", "public-only,read:package")
+				works(t, loginToken, false)
+				set("scope = ?", auth_model.AccessTokenScopeReadPackage)
+				works(t, loginToken, true)
+				set("resource_all_repos = ?", false)
+				works(t, loginToken, false)
+				set("resource_all_repos = ?", true)
+				works(t, loginToken, true)
+				// expired
+				set("expires_unix = ?", time.Now().Unix()-60)
+				works(t, loginToken, false)
+				set("expires_unix = 0")
 				works(t, loginToken, true)
 
 				require.NoError(t, auth_model.DeleteAuthorizedIntegrationByID(ctx, id, user.ID))

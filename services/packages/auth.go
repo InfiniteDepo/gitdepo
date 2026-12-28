@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
@@ -38,7 +39,8 @@ const (
 )
 
 // CredentialRepoLimit is the RepoLimit of the request's credential. A login token (Conan, container) has no reducer
-// and carries public-only in its scope; none is made from a credential with RepoLimitNoAccess.
+// and carries public-only in its scope; none is made from a credential with RepoLimitNoAccess, nor from one that is
+// public-only without its scope saying so (see CarriesRepoLimit).
 func CredentialRepoLimit(ar auth.AuthenticationResult) RepoLimit {
 	if has, scope := ar.Scope().Get(); has {
 		if publicOnly, err := scope.PublicOnly(); err != nil {
@@ -88,11 +90,12 @@ type packageClaims struct {
 	UserID int64
 	Scope  auth_model.AccessTokenScope
 	Cred   string `json:"cred,omitempty"` // "type:id" of the credential the token was minted with (audit log only)
-	// RotatedUnix of the access token whose identity UserID is: the token is good only until that token is rotated
+	// RotatedUnix of the access token the JWT was minted with (the identity UserID, or a user's own token): the JWT
+	// is good only until that token is rotated or regenerated
 	Rotated timeutil.TimeStamp `json:"rot,omitempty"`
 }
 
-func CreateAuthorizationToken(u *user_model.User, scope auth_model.AccessTokenScope, maxExpiry optional.Option[timeutil.TimeStamp], cred audit_model.Credential) (string, error) {
+func CreateAuthorizationToken(ctx context.Context, u *user_model.User, scope auth_model.AccessTokenScope, maxExpiry optional.Option[timeutil.TimeStamp], cred audit_model.Credential) (string, error) {
 	now := time.Now()
 
 	// Don't allow package registry authentication to create a credential that exceeds the lifetime of whatever
@@ -113,6 +116,10 @@ func CreateAuthorizationToken(u *user_model.User, scope auth_model.AccessTokenSc
 	}
 	if u.IsAccessTokenBot() {
 		claims.Rotated = u.BotToken.RotatedUnix
+	} else if cred.Type == audit_model.CredentialAccessToken {
+		if _, err := db.GetEngine(ctx).Table(&auth_model.AccessToken{}).Where("id = ?", cred.ID).Cols("rotated_unix").Get(&claims.Rotated); err != nil {
+			return "", err
+		}
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 
@@ -124,7 +131,7 @@ func CreateAuthorizationToken(u *user_model.User, scope auth_model.AccessTokenSc
 	return tokenString, nil
 }
 
-// ParseAuthorizationToken returns the user ID, scope, credential claim and rotation claim (see TokenBotRefusal) of
+// ParseAuthorizationToken returns the user ID, scope, credential claim and rotation claim (see LoginTokenRefusal) of
 // the request's package token; the user ID is 0 without one.
 func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenScope, string, timeutil.TimeStamp, error) {
 	h := req.Header.Get("Authorization")
@@ -160,9 +167,9 @@ func ParseAuthorizationToken(req *http.Request) (int64, auth_model.AccessTokenSc
 // identity its token must still be usable (a JWT outlives a disable), be the secret the JWT was minted from (rotated
 // is the JWT's rotation claim) and allow the client's address (a JWT travels). Any other JWT doesn't outlive the
 // credential it was minted with (cred, its credential claim): see sourceRefusal.
-func LoginTokenRefusal(req *http.Request, u *user_model.User, cred string, rotated timeutil.TimeStamp) error {
+func LoginTokenRefusal(req *http.Request, u *user_model.User, scope auth_model.AccessTokenScope, cred string, rotated timeutil.TimeStamp) error {
 	if !u.IsAccessTokenBot() {
-		return sourceRefusal(req.Context(), u, cred)
+		return sourceRefusal(req.Context(), u, scope, cred, rotated)
 	}
 	t := u.BotToken
 	switch {
@@ -178,29 +185,35 @@ func LoginTokenRefusal(req *http.Request, u *user_model.User, cred string, rotat
 	return nil
 }
 
-// sourceRefusal is the one lookup of the credential a user's login token was minted with: a personal access token, an
-// OAuth2 grant or an authorized integration (unexpired) must still be there. None of them records when it last
-// changed, and a JWT without the claim, or made with another kind of credential, has nothing to look up.
-func sourceRefusal(ctx context.Context, u *user_model.User, claim string) error {
+// sourceRefusal is the one lookup of the credential a user's login token was minted with. A personal access token
+// must still be there, unexpired and not regenerated since; an OAuth2 grant must still be there; an authorized
+// integration must be unexpired and still what the JWT carries (its scope, every repository); the task of a job token
+// must still run. A JWT without the claim, or made with another kind of credential (a password), has nothing to look
+// up.
+func sourceRefusal(ctx context.Context, u *user_model.User, scope auth_model.AccessTokenScope, claim string, rotated timeutil.TimeStamp) error {
 	cred := audit_model.CredentialFromClaim(claim, u.ID)
 	var has bool
 	var err error
 	switch cred.Type {
 	case audit_model.CredentialAccessToken:
-		has, err = db.GetEngine(ctx).Where("id = ? AND uid = ?", cred.ID, u.ID).Exist(&auth_model.AccessToken{})
+		t := &auth_model.AccessToken{}
+		has, err = db.GetEngine(ctx).Where("id = ? AND uid = ?", cred.ID, u.ID).Get(t)
+		has = has && t.IsUsable() && t.RotatedUnix == rotated
 	case audit_model.CredentialOAuth2Grant:
 		has, err = db.GetEngine(ctx).Where("id = ? AND user_id = ?", cred.ID, u.ID).Exist(&auth_model.OAuth2Grant{})
 	case audit_model.CredentialAuthorizedIntegration:
 		ai := &auth_model.AuthorizedIntegration{}
 		has, err = db.GetEngine(ctx).Where("id = ? AND user_id = ?", cred.ID, u.ID).Get(ai)
-		has = has && !ai.IsExpired()
+		has = has && !ai.IsExpired() && ai.Scope == scope && ai.ResourceAllRepos
+	case audit_model.CredentialActionsTask:
+		has, err = db.GetEngine(ctx).Where("id = ? AND status = ?", cred.ID, actions_model.StatusRunning).Exist(&actions_model.ActionTask{})
 	default:
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("credential of the login token: %w", err)
 	} else if !has {
-		return fmt.Errorf("the %s the login token was made with is gone", cred.Type)
+		return fmt.Errorf("the %s the login token was made with is gone or has changed", cred.Type)
 	}
 	return nil
 }
