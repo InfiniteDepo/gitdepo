@@ -23,6 +23,7 @@ type CreateSecretForm struct {
 	GrantID    int64
 	RefName    string `binding:"MaxSize(127)"`
 	RefVersion string `binding:"MaxSize(32)"`
+	RefType    string `binding:"MaxSize(32)"` // secret_model.Type*, "" for text
 }
 
 // Validate validates the submitted CreateSecretForm.

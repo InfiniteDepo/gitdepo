@@ -14,6 +14,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/modules/util"
 
@@ -31,6 +32,33 @@ type Reference struct {
 	Vault        string `json:"vault"`             // as normalized by NormalizeVault
 	Name         string `json:"name"`              // the name in the vault
 	Version      string `json:"version,omitempty"` // "" is the latest
+	Type         string `json:"type,omitempty"`    // "" is TypeText
+}
+
+// The types of a reference: what a job gets of the vault's value.
+const (
+	TypeText             = "text"              // the value, as the secret (stored as "")
+	TypeUsernamePassword = "username_password" // JSON {"username","password"}, as the secrets NAME_USERNAME and NAME_PASSWORD
+	TypeSSHKey           = "ssh_key"           // a private key, only by download (a line break is added at its end)
+	TypeFile             = "file"              // a file, only by download
+)
+
+// ErrInvalidUsernamePassword is a vault value of a username_password reference that isn't the JSON it must be.
+var ErrInvalidUsernamePassword = util.NewInvalidArgumentErrorf(`the value is not a JSON object with "username" and "password"`)
+
+// IsFile tells if the reference is delivered by download only, never in the secrets of a job.
+func (ref *Reference) IsFile() bool { return ref.Type == TypeSSHKey || ref.Type == TypeFile }
+
+// SplitUsernamePassword reads the value of a username_password reference. Its error never holds the value.
+func SplitUsernamePassword(value string) (username, password string, err error) {
+	var v struct {
+		Username *string `json:"username"`
+		Password *string `json:"password"`
+	}
+	if json.Unmarshal([]byte(value), &v) != nil || v.Username == nil || v.Password == nil {
+		return "", "", ErrInvalidUsernamePassword
+	}
+	return *v.Username, *v.Password, nil
 }
 
 // AzureConnection is a service principal that site admins configure to read Azure Key Vault secrets. ClientSecret is
@@ -160,7 +188,11 @@ func ScopeOf(ctx context.Context, s *Secret) (Scope, error) {
 // InsertSecretReference creates a secret of a level (as InsertEncryptedSecret and InsertEncryptedEnvironmentSecret
 // name them) that refers to an external secret. The grant is checked inside the transaction.
 func InsertSecretReference(ctx context.Context, ownerID, groupID, repoID, environmentID int64, name string, ref *Reference) (*Secret, error) {
-	if ref.Provider != ProviderAzureKeyVault || !ValidVaultSecretName(ref.Name) || !ValidVaultVersion(ref.Version) {
+	if ref.Type == TypeText {
+		ref.Type = ""
+	}
+	if ref.Provider != ProviderAzureKeyVault || !ValidVaultSecretName(ref.Name) || !ValidVaultVersion(ref.Version) ||
+		!slices.Contains([]string{"", TypeUsernamePassword, TypeSSHKey, TypeFile}, ref.Type) {
 		return nil, ErrInvalidReference
 	}
 	if ownerID != 0 && repoID != 0 {
@@ -203,7 +235,7 @@ func InsertSecretReference(ctx context.Context, ownerID, groupID, repoID, enviro
 
 // AuditData is what the audit log records of a reference: where it points, never a value.
 func (ref *Reference) AuditData() map[string]any {
-	return map[string]any{"provider": ref.Provider, "connection_id": ref.ConnectionID, "vault": ref.Vault, "vault_secret": ref.Name, "version": ref.Version}
+	return map[string]any{"provider": ref.Provider, "connection_id": ref.ConnectionID, "vault": ref.Vault, "vault_secret": ref.Name, "version": ref.Version, "type": ref.Type}
 }
 
 // PendingReferences notes, while the secrets of a task are fetched in the transaction that picks it, whether any is a
@@ -247,22 +279,47 @@ func WithReferencedNames(ctx context.Context, names []string, all bool) context.
 	return context.WithValue(ctx, namesKey{}, referencedNames{names, all})
 }
 
-// valueOf is the value of a fetched secret: its decrypted data, or that of its reference; skip leaves it out.
-func valueOf(ctx context.Context, s *Secret) (value string, skip bool, err error) {
+// addValue adds the value of a fetched secret to secrets: its decrypted data, or what its reference gives. A
+// reference the job doesn't name is left out, and so is one that is only delivered by download. A reference whose
+// Resolver gives "" (not released to the job) is empty.
+func addValue(ctx context.Context, secrets map[string]string, s *Secret) error {
 	if s.Reference == nil {
-		value, err = s.GetDecryptedData()
-		return value, false, err
+		value, err := s.GetDecryptedData()
+		if err != nil {
+			return err
+		}
+		secrets[s.Name] = value
+		return nil
 	}
-	if n, ok := ctx.Value(namesKey{}).(referencedNames); ok && !n.all && !slices.Contains(n.names, s.Name) {
-		return "", true, nil
+	if s.Reference.IsFile() {
+		return nil
 	}
+	names := []string{s.Name}
+	if s.Reference.Type == TypeUsernamePassword {
+		names = []string{s.Name + "_USERNAME", s.Name + "_PASSWORD"}
+	}
+	if n, ok := ctx.Value(namesKey{}).(referencedNames); ok && !n.all && !slices.ContainsFunc(names, func(name string) bool { return slices.Contains(n.names, name) }) {
+		return nil
+	}
+	values := make([]string, len(names))
 	if r, _ := ctx.Value(resolverKey{}).(Resolver); r != nil {
-		value, err = r(ctx, s)
-		return value, false, err
-	}
-	if p, _ := ctx.Value(pendingReferencesKey{}).(*PendingReferences); p != nil {
+		value, err := r(ctx, s)
+		if err != nil {
+			return err
+		}
+		values[0] = value
+		if len(names) == 2 && value != "" {
+			if values[0], values[1], err = SplitUsernamePassword(value); err != nil {
+				return err
+			}
+		}
+	} else if p, _ := ctx.Value(pendingReferencesKey{}).(*PendingReferences); p != nil {
 		p.found.Store(true)
-		return "", false, nil
+	} else {
+		return ErrInvalidReference
 	}
-	return "", false, ErrInvalidReference
+	for i, name := range names {
+		secrets[name] = values[i]
+	}
+	return nil
 }

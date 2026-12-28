@@ -841,6 +841,9 @@ func DeleteEnvironment(ctx context.Context, e *ActionEnvironment, failUnpickedJo
 		if err := recordEnvironment(ctx, audit_model.LevelActions{Repo: "repo.actions_env.deleted", Org: "org.actions_env.deleted"}, stored, data); err != nil {
 			return err
 		}
+		if err := secret_model.DeleteTicksWithoutSecret(ctx); err != nil {
+			return err
+		}
 		_, err = db.DeleteByID[ActionEnvironment](ctx, stored.ID)
 		return err
 	})

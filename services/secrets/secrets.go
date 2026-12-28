@@ -126,8 +126,8 @@ func deleteSecret(ctx context.Context, s *secret_model.Secret) error {
 }
 
 // CreateSecretReference inserts a secret of a level that refers to the Key Vault secret vaultName (version "" for the
-// latest) in the vault of the grant; a grant covering the level and the name must allow it (secret_model.ErrNoGrant).
-func CreateSecretReference(ctx context.Context, ownerID, groupID, repoID, environmentID int64, name string, grantID int64, vaultName, version string) (*secret_model.Secret, error) {
+// latest) in the vault of the grant, delivered as refType (secret_model.Type*); a grant covering the level and the name must allow it (secret_model.ErrNoGrant).
+func CreateSecretReference(ctx context.Context, ownerID, groupID, repoID, environmentID int64, name string, grantID int64, vaultName, version, refType string) (*secret_model.Secret, error) {
 	g, err := secret_model.GetGrant(ctx, grantID)
 	if errors.Is(err, util.ErrNotExist) {
 		return nil, secret_model.ErrNoGrant // one answer for a grant that is gone and one of another level
@@ -135,6 +135,6 @@ func CreateSecretReference(ctx context.Context, ownerID, groupID, repoID, enviro
 		return nil, err
 	}
 	return secret_model.InsertSecretReference(ctx, ownerID, groupID, repoID, environmentID, name, &secret_model.Reference{
-		Provider: secret_model.ProviderAzureKeyVault, ConnectionID: g.ConnectionID, Vault: g.Vault, Name: vaultName, Version: version,
+		Provider: secret_model.ProviderAzureKeyVault, ConnectionID: g.ConnectionID, Vault: g.Vault, Name: vaultName, Version: version, Type: refType,
 	})
 }

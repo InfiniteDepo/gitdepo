@@ -300,6 +300,10 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 	if _, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID}); err != nil {
 		return fmt.Errorf("delete secret reference grants: %w", err)
 	}
+	// and the ticks of the references of the old owner and project
+	if err := secret_model.DropUninheritedTicks(ctx, repo); err != nil {
+		return fmt.Errorf("DropUninheritedTicks: %w", err)
+	}
 	oldKeyIDs := make([]int64, 0, len(oldOrgKeys))
 	for _, key := range oldOrgKeys {
 		oldKeyIDs = append(oldKeyIDs, key.KeyID)

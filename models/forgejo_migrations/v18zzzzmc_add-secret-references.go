@@ -11,7 +11,7 @@ import (
 
 func init() {
 	registerMigration(&Migration{
-		Description: "add azure_connection, secret_reference_grant and secret.reference (Actions secrets read from Azure Key Vault)",
+		Description: "add azure_connection, secret_reference_grant, secret_reference_tick and secret.reference (Actions secrets read from Azure Key Vault)",
 		Upgrade:     addSecretReferences,
 	})
 }
@@ -43,6 +43,20 @@ type v18zzzzmcSecretReferenceGrant struct {
 
 func (v18zzzzmcSecretReferenceGrant) TableName() string { return "secret_reference_grant" }
 
+type v18zzzzmcSecretReferenceTick struct {
+	ID            int64
+	RepoID        int64              `xorm:"UNIQUE(tick) NOT NULL"`
+	WorkflowPath  string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	JobID         string             `xorm:"VARCHAR(255) UNIQUE(tick) NOT NULL"`
+	SecretID      int64              `xorm:"UNIQUE(tick) INDEX NOT NULL"`
+	TickedBlob    string             `xorm:"VARCHAR(64) NOT NULL"`
+	ProtectedBlob string             `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
+	TickedBy      int64              `xorm:"NOT NULL DEFAULT 0"`
+	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
+}
+
+func (v18zzzzmcSecretReferenceTick) TableName() string { return "secret_reference_tick" }
+
 type v18zzzzmcSecret struct {
 	Reference string `xorm:"TEXT"`
 }
@@ -51,6 +65,6 @@ func (v18zzzzmcSecret) TableName() string { return "secret" }
 
 func addSecretReferences(x *xorm.Engine) error {
 	_, err := x.SyncWithOptions(xorm.SyncOptions{IgnoreDropIndices: true, IgnoreConstrains: true},
-		new(v18zzzzmcAzureConnection), new(v18zzzzmcSecretReferenceGrant), new(v18zzzzmcSecret))
+		new(v18zzzzmcAzureConnection), new(v18zzzzmcSecretReferenceGrant), new(v18zzzzmcSecretReferenceTick), new(v18zzzzmcSecret))
 	return err
 }

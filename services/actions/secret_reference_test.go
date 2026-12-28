@@ -11,9 +11,13 @@ import (
 
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
+	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unittest"
+	user_model "forgejo.org/models/user"
+	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/test"
 	"forgejo.org/services/externalsecret"
 	"forgejo.org/services/externalsecret/externalsecrettest"
@@ -46,6 +50,18 @@ func TestSecretReferences(t *testing.T) {
 	})
 	require.NoError(t, err)
 	fake.Set("db-json", "", `{"user":"alice"}`)
+
+	// the fixture repository has no git data: the run's workflow file and branch state are set here
+	blob, protected := "blob1", false
+	defer test.MockVariableValue(&workflowStateOfRun, func(context.Context, *actions_model.ActionRun) (string, bool, error) {
+		return blob, protected, nil
+	})()
+	// tick ticks secret for the workflow file of the fixture runs and a job without an ID (jobs 600 and 611)
+	tick := func(t *testing.T, secretID int64) *secret_model.ReferenceTick {
+		tk := &secret_model.ReferenceTick{RepoID: 63, WorkflowPath: ".forgejo/workflows/running.yaml", SecretID: secretID, TickedBlob: "blob1", TickedBy: 2}
+		require.NoError(t, db.Insert(ctx, tk))
+		return tk
+	}
 
 	t.Run("Fork pull request gets nothing", func(t *testing.T) {
 		pctx, pending := secret_model.WithPendingReferences(ctx)
@@ -93,18 +109,105 @@ func TestSecretReferences(t *testing.T) {
 		assert.Empty(t, fake.Gets())
 	})
 
+	const readsDB = "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }} ${{ secrets.SECRET_1 }}\n"
+	logOf := func(t *testing.T, task *actions_model.ActionTask) string {
+		if task.LogLength == 0 {
+			return ""
+		}
+		rows, err := actions_module.ReadLogs(ctx, false, task.LogFilename, 0, task.LogLength)
+		require.NoError(t, err)
+		var b strings.Builder
+		for _, row := range rows {
+			b.WriteString(row.Content + "\n")
+		}
+		return b.String()
+	}
+
+	t.Run("Without a tick the value is empty and the log says so without naming the secret", func(t *testing.T) {
+		task := taskOf(t, readsDB)
+		task.LogFilename = "not-released.log"
+		secrets, msg := resolveSecretReferences(ctx, task)
+		assert.Empty(t, msg)
+		assert.Equal(t, map[string]string{"SECRET_1": "the sky is blue", "DB": ""}, withoutTokens(secrets))
+		assert.Empty(t, fake.Gets(), "the store is not asked")
+		log := logOf(t, task)
+		assert.Contains(t, log, NotReleasedNotice)
+		assert.NotContains(t, log, "DB")
+		assert.NotContains(t, NotReleasedNotice, "DB")
+		assert.Empty(t, resolutions(t, audit_model.ResultSuccess))
+	})
+
+	refTick := tick(t, ref.ID)
+
+	t.Run("Release rule", func(t *testing.T) {
+		get := func(t *testing.T, jobID int64) string {
+			job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: jobID})
+			require.NoError(t, job.LoadRun(ctx))
+			require.NoError(t, job.Run.LoadRepo(ctx))
+			job.WorkflowPayload = []byte(readsDB)
+			task := &actions_model.ActionTask{ID: 80, JobID: job.ID, Job: job, LogFilename: "release-rule.log"}
+			secrets, msg := resolveSecretReferences(ctx, task)
+			require.Empty(t, msg)
+			return secrets["DB"]
+		}
+		stored := func(t *testing.T) *secret_model.ReferenceTick {
+			return unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: refTick.ID})
+		}
+		defer func() { blob, protected = "blob1", false }()
+
+		assert.Equal(t, "hunter2", get(t, 600), "the ticked workflow file, outside a protected branch")
+		assert.Empty(t, stored(t).ProtectedBlob)
+
+		blob = "blob2"
+		assert.Empty(t, get(t, 600), "an edited workflow file, outside a protected branch")
+
+		protected = true
+		assert.Equal(t, "hunter2", get(t, 600), "an edited workflow file on a protected branch")
+		assert.Equal(t, "blob2", stored(t).ProtectedBlob, "and it is noted")
+		assert.Equal(t, "blob1", stored(t).TickedBlob)
+
+		protected = false
+		assert.Equal(t, "hunter2", get(t, 600), "the file that reached a protected branch, outside one")
+		blob = "blob1"
+		assert.Equal(t, "hunter2", get(t, 600), "the ticked file still")
+		blob = "blob3"
+		assert.Empty(t, get(t, 600))
+		blob = ""
+		protected = true
+		assert.Empty(t, get(t, 600), "a workflow file that can't be found")
+
+		// jobs 602 and 604 are runs of a pull request from a fork (pull_request_target and pull_request)
+		blob = "blob1"
+		assert.Empty(t, get(t, 602), "a pull request from a fork, even on a protected branch with the ticked file")
+		assert.Empty(t, get(t, 604))
+
+		// a tick for another job of the same file doesn't count
+		_, err := db.GetEngine(ctx).ID(refTick.ID).Cols("job_id").Update(&secret_model.ReferenceTick{JobID: "other"})
+		require.NoError(t, err)
+		assert.Empty(t, get(t, 600), "another job's tick")
+		_, err = db.GetEngine(ctx).Exec("UPDATE secret_reference_tick SET job_id = '' WHERE id = ?", refTick.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "hunter2", get(t, 600))
+	})
+
 	t.Run("Resolved", func(t *testing.T) {
 		secrets, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }} ${{ secrets.SECRET_1 }}\n"))
 		assert.Empty(t, msg)
 		assert.Equal(t, map[string]string{"SECRET_1": "the sky is blue", "DB": "hunter2"}, withoutTokens(secrets))
 		entries := resolutions(t, audit_model.ResultSuccess)
-		require.Len(t, entries, 1)
+		require.NotEmpty(t, entries)
+		entries = entries[len(entries)-1:]
 		assert.Contains(t, entries[0].Data, `"version":"0123456789abcdef0123456789abcdef"`)
 		assert.Contains(t, entries[0].Data, `"task_id":77`)
 		assert.NotContains(t, entries[0].Data, "hunter2")
 	})
 
-	t.Run("Dynamic access resolves every reference", func(t *testing.T) {
+	t.Run("Dynamic access resolves every ticked reference", func(t *testing.T) {
+		secrets, _ := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ toJSON(secrets) }}\n"))
+		assert.Equal(t, "hunter2", secrets["DB"])
+		assert.Empty(t, secrets["DB_JSON"], "not ticked")
+		jsonRef := unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{OwnerID: 2, Name: "DB_JSON"})
+		tick(t, jsonRef.ID)
 		secrets, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ toJSON(secrets) }}\n"))
 		assert.Empty(t, msg)
 		assert.Equal(t, "hunter2", secrets["DB"])
@@ -206,4 +309,36 @@ func TestFailTaskForSecretAfterCancel(t *testing.T) {
 	task = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
 	assert.Equal(t, actions_model.StatusFailure, task.Status)
 	assert.EqualValues(t, 1, task.LogLength)
+}
+
+// Only a person ticks: the Actions user and the identity of an organization, project or repository access token
+// never do, whatever the reference.
+func TestMayTickReference(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3}) // of org3; user2 is an owner, user4 is not
+	own, org := &secret_model.Secret{ID: 1, RepoID: repo.ID}, &secret_model.Secret{ID: 2, OwnerID: repo.OwnerID}
+	for _, tc := range []struct {
+		name     string
+		doer     *user_model.User
+		own, org bool
+	}{
+		{"organization owner", unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2}), true, true},
+		{"site admin", unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}), true, true},
+		{"repository admin", unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 4}), true, false},
+		{"Actions user", user_model.NewActionsUser(), false, false},
+		{"access token identity", user_model.NewAccessTokenBot(&auth_model.AccessToken{ID: 7, OwnerType: auth_model.AccessTokenOwnerRepo, OwnerID: repo.ID}), false, false},
+		{"nobody", nil, false, false},
+	} {
+		ok, err := MayTickReference(ctx, tc.doer, repo, own)
+		require.NoError(t, err)
+		assert.Equal(t, tc.own, ok, tc.name)
+		ok, err = MayTickReference(ctx, tc.doer, repo, org)
+		require.NoError(t, err)
+		assert.Equal(t, tc.org, ok, tc.name)
+	}
+	// a reference of another owner is nobody's to tick here
+	ok, err := MayTickReference(ctx, unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1}), repo, &secret_model.Secret{ID: 3, OwnerID: 999})
+	require.NoError(t, err)
+	assert.False(t, ok)
 }

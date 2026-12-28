@@ -263,6 +263,9 @@ func DeleteRepoGroup(ctx context.Context, group *RepoGroup) error {
 		}
 		// its Actions secrets and variables, and the grants of secret references to it and its repositories (the
 		// packages can't be imported here, so by SQL)
+		if _, err := db.Exec(ctx, "DELETE FROM secret_reference_tick WHERE secret_id IN (SELECT id FROM secret WHERE owner_id = ? AND group_id = ?)", group.OwnerID, group.ID); err != nil {
+			return err
+		}
 		for _, table := range []string{"secret", "action_variable", "secret_reference_grant"} {
 			if _, err := db.Exec(ctx, "DELETE FROM `"+table+"` WHERE owner_id = ? AND group_id = ?", group.OwnerID, group.ID); err != nil {
 				return err

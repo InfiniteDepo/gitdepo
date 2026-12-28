@@ -191,6 +191,9 @@ func DeleteSecret(ctx context.Context, s *Secret) error {
 		if err := recordSecret(ctx, actions, s, nil); err != nil {
 			return err
 		}
+		if err := DeleteTicksOfSecret(ctx, s.ID); err != nil {
+			return err
+		}
 		_, err := db.DeleteByID[Secret](ctx, s.ID)
 		return err
 	})
@@ -343,6 +346,11 @@ func UpdateSecret(ctx context.Context, secret *Secret, valueChanged bool, column
 				return err
 			}
 		}
+		if secret.Reference == nil { // a value replaced the reference that was ticked
+			if err := DeleteTicksOfSecret(ctx, secret.ID); err != nil {
+				return err
+			}
+		}
 		var err error
 		if len(columns) == 0 {
 			_, err = e.ID(secret.ID).AllCols().Update(secret)
@@ -378,13 +386,9 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 	}
 
 	for _, secret := range slices.Concat(ownerSecrets, groupSecrets, repoSecrets) {
-		decryptedData, skip, err := valueOf(ctx, secret)
-		if err != nil {
+		if err := addValue(ctx, secrets, secret); err != nil {
 			log.Error("%v", err)
 			return nil, err
-		}
-		if !skip {
-			secrets[secret.Name] = decryptedData
 		}
 	}
 
@@ -401,13 +405,9 @@ func FetchEnvironmentSecrets(ctx context.Context, ownerID, repoID, environmentID
 	}
 	secrets := make(map[string]string, len(rows))
 	for _, secret := range rows {
-		decryptedData, skip, err := valueOf(ctx, secret)
-		if err != nil {
+		if err := addValue(ctx, secrets, secret); err != nil {
 			log.Error("%v", err)
 			return nil, err
-		}
-		if !skip {
-			secrets[secret.Name] = decryptedData
 		}
 	}
 	return secrets, nil

@@ -32,6 +32,8 @@ const (
 	ReasonTimeout    = "timeout"
 	ReasonBlocked    = "blocked_host"
 	ReasonTooLarge   = "too_large"
+	ReasonBusy       = "busy"
+	ReasonValue      = "invalid_value"
 	ReasonError      = "error"
 )
 
@@ -44,6 +46,8 @@ var reasonText = map[string]string{
 	ReasonTimeout:    "the store did not answer in time",
 	ReasonBlocked:    "the outbound host policy refuses the address",
 	ReasonTooLarge:   "the value is larger than 64 KiB",
+	ReasonBusy:       "too many secrets of this owner are being read at once; run the job again",
+	ReasonValue:      `its value is not a JSON object with "username" and "password"`,
 	ReasonError:      "the store could not be read",
 }
 
@@ -60,6 +64,41 @@ func Reason(err error) string {
 		return e.Reason
 	}
 	return ReasonError
+}
+
+// IsError tells if err is a failed resolution, whose text is safe to show.
+func IsError(err error) bool { _, ok := errors.AsType[*Error](err); return ok }
+
+// Retryable tells if the same resolution can succeed when it is tried again later, with nothing changed.
+func Retryable(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout)
+}
+
+// MaxConcurrentPerOwner is how many references of one owner (organization or user) are read from a store at a time,
+// over all tasks. One more fails at once as ReasonBusy: a slow vault of one owner never holds up the jobs of another.
+var MaxConcurrentPerOwner = 4
+
+var (
+	ownerSlotsMu sync.Mutex
+	ownerSlots   = map[int64]int{}
+)
+
+// acquireOwner takes one of the owner's slots, or reports that none is free; release gives it back.
+func acquireOwner(ownerID int64) (release func(), ok bool) {
+	ownerSlotsMu.Lock()
+	defer ownerSlotsMu.Unlock()
+	if ownerSlots[ownerID] >= MaxConcurrentPerOwner {
+		return nil, false
+	}
+	ownerSlots[ownerID]++
+	return func() {
+		ownerSlotsMu.Lock()
+		defer ownerSlotsMu.Unlock()
+		if ownerSlots[ownerID]--; ownerSlots[ownerID] == 0 {
+			delete(ownerSlots, ownerID)
+		}
+	}, true
 }
 
 // Resolved is the value of a reference and the version it was read at.
@@ -119,11 +158,21 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 		}
 		deadline = s.Deadline
 	}
+	release, ok := acquireOwner(scope.OwnerID)
+	if !ok {
+		return Resolved{}, fail(ReasonBusy)
+	}
+	defer release()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	r, err := p.Resolve(ctx, s, ref)
 	if err != nil {
 		return Resolved{}, err
+	}
+	if ref.Type == secret_model.TypeUsernamePassword {
+		if _, _, err := secret_model.SplitUsernamePassword(r.Value); err != nil {
+			return Resolved{}, fail(ReasonValue)
+		}
 	}
 	if len(r.Value) > secret_model.MaxValueSize {
 		return Resolved{}, fail(ReasonTooLarge)

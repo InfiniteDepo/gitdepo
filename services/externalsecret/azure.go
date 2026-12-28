@@ -61,9 +61,14 @@ func NormalizeVault(cloud, uri string) (string, error) {
 	return "https://" + name + "." + c.VaultSuffix, nil
 }
 
+// ValidTenantID tells if id can be a tenant: it is a segment of the sign-in URL's path, so never "." or "..".
+func ValidTenantID(id string) bool {
+	return azureIDPattern.MatchString(id) && id != "." && id != ".."
+}
+
 // ValidateConnection checks the fields of c and normalizes its vaults.
 func ValidateConnection(c *secret_model.AzureConnection) error {
-	if _, ok := Clouds[c.Cloud]; !ok || !azureIDPattern.MatchString(c.TenantID) || !azureIDPattern.MatchString(c.ClientID) || strings.TrimSpace(c.Name) == "" || len(c.Name) > 64 || len(c.Vaults) == 0 || len(c.Vaults) > 50 {
+	if _, ok := Clouds[c.Cloud]; !ok || !ValidTenantID(c.TenantID) || !azureIDPattern.MatchString(c.ClientID) || strings.TrimSpace(c.Name) == "" || len(c.Name) > 64 || len(c.Vaults) == 0 || len(c.Vaults) > 50 {
 		return ErrInvalidConnection
 	}
 	vaults := make([]string, 0, len(c.Vaults))
@@ -155,6 +160,9 @@ func getSecret(ctx context.Context, token, vault, name, version string) (int, []
 func (s *Session) azureToken(ctx context.Context, conn *secret_model.AzureConnection) (string, error) {
 	if t, ok := s.tokens[conn.ID]; ok {
 		return t, nil
+	}
+	if !ValidTenantID(conn.TenantID) { // a row from before the check
+		return "", fail(ReasonSignIn)
 	}
 	cloud := Clouds[conn.Cloud]
 	form := url.Values{

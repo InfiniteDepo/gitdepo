@@ -5,13 +5,19 @@ package actions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
+	"strings"
 
 	actions_model "forgejo.org/models/actions"
+	secret_model "forgejo.org/models/secret"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/externalsecret"
 )
 
 // ErrNoSecureFiles is the refusal of a secure file to a task that gets none.
@@ -55,7 +61,9 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 		return nil, nil, err
 	}
 	f, err := actions_model.GetSecureFileForRepo(ctx, task.Job.Run.Repo, name)
-	if err != nil {
+	if errors.Is(err, util.ErrNotExist) {
+		return referenceFileForTask(ctx, task, name)
+	} else if err != nil {
 		return nil, nil, err
 	}
 	content, err := f.Content()
@@ -66,6 +74,44 @@ func GetSecureFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 		return nil, nil, err
 	}
 	return f, content, nil
+}
+
+// ErrReferenceNotReleased is the refusal of a secret reference of the type file or ssh_key to a job it is not ticked
+// for (referenceRelease).
+var ErrReferenceNotReleased = errors.New("this secret reference is not released to this job: ask a repository admin or an organization owner to tick it")
+
+// referenceFileForTask returns the value of the secret reference name of the type file or ssh_key (the repository's
+// wins over its project's and its owner's) as a secure file, read from the store now and under the rule of every
+// reference: it must be released to the job (ErrReferenceNotReleased). A failure of the store is an
+// *externalsecret.Error.
+func referenceFileForTask(ctx context.Context, task *actions_model.ActionTask, name string) (*actions_model.ActionSecureFile, []byte, error) {
+	refs, err := secret_model.FindReferencesForRepo(ctx, task.Job.Run.Repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(refs, func(s *secret_model.Secret) bool {
+		return s.EnvironmentID == 0 && s.Reference.IsFile() && s.Name == strings.ToUpper(name)
+	})
+	if i < 0 {
+		return nil, nil, util.ErrNotExist
+	}
+	sec := refs[i]
+	if ok, err := (&referenceRelease{task: task}).released(ctx, sec); err != nil {
+		return nil, nil, err
+	} else if !ok {
+		return nil, nil, ErrReferenceNotReleased
+	}
+	r, err := externalsecret.NewSession().Resolve(ctx, sec)
+	recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
+	if err != nil {
+		return nil, nil, err
+	}
+	content := r.Value
+	if sec.Reference.Type == secret_model.TypeSSHKey { // ssh refuses a key without its last line break
+		content = strings.TrimRight(strings.ReplaceAll(content, "\r\n", "\n"), "\n") + "\n"
+	}
+	sum := sha256.Sum256([]byte(content))
+	return &actions_model.ActionSecureFile{Name: sec.Name, SHA256: hex.EncodeToString(sum[:])}, []byte(content), nil
 }
 
 // withSecureFileMasks adds the content of the maskable secure files of the job of task to secrets, so that the runner

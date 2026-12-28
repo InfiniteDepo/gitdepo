@@ -630,6 +630,7 @@ func registerRoutes(m *web.Route) {
 		m.Group("/secrets", func() {
 			m.Get("", repo_setting.Secrets)
 			m.Post("", web.Bind(forms.CreateSecretForm{}), repo_setting.SecretsCreatePost)
+			m.Post("/tick", repo_setting.SecretsTickPost)
 			m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), repo_setting.SecretsEditPost)
 			m.Post("/{secret_id}/delete", repo_setting.SecretsDeletePost)
 		})
@@ -1298,6 +1299,7 @@ func registerRoutes(m *web.Route) {
 				m.Group("/secrets", func() {
 					m.Get("", org.RepoGroupSecrets)
 					m.Post("", web.Bind(forms.CreateSecretForm{}), org.RepoGroupSecretCreate)
+					m.Post("/tick", org.RepoGroupSecretUntick)
 					m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), org.RepoGroupSecretEdit)
 					m.Post("/{secret_id}/delete", org.RepoGroupSecretDelete)
 				})

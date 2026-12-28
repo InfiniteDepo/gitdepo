@@ -970,6 +970,11 @@ func Routes() *web.Route {
 						Put(mustNotBeArchived(), repo.PutRepoSecureFile).
 						Delete(mustNotBeArchived(), repo.DeleteRepoSecureFile)
 				}, reqToken(), reqOwner(unit.TypeActions), repo.SecureFileToken)
+				// which jobs get the secrets read from a key vault: a repository admin with a credential of their own
+				m.Combo("/actions/secret_reference_ticks", reqToken(), reqAdmin(), repo.SecretTickToken).
+					Get(repo.ListSecretReferenceTicks).
+					Put(mustNotBeArchived(), bind(api.SecretReferenceTickOption{}), repo.TickSecretReference).
+					Delete(bind(api.SecretReferenceTickOption{}), repo.UntickSecretReference)
 				// environments follow the repository's Actions secrets: the owner (or a site admin) manages them
 				m.Group("/actions/environments", func() {
 					m.Get("", repo.ListActionEnvironments)

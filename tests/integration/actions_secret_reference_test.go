@@ -77,6 +77,11 @@ jobs:
 		s := unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{RepoID: repo.ID, Name: "DB"})
 		require.NotNil(t, s.Reference)
 		assert.Contains(t, session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK).Body.String(), "secret db-password")
+		for _, job := range []string{"job1", "job2"} {
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", link+"/tick", map[string]string{
+				"workflow": tickWorkflowPath, "job": job, "secret_id": fmt.Sprint(s.ID), "on": "true",
+			}), http.StatusSeeOther)
+		}
 
 		// the job gets the value like a stored secret
 		runner := newMockRunner()
@@ -125,7 +130,9 @@ jobs:
 		logText, err := io.ReadAll(r)
 		r.Close()
 		require.NoError(t, err)
-		assert.Contains(t, string(logText), "The secret DB could not be read from Azure Key Vault: no grant allows this reference here")
+		// the repository is public: the log doesn't name the secret
+		assert.Contains(t, string(logText), "A secret could not be read from Azure Key Vault: no grant allows this reference here")
+		assert.NotContains(t, string(logText), "DB")
 
 		// the connection: renamed (the client secret kept), tested, deleted with its grants
 		connLink := fmt.Sprintf("/admin/actions/key-vault/connections/%d", conn.ID)
@@ -189,6 +196,7 @@ jobs:
 		session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/settings/actions/secrets", map[string]string{
 			"name": "DB", "grant_id": fmt.Sprint(grant.ID), "ref_name": "db-password",
 		}), http.StatusOK)
+		webTick(t, session, repo, unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{RepoID: repo.ID, Name: "DB"}).ID, true, http.StatusSeeOther)
 
 		// a repository's runner moves with it; user2 owns org3, so the transfer is immediate
 		runner := newMockRunner()

@@ -13,6 +13,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
+	actions_service "forgejo.org/services/actions"
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
 	secrets_service "forgejo.org/services/secrets"
@@ -41,6 +42,50 @@ func SetSecretsContext(ctx *context.Context, ownerID, groupID, repoID, environme
 		return
 	}
 	ctx.Data["SecretGrants"] = grants
+
+	// which jobs get the references: the repository's table, or for an organization or project who ticked its own
+	switch {
+	case environmentID != 0:
+	case repoID != 0:
+		if ctx.Data["TickTable"], err = actions_service.LoadTickTable(ctx, ctx.Doer, ctx.Repo.Repository); err != nil {
+			ctx.ServerError("LoadTickTable", err)
+		}
+	default:
+		if ctx.Data["LevelTicks"], err = actions_service.FindLevelTicks(ctx, ownerID, groupID); err != nil {
+			ctx.ServerError("FindLevelTicks", err)
+		}
+	}
+}
+
+// TickPost ticks (form value "on") or unticks a cell of the repository's Key Vault access table: the secret reference
+// "secret_id" for the job "job" of the workflow file "workflow".
+func TickPost(ctx *context.Context, redirectURL string) {
+	var err error
+	if ctx.FormBool("on") {
+		err = actions_service.TickReference(ctx, ctx.Doer, ctx.Repo.Repository, ctx.FormInt64("secret_id"), ctx.FormString("workflow"), ctx.FormString("job"))
+	} else {
+		err = actions_service.UntickReference(ctx, ctx.Repo.Repository, ctx.FormInt64("secret_id"), ctx.FormString("workflow"), ctx.FormString("job"))
+	}
+	ticked(ctx, err, redirectURL)
+}
+
+// UntickPost takes the tick "tick_id" of a reference of the organization (groupID 0) or the project away.
+func UntickPost(ctx *context.Context, ownerID, groupID int64, redirectURL string) {
+	ticked(ctx, actions_service.UntickLevelTick(ctx, ownerID, groupID, ctx.FormInt64("tick_id")), redirectURL)
+}
+
+func ticked(ctx *context.Context, err error, redirectURL string) {
+	switch {
+	case errors.Is(err, util.ErrNotExist):
+		ctx.NotFound("tick", err)
+	case errors.Is(err, util.ErrPermissionDenied):
+		ctx.Error(http.StatusForbidden)
+	case err != nil:
+		ctx.ServerError("tick", err)
+	default:
+		ctx.Flash.Success(ctx.Tr("actions.secrets.ticks.saved"))
+		ctx.Redirect(redirectURL)
+	}
 }
 
 func CreateSecretPost(ctx *context.Context, ownerID, groupID, repoID, environmentID int64, redirectURL string) {
@@ -50,7 +95,7 @@ func CreateSecretPost(ctx *context.Context, ownerID, groupID, repoID, environmen
 	var err error
 	switch {
 	case form.GrantID != 0:
-		secret, err = secrets_service.CreateSecretReference(ctx, ownerID, groupID, repoID, environmentID, form.Name, form.GrantID, strings.TrimSpace(form.RefName), strings.TrimSpace(form.RefVersion))
+		secret, err = secrets_service.CreateSecretReference(ctx, ownerID, groupID, repoID, environmentID, form.Name, form.GrantID, strings.TrimSpace(form.RefName), strings.TrimSpace(form.RefVersion), form.RefType)
 	case form.Data == "":
 		ctx.JSONError(ctx.Tr("actions.secrets.creation.value_required"))
 		return

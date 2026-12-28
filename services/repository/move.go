@@ -209,6 +209,10 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 		if err != nil {
 			return err
 		}
+		// and the ticks of the old project's references
+		if err := secret_model.DropUninheritedTicks(ctx, repo); err != nil {
+			return err
+		}
 		if err := repo_model.RecordRepo(ctx, "repo.repository.moved", repo, map[string]any{
 			"before": map[string]any{"group_id": oldGroupID, "group_name": oldGroupName},
 			"after":  map[string]any{"group_id": groupID, "group_name": groupName},

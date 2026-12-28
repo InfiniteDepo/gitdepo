@@ -78,7 +78,7 @@
     },
     "/actions/secure_files/{filename}": {
       "get": {
-        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job).\n",
+        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault secret with the type \u003ccode\u003efile\u003c/code\u003e or \u003ccode\u003essh_key\u003c/code\u003e is downloaded by its name in the same way, if it is ticked for the job.\n",
         "produces": [
           "application/octet-stream"
         ],
@@ -108,6 +108,12 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "502": {
+            "description": "the key vault of a secret reference could not be read"
+          },
+          "503": {
+            "description": "the key vault of a secret reference is busy, try again"
           }
         }
       }
@@ -15708,6 +15714,140 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/actions/secret_reference_ticks": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the jobs that get secrets read from a key vault",
+        "operationId": "repoListSecretReferenceTicks",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/SecretReferenceTickList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "put": {
+        "description": "A repository admin ticks the repository's own secrets; a secret of its organization or project only an organization owner or a site admin.\n",
+        "consumes": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Release a secret read from a key vault to a job of a workflow file on the default branch",
+        "operationId": "repoTickSecretReference",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/SecretReferenceTickOption"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "consumes": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Stop releasing a secret read from a key vault to a job",
+        "operationId": "repoUntickSecretReference",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/SecretReferenceTickOption"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
           }
         }
       }
@@ -50219,6 +50359,68 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "SecretReferenceTick": {
+      "description": "SecretReferenceTick releases an Actions secret that is read from a key vault to one job of a workflow file",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "job": {
+          "description": "ID of the job in the workflow file",
+          "type": "string",
+          "x-go-name": "Job"
+        },
+        "secret_id": {
+          "description": "ID of the secret",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SecretID"
+        },
+        "ticked_by_id": {
+          "description": "ID of the user who ticked it",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TickedByID"
+        },
+        "workflow": {
+          "description": "path of the workflow file, such as .forgejo/workflows/deploy.yml",
+          "type": "string",
+          "x-go-name": "Workflow"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "SecretReferenceTickOption": {
+      "description": "SecretReferenceTickOption names the cell to tick or untick",
+      "type": "object",
+      "required": [
+        "workflow",
+        "job",
+        "secret_id"
+      ],
+      "properties": {
+        "job": {
+          "description": "ID of the job in the workflow file",
+          "type": "string",
+          "x-go-name": "Job"
+        },
+        "secret_id": {
+          "description": "ID of the secret: a reference of the repository, its project or its organization",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SecretID"
+        },
+        "workflow": {
+          "description": "path of the workflow file on the default branch",
+          "type": "string",
+          "x-go-name": "Workflow"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "SecretScanningAlert": {
       "description": "SecretScanningAlert is a secret found in the code or wiki of a repository. It never holds the secret. The shape\nfollows GitHub's secret scanning alerts.",
       "type": "object",
@@ -54026,6 +54228,15 @@
       "schema": {
         "type": "object",
         "additionalProperties": {}
+      }
+    },
+    "SecretReferenceTickList": {
+      "description": "SecretReferenceTickList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SecretReferenceTick"
+        }
       }
     },
     "SecretScanningAlert": {

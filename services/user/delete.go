@@ -340,6 +340,9 @@ func tombstoneUser(ctx context.Context, u *user_model.User) error {
 	); err != nil {
 		return fmt.Errorf("tombstone: %w", err)
 	}
+	if err := secret_model.DeleteTicksWithoutSecret(ctx); err != nil {
+		return fmt.Errorf("tombstone: %w", err)
+	}
 	_, err := db.GetEngine(ctx).Table("user").Where("id = ?", u.ID).Update(map[string]any{
 		"trashed_unix":                   timeutil.TimeStampNow(),
 		"trashed_by_id":                  u.ID,

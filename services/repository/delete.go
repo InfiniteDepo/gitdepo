@@ -241,6 +241,7 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&webhook.Webhook{RepoID: repoID},
 			&secret_model.Secret{RepoID: repoID},
 			&secret_model.ReferenceGrant{RepoID: repoID},
+			&secret_model.ReferenceTick{RepoID: repoID},
 			&actions_model.ActionSecureFile{RepoID: repoID},
 			&actions_model.ActionTaskStepSummary{RepoID: repoID},
 			&actions_model.ActionTestCase{RepoID: repoID},

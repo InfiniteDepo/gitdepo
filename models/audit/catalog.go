@@ -94,6 +94,8 @@ var Actions = map[string]string{
 	"repo.actions_secure_file.downloaded":      CategoryRepo,
 	"repo.actions_secure_file.masked":          CategoryRepo,
 	"repo.actions_secret.deleted":              CategoryRepo,
+	"repo.actions_secret.ticked":               CategoryRepo,
+	"repo.actions_secret.unticked":             CategoryRepo,
 	"repo.actions_secret.updated":              CategoryRepo,
 	"repo.actions_variable.created":            CategoryRepo,
 	"repo.actions_variable.deleted":            CategoryRepo,
