@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzmbActionSecureFile struct {
+type v18zzzzmzjActionSecureFile struct {
 	ID           int64              `xorm:"pk autoincr"`
 	OwnerID      int64              `xorm:"UNIQUE(owner_repo_name) NOT NULL DEFAULT 0"`
 	RepoID       int64              `xorm:"INDEX UNIQUE(owner_repo_name) NOT NULL DEFAULT 0"`
@@ -32,10 +32,10 @@ type v18zzzzmbActionSecureFile struct {
 	LastUsedUnix timeutil.TimeStamp `xorm:"NOT NULL DEFAULT 0"`
 }
 
-func (v18zzzzmbActionSecureFile) TableName() string {
+func (v18zzzzmzjActionSecureFile) TableName() string {
 	return "action_secure_file"
 }
 
 func addActionSecureFile(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzmbActionSecureFile))
+	return x.Sync(new(v18zzzzmzjActionSecureFile))
 }
