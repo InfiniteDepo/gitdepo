@@ -156,11 +156,17 @@ func Authenticate(ctx *context.Context) {
 		u = user_model.NewGhostUser()
 	}
 
-	// If there's an API scope, ensure it propagates.
+	// If there's an API scope, ensure it propagates. An empty one holds nothing, but the token would read it as no
+	// scope at all, so none is made; nor from a credential whose repository limit the token couldn't carry. One made
+	// with a login token ends when that one does (its ExpiresAt).
+	if has, scope := ctx.Authentication.Scope().Get(); has && scope == "" || !packages_service.CarriesRepoLimit(ctx.Authentication) {
+		APIUnauthorizedError(ctx)
+		return
+	}
 	scope := ctx.Authentication.Scope().ValueOrZeroValue()
 	exp := ctx.Authentication.ExpiresAt()
 
-	token, err := packages_service.CreateAuthorizationToken(u, scope, exp, ctx.Authentication.Credential())
+	token, err := packages_service.CreateAuthorizationToken(ctx, u, scope, exp, ctx.Authentication.Credential())
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return
@@ -190,7 +196,17 @@ func GetRepositoryList(ctx *context.Context) {
 	}
 	last := ctx.FormTrim("last")
 
-	repositories, err := container_model.GetRepositories(ctx, ctx.Doer, n, last)
+	// the catalog names images of every owner the doer can see: a limited credential sees what its limit leaves
+	actor := ctx.Doer
+	switch packages_service.CredentialRepoLimit(ctx.Authentication) {
+	case packages_service.RepoLimitNoAccess:
+		APIUnauthorizedError(ctx)
+		return
+	case packages_service.RepoLimitPublicOnly:
+		actor = user_model.NewGhostUser()
+	}
+
+	repositories, err := container_model.GetRepositories(ctx, actor, n, last)
 	if err != nil {
 		apiError(ctx, http.StatusInternalServerError, err)
 		return

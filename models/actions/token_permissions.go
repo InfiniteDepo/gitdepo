@@ -13,6 +13,16 @@ import (
 // that isn't listed gets nothing.
 type TokenPermissions map[unit.Type]perm.AccessMode
 
+// TokenSecureFiles is the key of `secure-files` in TokenPermissions: no repository unit, so it never grants one.
+const TokenSecureFiles unit.Type = -1
+
+// MayReadSecureFiles reports whether the token of the task may read secure files: always without token permissions,
+// else only if they list `secure-files` (or an "all" form).
+func (task *ActionTask) MayReadSecureFiles() bool {
+	p, err := task.GetTokenPermissions()
+	return err == nil && (p == nil || p[TokenSecureFiles] >= perm.AccessModeRead)
+}
+
 // Encode returns the value of ActionTask.TokenPermissions: empty only for nil (no `permissions:` and the default
 // `write`), so that an explicit block that grants nothing never reads back as the legacy permissions.
 func (p TokenPermissions) Encode() string {

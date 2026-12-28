@@ -1,0 +1,15 @@
+<div class="tw-flex tw-items-center tw-gap-2 tw-flex-wrap tw-mb-2">
+	<h2 class="tw-m-0"><a href="{{.Snippet.Owner.HomeLink}}">{{.Snippet.Owner.Name}}</a> / <a href="{{.Snippet.Link}}">{{.Snippet.Title}}</a></h2>
+	{{template "snippet/visibility_label" .Snippet}}
+</div>
+{{if .Snippet.Description}}<p>{{.Snippet.Description}}</p>{{end}}
+<overflow-menu class="ui secondary pointing tabular borderless menu">
+	<div class="overflow-menu-items">
+		<a class="{{if .PageIsSnippetFiles}}active {{end}}item" href="{{.Snippet.Link}}">{{svg "octicon-code"}} {{ctx.Locale.Tr "snippets.files"}}</a>
+		<a class="{{if .PageIsSnippetRevisions}}active {{end}}item" href="{{.Snippet.Link}}/revisions">{{svg "octicon-history"}} {{ctx.Locale.Tr "snippets.revisions"}}</a>
+		{{if .CanWriteSnippet}}
+			<a class="{{if .IsEdit}}active {{end}}item" href="{{.Snippet.Link}}/edit">{{svg "octicon-pencil"}} {{ctx.Locale.Tr "snippets.edit"}}</a>
+		{{end}}
+	</div>
+</overflow-menu>
+{{template "base/alert" .}}

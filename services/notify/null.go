@@ -114,6 +114,10 @@ func (*NullNotifier) UpdateRelease(ctx context.Context, doer *user_model.User, r
 func (*NullNotifier) DeleteRelease(ctx context.Context, doer *user_model.User, rel *repo_model.Release) {
 }
 
+// IssueChangeTypeFields places a place holder function
+func (*NullNotifier) IssueChangeTypeFields(ctx context.Context, doer *user_model.User, issue *issues_model.Issue) {
+}
+
 // IssueChangeMilestone places a place holder function
 func (*NullNotifier) IssueChangeMilestone(ctx context.Context, doer *user_model.User, issue *issues_model.Issue, oldMilestoneID int64) {
 }

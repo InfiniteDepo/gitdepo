@@ -117,3 +117,20 @@ type swaggerResponseActionUsage struct {
 	// in:body
 	Body api.ActionUsage `json:"body"`
 }
+
+// ActionSecureFile
+// swagger:response ActionSecureFile
+type swaggerResponseActionSecureFile struct {
+	// in:body
+	Body api.ActionSecureFile `json:"body"`
+}
+
+// ActionSecureFileList
+// swagger:response ActionSecureFileList
+type swaggerResponseActionSecureFileList struct {
+	// in:body
+	Body []api.ActionSecureFile `json:"body"`
+
+	// The total number of secure files
+	TotalCount int64 `json:"X-Total-Count"`
+}

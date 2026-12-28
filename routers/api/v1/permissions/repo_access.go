@@ -87,7 +87,7 @@ func dropReadOnlyUnits(permission *access_model.Permission) {
 	}
 }
 
-// CredentialRevokeRoutes revoke access tokens, on the web and in the API. They stay open while an organization is
+// CredentialRevokeRoutes revoke or disable access tokens, on the web and in the API. They stay open while an organization is
 // archived (context.ArchivedOrgOpenRoutes) and in read-only maintenance mode (common.MaintenanceRevokeRoutes):
 // taking a leaked credential away must always be possible. They are kept here, the lowest package that needs them.
 var CredentialRevokeRoutes = []string{
@@ -101,11 +101,19 @@ var CredentialRevokeRoutes = []string{
 	"DELETE /api/v1/repos/{username}/{reponame}/tokens/{id}",
 	"DELETE /api/v1/repos/{username}/{groupname}/{reponame}/-/tokens/{id}",
 	"DELETE /api/v1/repositories/{repo_id}/tokens/{id}",
+	"POST /org/{org}/settings/keys/tokens/disable",
+	"POST /org/{org}/groups/{id}/settings/keys/tokens/disable",
+	"POST /{username}/{reponame}/settings/keys/tokens/disable",
+	"POST /api/v1/orgs/{org}/tokens/{id}/disable",
+	"POST /api/v1/orgs/{org}/projects/{id}/tokens/{token_id}/disable",
+	"POST /api/v1/repos/{username}/{reponame}/tokens/{id}/disable",
+	"POST /api/v1/repos/{username}/{groupname}/{reponame}/-/tokens/{id}/disable",
+	"POST /api/v1/repositories/{repo_id}/tokens/{id}/disable",
 }
 
-// isArchivedOrgOpenRoute reports whether the request's route stays writable in an archived organization (revoking a
-// token). Every route is a DELETE there, so the pattern decides.
+// isArchivedOrgOpenRoute reports whether the request's route stays writable in an archived organization (revoking or
+// disabling a token). Method and pattern both decide: a token's pattern also has a PATCH, which must stay refused.
 func isArchivedOrgOpenRoute(ctx Context) bool {
 	rctx := chi.RouteContext(ctx.Context())
-	return rctx != nil && slices.Contains(CredentialRevokeRoutes, http.MethodDelete+" "+rctx.RoutePattern())
+	return rctx != nil && slices.Contains(CredentialRevokeRoutes, rctx.RouteMethod+" "+rctx.RoutePattern())
 }

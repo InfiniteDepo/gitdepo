@@ -1,0 +1,1 @@
+{{if eq . "single_select"}}{{ctx.Locale.Tr "org.settings.issue_field_type.single_select"}}{{else if eq . "number"}}{{ctx.Locale.Tr "org.settings.issue_field_type.number"}}{{else if eq . "date"}}{{ctx.Locale.Tr "org.settings.issue_field_type.date"}}{{else}}{{ctx.Locale.Tr "org.settings.issue_field_type.text"}}{{end}}

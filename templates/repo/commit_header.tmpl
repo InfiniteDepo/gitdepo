@@ -222,7 +222,9 @@
 			{{if .Verification.Verified}}
 				{{svg "octicon-verified" 16 "tw-mr-2"}}
 				{{if ne .Verification.SigningUser.ID 0}}
-					{{if .Verification.SigningSSHKey}}
+					{{if .Verification.SigningX509}}
+						{{template "repo/x509_signer" .Verification.SigningX509}}
+					{{else if .Verification.SigningSSHKey}}
 						<span class="ui text tw-mr-2">{{ctx.Locale.Tr "repo.commits.ssh_key_fingerprint"}}:</span>
 						{{.Verification.SigningSSHKey.Fingerprint}}
 					{{else}}
@@ -240,13 +242,18 @@
 				{{end}}
 			{{else if .Verification.Warning}}
 				{{svg "octicon-unverified" 16 "tw-mr-2"}}
-				{{if .Verification.SigningSSHKey}}
+				{{if .Verification.SigningX509}}
+					{{template "repo/x509_signer" .Verification.SigningX509}}
+				{{else if .Verification.SigningSSHKey}}
 					<span class="ui text tw-mr-2">{{ctx.Locale.Tr "repo.commits.ssh_key_fingerprint"}}:</span>
 					{{.Verification.SigningSSHKey.Fingerprint}}
 				{{else}}
 					<span class="ui text tw-mr-2">{{ctx.Locale.Tr "repo.commits.gpg_key_id"}}:</span>
 					{{.Verification.SigningKey.PaddedKeyID}}
 				{{end}}
+			{{else if .Verification.SigningX509}}
+				{{svg "octicon-unverified" 16 "tw-mr-2"}}
+				{{template "repo/x509_signer" .Verification.SigningX509}}
 			{{else}}
 				{{if .Verification.SigningKey}}
 					{{if ne .Verification.SigningKey.KeyID ""}}

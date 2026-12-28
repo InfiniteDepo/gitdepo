@@ -13,6 +13,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/routers/api/v1/utils"
@@ -317,7 +318,10 @@ func DownloadCommitDiffOrPatch(ctx *context.APIContext) {
 	sha := ctx.Params(":sha")
 	diffType := git.RawDiffType(ctx.Params(":diffType"))
 
-	if err := git.GetRawDiff(ctx.Repo().GitRepo, sha, diffType, ctx.Resp); err != nil {
+	op := gitpod.Op{Name: gitpod.OpRawDiff, Commit: sha, Type: string(diffType)}
+	if err := gitpod.RunOp(ctx, ctx.Repo().Repository.StorageShare, ctx.Repo().Repository.StorageFolder, false, op, false, ctx.Resp, func() error {
+		return git.GetRawDiff(ctx.Repo().GitRepo, sha, diffType, ctx.Resp)
+	}); err != nil {
 		if git.IsErrNotExist(err) {
 			ctx.NotFound(sha)
 			return

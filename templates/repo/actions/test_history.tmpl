@@ -1,0 +1,39 @@
+{{template "base/head" .}}
+<div class="page-content repository actions action-test-history">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		<h2 class="ui header tw-break-anywhere">
+			{{.TestCase.Name}}
+			<div class="sub header">{{.TestCase.Suite}} · <a href="{{.Run.Link}}/tests">{{ctx.Locale.Tr "actions.tests.back_to_run" .Run.Index}}</a></div>
+		</h2>
+		<div class="ui segment" id="test-history-summary">
+			{{ctx.Locale.Tr "actions.tests.history_summary" (len .History) .PassedCount .FailedCount}}
+			{{if .FlakyCommits}}<span class="ui orange label test-flaky">{{ctx.Locale.Tr "actions.tests.flaky_commits" (len .FlakyCommits)}}</span>{{end}}
+		</div>
+		<table class="ui table" id="test-history">
+			<thead>
+				<tr>
+					<th>{{ctx.Locale.Tr "actions.tests.history.status"}}</th>
+					<th>{{ctx.Locale.Tr "actions.tests.history.run"}}</th>
+					<th>{{ctx.Locale.Tr "actions.tests.history.commit"}}</th>
+					<th>{{ctx.Locale.Tr "actions.tests.history.duration"}}</th>
+					<th>{{ctx.Locale.Tr "actions.tests.history.time"}}</th>
+				</tr>
+			</thead>
+			<tbody>
+				{{range .History}}
+					<tr class="test-history-item{{if eq .ID $.TestCase.ID}} active{{end}}">
+						<td>{{template "repo/actions/test_status" .}}{{if $.FlakyCommits.Contains .CommitSHA}} <span class="ui orange label test-flaky" data-tooltip-content="{{ctx.Locale.Tr "actions.tests.flaky_tooltip"}}">{{ctx.Locale.Tr "actions.tests.flaky"}}</span>{{end}}</td>
+						<td>{{if .Run}}<a href="{{.Run.Link}}/tests/{{.ID}}">{{.Run.Title}} #{{.Run.Index}}</a>{{end}}</td>
+						<td><a class="tw-font-mono" href="{{$.RepoLink}}/commit/{{.CommitSHA}}">{{ShortSha .CommitSHA}}</a></td>
+						<td>{{.DurationOf}}</td>
+						<td class="tw-whitespace-nowrap">{{DateUtils.TimeSince .Created}}</td>
+					</tr>
+				{{end}}
+			</tbody>
+		</table>
+		{{if .TestCase.Message}}<div class="ui segment test-message tw-whitespace-pre-wrap tw-break-anywhere">{{.TestCase.Message}}</div>{{end}}
+		{{if .TestCase.Details}}<pre class="ui segment test-details tw-whitespace-pre-wrap tw-break-anywhere">{{.TestCase.Details}}</pre>{{end}}
+	</div>
+</div>
+{{template "base/footer" .}}

@@ -175,9 +175,21 @@ func convertSingleWorkflowToJobs(run *actions_model.ActionRun, jobs []*jobparser
 		name := run.Title
 		runsOn := []string{}
 		environmentName := ""
+		sticky := actions_model.StickyNone
 
 		if job != nil {
 			needs = job.Needs()
+			// SetJob drops the sticky key too; the column keeps it
+			jobSticky, err := actions_module.GetJobSticky(v)
+			if err != nil {
+				return nil, err
+			}
+			if jobSticky != nil {
+				sticky = actions_model.StickyFail
+				if jobSticky.Fallback == actions_module.StickyFallbackAny {
+					sticky = actions_model.StickyFallback
+				}
+			}
 			// SetJob rewrites the job and drops its environment: put it back
 			environment, err := actions_module.GetJobEnvironment(v)
 			if err != nil {
@@ -225,6 +237,7 @@ func convertSingleWorkflowToJobs(run *actions_model.ActionRun, jobs []*jobparser
 			Needs:             util.ConvertSlice[string, actions_model.LocalJobIdentifier](needs),
 			RunsOn:            runsOn,
 			EnvironmentName:   environmentName,
+			Sticky:            sticky,
 			Status:            status,
 			Attempt:           1,
 			Handle:            gouuid.New().String(),

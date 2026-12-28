@@ -27,7 +27,8 @@ spec:
         - {port: http, protocol: TCP}
 ---
 # Source: gitdepo/templates/search.yaml
-# The instances' web and SSH ports stay open; their content port (what the search pods index) only to the search pods.
+# The instances' content port (what the search pods index) only to the search pods. Their web and SSH ports stay open,
+# unless networkPolicy.enabled restricts them (policies add up: an open rule here would undo that one).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
