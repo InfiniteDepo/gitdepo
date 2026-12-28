@@ -1,0 +1,74 @@
+{{template "admin/layout_head" (dict "ctxData" . "pageClass" "admin ai")}}
+	<div class="admin-setting-content">
+		<h4 class="ui top attached header">{{ctx.Locale.Tr "admin.ai"}}</h4>
+		<div class="ui attached segment">
+			<p>{{ctx.Locale.Tr "admin.ai.desc"}}</p>
+			<form class="ui form" id="ai-form" method="post" action="{{AppSubUrl}}/admin/ai">
+				{{range $p := .Providers}}
+					<h5 class="ui dividing header">{{ctx.Locale.Tr (printf "admin.ai.role.%s" $p.Role)}}</h5>
+					<div class="field">
+						<label for="{{$p.Role}}_type">{{ctx.Locale.Tr "admin.ai.type"}}</label>
+						<select id="{{$p.Role}}_type" name="{{$p.Role}}_type">
+							<option value="" {{if not $p.Type}}selected{{end}}>{{ctx.Locale.Tr "admin.ai.type.none"}}</option>
+							{{range $t := $.ProviderTypes}}
+								{{if not (and (eq $p.Role "embedding") (eq $t "anthropic"))}}
+									<option value="{{$t}}" {{if eq $p.Type $t}}selected{{end}}>{{ctx.Locale.Tr (printf "admin.ai.type.%s" $t)}}</option>
+								{{end}}
+							{{end}}
+						</select>
+					</div>
+					<div class="field">
+						<label for="{{$p.Role}}_base_url">{{ctx.Locale.Tr "admin.ai.base_url"}}</label>
+						<input id="{{$p.Role}}_base_url" name="{{$p.Role}}_base_url" type="url" value="{{$p.BaseURL}}" placeholder="https://">
+						<span class="help">{{ctx.Locale.Tr "admin.ai.base_url_helper"}}</span>
+					</div>
+					<div class="field">
+						<label for="{{$p.Role}}_model">{{ctx.Locale.Tr "admin.ai.model"}}</label>
+						<input id="{{$p.Role}}_model" name="{{$p.Role}}_model" value="{{$p.Model}}" maxlength="128">
+					</div>
+					<div class="field">
+						<label for="{{$p.Role}}_key">{{ctx.Locale.Tr "admin.ai.key"}}</label>
+						<input id="{{$p.Role}}_key" name="{{$p.Role}}_key" type="password" autocomplete="off" placeholder="{{if $p.HasKey}}{{ctx.Locale.Tr "admin.ai.key_set"}}{{end}}">
+						<span class="help">{{ctx.Locale.Tr "admin.ai.key_helper"}}</span>
+					</div>
+					{{if $p.HasKey}}
+						<div class="field">
+							<div class="ui checkbox">
+								<input id="{{$p.Role}}_clear_key" name="{{$p.Role}}_clear_key" type="checkbox">
+								<label for="{{$p.Role}}_clear_key">{{ctx.Locale.Tr "admin.ai.clear_key"}}</label>
+							</div>
+						</div>
+					{{end}}
+				{{end}}
+				<h5 class="ui dividing header">{{ctx.Locale.Tr "admin.ai.policy"}}</h5>
+				<div class="field">
+					<label for="plain_http_hosts">{{ctx.Locale.Tr "admin.ai.plain_http_hosts"}}</label>
+					<textarea id="plain_http_hosts" name="plain_http_hosts" rows="3" autocomplete="off">{{.PlainHTTPHosts}}</textarea>
+					<span class="help">{{ctx.Locale.Tr "admin.ai.plain_http_hosts_helper"}}</span>
+				</div>
+				<div class="field">
+					<div class="ui checkbox">
+						<input id="retention_acknowledged" name="retention_acknowledged" type="checkbox">
+						<label for="retention_acknowledged">{{ctx.Locale.Tr "admin.ai.retention_acknowledged"}}</label>
+					</div>
+					<span class="help" id="retention-state">{{if .RetentionAcknowledged}}{{ctx.Locale.Tr "admin.ai.retention_acknowledged_set"}}{{else}}{{ctx.Locale.Tr "admin.ai.retention_acknowledged_unset"}}{{end}}</span>
+				</div>
+				<div class="field">
+					<div class="ui checkbox">
+						<input id="enabled" name="enabled" type="checkbox" {{if .Enabled}}checked{{end}}>
+						<label for="enabled">{{ctx.Locale.Tr "admin.ai.enabled"}}</label>
+					</div>
+				</div>
+				<button class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+			</form>
+			<div class="divider"></div>
+			{{range $p := .Providers}}
+				{{if $p.Type}}
+					<form class="ui form tw-inline-block" method="post" action="{{AppSubUrl}}/admin/ai/test/{{$p.Role}}">
+						<button class="ui button" id="ai-test-{{$p.Role}}">{{ctx.Locale.Tr (printf "admin.ai.test.%s" $p.Role)}}</button>
+					</form>
+				{{end}}
+			{{end}}
+		</div>
+	</div>
+{{template "admin/layout_footer" .}}

@@ -105,6 +105,8 @@ func (r *Request) Body(data any) *Request {
 		bf := bytes.NewBuffer(t)
 		r.req.Body = io.NopCloser(bf)
 		r.req.ContentLength = int64(len(t))
+	case io.Reader: // streamed, of unknown length
+		r.req.Body = io.NopCloser(t)
 	}
 	return r
 }

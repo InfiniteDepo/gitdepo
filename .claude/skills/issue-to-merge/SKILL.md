@@ -1,6 +1,6 @@
 ---
 name: issue-to-merge
-description: Use when someone names a gitdepo issue to take all the way to merge-ready pull requests, for example "do issue #N", "issue to merge #N", "get #N ready for merge" or "delegate #N".
+description: Use when someone names a gitdepo issue to take all the way to merge-ready pull requests, for example "do issue #N", "issue to merge #N", "get #N ready for merge" or "delegate #N". Also use when running a team of agents across several issues (a supervisor, leads and builders), or when asked to "start builders", "use more agents", "parallelize this" or why tokens are going fast.
 ---
 
 # Issue to merge
@@ -117,6 +117,30 @@ When several pull requests are approved together, merge them one at a time and d
 ## 9. Close the issue
 
 When the last item is merged, go through the requirements list from step 1 and the issues linked from the issue, including follow-ups opened during the work. Tell the person what is done, what is in an open follow-up issue, and anything left. Never say "everything is done" without that check. Then close the issue with a comment listing the pull requests, unless a `Fixes` already closed it.
+
+## Running a team
+
+When several issues run at once, with a supervisor over leads and leads over builders, every rule above still holds for each issue, and these hold for the team. A team costs several times the tokens of one agent (Anthropic measures 3-10x for multi-agent over single-agent), so the extra agents must buy work one agent could not do as well.
+
+- **Add an agent only for** independent work on different files, keeping bulky reading or test output out of the lead's context, or a fresh review. Never split one change by role (planner, coder, tester, reviewer): the agent that builds a change writes its tests.
+- **Caps.** Each lead runs at most two builders at once, as in step 3, and the supervisor sets a cap for the whole team. A lead with more open pull requests than builders stops starting and finishes. Split work by knowledge (the same package or feature stays with one agent), and treat overlapping files as a reason to merge two tasks.
+- **A lead coordinates and does not code:** it briefs, reviews, decides and reports. The supervisor does mechanical jobs itself: a conflict made only of appended lines, or a migration rename, takes minutes by hand, not a builder run.
+- **Reports are events, not updates.** A lead reports only when a pull request is ready to merge, blocked, or needs a decision: READY TO MERGE / BLOCKED / IN PROGRESS / NEEDS DECISION / LATER, one line per pull request with its head, under about 2,000 tokens. No timers and no "still working". Never pull a worker's full transcript to answer a status question: use its last report, the pull request's CI and the session summary.
+- **Develop merges only for the pull request next in line,** one at a time as in step 8. Do not refresh every open pull request when develop moves: each refresh is a full local suite and a CI run, and the next merge breaks it again. Migrations are renamed in that merge so they sort after develop's newest.
+- **Learnings go in the pull request description,** under "Learnings", not into `CLAUDE.md`. They are collected into `CLAUDE.md` in one pull request about once a day, so open pull requests don't all conflict on that file.
+- **Archive** a builder as soon as its pull request merges, or when it is parked with nothing unpushed.
+- **The owner decides,** one question at a time with context, options and a recommendation: what an issue is and does before anyone is asked to work on it, product and security trade-offs, and money, credentials, deletions and scope changes. Everything else has a sensible default: pick it and say so in the next report.
+
+| Sign of waste | Fix |
+|---|---|
+| Many leads, few builders | Merge leads; a lead's work is review and decisions |
+| Tokens falling faster than pull requests merge | Cap builders, finish before starting, one push per round |
+| Every pull request conflicts after each merge | No `CLAUDE.md` edits in pull requests; next-in-line develop merges |
+| Rounds that never converge | Tests first, a named done condition, a fresh reviewer per round |
+| Status questions that take minutes | Answer from the last report and CI, never a transcript |
+| A worker waiting on a permission prompt or a question | Check needs-action states on every event; answer or escalate at once |
+
+Sources: [Anthropic, multi-agent research system](https://www.anthropic.com/engineering/multi-agent-research-system), [Anthropic, effective context engineering](https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents), [Building multi-agent systems](https://claude.com/resources/articles/building-multi-agent-systems-when-and-how-to-use-them), [Subagents in Claude Code](https://claude.com/blog/subagents-in-claude-code), [Claude Code costs](https://code.claude.com/docs/en/costs), [Martin Fowler, The Orchestrator's Tax](https://martinfowler.com/articles/orchestrator-tax.html).
 
 ## Token budget
 

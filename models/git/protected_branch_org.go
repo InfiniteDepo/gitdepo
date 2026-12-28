@@ -70,6 +70,9 @@ func UpdateOrgProtectBranch(ctx context.Context, orgID, groupID int64, protectBr
 	if protectBranch.WhitelistDeployKeys || len(opts.DeployKeyIDs)+len(opts.DeleteDeployKeyIDs)+len(opts.ForcePushDeployKeyIDs) > 0 {
 		return util.NewInvalidArgumentErrorf("organization rules can't allow deploy keys")
 	}
+	if err := ValidateReviewLabelRequirements(protectBranch.ReviewLabelRequirements); err != nil {
+		return err
+	}
 	if groupID != 0 && (protectBranch.ApplyToSelectedRepos || len(repoIDs) > 0) {
 		return util.NewInvalidArgumentErrorf("project rules apply to every repository of the project")
 	}

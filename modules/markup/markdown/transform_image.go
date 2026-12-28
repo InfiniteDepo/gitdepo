@@ -4,9 +4,11 @@
 package markdown
 
 import (
+	"path"
 	"strings"
 
 	"forgejo.org/modules/markup"
+	"forgejo.org/modules/markup/drawio"
 	giteautil "forgejo.org/modules/util"
 
 	"github.com/yuin/goldmark/ast"
@@ -34,6 +36,29 @@ func (g *ASTTransformer) transformImage(ctx *markup.RenderContext, v *ast.Image)
 	// Create a link around image only if parent is not already a link
 	if _, ok := parent.(*ast.Link); !ok && parent != nil {
 		next := v.NextSibling()
+
+		// A draw.io diagram of this repository becomes a link that the frontend shows in the
+		// sandboxed iframe of the "/render" route (web_src/js/markup/drawio.js). The frontend
+		// trusts neither the class nor the link: it embeds only diagrams of the page's repository.
+		if drawio.IsEmbeddable(ctx.Links.Base, string(v.Destination)) && !ctx.IsWiki {
+			link := ast.NewLink()
+			link.Destination = v.Destination
+			link.Title = v.Title
+			link.SetAttributeString("class", []byte("drawio-embed"))
+			for child := v.FirstChild(); child != nil; {
+				next := child.NextSibling()
+				link.AppendChild(link, child)
+				child = next
+			}
+			if !link.HasChildren() {
+				name, _, _ := strings.Cut(path.Base(string(v.Destination)), "?")
+				link.AppendChild(link, ast.NewString([]byte(name)))
+			}
+			link.SetNextSibling(next)
+			parent.ReplaceChild(parent, v, link)
+			v.SetNextSibling(next)
+			return
+		}
 
 		// Create a link wrapper
 		wrap := ast.NewLink()

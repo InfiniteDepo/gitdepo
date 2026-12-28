@@ -7,9 +7,11 @@ import (
 	"net/http"
 
 	quota_model "forgejo.org/models/quota"
+	user_model "forgejo.org/models/user"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
+	packages_service "forgejo.org/services/packages"
 )
 
 func GetQuota(ctx *context.APIContext, userID int64) {
@@ -66,7 +68,18 @@ func ListQuotaAttachments(ctx *context.APIContext, userID int64) {
 	ctx.JSON(http.StatusOK, result)
 }
 
-func ListQuotaPackages(ctx *context.APIContext, userID int64) {
+// ListQuotaPackages lists the packages of owner, unless the credential's repository limit hides them (see
+// packages_service.RepoLimit).
+func ListQuotaPackages(ctx *context.APIContext, owner *user_model.User) {
+	userID := owner.ID
+	switch limit := packages_service.CredentialRepoLimit(ctx.Authentication()); {
+	case limit == packages_service.RepoLimitNoAccess:
+		ctx.Error(http.StatusForbidden, "reqToken", "token is limited to selected repositories")
+		return
+	case limit == packages_service.RepoLimitPublicOnly && !owner.Visibility.IsPublic():
+		ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to reading public packages")
+		return
+	}
 	opts := utils.GetListOptions(ctx)
 	count, packages, err := quota_model.GetQuotaPackagesForUser(ctx, userID, opts)
 	if err != nil {

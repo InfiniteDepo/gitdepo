@@ -44,6 +44,21 @@ func subcmdRepoBundle() *cli.Command {
 				&cli.StringFlag{Name: "doer", Usage: "Site administrator the restore runs as", Required: true},
 				&cli.BoolFlag{Name: "force", Usage: "Replace the branches and tags of a target that has some"},
 			},
+		}, {
+			Name: "restore-project",
+			Usage: "Restore every repository of a project from its bundles, deleted ones too. Each goes back into its " +
+				"current project: an existing repository only if it is still in the project (one that moved is never " +
+				"moved back), a deleted one into the project, or into --target-project when the project is gone",
+			Before: noDanglingArgs,
+			Action: runRepoBundleRestoreProject,
+			Flags: []cli.Flag{
+				&cli.Int64Flag{Name: "project-id", Usage: "The ID of the project (it may be deleted)", Required: true},
+				&cli.StringFlag{Name: "at", Usage: "Restore each repository to its newest bundle written at or before this time: RFC 3339, or YYYY-MM-DD for the end of that day (UTC)"},
+				&cli.Int64Flag{Name: "target-project", Usage: "The ID of the project deleted repositories are created in when their project is gone or not recorded"},
+				&cli.StringFlag{Name: "doer", Usage: "Site administrator the restore runs as", Required: true},
+				&cli.BoolFlag{Name: "force", Usage: "Replace the branches and tags of existing repositories that have some"},
+				&cli.BoolFlag{Name: "dry-run", Usage: "Show what the restore would do, change nothing"},
+			},
 		}},
 	}
 }
@@ -100,6 +115,25 @@ func runRepoBundleRestore(ctx context.Context, c *cli.Command) error {
 	text, extra := private.RestoreRepoBundle(ctx, private.RepoBundleRestoreParams{
 		Doer: c.String("doer"), SourceRepoID: c.Int64("repo-id"), BundleID: c.Int64("bundle"), At: at,
 		Owner: c.String("owner"), Name: c.String("name"), Force: c.Bool("force"),
+	})
+	if extra.HasError() {
+		return errors.New(extra.UserMsg)
+	}
+	_, err = fmt.Fprintln(c.Root().Writer, text)
+	return err
+}
+
+func runRepoBundleRestoreProject(ctx context.Context, c *cli.Command) error {
+	ctx, cancel := installSignals(ctx)
+	defer cancel()
+	setting.MustInstalled()
+	at, err := parseRestoreTime(c.String("at"))
+	if err != nil {
+		return err
+	}
+	text, extra := private.RestoreProjectRepoBundles(ctx, private.RepoBundleProjectRestoreParams{
+		Doer: c.String("doer"), ProjectID: c.Int64("project-id"), At: at, TargetProject: c.Int64("target-project"),
+		Force: c.Bool("force"), DryRun: c.Bool("dry-run"),
 	})
 	if extra.HasError() {
 		return errors.New(extra.UserMsg)

@@ -7,14 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
+	auth_model "forgejo.org/models/auth"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/organization"
 	"forgejo.org/models/perm"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/gitrepo"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
@@ -427,6 +430,13 @@ func DeletePullReview(ctx *context.APIContext) {
 		ctx.Error(http.StatusForbidden, "only admin and user itself can delete a review", nil)
 		return
 	}
+	// deleting someone else's review works like dismissing it, which a token may do only at manage level
+	if has, scope := ctx.Authentication().Scope().Get(); has && ctx.Doer().ID != review.ReviewerID {
+		if ok, err := scope.HasScope(auth_model.AccessTokenScopePullRequestManage); err != nil || !ok {
+			ctx.Error(http.StatusForbidden, "tokenRequiresScope", "deleting another user's review needs the scope pull_request:manage")
+			return
+		}
+	}
 
 	if err := issues_model.DeleteReview(ctx, review); err != nil {
 		ctx.Error(http.StatusInternalServerError, "DeleteReview", fmt.Errorf("can not delete ReviewID: %d", review.ID))
@@ -485,8 +495,12 @@ func CreatePullReview(ctx *context.APIContext) {
 	}
 
 	// determine review type
-	reviewType, isWrong := preparePullReviewType(ctx, pr, opts.Event, opts.Body, len(opts.Comments) > 0)
+	reviewType, isWrong := preparePullReviewType(ctx, pr, opts.Event, opts.Body, len(opts.Comments) > 0 || len(opts.Labels) > 0)
 	if isWrong {
+		return
+	}
+	votes, ok := reviewLabelVotesFromAPI(ctx, opts.Labels)
+	if !ok {
 		return
 	}
 
@@ -553,9 +567,12 @@ func CreatePullReview(ctx *context.APIContext) {
 	}
 
 	// create review and associate all pending review comments
-	review, _, err := pull_service.SubmitReview(ctx, ctx.Doer(), ctx.Repo().GitRepo, pr.Issue, reviewType, opts.Body, opts.CommitID, nil)
-	if errors.Is(err, user_model.ErrBlockedByUser) {
+	review, _, err := pull_service.SubmitReview(ctx, ctx.Doer(), ctx.Repo().GitRepo, pr.Issue, reviewType, opts.Body, opts.CommitID, nil, votes)
+	if errors.Is(err, user_model.ErrBlockedByUser) || errors.Is(err, util.ErrPermissionDenied) {
 		ctx.Error(http.StatusForbidden, "SubmitReview", err)
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
+		ctx.Error(http.StatusUnprocessableEntity, "SubmitReview", err)
 		return
 	} else if err != nil {
 		ctx.Error(http.StatusInternalServerError, "SubmitReview", err)
@@ -626,8 +643,12 @@ func SubmitPullReview(ctx *context.APIContext) {
 	}
 
 	// determine review type
-	reviewType, isWrong := preparePullReviewType(ctx, pr, opts.Event, opts.Body, len(review.Comments) > 0)
+	reviewType, isWrong := preparePullReviewType(ctx, pr, opts.Event, opts.Body, len(review.Comments) > 0 || len(opts.Labels) > 0)
 	if isWrong {
+		return
+	}
+	votes, ok := reviewLabelVotesFromAPI(ctx, opts.Labels)
+	if !ok {
 		return
 	}
 
@@ -644,9 +665,12 @@ func SubmitPullReview(ctx *context.APIContext) {
 	}
 
 	// create review and associate all pending review comments
-	review, _, err = pull_service.SubmitReview(ctx, ctx.Doer(), ctx.Repo().GitRepo, pr.Issue, reviewType, opts.Body, headCommitID, nil)
-	if errors.Is(err, user_model.ErrBlockedByUser) {
+	review, _, err = pull_service.SubmitReview(ctx, ctx.Doer(), ctx.Repo().GitRepo, pr.Issue, reviewType, opts.Body, headCommitID, nil, votes)
+	if errors.Is(err, user_model.ErrBlockedByUser) || errors.Is(err, util.ErrPermissionDenied) {
 		ctx.Error(http.StatusForbidden, "SubmitReview", err)
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
+		ctx.Error(http.StatusUnprocessableEntity, "SubmitReview", err)
 		return
 	} else if err != nil {
 		ctx.Error(http.StatusInternalServerError, "SubmitReview", err)
@@ -663,6 +687,36 @@ func SubmitPullReview(ctx *context.APIContext) {
 }
 
 // preparePullReviewType return ReviewType and false or nil and true if an error happen
+// reviewLabelVotesFromAPI resolves the label names of the votes among the review labels of the repository. On error it
+// writes the response and returns false.
+func reviewLabelVotesFromAPI(ctx *context.APIContext, votes []*api.ReviewLabelVote) (map[int64]int, bool) {
+	if len(votes) == 0 {
+		return nil, true
+	}
+	labels, err := issues_model.GetReviewLabels(ctx, ctx.Repo().Repository)
+	if err != nil {
+		ctx.Error(http.StatusInternalServerError, "GetReviewLabels", err)
+		return nil, false
+	}
+	result := make(map[int64]int, len(votes))
+	for _, v := range votes {
+		i := -1
+		if v != nil {
+			i = slices.IndexFunc(labels, func(l *issues_model.ReviewLabel) bool { return strings.EqualFold(l.Name, strings.TrimSpace(v.Label)) })
+		}
+		if i < 0 {
+			ctx.Error(http.StatusUnprocessableEntity, "", errors.New("unknown review label"))
+			return nil, false
+		}
+		if _, dup := result[labels[i].ID]; dup {
+			ctx.Error(http.StatusUnprocessableEntity, "", fmt.Errorf("review label %q is voted twice", labels[i].Name))
+			return nil, false
+		}
+		result[labels[i].ID] = v.Value
+	}
+	return result, true
+}
+
 func preparePullReviewType(ctx *context.APIContext, pr *issues_model.PullRequest, event api.ReviewStateType, body string, hasComments bool) (issues_model.ReviewType, bool) {
 	if err := pr.LoadIssue(ctx); err != nil {
 		ctx.Error(http.StatusInternalServerError, "LoadIssue", err)
@@ -1161,13 +1215,21 @@ func dismissReview(ctx *context.APIContext, msg string, isDismiss, dismissPriors
 	}
 
 	if review.Type != issues_model.ReviewTypeApprove && review.Type != issues_model.ReviewTypeReject {
-		ctx.Error(http.StatusForbidden, "", "not need to dismiss this review because it's type is not Approve or change request")
-		return
+		// a comment review with review label votes is dismissed to clear them
+		hasVotes, err := issues_model.HasReviewLabelVotes(ctx, review.ID)
+		if err != nil {
+			ctx.Error(http.StatusInternalServerError, "HasReviewLabelVotes", err)
+			return
+		}
+		if !hasVotes || review.Type != issues_model.ReviewTypeComment {
+			ctx.Error(http.StatusForbidden, "", "not need to dismiss this review because it's type is not Approve or change request")
+			return
+		}
 	}
 
 	_, err := pull_service.DismissReview(ctx, review.ID, ctx.Repo().Repository.ID, msg, ctx.Doer(), isDismiss, dismissPriors)
 	if err != nil {
-		if pull_service.IsErrDismissRequestOnClosedPR(err) {
+		if pull_service.IsErrDismissRequestOnClosedPR(err) || errors.Is(err, util.ErrPermissionDenied) {
 			ctx.Error(http.StatusForbidden, "", err)
 			return
 		}

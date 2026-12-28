@@ -80,6 +80,11 @@ type Issue struct {
 	Repo        *RepositoryMeta  `json:"repository"`
 
 	PinOrder int `json:"pin_order"`
+
+	// the issue's type, an issue type of the repository's owner
+	Type *IssueType `json:"type,omitempty"`
+	// the issue's custom field values
+	Fields []*IssueFieldValue `json:"fields,omitempty"`
 }
 
 type IssueSuggestion struct {
@@ -107,6 +112,10 @@ type CreateIssueOption struct {
 	// list of label ids
 	Labels []int64 `json:"labels"`
 	Closed bool    `json:"closed"`
+	// name of an issue type of the repository's owner
+	Type string `json:"type"`
+	// custom field values by field name: an option name, a number, a date as YYYY-MM-DD, or text
+	Fields map[string]string `json:"fields"`
 }
 
 // EditIssueOption options for editing an issue
@@ -124,6 +133,10 @@ type EditIssueOption struct {
 	RemoveDeadline *bool      `json:"unset_due_date"`
 	// swagger:strfmt date-time
 	Updated *time.Time `json:"updated_at"`
+	// name of an issue type of the repository's owner, empty to remove the type
+	Type *string `json:"type"`
+	// custom field values to change by field name (an empty value removes it); fields left out keep their values
+	Fields map[string]string `json:"fields"`
 }
 
 // EditDeadlineOption options for creating a deadline

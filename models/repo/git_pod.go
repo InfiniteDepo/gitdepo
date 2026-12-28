@@ -25,6 +25,9 @@ const (
 	GitPodScaledToZero = "scaled_to_zero"
 	// GitPodWaking: a git request scaled the share's Git pods back up and waits for them to be ready.
 	GitPodWaking = "waking"
+	// GitPodVolumeKept: the share's kind is no longer in [git_pods] SHARE_KINDS, but it still holds data, so the
+	// controller keeps its PVC (and pv-manifests its PersistentVolume); it has no Git pods.
+	GitPodVolumeKept = "volume_kept"
 )
 
 // GitPodHasPods reports whether a share in state has Git pods (running or scaled to zero), so git goes to them.
@@ -154,6 +157,22 @@ func ShareProjectID(share string) int64 {
 		return 0
 	}
 	rest, _, _ = strings.Cut(rest, "-")
+	id, _ := strconv.ParseInt(rest, 10, 64)
+	return id
+}
+
+// ShareOwnerID is the owner of an organization's direct share (o-<id>-direct) or a personal share (u-<id>), 0 for
+// any other share.
+func ShareOwnerID(share string) int64 {
+	rest, ok := strings.CutPrefix(share, "u-")
+	if !ok {
+		if rest, ok = strings.CutPrefix(share, "o-"); !ok {
+			return 0
+		}
+		if rest, ok = strings.CutSuffix(rest, "-direct"); !ok {
+			return 0
+		}
+	}
 	id, _ := strconv.ParseInt(rest, 10, 64)
 	return id
 }

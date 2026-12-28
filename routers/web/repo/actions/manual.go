@@ -39,7 +39,11 @@ func ManualRunWorkflow(ctx *app_context.Context) {
 	}
 
 	workflow, err := actions_service.GetWorkflowFromCommit(ctx.Repo.GitRepo, ref, workflowID)
-	if errors.Is(err, util.ErrInvalidArgument) {
+	if errors.Is(err, actions_service.ErrDispatchRefNotAllowed) {
+		ctx.Flash.Error(ctx.Locale.Tr("actions.workflow.dispatch.ref_not_allowed"))
+		ctx.Redirect(actionsLocation(ctx, workflowID))
+		return
+	} else if errors.Is(err, util.ErrInvalidArgument) {
 		ctx.Error(http.StatusBadRequest, err.Error())
 		return
 	} else if err != nil {

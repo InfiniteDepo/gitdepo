@@ -223,7 +223,9 @@ spec:
             - {name: GITEA__GIT_PODS__STORAGE_CLASS, value: "gitdepo-git-shares"}
             - {name: GITEA__GIT_PODS__STORAGE_SIZE, value: "100Gi"}
             - {name: GITEA__GIT_PODS__RESOURCES, value: "{\"limits\":{\"memory\":\"2Gi\"},\"requests\":{\"cpu\":\"100m\",\"memory\":\"256Mi\"}}"}
+            - {name: GITEA__GIT_PODS__SHARE_KINDS, value: "project"}
             - {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: "2h"}
+            - {name: GITEA__GIT_PODS__PERSONAL_IDLE_TIMEOUT, value: "15m"}
             - {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: "60s"}
             - {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: "0"}
             - {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: "80"}
@@ -379,12 +381,13 @@ spec:
       expression: "request.subResource == 'scale'"
   validations:
     - expression: >-
-        variables.scale ? (object.metadata.name.matches(r'^gitdepo-git-p-[1-9][0-9]*(-o[1-9][0-9]*)?$') &&
+        variables.scale ? (object.metadata.name.matches(r'^gitdepo-git-(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') &&
         (!has(object.spec.replicas) || object.spec.replicas <= 1)) : (
         'app.kubernetes.io/managed-by' in variables.labels && variables.labels['app.kubernetes.io/managed-by'] == 'gitdepo' &&
         'app.kubernetes.io/instance' in variables.labels && variables.labels['app.kubernetes.io/instance'] == "gitdepo" &&
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
-        variables.share.matches('^p-[1-9][0-9]*(-o[1-9][0-9]*)?$') && variables.obj.metadata.name == variables.name)
+        variables.share.matches(request.operation == 'DELETE' ? '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$' : '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') &&
+        variables.obj.metadata.name == variables.name)
       message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||

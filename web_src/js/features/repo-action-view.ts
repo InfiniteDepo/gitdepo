@@ -25,6 +25,7 @@ export async function initRepositoryActionView() {
     workflowName: el.getAttribute('data-workflow-name'),
     workflowURL: el.getAttribute('data-workflow-url'),
     workflowSourceURL: el.getAttribute('data-workflow-source-url'),
+    testsSummary: el.getAttribute('data-tests-summary') ?? '',
     locale: {
       approve: el.getAttribute('data-locale-approve'),
       cancel: el.getAttribute('data-locale-cancel'),
@@ -37,6 +38,7 @@ export async function initRepositoryActionView() {
       confirmDelete: el.getAttribute('data-locale-confirm-delete'),
       deleteError: el.getAttribute('data-locale-delete-error'),
       artifactsTitle: el.getAttribute('data-locale-artifacts-title'),
+      testsTitle: el.getAttribute('data-locale-tests-title'),
       areYouSure: el.getAttribute('data-locale-are-you-sure'),
       confirmDeleteArtifact: el.getAttribute('data-locale-confirm-delete-artifact'),
       rerun_all: el.getAttribute('data-locale-rerun-all'),

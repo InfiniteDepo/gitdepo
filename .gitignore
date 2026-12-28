@@ -80,7 +80,11 @@ cpu.out
 /tests/e2e/indexers-*
 /tests/e2e/reports
 /tests/e2e/test-artifacts
-/tests/e2e/test-snapshots
+/tests/e2e/test-snapshots/*
+# the baselines of the visual-* specs are committed (#79)
+!/tests/e2e/test-snapshots/snapshots/
+/tests/e2e/test-snapshots/snapshots/*
+!/tests/e2e/test-snapshots/snapshots/visual-pages.test.e2e.ts/
 /tests/e2e/.auth
 /tests/*.ini
 /tests/**/*.git/**/*.sample

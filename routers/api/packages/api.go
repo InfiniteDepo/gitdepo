@@ -43,55 +43,68 @@ import (
 	"forgejo.org/services/auth"
 	auth_method "forgejo.org/services/auth/method"
 	"forgejo.org/services/context"
+	packages_service "forgejo.org/services/packages"
 )
 
+// reqPackageAccess requires accessMode on the package and, from a token, package:read for read and package:write for
+// write access, or package:manage for a DELETE (see reqPackageAccessScope).
 func reqPackageAccess(accessMode perm.AccessMode) func(ctx *context.Context) {
+	return reqPackageAccessScope(accessMode, "")
+}
+
+// reqPackageAccessScope is reqPackageAccess with the fine-grained package scope a write needs named, "" for the
+// method rule: manage for a DELETE, write otherwise. A route whose method says otherwise names it: cargo's unyank
+// (PUT) undoes a yank and conan's package delete (POST) deletes binaries, so both need manage; cancelling a container
+// blob upload (DELETE) removes nothing stored and needs write.
+func reqPackageAccessScope(accessMode perm.AccessMode, writeScope auth_model.AccessTokenScope) func(ctx *context.Context) {
 	return func(ctx *context.Context) {
 		if s := setting.GetMaintenance(ctx); accessMode >= perm.AccessModeWrite && s.ReadOnly() {
 			ctx.PlainText(http.StatusServiceUnavailable, s.Refusal())
 			return
 		}
-		if hasScope, scope := ctx.Authentication.Scope().Get(); hasScope {
-			scopeMatched := false
-			var err error
-			switch accessMode {
-			case perm.AccessModeRead:
-				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopeReadPackage)
-				if err != nil {
-					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
-					return
-				}
-			case perm.AccessModeWrite:
-				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopeWritePackage)
-				if err != nil {
-					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
-					return
-				}
-			}
-			if !scopeMatched {
-				ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
-				ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
-				return
-			}
-
-			// check if scope only applies to public resources
-			publicOnly, err := scope.PublicOnly()
-			if err != nil {
-				ctx.Error(http.StatusForbidden, "tokenRequiresScope", "parsing public resource scope failed: "+err.Error())
-				return
-			}
-
-			if publicOnly {
-				if ctx.Package != nil && ctx.Package.Owner.Visibility.IsPrivate() {
-					ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to public packages")
-					return
-				}
-			}
-		}
-
-		if ctx.Package.AccessMode < accessMode && !ctx.IsUserSiteAdmin() {
+		unauthorized := func() {
 			ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
 			ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
+		}
+		if hasScope, scope := ctx.Authentication.Scope().Get(); hasScope {
+			required := auth_model.AccessTokenScopePackageRead
+			if accessMode >= perm.AccessModeWrite {
+				// write:package holds package:manage; a fine-grained token needs manage to delete
+				required = writeScope
+				if required == "" {
+					required = auth_model.AccessTokenScopePackageWrite
+					if ctx.Req.Method == http.MethodDelete {
+						required = auth_model.AccessTokenScopePackageManage
+					}
+				}
+			}
+			scopeMatched, err := scope.HasScope(required)
+			if err != nil {
+				ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
+				return
+			}
+			if !scopeMatched {
+				unauthorized()
+				return
+			}
+		} else if packages_service.IsScopelessToken(ctx.Authentication) {
+			unauthorized()
+			return
+		}
+
+		// a credential limited to public or selected repositories: see packages_service.RepoLimit
+		limit := packages_service.CredentialRepoLimit(ctx.Authentication)
+		switch {
+		case limit == packages_service.RepoLimitNoAccess:
+			ctx.Error(http.StatusForbidden, "reqToken", "token is limited to selected repositories")
+			return
+		case limit == packages_service.RepoLimitPublicOnly && (accessMode > perm.AccessModeRead || !ctx.Package.Owner.Visibility.IsPublic()):
+			ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to reading public packages")
+			return
+		}
+
+		if ctx.Package.AccessMode < accessMode && (limit != packages_service.RepoLimitNone || !ctx.IsUserSiteAdmin()) {
+			unauthorized()
 			return
 		}
 	}
@@ -268,7 +281,7 @@ func CommonRoutes() *web.Route {
 					r.Group("/{version}", func() {
 						r.Get("/download", cargo.DownloadPackageFile)
 						r.Delete("/yank", reqPackageAccess(perm.AccessModeWrite), cargo.YankPackage)
-						r.Put("/unyank", reqPackageAccess(perm.AccessModeWrite), enforcePackagesQuota(), cargo.UnyankPackage)
+						r.Put("/unyank", reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageManage), enforcePackagesQuota(), cargo.UnyankPackage)
 					})
 					r.Get("/owners", cargo.ListOwners)
 				})
@@ -325,7 +338,7 @@ func CommonRoutes() *web.Route {
 						r.Post("/upload_urls", reqPackageAccess(perm.AccessModeWrite), enforcePackagesQuota(), conan.RecipeUploadURLs)
 						r.Get("/download_urls", conan.RecipeDownloadURLs)
 						r.Group("/packages", func() {
-							r.Post("/delete", reqPackageAccess(perm.AccessModeWrite), conan.DeletePackageV1)
+							r.Post("/delete", reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageManage), conan.DeletePackageV1)
 							r.Group("/{package_reference}", func() {
 								r.Get("", conan.PackageSnapshot)
 								r.Get("/digest", conan.PackageDownloadURLs)
@@ -911,7 +924,7 @@ func ContainerRoutes() *web.Route {
 					r.Put("", enforcePackagesQuota(), container.EndUploadBlob)
 					r.Delete("", container.CancelUploadBlob)
 				})
-			}, reqPackageAccess(perm.AccessModeWrite))
+			}, reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageWrite))
 			r.Group("/blobs/{digest}", func() {
 				r.Head("", container.HeadBlob)
 				r.Get("", container.GetBlob)
@@ -974,7 +987,7 @@ func ContainerRoutes() *web.Route {
 
 			m := blobsUploadsPattern.FindStringSubmatch(path)
 			if len(m) == 3 && (isGet || isPut || isPatch || isDelete) {
-				reqPackageAccess(perm.AccessModeWrite)(ctx)
+				reqPackageAccessScope(perm.AccessModeWrite, auth_model.AccessTokenScopePackageWrite)(ctx)
 				if ctx.Written() {
 					return
 				}
