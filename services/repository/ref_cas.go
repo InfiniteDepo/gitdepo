@@ -16,6 +16,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
@@ -31,6 +32,9 @@ type ErrRefInvalid struct{ Reason string }
 
 func (e ErrRefInvalid) Error() string { return e.Reason }
 
+// maxNewRefNameLength is the longest name of a new branch or tag, as for POST /branches and /tags.
+const maxNewRefNameLength = 100
+
 // ErrRefMoved: the ref is not at the expected SHA; Current is its SHA now ("" = it doesn't exist).
 type ErrRefMoved struct{ Current string }
 
@@ -42,7 +46,7 @@ type RefUpdateResult struct {
 	SHA, Type        string // what the ref points at after the push, and that object's type: commit or tag
 }
 
-// Test seams of UpdateRefCAS: RefCASBeforePush runs after the checks of the ref's value, RefCASAfterPush gets the
+// Test seams of UpdateRefCAS: RefCASBeforePush runs after every check, right before the push, RefCASAfterPush gets the
 // push's error and returns the one to go on with.
 var (
 	RefCASBeforePush func()
@@ -71,6 +75,11 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 	// hardening: no part of the name can be read as an option by git
 	if strings.HasPrefix(short, "-") || strings.Contains(short, "/-") {
 		return nil, ErrRefInvalid{Reason: "no part of the ref name may start with \"-\""}
+	}
+
+	create := strings.Trim(oldSHA, "0") == ""
+	if create && len(short) > maxNewRefNameLength {
+		return nil, ErrRefInvalid{Reason: fmt.Sprintf("the name is longer than %d characters", maxNewRefNameLength)}
 	}
 
 	ctx, gitRepo, unlock, err := repo_module.LockWriteGitRepo(ctx, repo, gitRepo)
@@ -123,15 +132,16 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		newType = typ
 	}
 
+	// a push to a symbolic ref would write the ref it names (exit 1: not symbolic)
+	if _, _, err := git.NewCommand(ctx, "symbolic-ref", "-q").AddDynamicArguments(ref).RunStdString(&git.RunOpts{Dir: repo.RepoPath()}); err == nil {
+		return nil, ErrRefInvalid{Reason: "the ref is a symbolic ref"}
+	}
 	current, err := refValue(ctx, repo, ref)
 	if err != nil {
 		return nil, err
 	}
 	if current != oldSHA {
 		return nil, ErrRefMoved{Current: current}
-	}
-	if RefCASBeforePush != nil {
-		RefCASBeforePush()
 	}
 	switch {
 	case oldSHA != "":
@@ -151,8 +161,22 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		}
 	case git.IsReservedRefName(short):
 		return nil, ErrRefInvalid{Reason: "the tag name is reserved"}
-	case gitRepo.IsBranchExist(short):
-		return nil, ErrRefInvalid{Reason: "a branch with the same name exists"}
+	default:
+		// as checkBranchName for a branch: git can't hold a/b next to a, and a branch of the same name is refused
+		if _, err := gitrepo.WalkReferences(ctx, repo, func(_, name string) error {
+			if name == git.BranchPrefix+short {
+				return ErrRefInvalid{Reason: "a branch with the same name exists"}
+			}
+			if tag, ok := strings.CutPrefix(name, git.TagPrefix); ok && (strings.HasPrefix(tag, short+"/") || strings.HasPrefix(short, tag+"/")) {
+				return ErrRefInvalid{Reason: "the tag name conflicts with the existing tag " + tag}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if RefCASBeforePush != nil {
+		RefCASBeforePush()
 	}
 
 	env := repo_module.PushingEnvironment(ctx, doer, repo)
@@ -231,7 +255,9 @@ func UpdateRefCAS(ctx context.Context, doer *user_model.User, actionTaskID int64
 		}
 	}
 	if err := repo_model.RecordRepoTarget(ctx, repo, ev); err != nil {
-		// the push is done and can't be taken back: an error here would make the caller repeat it
+		// Fail open, unlike other audited changes: the push is done and can't be taken back, an error here would
+		// make the caller repeat it, and the push still has its activity.git.push entry. Recording before
+		// the push instead would leave an entry for a push that was then refused.
 		log.Error("UpdateRefCAS: %s of %-v was updated, but its audit entry failed: %v", ref, repo, err)
 	}
 	return res, nil

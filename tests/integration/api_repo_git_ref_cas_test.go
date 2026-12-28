@@ -249,6 +249,68 @@ func TestAPIGitRefCAS(t *testing.T) {
 			assert.Empty(t, refAt(t, "heads/v1.1"))
 			patch(t, token, "heads/master/cas", "", tip, http.StatusUnprocessableEntity)
 			assert.Empty(t, refAt(t, "heads/master/cas"))
+
+			// a tag below a tag, or above one
+			patch(t, token, "tags/cas-dir/leaf", "", tip, http.StatusCreated)
+			for _, ref := range []string{"tags/v1.1/x", "tags/cas-dir", "tags/cas-dir/leaf/below"} {
+				patch(t, token, ref, "", tip, http.StatusUnprocessableEntity)
+				assert.Empty(t, refAt(t, ref), ref)
+			}
+
+			// as long as POST /branches and /tags allow
+			patch(t, token, "heads/"+strings.Repeat("b", 100), "", tip, http.StatusCreated)
+			for _, ref := range []string{"heads/" + strings.Repeat("c", 101), "tags/" + strings.Repeat("c", 101)} {
+				patch(t, token, ref, "", tip, http.StatusUnprocessableEntity)
+				assert.Empty(t, refAt(t, ref), ref)
+			}
+		})
+
+		t.Run("a symbolic ref", func(t *testing.T) {
+			symref := func(args ...string) {
+				_, _, err := git.NewCommand(t.Context(), "symbolic-ref").AddDynamicArguments(args...).RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+				require.NoError(t, err)
+			}
+			patch(t, token, "heads/cas-sym-target", "", parent, http.StatusCreated)
+			symref("refs/heads/cas-sym", "refs/heads/cas-sym-target")
+			symref("refs/heads/cas-sym-dangling", "refs/heads/cas-sym-missing")
+			patch(t, token, "heads/cas-sym", parent, tip, http.StatusUnprocessableEntity)
+			patch(t, token, "heads/cas-sym", parent, "", http.StatusUnprocessableEntity)
+			patch(t, token, "heads/cas-sym-dangling", "", tip, http.StatusUnprocessableEntity)
+			assert.Equal(t, parent, refAt(t, "heads/cas-sym-target"))
+			assert.Empty(t, refAt(t, "heads/cas-sym-missing"))
+			_, _, err := git.NewCommand(t.Context(), "symbolic-ref", "-d", "refs/heads/cas-sym").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+			require.NoError(t, err)
+			_, _, err = git.NewCommand(t.Context(), "symbolic-ref", "-d", "refs/heads/cas-sym-dangling").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+			require.NoError(t, err)
+		})
+
+		t.Run("push rules", func(t *testing.T) {
+			patch(t, token, "heads/cas-rule-move", "", parent, http.StatusCreated)
+			setPRTitleRule(t, repo.ID, git_model.PushRule{BranchNameRegex: "^ok-", BannedFilePatterns: "readme.md"})
+			defer setPRTitleRule(t, repo.ID, git_model.PushRule{})
+			patch(t, token, "heads/cas-rule", "", parent, http.StatusForbidden)
+			assert.Empty(t, refAt(t, "heads/cas-rule"))
+			// the rule looks at commits no branch has yet
+			patch(t, token, "heads/cas-rule-move", parent, newCommit(t, "changes README.md"), http.StatusForbidden)
+			assert.Equal(t, parent, refAt(t, "heads/cas-rule-move"))
+			patch(t, token, "heads/ok-cas-rule", "", parent, http.StatusCreated)
+		})
+
+		t.Run("the personal repository size lock", func(t *testing.T) {
+			patch(t, token, "heads/cas-size", "", parent, http.StatusCreated)
+			patch(t, token, "tags/cas-size-tag", "", parent, http.StatusCreated)
+			_, err := db.GetEngine(t.Context()).Exec("UPDATE repository SET size = size + 1024 WHERE id = ?", repo.ID)
+			require.NoError(t, err)
+			defer resetPersonalRepoMode(t)
+			lockPersonalRepos(t, repo.OwnerID, true)
+
+			patch(t, token, "heads/cas-size-new", "", parent, http.StatusRequestEntityTooLarge)
+			patch(t, token, "heads/cas-size", parent, tip, http.StatusRequestEntityTooLarge)
+			assert.Empty(t, refAt(t, "heads/cas-size-new"))
+			assert.Equal(t, parent, refAt(t, "heads/cas-size"))
+			// a delete makes room
+			patch(t, token, "tags/cas-size-tag", parent, "", http.StatusNoContent)
+			patch(t, token, "heads/cas-size", parent, "", http.StatusNoContent)
 		})
 
 		t.Run("branch naming", func(t *testing.T) {
@@ -377,6 +439,9 @@ func TestAPIGitRefCAS(t *testing.T) {
 			write := actions_model.TokenPermissions{unit.TypeCode: perm.AccessModeWrite}
 			jobToken := taskToken(t, write.Encode())
 			patch(t, jobToken, "heads/cas-job", "", tip, http.StatusCreated)
+			branch, err := git_model.GetBranch(t.Context(), repo.ID, "cas-job")
+			require.NoError(t, err)
+			assert.EqualValues(t, user_model.ActionsUserID, branch.PusherID)
 			patch(t, jobToken, "heads/cas-job", tip, "", http.StatusNoContent)
 		})
 

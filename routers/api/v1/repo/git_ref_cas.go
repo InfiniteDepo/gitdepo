@@ -13,7 +13,6 @@ import (
 	git_model "forgejo.org/models/git"
 	quota_model "forgejo.org/models/quota"
 	user_model "forgejo.org/models/user"
-	"forgejo.org/modules/git"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
 	"forgejo.org/modules/web"
@@ -31,7 +30,9 @@ func UpdateGitRef(ctx *context.APIContext) {
 	//   is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates
 	//   the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing
 	//   changes and the answer is 409 with the SHA it points at now. A name that can't be used (reserved, a part
-	//   starting with `-`, taken by a branch or tag of the same name) is a 422.
+	//   starting with `-`, longer than 100 characters, taken by a branch or tag of the same name) or a symbolic ref
+	//   is a 422. Deleting a tag is a plain push too, so unlike `DELETE /tags/{tag}` it is not refused for a tag that
+	//   has a release, and that release becomes a draft.
 	// consumes:
 	// - application/json
 	// produces:
@@ -119,8 +120,8 @@ func UpdateGitRef(ctx *context.APIContext) {
 		default:
 			if refused, ok := errors.AsType[branchworkflow.ErrBranchTypeRequired](err); ok {
 				ctx.Error(http.StatusUnprocessableEntity, "", refused.Text(ctx.Locale))
-			} else if message := pushRefusal(err); message != "" {
-				ctx.Error(http.StatusForbidden, "", message)
+			} else if status, message := pushRefusal(err); status != 0 {
+				ctx.Error(status, "", message)
 			} else {
 				ctx.Error(http.StatusInternalServerError, "UpdateRefCAS", err)
 			}
@@ -135,31 +136,34 @@ func UpdateGitRef(ctx *context.APIContext) {
 	if res.Created {
 		status = http.StatusCreated
 	}
-	sha := res.SHA
 	ctx.JSON(status, &api.Reference{
 		Ref: ref,
 		URL: repo.APIURL() + "/git/" + util.PathEscapeSegments(ref),
 		Object: &api.GitObject{
-			SHA:  sha,
+			SHA:  res.SHA,
 			Type: res.Type,
-			URL:  repo.APIURL() + "/git/" + url.PathEscape(res.Type) + "s/" + url.PathEscape(sha),
+			URL:  repo.APIURL() + "/git/" + url.PathEscape(res.Type) + "s/" + url.PathEscape(res.SHA),
 		},
 	})
 }
 
-// pushRefusal returns the message of a push the pre-receive hook refused, else "": a hook that failed reports an
-// "Internal Server ..." or "Error checking ..." message, and a push git itself rejected has no hook message.
-func pushRefusal(err error) string {
-	rejected, ok := err.(*git.ErrPushRejected)
-	if !ok {
-		return ""
-	}
-	rejected.GenerateMessage()
-	line, _, _ := strings.Cut(rejected.Message, "\n")
+// pushRefusal says how to answer a push the pre-receive hook stopped: 403 or 413 with the hook's message for a
+// refusal, 0 for anything else (the hook failed, or git itself rejected the push), which is an error.
+func pushRefusal(err error) (int, string) {
+	line, _, _ := strings.Cut(hookMessage(err), "\n")
 	msg, ok := strings.CutPrefix(line, "Forgejo: ") // what the hook's Fail writes
 	msg = strings.TrimSpace(msg)
-	if !ok || msg == "" || strings.HasPrefix(msg, "Internal Server") || strings.HasPrefix(msg, "Error checking") {
-		return ""
+	if !ok || msg == "" {
+		return 0, ""
 	}
-	return msg
+	if msg == "Quota exceeded" {
+		return http.StatusRequestEntityTooLarge, msg
+	}
+	// what the hook says when it couldn't do its work
+	for _, failure := range []string{"Internal Server", "Error checking", "Unable to ", "Protocol: ", "Rejecting changes as", "missing repository ID", "Invalid snippet limits"} {
+		if strings.HasPrefix(msg, failure) {
+			return 0, ""
+		}
+	}
+	return http.StatusForbidden, msg
 }

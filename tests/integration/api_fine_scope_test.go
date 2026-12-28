@@ -93,6 +93,8 @@ func TestAPIFineScopes(t *testing.T) {
 		{"code:read", "GET", repo + "/hooks", nil, http.StatusForbidden},
 		{"code:write", "POST", repo + "/branches", map[string]string{"new_branch_name": "fine-branch", "old_branch_name": "master"}, http.StatusCreated},
 		{"code:write", "GET", repo + "/branches", nil, http.StatusOK},
+		{"code:read", "PATCH", repo + "/git/refs/heads/fine-ref", map[string]string{"new_sha": sha}, http.StatusForbidden},
+		{"code:write", "PATCH", repo + "/git/refs/heads/fine-ref", map[string]string{"new_sha": sha}, http.StatusCreated},
 		{"code:write", "GET", repo + "/branch_protections", nil, http.StatusForbidden},
 		{"code:write", "POST", repo + "/issues", map[string]string{"title": "fine"}, http.StatusForbidden},
 		// the owner's permissions still apply: user2 can't write to user5's repository
