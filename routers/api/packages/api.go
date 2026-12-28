@@ -43,6 +43,7 @@ import (
 	"forgejo.org/services/auth"
 	auth_method "forgejo.org/services/auth/method"
 	"forgejo.org/services/context"
+	packages_service "forgejo.org/services/packages"
 )
 
 // reqPackageAccess requires accessMode on the package and, from a token, package:read for read and package:write for
@@ -61,55 +62,49 @@ func reqPackageAccessScope(accessMode perm.AccessMode, writeScope auth_model.Acc
 			ctx.PlainText(http.StatusServiceUnavailable, s.Refusal())
 			return
 		}
+		unauthorized := func() {
+			ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
+			ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
+		}
 		if hasScope, scope := ctx.Authentication.Scope().Get(); hasScope {
-			scopeMatched := false
-			var err error
-			switch accessMode {
-			case perm.AccessModeRead:
-				scopeMatched, err = scope.HasScope(auth_model.AccessTokenScopePackageRead)
-				if err != nil {
-					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
-					return
-				}
-			case perm.AccessModeWrite:
+			required := auth_model.AccessTokenScopePackageRead
+			if accessMode >= perm.AccessModeWrite {
 				// write:package holds package:manage; a fine-grained token needs manage to delete
-				required := writeScope
+				required = writeScope
 				if required == "" {
 					required = auth_model.AccessTokenScopePackageWrite
 					if ctx.Req.Method == http.MethodDelete {
 						required = auth_model.AccessTokenScopePackageManage
 					}
 				}
-				scopeMatched, err = scope.HasScope(required)
-				if err != nil {
-					ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
-					return
-				}
+			}
+			scopeMatched, err := scope.HasScope(required)
+			if err != nil {
+				ctx.Error(http.StatusInternalServerError, "HasScope", err.Error())
+				return
 			}
 			if !scopeMatched {
-				ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
-				ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
+				unauthorized()
 				return
 			}
-
-			// check if scope only applies to public resources
-			publicOnly, err := scope.PublicOnly()
-			if err != nil {
-				ctx.Error(http.StatusForbidden, "tokenRequiresScope", "parsing public resource scope failed: "+err.Error())
-				return
-			}
-
-			if publicOnly {
-				if ctx.Package != nil && ctx.Package.Owner.Visibility.IsPrivate() {
-					ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to public packages")
-					return
-				}
-			}
+		} else if packages_service.IsScopelessToken(ctx.Authentication) {
+			unauthorized()
+			return
 		}
 
-		if ctx.Package.AccessMode < accessMode && !ctx.IsUserSiteAdmin() {
-			ctx.Resp.Header().Set("WWW-Authenticate", `Basic realm="gitdepo Package API"`)
-			ctx.Error(http.StatusUnauthorized, "reqPackageAccess", "user should have specific permission or be a site admin")
+		// a credential limited to public or selected repositories: see packages_service.RepoLimit
+		limit := packages_service.CredentialRepoLimit(ctx.Authentication)
+		switch {
+		case limit == packages_service.RepoLimitNoAccess:
+			ctx.Error(http.StatusForbidden, "reqToken", "token is limited to selected repositories")
+			return
+		case limit == packages_service.RepoLimitPublicOnly && (accessMode > perm.AccessModeRead || ctx.Package.Owner.Visibility.IsPrivate()):
+			ctx.Error(http.StatusForbidden, "reqToken", "token scope is limited to reading public packages")
+			return
+		}
+
+		if ctx.Package.AccessMode < accessMode && (limit != packages_service.RepoLimitNone || !ctx.IsUserSiteAdmin()) {
+			unauthorized()
 			return
 		}
 	}
