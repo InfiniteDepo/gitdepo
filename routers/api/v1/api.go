@@ -742,6 +742,7 @@ func Routes() *web.Route {
 			})
 
 			m.Get("/actions/run", misc.GetActionsRun)
+			m.Get("/actions/secure_files/{filename}", misc.DownloadActionsSecureFile)
 			m.Post("/actions/run/test_results", misc.UploadActionsTestResults)
 		})
 
@@ -962,6 +963,13 @@ func Routes() *web.Route {
 					reqOwner(unit.TypeActions),
 					repo.NewAction(),
 				)
+				// secure files follow the repository's Actions secrets: the owner (or a site admin) manages them
+				m.Group("/actions/secure_files", func() {
+					m.Get("", repo.ListRepoSecureFiles)
+					m.Combo("/{filename}").Get(repo.GetRepoSecureFile).
+						Put(mustNotBeArchived(), repo.PutRepoSecureFile).
+						Delete(mustNotBeArchived(), repo.DeleteRepoSecureFile)
+				}, reqToken(), reqOwner(unit.TypeActions), repo.SecureFileToken)
 				// environments follow the repository's Actions secrets: the owner (or a site admin) manages them
 				m.Group("/actions/environments", func() {
 					m.Get("", repo.ListActionEnvironments)
@@ -1056,6 +1064,14 @@ func Routes() *web.Route {
 						m.Delete("", repo.DeleteBranchProtection)
 					})
 				}, reqToken(), reqAdmin())
+				m.Group("/review_labels", func() {
+					m.Get("", repo.ListReviewLabels)
+					m.Group("", func() {
+						m.Post("", bind(api.ReviewLabelOption{}), repo.CreateReviewLabel)
+						m.Put("/{id}", bind(api.ReviewLabelOption{}), repo.EditReviewLabel)
+						m.Delete("/{id}", repo.DeleteReviewLabel)
+					}, reqToken(), reqAdmin(), mustNotBeArchived())
+				}, reqRepoReader(unit.TypePullRequests))
 				m.Group("/tags", func() {
 					m.Get("", repo.ListTags)
 					m.Get("/*", repo.GetTag)
@@ -1526,6 +1542,10 @@ func Routes() *web.Route {
 					m.Delete("", org.DeleteBranchProtection)
 				})
 			}, reqToken(), reqOrgOwnership())
+			m.Group("/review_labels", func() {
+				m.Combo("").Get(org.ListReviewLabels).Post(bind(api.ReviewLabelOption{}), org.CreateReviewLabel)
+				m.Combo("/{id}").Put(bind(api.ReviewLabelOption{}), org.EditReviewLabel).Delete(org.DeleteReviewLabel)
+			}, reqToken(), reqOrgOwnership())
 			m.Combo("/repos").Get(user.ListOrgRepos).
 				Post(reqToken(), bind(api.CreateRepoOption{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetOrg), repo.CreateOrgRepo)
 			m.Group("/members", func() {
@@ -1543,6 +1563,12 @@ func Routes() *web.Route {
 				}
 			}
 			addActionsRoutes(m, reqOrgActions, org.NewAction())
+			m.Group("/actions/secure_files", func() {
+				m.Get("", org.ListOrgSecureFiles)
+				m.Combo("/{filename}").Get(org.GetOrgSecureFile).
+					Put(org.PutOrgSecureFile).
+					Delete(org.DeleteOrgSecureFile)
+			}, reqToken(), org.HideInvisibleOrg, reqOrgActions, org.EnvironmentToken)
 			// environments its repositories inherit: acting owners only, with their own organization-wide credential
 			m.Group("/actions/environments", func() {
 				m.Get("", repo.ListActionEnvironments)

@@ -33,6 +33,7 @@ const (
 	VetoHeadBranchMissing       = "head_branch_missing"
 	VetoApprovals               = "approvals"
 	VetoApprovalRules           = "approval_rules"
+	VetoReviewLabels            = "review_labels"     // a review label requirement is not met
 	VetoRequestedChanges        = "requested_changes" // Bitbucket's "needs work"
 	VetoReviewRequests          = "review_requests"
 	VetoOutdatedBranch          = "outdated_branch"

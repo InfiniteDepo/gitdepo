@@ -114,6 +114,20 @@ type swaggerResponseTagProtectionList struct {
 	Body []api.TagProtection `json:"body"`
 }
 
+// ReviewLabelList
+// swagger:response ReviewLabelList
+type swaggerResponseReviewLabelList struct {
+	// in:body
+	Body []api.ReviewLabel `json:"body"`
+}
+
+// ReviewLabel
+// swagger:response ReviewLabel
+type swaggerResponseReviewLabel struct {
+	// in:body
+	Body api.ReviewLabel `json:"body"`
+}
+
 // TagProtection
 // swagger:response TagProtection
 type swaggerResponseTagProtection struct {

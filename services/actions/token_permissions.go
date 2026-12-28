@@ -25,6 +25,7 @@ var tokenPermissionUnits = map[string][]unit.Type{
 	"pull-requests":       {unit.TypePullRequests},
 	"actions":             {unit.TypeActions},
 	"repository-projects": {unit.TypeProjects},
+	"secure-files":        {actions_model.TokenSecureFiles}, // read only: write grants read
 }
 
 var tokenPermissionModes = map[string]perm.AccessMode{
@@ -33,9 +34,9 @@ var tokenPermissionModes = map[string]perm.AccessMode{
 	"write": perm.AccessModeWrite,
 }
 
-// allTokenPermissions gives mode on every unit, like the legacy token for write.
+// allTokenPermissions gives mode on every unit, like the legacy token for write, and reads secure files.
 func allTokenPermissions(mode perm.AccessMode) actions_model.TokenPermissions {
-	p := actions_model.TokenPermissions{}
+	p := actions_model.TokenPermissions{actions_model.TokenSecureFiles: perm.AccessModeRead}
 	for _, t := range unit.AllRepoUnitTypes {
 		p[t] = mode
 	}
@@ -64,6 +65,9 @@ func parseTokenPermissions(node *yaml.Node) (p actions_model.TokenPermissions, i
 			mode = perm.AccessModeNone
 		}
 		for _, t := range units {
+			if t == actions_model.TokenSecureFiles {
+				mode = min(mode, perm.AccessModeRead)
+			}
 			if mode == perm.AccessModeNone {
 				delete(p, t)
 			} else {

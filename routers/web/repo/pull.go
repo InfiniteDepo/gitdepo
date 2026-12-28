@@ -1137,6 +1137,7 @@ func viewPullFiles(ctx *context.Context, specifiedStartCommit, specifiedEndCommi
 	}
 
 	ctx.Data["AfterCommitID"] = endCommitID
+	ctx.Data["ReviewAtHead"] = endCommitID == headCommitID // votes on review labels are for the head
 	ctx.Data["BeforeCommitID"] = startCommitID
 	ctx.Data["Username"] = ctx.Repo.Owner.Name
 	ctx.Data["Reponame"] = ctx.Repo.Repository.Name
@@ -1311,6 +1312,10 @@ func viewPullFiles(ctx *context.Context, specifiedStartCommit, specifiedEndCommi
 	}
 	ctx.Data["CurrentReview"] = currentReview
 	ctx.Data["PendingCodeCommentNumber"] = numPendingCodeComments
+	if ctx.Data["ReviewLabels"], err = issues_model.GetReviewLabels(ctx, ctx.Repo.Repository); err != nil {
+		ctx.ServerError("GetReviewLabels", err)
+		return
+	}
 
 	getBranchData(ctx, issue)
 	ctx.Data["IsIssuePoster"] = ctx.IsSigned && issue.IsPoster(ctx.Doer.ID)
@@ -1496,6 +1501,8 @@ func mergeVetoText(ctx *context.Context, check string) template.HTML {
 		return ctx.Tr("repo.pulls.veto.approvals")
 	case pull_service.VetoApprovalRules:
 		return ctx.Tr("repo.pulls.veto.approval_rules")
+	case pull_service.VetoReviewLabels:
+		return ctx.Tr("repo.pulls.veto.review_labels")
 	case pull_service.VetoRequestedChanges:
 		return ctx.Tr("repo.pulls.veto.requested_changes")
 	case pull_service.VetoReviewRequests:

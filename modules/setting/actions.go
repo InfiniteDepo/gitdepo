@@ -35,6 +35,8 @@ var (
 		IDTokenExpirationTime        int64             `ini:"ID_TOKEN_EXPIRATION_TIME"`
 		RunnerRegistration           string            `ini:"RUNNER_REGISTRATION"`
 		DefaultTokenPermissions      string            `ini:"DEFAULT_TOKEN_PERMISSIONS"`
+		SecureFileMaxSize            int64             `ini:"SECURE_FILE_MAX_SIZE"`       // bytes
+		SecureFilesMaxPerScope       int64             `ini:"SECURE_FILES_MAX_PER_SCOPE"` // per repository or organization
 
 		IDTokenKeyCfg *jwtx.KeyCfg
 	}{
@@ -49,6 +51,8 @@ var (
 		IDTokenExpirationTime:        3600,
 		RunnerRegistration:           RunnerRegistrationEveryone,
 		DefaultTokenPermissions:      "write",
+		SecureFileMaxSize:            10 << 20,
+		SecureFilesMaxPerScope:       100,
 	}
 )
 

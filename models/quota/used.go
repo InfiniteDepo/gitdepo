@@ -49,10 +49,11 @@ type UsedSizeAssets struct {
 	Attachments UsedSizeAssetsAttachments
 	Artifacts   int64
 	Packages    UsedSizeAssetsPackages
+	SecureFiles int64 // Actions secure files, only in size:assets:all
 }
 
 func (u UsedSizeAssets) All() int64 {
-	return u.Attachments.All() + u.Artifacts + u.Packages.All
+	return u.Attachments.All() + u.Artifacts + u.Packages.All + u.SecureFiles
 }
 
 type UsedSizeAssetsAttachments struct {
@@ -261,6 +262,16 @@ func GetUsedForUser(ctx context.Context, userID int64) (*Used, error) {
 	_, err = createQueryFor(ctx, userID, "packages_size").
 		Select("SUM(package_blob.size) AS size").
 		Get(&used.Size.Assets.Packages.All)
+	if err != nil {
+		return nil, err
+	}
+
+	// the owner's own secure files, and those of its repositories
+	_, err = db.GetEngine(ctx).Table("action_secure_file").
+		Join("LEFT", "`repository`", "`action_secure_file`.repo_id = `repository`.id").
+		Where(builder.Or(builder.Eq{"`action_secure_file`.owner_id": userID}, builder.Eq{"`repository`.owner_id": userID})).
+		Select("SUM(`action_secure_file`.size) AS size").
+		Get(&used.Size.Assets.SecureFiles)
 	if err != nil {
 		return nil, err
 	}

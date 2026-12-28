@@ -236,8 +236,9 @@ var Fields = map[string][]string{
 		"merge_queue_check_timeout_minutes", "delete_allowlist_user_ids", "delete_allowlist_team_ids",
 		"delete_allowlist_deploy_key_ids", "force_push_allowlist_user_ids", "force_push_allowlist_team_ids",
 		"force_push_allowlist_deploy_key_ids", "apply_to_selected_repos", "approval_rules", "repo_ids", "allowed_merge_styles",
-		"default_merge_style", "default_branch_protection",
+		"default_merge_style", "default_branch_protection", "review_label_requirements",
 	},
+	"review_label": {"name", "min_value", "max_value", "veto", "reset_on_push", "voters"},
 	"vulnerability_alert": {
 		"alert_id", "advisory_id", "ecosystem", "package", "manifest", "reason", "comment", "previous_state", "previous_reason",
 	},
@@ -257,6 +258,8 @@ var Fields = map[string][]string{
 	},
 	"actions_secret":   {"name", "value_changed", "environment_id"},
 	"actions_variable": {"name", "value_changed", "environment_id"},
+	// actions_secure_file: never the content or its digest
+	"actions_secure_file": {"name", "size", "task_id", "job_id", "repo_id", "file_ids", "skipped_ids"},
 	// actions_environment: the rules of an environment (no secret); actions_deployment: why a job was refused
 	"actions_environment": {"name", "ref_policy", "ref_patterns", "wait_timer_minutes", "prevent_self_review", "runner_labels", "allowed_workflows", "reviewers", "reviews_required", "reviewers_removed", "auto", "counts", "all_repos", "repo_ids", "addition"},
 	"actions_deployment":  {"environment_id", "ref", "run_id", "job_id", "attempt", "comment_length", "revoked_reviewer_id", "partial"},
