@@ -19,9 +19,53 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/auth"
+	"forgejo.org/services/authz"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+// RepoLimit is what a credential's repository limit leaves of package access. Packages belong to an owner, not to a
+// repository, so only a credential that covers every repository reaches them (as AccessToken.PackageAccessMode has it
+// for the tokens of an organization), and none that is limited has a site admin's access.
+type RepoLimit int
+
+const (
+	RepoLimitNone       RepoLimit = iota // covers every repository
+	RepoLimitPublicOnly                  // public only: reads the packages of public owners
+	RepoLimitNoAccess                    // selected repositories, or a limit that isn't known here
+)
+
+// CredentialRepoLimit is the RepoLimit of the request's credential. A login token (Conan, container) has no reducer
+// and carries public-only in its scope; none is made from a credential with RepoLimitNoAccess.
+func CredentialRepoLimit(ar auth.AuthenticationResult) RepoLimit {
+	if has, scope := ar.Scope().Get(); has {
+		if publicOnly, err := scope.PublicOnly(); err != nil {
+			return RepoLimitNoAccess
+		} else if publicOnly {
+			return RepoLimitPublicOnly
+		}
+	}
+	switch ar.Reducer().(type) {
+	case nil, *authz.AllAccessAuthorizationReducer:
+		return RepoLimitNone
+	case *authz.PublicReposAuthorizationReducer:
+		return RepoLimitPublicOnly
+	}
+	return RepoLimitNoAccess
+}
+
+// IsScopelessToken reports a token credential (or a login token made from one) that names no scope at all. Every
+// token names one, so it is refused rather than read as "every scope".
+func IsScopelessToken(ar auth.AuthenticationResult) bool {
+	if ar.Scope().Has() {
+		return false
+	}
+	switch ar.Credential().Type {
+	case audit_model.CredentialAccessToken, audit_model.CredentialOAuth2Grant, audit_model.CredentialAuthorizedIntegration:
+		return true
+	}
+	return false
+}
 
 type packageClaims struct {
 	jwt.RegisteredClaims
