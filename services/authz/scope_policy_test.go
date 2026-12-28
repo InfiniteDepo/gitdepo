@@ -62,6 +62,17 @@ func TestValidateScopePolicy(t *testing.T) {
 		{"restriction: specific repos pass", restrict, user, "read:repository", false, nil},
 		{"restriction: other scope passes", restrict, user, "read:issue", true, nil},
 		{"restriction: admin is exempt", restrict, admin, "read:repository", true, nil},
+		{"fine: part of a listed scope", allowed, user, "code:manage,pull_request:write,issue:read", true, nil},
+		{"fine: above the listed read", allowed, user, "issue:write", true, ErrScopeNotAllowed},
+		{"fine: listed fine scope implies its lower level", setting.AccessTokenScopePolicy{Allowed: []string{"code:write"}}, user, "code:read", true, nil},
+		{"fine: listed fine scope is not its category", setting.AccessTokenScopePolicy{Allowed: []string{"code:write"}}, user, "read:repository", true, ErrScopeNotAllowed},
+		{"fine: listed fine scope is not its higher level", setting.AccessTokenScopePolicy{Allowed: []string{"code:write"}}, user, "code:manage", true, ErrScopeNotAllowed},
+		{"restriction: fine part of a listed write", setting.AccessTokenScopePolicy{RequireRepoRestriction: []string{"write:repository"}}, user, "code:write", true, ErrScopeNeedsRepoRestriction},
+		{"restriction: another fine part of a listed write", setting.AccessTokenScopePolicy{RequireRepoRestriction: []string{"write:repository"}}, user, "commit_status:write", true, ErrScopeNeedsRepoRestriction},
+		{"restriction: fine reads are no part of a listed write", setting.AccessTokenScopePolicy{RequireRepoRestriction: []string{"write:repository"}}, user, "code:read,wiki:read", true, nil},
+		{"restriction: fine part of a listed read", restrict, user, "wiki:read", true, ErrScopeNeedsRepoRestriction},
+		{"restriction: coarse write holds a listed fine scope", setting.AccessTokenScopePolicy{RequireRepoRestriction: []string{"code:write"}}, user, "write:repository", true, ErrScopeNeedsRepoRestriction},
+		{"restriction: fine scope with specific repos passes", setting.AccessTokenScopePolicy{RequireRepoRestriction: []string{"write:repository"}}, user, "code:write", false, nil},
 		{"invalid config fails closed", setting.AccessTokenScopePolicy{Allowed: []string{"read:nope"}}, user, "read:issue", true, ErrScopePolicyConfig},
 		{"sudo-only list fails closed", setting.AccessTokenScopePolicy{Allowed: []string{"sudo"}}, user, "read:issue", true, ErrScopePolicyConfig},
 		{"empty items fail closed", setting.AccessTokenScopePolicy{Allowed: []string{"", ""}}, user, "read:issue", true, ErrScopePolicyConfig},
@@ -115,6 +126,12 @@ func TestAllowedScopes(t *testing.T) {
 	allowed, err = AllowedScopes(admin)
 	require.NoError(t, err)
 	assert.Nil(t, allowed)
+
+	// fine scopes are listed only when no listed scope holds them
+	defer test.MockVariableValue(&setting.AccessTokenScopes, setting.AccessTokenScopePolicy{Allowed: []string{"read:repository", "code:manage", "issue:write"}})()
+	allowed, err = AllowedScopes(user)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"read:repository", "code:manage", "issue:write"}, allowed)
 
 	defer test.MockVariableValue(&setting.AccessTokenScopes, setting.AccessTokenScopePolicy{Allowed: []string{"public-only"}})()
 	_, err = AllowedScopes(user)

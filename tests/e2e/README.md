@@ -224,6 +224,37 @@ The following environment variables control visual testing:
 
 `ACCEPT_VISUAL=1` will overwrite the snapshot images with new images.
 
+#### gitdepo key pages (#79)
+
+`visual-pages.test.e2e.ts` screenshots the key pages listed in `shared/key-pages.ts`
+(every page in `company-light`; login, repo home and PR files also in `company-dark` and `company-high-contrast`).
+Its Chromium baselines are committed under `tests/e2e/test-snapshots/snapshots/visual-pages.test.e2e.ts/`
+for the `chromium` (desktop) and `Mobile Chrome` projects; there are none for Firefox.
+Unlike the other specs, a difference fails the Go test when `VISUAL_TEST` is set.
+The theme is picked by rewriting the stylesheet request (`useTheme`), so no user setting changes.
+
+Compare with the baselines:
+
+```sh
+make e2e.sqlite.test generate-ini-sqlite frontend
+for p in chromium "Mobile Chrome"; do
+  RUN_ALL=1 VISUAL_TEST=1 PLAYWRIGHT_PROJECT="$p" ./e2e.sqlite.test -test.run 'TestE2e/^visual-pages.test.e2e$'
+done
+```
+
+After an intended change of the look, update them with `ACCEPT_VISUAL=1` added to that command
+(or, against a running `make test-e2e-debugserver`,
+`VISUAL_TEST=1 npx playwright test tests/e2e/visual-pages.test.e2e.ts --project chromium --update-snapshots`),
+look at every changed image and commit them with the change.
+Run the comparison a few times before committing: a baseline that differs between runs needs a mask
+in `masks()` of `shared/screenshots.ts` (times, SHAs, avatars, the tab bars and the admin system status are masked already).
+The baselines only match the Chromium build they were made with (the one in the development container);
+a different Chromium version or font set renders text slightly differently.
+
+`a11y-pages.test.e2e.ts` runs axe (`accessibilityCheck`) on the same pages in light and dark,
+and `a11y-keyboard.test.e2e.ts` signs in, opens a repository and creates an issue with the keyboard only.
+They run in every e2e run.
+
 ### Only sign in if necessary
 
 Signing in takes time and is actually executed step-by-step.

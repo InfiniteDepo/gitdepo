@@ -322,6 +322,14 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 	if counts["rules_teams_dropped"], err = drop.Apply(ctx); err != nil {
 		return err
 	}
+	// and the voters of its own review labels: a value left without voters would be open to every code writer
+	labelDrop, err := issues_model.PlanDropForeignReviewLabelTeams(ctx, repo.ID, newOwner.ID)
+	if err != nil {
+		return err
+	}
+	if counts["review_labels_teams_dropped"], err = labelDrop.Apply(ctx); err != nil {
+		return err
+	}
 
 	// Remove redundant collaborators.
 	collaborators, err := repo_model.GetCollaborators(ctx, repo.ID, db.ListOptions{})
@@ -399,6 +407,11 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 
 	// Delete labels that belong to the old organization and comments that added these labels
 	if oldOwner.IsOrganization() {
+		// issue types and field values are the old organization's too
+		if err := issues_model.DropForeignIssueTypesAndFields(ctx, repo.ID, newOwner.ID); err != nil {
+			return fmt.Errorf("DropForeignIssueTypesAndFields: %w", err)
+		}
+
 		if _, err := sess.Exec(`DELETE FROM issue_label WHERE issue_label.id IN (
 			SELECT il_too.id FROM (
 				SELECT il_too_too.id
@@ -580,6 +593,11 @@ func StartRepositoryTransfer(ctx context.Context, doer, newOwner *user_model.Use
 		return err
 	}
 	if drop, err := git_model.PlanDropForeignTeams(ctx, repo.ID, newOwner.ID); err != nil {
+		return err
+	} else if err := drop.Err(); err != nil {
+		return err
+	}
+	if drop, err := issues_model.PlanDropForeignReviewLabelTeams(ctx, repo.ID, newOwner.ID); err != nil {
 		return err
 	} else if err := drop.Err(); err != nil {
 		return err

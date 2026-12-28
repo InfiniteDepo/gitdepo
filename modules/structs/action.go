@@ -428,3 +428,16 @@ type CreateOrUpdateEnvironmentOption struct {
 	// "repo"), at most 1000
 	Repositories []string `json:"repositories"`
 }
+
+// ActionTestReport is a test result file stored with a job
+// swagger:model
+type ActionTestReport struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Total   int    `json:"total"`
+	Failed  int    `json:"failed"`
+	Skipped int    `json:"skipped"`
+	Passed  int    `json:"passed"`
+	// sum of the test durations, in milliseconds
+	Duration int64 `json:"duration"`
+}

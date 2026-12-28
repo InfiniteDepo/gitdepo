@@ -35,7 +35,7 @@
 									{{if .Repository.OriginalURL}} ({{ctx.Locale.Tr "repo.migrated_from" .Repository.OriginalURL .Repository.GetOriginalURLHostname}}){{end}}
 								</span>
 							{{else}}
-								<a class="inline-timeline-avatar" href="{{.Issue.Poster.HomeLink}}">
+								<a class="inline-timeline-avatar" href="{{.Issue.Poster.HomeLink}}" role="presentation" aria-hidden="true" tabindex="-1">
 									{{ctx.AvatarUtils.Avatar .Issue.Poster 24}}
 								</a>
 								<span class="text grey muted-links">
@@ -94,7 +94,7 @@
 				</div>
 			{{else if .IsSigned}}
 				<div class="timeline-item comment form">
-					<a class="timeline-avatar" href="{{.SignedUser.HomeLink}}">
+					<a class="timeline-avatar" href="{{.SignedUser.HomeLink}}" aria-label="{{.SignedUser.GetDisplayName}}">
 						{{ctx.AvatarUtils.Avatar .SignedUser 40}}
 					</a>
 					<div class="content">

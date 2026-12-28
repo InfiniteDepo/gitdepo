@@ -20,7 +20,7 @@
 					{{ctx.AvatarUtils.Avatar nil 40}}
 				</span>
 			{{else}}
-				<a class="timeline-avatar"{{if gt .Poster.ID 0}} href="{{.Poster.HomeLink}}"{{end}}>
+				<a class="timeline-avatar"{{if gt .Poster.ID 0}} href="{{.Poster.HomeLink}}"{{end}} role="presentation" aria-hidden="true" tabindex="-1">
 					{{ctx.AvatarUtils.Avatar .Poster 40}}
 				</a>
 			{{end}}
@@ -33,20 +33,20 @@
 									{{.OriginalAuthor}}
 								</span>
 								<span class="text grey muted-links">
-									{{ctx.Locale.Tr "repo.issues.commented_at" .HashTag $createdStr}} {{if $.Repository.OriginalURL}}
+									{{ctx.Locale.Tr "repo.issues.commented_at" .HashTag (HTMLFormat `<span id="%s">%s</span>` .EventTag (DateUtils.TimeSince .CreatedUnix))}} {{if $.Repository.OriginalURL}}
 								</span>
 								<span class="text migrate">
 									({{ctx.Locale.Tr "repo.migrated_from" $.Repository.OriginalURL $.Repository.GetOriginalURLHostname}}){{end}}
 								</span>
 							{{else}}
 								{{if gt .Poster.ID 0}}
-									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}">
+									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}" role="presentation" aria-hidden="true" tabindex="-1">
 										{{ctx.AvatarUtils.Avatar .Poster 24}}
 									</a>
 								{{end}}
 								<span class="text grey muted-links">
 									{{template "shared/user/authorlink" .Poster}}
-									{{ctx.Locale.Tr "repo.issues.commented_at" .HashTag $createdStr}}
+									{{ctx.Locale.Tr "repo.issues.commented_at" .HashTag (HTMLFormat `<span id="%s">%s</span>` .EventTag (DateUtils.TimeSince .CreatedUnix))}}
 								</span>
 							{{end}}
 						</div>
@@ -428,7 +428,7 @@
 						<div class="ui top attached header comment-header tw-flex tw-items-center tw-justify-between">
 							<div class="comment-header-left tw-flex tw-items-center">
 								{{if gt .Poster.ID 0}}
-									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}">
+									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}" role="presentation" aria-hidden="true" tabindex="-1">
 										{{ctx.AvatarUtils.Avatar .Poster 24}}
 									</a>
 								{{end}}
@@ -662,7 +662,7 @@
 		{{else if eq .Type 32}}
 			<div class="timeline-item-group">
 				<div class="timeline-item event" id="{{.HashTag}}">
-					<a class="timeline-avatar"{{if gt .Poster.ID 0}} href="{{.Poster.HomeLink}}"{{end}}>
+					<a class="timeline-avatar"{{if gt .Poster.ID 0}} href="{{.Poster.HomeLink}}"{{end}} role="presentation" aria-hidden="true" tabindex="-1">
 						{{ctx.AvatarUtils.Avatar .Poster 40}}
 					</a>
 					<span class="badge grey">{{svg "octicon-x" 16}}</span>
@@ -682,7 +682,7 @@
 						<div class="content">
 							<div class="ui top attached header comment-header-left tw-flex tw-items-center arrow-top">
 								{{if gt .Poster.ID 0}}
-									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}">
+									<a class="inline-timeline-avatar" href="{{.Poster.HomeLink}}" role="presentation" aria-hidden="true" tabindex="-1">
 										{{ctx.AvatarUtils.Avatar .Poster 24}}
 									</a>
 								{{end}}
@@ -702,6 +702,27 @@
 						</div>
 					</div>
 				{{end}}
+			</div>
+		{{else if eq .Type 55}}
+			{{$change := .IssueTypeFieldsChange}}
+			<div class="timeline-item event issue-type-fields-event" id="{{.HashTag}}">
+				<span class="badge">{{svg "octicon-tag"}}</span>
+				{{template "shared/user/avatarlink" dict "user" .Poster}}
+				<span class="text grey muted-links">
+					{{template "shared/user/authorlink" .Poster}}
+					{{if $change.TypeChanged}}
+						{{if and $change.FromType $change.ToType}}
+							{{ctx.Locale.Tr "repo.issues.type_changed_at" $change.FromType $change.ToType $createdStr}}
+						{{else if $change.ToType}}
+							{{ctx.Locale.Tr "repo.issues.type_set_at" $change.ToType $createdStr}}
+						{{else}}
+							{{ctx.Locale.Tr "repo.issues.type_removed_at" $change.FromType $createdStr}}
+						{{end}}
+					{{end}}
+					{{if $change.Fields}}
+						{{ctx.Locale.Tr "repo.issues.fields_changed_at" (StringUtils.Join $change.Fields ", ") $createdStr}}
+					{{end}}
+				</span>
 			</div>
 		{{else if eq .Type 33}}
 			<div class="timeline-item event" id="{{.HashTag}}">

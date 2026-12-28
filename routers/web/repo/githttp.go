@@ -217,7 +217,11 @@ func httpBase(ctx *context.Context) *serviceHandler {
 			}
 		}
 
-		context.CheckRepoScopedToken(ctx, repo, auth_model.GetScopeLevelFromAccessMode(accessMode))
+		if isWiki {
+			context.CheckWikiScopedToken(ctx, repo, auth_model.GetScopeLevelFromAccessMode(accessMode))
+		} else {
+			context.CheckRepoScopedToken(ctx, repo, auth_model.GetScopeLevelFromAccessMode(accessMode))
+		}
 		if ctx.Written() {
 			refused("permission")
 			return nil

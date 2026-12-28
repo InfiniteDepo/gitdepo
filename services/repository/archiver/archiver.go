@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/graceful"
 	"forgejo.org/modules/log"
@@ -36,6 +37,9 @@ type ArchiveRequest struct {
 	Type      git.ArchiveType
 	CommitID  string
 	ReleaseID int64
+	// Wake lets the build wake the project's Git pods when they are scaled to zero: set for a signed-in requester
+	// only, so anonymous visitors of a public repository can't keep pods running (docs/git-pods.md, "Wake")
+	Wake bool
 }
 
 // UnknownArchiveFormatError request archive format is not supported
@@ -266,20 +270,18 @@ func doArchive(ctx context.Context, r *ArchiveRequest) (*repo_model.RepoArchiver
 			}
 		}()
 
+		// in the project's Git pod when there is one (woken for a signed-in requester): the heaviest git work of a page
+		var err error
 		if archiver.Type == git.BUNDLE {
-			err = gitRepo.CreateBundle(
-				ctx,
-				archiver.CommitID,
-				w,
-			)
+			op := gitpod.Op{Name: gitpod.OpBundle, Commit: archiver.CommitID}
+			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, r.Wake, w, func() error {
+				return gitRepo.CreateBundle(ctx, archiver.CommitID, w)
+			})
 		} else {
-			err = gitRepo.CreateArchive(
-				ctx,
-				archiver.Type,
-				w,
-				setting.Repository.PrefixArchiveFiles,
-				archiver.CommitID,
-			)
+			op := gitpod.Op{Name: gitpod.OpArchive, Commit: archiver.CommitID, Format: archiver.Type.String(), Prefix: setting.Repository.PrefixArchiveFiles}
+			err = gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, r.Wake, w, func() error {
+				return gitRepo.CreateArchive(ctx, archiver.Type, w, setting.Repository.PrefixArchiveFiles, archiver.CommitID)
+			})
 		}
 		_ = w.CloseWithError(err)
 		done <- err

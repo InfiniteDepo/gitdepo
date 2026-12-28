@@ -39,7 +39,7 @@
 				</a>
 			</div>
 		</details>
-		<details class="item toggleable-item" {{if or .PageIsAdminRepositories .PageIsAdminStorage .PageIsAdminRepoMoves .PageIsAdminAccessReports .PageIsAdminTrash (and .EnablePackages .PageIsAdminPackages)}}open{{end}}>
+		<details class="item toggleable-item" {{if or .PageIsAdminRepositories .PageIsAdminStorage .PageIsAdminRepoMoves .PageIsAdminProjectSnapshots .PageIsAdminAccessReports .PageIsAdminTrash (and .EnablePackages .PageIsAdminPackages)}}open{{end}}>
 			<summary>{{ctx.Locale.Tr "admin.assets"}}</summary>
 			<div class="menu">
 				{{if .EnablePackages}}
@@ -58,6 +58,9 @@
 				</a>
 				<a class="{{if .PageIsAdminRepoMoves}}active {{end}}item" href="{{AppSubUrl}}/admin/storage/moves">
 					{{ctx.Locale.Tr "admin.repo_moves"}}
+				</a>
+				<a class="{{if .PageIsAdminProjectSnapshots}}active {{end}}item" href="{{AppSubUrl}}/admin/storage/snapshots">
+					{{ctx.Locale.Tr "admin.project_snapshots"}}
 				</a>
 				<a class="{{if .PageIsAdminAccessReports}}active {{end}}item" href="{{AppSubUrl}}/admin/access-reports">
 					{{ctx.Locale.Tr "access_report.report"}}
@@ -166,6 +169,9 @@
 			{{ctx.Locale.Tr "admin.webhook_types"}}
 		</a>
 		{{end}}
+		<a class="{{if .PageIsAdminAI}}active {{end}}item" href="{{AppSubUrl}}/admin/ai">
+			{{ctx.Locale.Tr "admin.ai"}}
+		</a>
 		<details class="item toggleable-item" {{if or .PageIsAdminIPAllowlist .PageIsAdminAudit .PageIsAdminSecretAlerts .PageIsAdminSecretPatterns}}open{{end}}>
 			<summary>{{ctx.Locale.Tr "admin.security"}}</summary>
 			<div class="menu">

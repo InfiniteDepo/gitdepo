@@ -110,7 +110,7 @@ type Event struct {
 
 // Fields lists the data keys kept per target type. Secrets (token values, hashes, salts, last eight) are never listed.
 var Fields = map[string][]string{
-	"access_token": {"name", "scopes", "expires", "resource_all_repos", "repo_ids", "mode", "description", "self_rotate", "self"},
+	"access_token": {"name", "scopes", "expires", "resource_all_repos", "repo_ids", "mode", "description", "self_rotate", "self", "agent", "allowed_ips"},
 	"authorized_integration": {
 		"name", "issuer", "scopes", "resource_all_repos", "repo_ids", "ui", "claim_rules_changed",
 	},
@@ -123,6 +123,8 @@ var Fields = map[string][]string{
 	"upload":            {"kind", "op", "bytes", "object"},
 	"dependency_search": {"kind", "ecosystem", "name", "advisory", "owner", "state", "total"},
 	"secret_pattern":    {"name", "pattern_sha256", "keyword_count", "previous_name", "previous_pattern_sha256"},
+	"issue_type":        {"name", "icon", "color", "counts"},
+	"issue_field":       {"name", "type", "options", "counts"},
 	"dependency_export": {"kind", "format", "ecosystem", "name", "version", "range", "direct", "advisory", "owner", "project", "state", "severity", "count"},
 	"secret_export":     {"kind", "format", "state", "reason", "type", "owner", "project", "q", "count"},
 	"download":          {"kind", "bytes", "object"},
@@ -141,6 +143,10 @@ var Fields = map[string][]string{
 		"counts", "purge", "tombstone", "tombstone_removed", "role", "group_id", "user_ids", "count", "login_source_id", "placeholder",
 		"allow_git_hook", "allow_import_local", "max_repo_creation", "personal_repo_size_limit", "category_id",
 	},
+	"backup_policy": {
+		"name", "schedule", "profile", "prefix", "tier", "keep_runs", "keep_days", "enabled", "repo_ids", "org_ids",
+		"run_id", "status", "trigger", "bytes", "reasons", "counts", "pruned",
+	},
 	"instance":     {"version", "config_sha256"},
 	"login_source": {"name", "type", "is_active", "is_sync_enabled", "config_changed", "counts"},
 	"user_group": {
@@ -153,6 +159,15 @@ var Fields = map[string][]string{
 		"maintenance.state", "ip_allowlist.state", "oauth2.app_policy", "webhook.types", "repository.unit_policy",
 		"repository.personal_repos", "repository.default_branch_protection", "org_category.owners_can_assign", "audit.retention_days", "dependency_graph.enabled",
 		"secret_scanning.enabled", "secret_scanning.config",
+	},
+	"ai": {
+		"enabled", "retention_acknowledged", "plain_http_hosts", "chat_type", "chat_base_url", "chat_model",
+		"embedding_type", "embedding_base_url", "embedding_model", "chat_key_changed", "embedding_key_changed",
+	},
+	"backup_channel": {
+		"id", "owner_id", "name", "type", "is_active", "addresses", "site_admins", "org_owners", "endpoint", "content_type",
+		"header_names", "secret_names", "signed", "templated", "headers_changed", "secrets_changed", "signing_changed",
+		"template_changed", "url_changed",
 	},
 	"log_shipping": {
 		"id", "name", "type", "endpoint", "log_types", "enabled", "level", "ndjson", "key_changed", "headers_changed",
@@ -183,7 +198,8 @@ var Fields = map[string][]string{
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
 	"tag":                {"name", "commit", "from", "via"},
-	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id"},
+	"snippet":            {"visibility", "from", "to", "service", "protocol", "bytes", "refs", "forced_count"},
+	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause"},
 	"queue":              {"name"},
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},
@@ -220,8 +236,9 @@ var Fields = map[string][]string{
 		"merge_queue_check_timeout_minutes", "delete_allowlist_user_ids", "delete_allowlist_team_ids",
 		"delete_allowlist_deploy_key_ids", "force_push_allowlist_user_ids", "force_push_allowlist_team_ids",
 		"force_push_allowlist_deploy_key_ids", "apply_to_selected_repos", "approval_rules", "repo_ids", "allowed_merge_styles",
-		"default_merge_style", "default_branch_protection",
+		"default_merge_style", "default_branch_protection", "review_label_requirements",
 	},
+	"review_label": {"name", "min_value", "max_value", "veto", "reset_on_push", "voters"},
 	"vulnerability_alert": {
 		"alert_id", "advisory_id", "ecosystem", "package", "manifest", "reason", "comment", "previous_state", "previous_reason",
 	},
@@ -241,6 +258,8 @@ var Fields = map[string][]string{
 	},
 	"actions_secret":   {"name", "value_changed", "environment_id"},
 	"actions_variable": {"name", "value_changed", "environment_id"},
+	// actions_secure_file: never the content or its digest
+	"actions_secure_file": {"name", "size", "task_id", "job_id", "repo_id", "file_ids", "skipped_ids"},
 	// actions_environment: the rules of an environment (no secret); actions_deployment: why a job was refused
 	"actions_environment": {"name", "ref_policy", "ref_patterns", "wait_timer_minutes", "prevent_self_review", "runner_labels", "allowed_workflows", "reviewers", "reviews_required", "reviewers_removed", "auto", "counts", "all_repos", "repo_ids", "addition"},
 	"actions_deployment":  {"environment_id", "ref", "run_id", "job_id", "attempt", "comment_length", "revoked_reviewer_id", "partial"},
@@ -304,6 +323,9 @@ func Record(ctx context.Context, ev Event) error {
 	}
 	if a.Task != "" {
 		data["task"] = Text(a.Task, maxText)
+	}
+	if a.Credential.Agent {
+		data["actor_agent"] = true // the credential is an agent token (#482)
 	}
 	cred := a.Credential
 	if namer := credentialNamers[cred.Type]; cred.Name == "" && namer != nil {

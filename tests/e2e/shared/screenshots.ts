@@ -12,6 +12,12 @@ async function masks(page: Page) : Promise<Locator[]> {
     page.locator('#user-heatmap'),
     // dynamic IDs in fixed-size inputs
     page.locator('input[value*="dyn-id-"]'),
+    // repositories created in the same second (declarative test repos) have no stable order
+    page.locator('.dashboard-repos .repo-owner-name-list'),
+    // repository and organization tabs: the overflow menu lays its items out a pixel apart from load to load
+    page.locator('overflow-menu'),
+    // admin dashboard: uptime, memory and goroutines change every 5 s
+    page.locator('[hx-get$="/system_status"]'),
   ];
 }
 

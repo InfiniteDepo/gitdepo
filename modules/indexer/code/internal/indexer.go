@@ -10,6 +10,7 @@ import (
 
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/indexer/code/codequery"
 	"forgejo.org/modules/indexer/internal"
 )
 
@@ -30,6 +31,8 @@ const (
 	CodeSearchModeUnion
 	CodeSearchModeFuzzy
 	CodeSearchModeRegex
+	// CodeSearchModeSymbol finds the definitions named exactly Keyword (case-sensitive) in the indexed symbols.
+	CodeSearchModeSymbol
 )
 
 const (
@@ -41,7 +44,7 @@ const (
 
 var (
 	// ErrInvalidQuery is wrapped by the errors of a query that can't be searched for.
-	ErrInvalidQuery = errors.New("invalid query")
+	ErrInvalidQuery = codequery.ErrInvalid
 	// ErrRegexNotSupported is returned for the regex mode on an indexer that has none.
 	ErrRegexNotSupported = fmt.Errorf("%w: regex search is not supported by this indexer", ErrInvalidQuery)
 	// ErrQueryTooExpensive is returned when a search runs into its time limit.
@@ -51,6 +54,11 @@ var (
 // RegexSearcher is implemented by indexers that can search by regular expression.
 type RegexSearcher interface {
 	SupportsRegex() bool
+}
+
+// SymbolSearcher is implemented by indexers that index symbols and can search them (CodeSearchModeSymbol).
+type SymbolSearcher interface {
+	SupportsSymbols() bool
 }
 
 // BranchIndexer is implemented by indexers that index all branches of a repo in one go,
@@ -73,6 +81,8 @@ func (mode CodeSearchMode) String() string {
 		return "union"
 	case CodeSearchModeRegex:
 		return "regexp"
+	case CodeSearchModeSymbol:
+		return "symbol"
 	default:
 		return "exact"
 	}
@@ -90,6 +100,12 @@ type SearchOptions struct {
 	Branch string
 	// AllBranches searches every indexed branch, and ignores Branch.
 	AllBranches bool
+
+	// Query is Keyword parsed, set by PerformSearch; an engine that searches queries (QuerySearcher) searches it
+	// instead of Keyword and Mode, the others never get one.
+	Query *codequery.Query `json:",omitempty"`
+	// Report, if set, receives what the search ignored of the query and the matching files per repository.
+	Report *SearchReport `json:"-"`
 
 	db.Paginator
 }

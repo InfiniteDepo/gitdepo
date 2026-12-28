@@ -188,7 +188,9 @@ func TestE2e(t *testing.T) {
 				cmd.Stderr = os.Stderr
 
 				err := cmd.Run()
-				if err != nil && !testVisual {
+				// with VISUAL_TEST, specs without baselines in the tree only record screenshots;
+				// the visual-* specs have baselines, so their differences fail
+				if err != nil && (!testVisual || strings.HasPrefix(testname, "visual-")) {
 					log.Fatal("Playwright Failed: %s", err)
 				}
 			})

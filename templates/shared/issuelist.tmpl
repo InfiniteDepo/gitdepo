@@ -21,7 +21,7 @@
 						{{end}}
 						<span class="labels-list tw-ml-1">
 							{{range .Labels}}
-								<a href="?q={{$.Keyword}}&type={{$.ViewType}}&state={{$.State}}&labels={{.ID}}{{if ne $.listType "milestone"}}&milestone={{$.MilestoneID}}{{end}}&assignee={{$.AssigneeID}}&poster={{$.PosterID}}{{if $.ShowArchivedLabels}}&archived=true{{end}}" rel="nofollow">{{RenderLabel ctx .}}</a>
+								<a href="?q={{$.Keyword}}&type={{$.ViewType}}&state={{$.State}}&labels={{.ID}}{{if ne $.listType "milestone"}}&milestone={{$.MilestoneID}}{{end}}&assignee={{$.AssigneeID}}&poster={{$.PosterID}}{{if $.ShowArchivedLabels}}&archived=true{{end}}{{if $.IssueTypeID}}&issue_type={{$.IssueTypeID}}{{end}}" rel="nofollow">{{RenderLabel ctx .}}</a>
 							{{end}}
 						</span>
 					</div>
@@ -176,6 +176,11 @@
 		<div class="tw-text-center tw-p-8">
 			<h3 class="tw-my-4">{{ctx.Locale.Tr "issues.search.no_results.title"}}</h3>
 			<p class="tw-text-placeholder-text">{{ctx.Locale.Tr "issues.search.no_results.hint"}}</p>
+		</div>
+	{{end}}
+	{{if .IssueTypeSearchCut}}
+		<div class="ui warning message issue-type-search-cut">
+			<p>{{ctx.Locale.Tr "repo.issues.filter_issue_type_cut" .IssueTypeSearchCut}}</p>
 		</div>
 	{{end}}
 	{{if .IssueIndexerUnavailable}}

@@ -71,12 +71,15 @@ func ValidateOwnedAccessToken(t *auth_model.AccessToken, numRepos int) error {
 	if err := auth_model.ValidateOwnedTokenMode(t.Mode); err != nil {
 		return err
 	}
-	if hasPackage, err := t.Scope.HasScope(auth_model.AccessTokenScopeReadPackage); err != nil {
+	if hasPackage, err := t.Scope.HasAnyOfCategory(auth_model.AccessTokenScopeCategoryPackage); err != nil {
 		return err
 	} else if hasPackage && (t.OwnerType != auth_model.AccessTokenOwnerOrg || !t.ResourceAllRepos) {
 		return auth_model.ErrOwnedTokenPackageScope
 	}
-	if err := ValidateExpiry(setting.AccessTokenExpiry, t.ExpiresUnix); err != nil {
+	if err := auth_model.ValidateAgent(t); err != nil {
+		return err
+	}
+	if err := ValidateExpiry(OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix); err != nil {
 		return err
 	}
 	if err := ValidateScopePolicy(&user_model.User{}, t.Scope, t.ReachesAllRepos()); err != nil {
@@ -161,6 +164,10 @@ func ValidateRepositoryResource(resourceAllRepos bool, scope auth_model.AccessTo
 			auth_model.AccessTokenScopeWriteRepository:
 			continue
 		default:
+			if cat, ok := auth_model.FineScopeCategory(auth_model.AccessTokenScope(scope)); ok &&
+				(cat == auth_model.AccessTokenScopeCategoryRepository || cat == auth_model.AccessTokenScopeCategoryIssue) {
+				continue
+			}
 			return fmt.Errorf("%w: cannot be combined with scope %s", ErrSpecifiedReposInvalidScope, scope)
 		}
 	}
@@ -181,7 +188,7 @@ func RotateOwnedAccessToken(ctx context.Context, opts auth_model.FindOwnedAccess
 	if has, v := expires.Get(); has {
 		t.ExpiresUnix = v
 	} else {
-		t.ExpiresUnix = RotationExpiry(setting.AccessTokenExpiry, t.ExpiresUnix != 0)
+		t.ExpiresUnix = RotationExpiry(OwnedTokenExpiryPolicy(t.IsAgent), t.ExpiresUnix != 0)
 	}
 	numRepos, err := db.GetEngine(ctx).Table("access_token_resource_repo").Where("token_id = ?", id).Count()
 	if err != nil {
