@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzldX509TrustAnchor struct {
+type v18zzzzmzkX509TrustAnchor struct {
 	ID          int64              `xorm:"pk autoincr"`
 	OwnerID     int64              `xorm:"UNIQUE(s) NOT NULL DEFAULT 0"`
 	Fingerprint string             `xorm:"UNIQUE(s) VARCHAR(64) NOT NULL"`
@@ -25,10 +25,10 @@ type v18zzzzldX509TrustAnchor struct {
 	CreatedUnix timeutil.TimeStamp `xorm:"created"`
 }
 
-func (v18zzzzldX509TrustAnchor) TableName() string {
+func (v18zzzzmzkX509TrustAnchor) TableName() string {
 	return "x509_trust_anchor"
 }
 
 func addX509TrustAnchor(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzldX509TrustAnchor))
+	return x.Sync(new(v18zzzzmzkX509TrustAnchor))
 }
