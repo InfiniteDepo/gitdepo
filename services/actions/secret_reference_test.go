@@ -171,9 +171,22 @@ func TestSecretReferences(t *testing.T) {
 		assert.Equal(t, "hunter2", get(t, 600, ref("refs/heads/feature/x")))
 		assert.Equal(t, "hunter2", get(t, 600, ref("refs/tags/v1")), "a ticked job of a tag")
 
-		// only runs of a branch or a tag get one
+		// only runs of a branch, a tag or a pull request of the repository itself get one
 		for _, r := range []string{"refs/merge-requests/1/head", "refs/changes/01/1/1", "refs/pull/1/head", "refs/headsx/main", "main", ""} {
 			assert.Empty(t, get(t, 600, ref(r)), r)
+		}
+		pull := func(event, ref string, pullID int64, fork bool) func(*actions_model.ActionRun) {
+			return func(run *actions_model.ActionRun) {
+				run.TriggerEvent, run.Ref, run.PullRequestID, run.IsForkPullRequest = event, ref, pullID, fork
+			}
+		}
+		assert.Equal(t, "hunter2", get(t, 600, pull("pull_request", "refs/pull/1/head", 5, false)), "a pull request of the repository itself")
+		assert.Equal(t, "hunter2", get(t, 600, pull("pull_request_target", "refs/pull/1/head", 5, false)))
+		assert.Empty(t, get(t, 600, pull("pull_request_target", "refs/pull/1/head", 5, true)), "a pull request from a fork (or by AGit)")
+		assert.Empty(t, get(t, 600, pull("push", "refs/pull/1/head", 5, false)), "a pull request ref on another event")
+		assert.Empty(t, get(t, 600, pull("pull_request", "refs/pull/1/head", 0, false)), "a run without its pull request")
+		for _, r := range []string{"refs/pull/1/merge", "refs/pull/x/head", "refs/pull/1/head/x", "refs/pull//head", "refs/pull-requests/1/from"} {
+			assert.Empty(t, get(t, 600, pull("pull_request", r, 5, false)), r)
 		}
 		// and never a run in a mirror
 		assert.Empty(t, get(t, 600, func(run *actions_model.ActionRun) { run.Repo.IsMirror = true }), "a push run in a pull mirror")

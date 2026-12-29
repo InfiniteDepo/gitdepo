@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -127,7 +128,7 @@ func NotReleasedNotice(repo, project, org int) string {
 		}
 	}
 	return fmt.Sprintf("Key vault secrets not released to this job: %d (%s). Their values are empty: they are not ticked for this job, "+
-		"or the run is of a mirror, a pull request or a ref that is neither a branch nor a tag, which never get them. "+
+		"or the run is of a mirror, a pull request from a fork or a ref that is no branch, tag or pull request, which never get them. "+
 		`The job's unticked cells show in the repository's Settings > Actions > Secrets, "Key Vault access": `+
 		"a repository admin ticks a repository secret, an organization owner a project or organization secret.",
 		repo+project+org, strings.Join(levels, ", "))
@@ -144,8 +145,9 @@ func resolveFailure(n int, level string, err error) string {
 // referenceRelease decides whether the secret references are released to the job of a task: a reference needs a tick
 // (secret_model.ReferenceTick) for the job's workflow file and job ID in the run's repository, whatever the run's
 // branch, tag or event is; a job of a reusable workflow follows the job that calls it. So whoever can write to the
-// repository can run a ticked job with a workflow file of their own. Only a run of a branch or a tag gets one (so no
-// pull request, from a fork or not, and no other ref), and never a run in a mirror.
+// repository can run a ticked job with a workflow file of their own. Only a run of a branch, a tag or a pull
+// request of the repository itself gets one (none from a fork, which an AGit pull request counts as, and no other
+// ref), and never a run in a mirror.
 type referenceRelease struct {
 	task *actions_model.ActionTask
 	job  *actions_model.ActionRunJob // the job that decides
@@ -153,7 +155,7 @@ type referenceRelease struct {
 
 func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secret) (bool, error) {
 	run := r.task.Job.Run
-	if ref := git.RefName(run.Ref); run.IsForkPullRequest || !ref.IsBranch() && !ref.IsTag() {
+	if run.IsForkPullRequest || !releasableRun(run) {
 		return false, nil
 	}
 	if err := run.LoadRepo(ctx); err != nil || run.Repo.IsMirror {
@@ -168,6 +170,18 @@ func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secre
 	}
 	tick, err := secret_model.GetTick(ctx, run.RepoID, run.WorkflowPath(), string(r.job.JobID), sec.ID)
 	return tick != nil, err
+}
+
+var pullHeadRef = regexp.MustCompile(`^refs/pull/[0-9]+/head$`)
+
+// releasableRun tells if the ref of run is one whose runs can get a reference: a branch, a tag, or the head of a pull
+// request in a run of that pull request (the caller refuses one from a fork).
+func releasableRun(run *actions_model.ActionRun) bool {
+	if ref := git.RefName(run.Ref); ref.IsBranch() || ref.IsTag() {
+		return true
+	}
+	return pullHeadRef.MatchString(run.Ref) && run.PullRequestID != 0 &&
+		(run.TriggerEvent == actions_module.GithubEventPullRequest || run.TriggerEvent == actions_module.GithubEventPullRequestTarget)
 }
 
 // callerJob returns the job of the run's own workflow file that job belongs to: itself, or the job that calls the

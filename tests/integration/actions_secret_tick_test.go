@@ -103,7 +103,8 @@ func taskLog(t *testing.T, taskID int64) string {
 }
 
 // The release rule, once per way a run starts: a job that is ticked gets the reference on every branch and tag of its
-// repository, whatever its workflow file holds there; a job that is not ticked, and a pull request from a fork, never.
+// repository and in its own pull requests, whatever its workflow file holds there; a job that is not ticked, and a
+// pull request from a fork, never.
 func TestActionsSecretReferenceRelease(t *testing.T) {
 	onApplicationRun(t, func(t *testing.T, u *url.URL) {
 		fake := externalsecrettest.New(t)
@@ -213,6 +214,17 @@ func TestActionsSecretReferenceRelease(t *testing.T) {
 			tag(t, "v2", "feature")
 			value, _ = next(t, "push", "refs/tags/v2")
 			assert.Equal(t, released, value, "a tag")
+		})
+
+		// a pull request of the repository itself is written by people who can write to it, as a branch is
+		t.Run("a pull request of the repository itself", func(t *testing.T) {
+			pr := &issues_model.PullRequest{
+				HeadRepoID: repo.ID, BaseRepoID: repo.ID, HeadBranch: "feature", BaseBranch: "main", HeadRepo: repo, BaseRepo: repo, Type: issues_model.PullRequestGitea,
+			}
+			require.NoError(t, pull_service.NewPullRequest(git.DefaultContext, repo,
+				&issues_model.Issue{RepoID: repo.ID, Title: "from a branch", PosterID: user2.ID, Poster: user2, IsPull: true}, nil, nil, pr, nil))
+			value, _ := next(t, "pull_request", fmt.Sprintf("refs/pull/%d/head", pr.Index))
+			assert.Equal(t, released, value)
 		})
 
 		t.Run("a pull request from a fork, even of a ticked job", func(t *testing.T) {

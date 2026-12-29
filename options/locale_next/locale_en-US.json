@@ -5604,7 +5604,7 @@
 	"actions.secrets.reference.type.file": "File (download)",
 	"actions.secrets.reference.type_description": "Username and password: the vault value is JSON with \"username\" and \"password\", and jobs get the secrets NAME_USERNAME and NAME_PASSWORD. An SSH key or a file is never in the secrets of a job: the job downloads it by the secret's name like a secure file. An environment can't hold one.",
 	"actions.secrets.ticks.title": "Key Vault access",
-	"actions.secrets.ticks.description": "A secret that is read from a key vault is given only to the jobs ticked here; every other job gets an empty value. A tick holds for the job on every branch and tag: everyone who can write to this repository can change what a ticked job does, so tick only where you trust them all with the secret. Pull requests and mirrors never get it. Secrets of the organization or the project are ticked by an organization owner.",
+	"actions.secrets.ticks.description": "A secret that is read from a key vault is given only to the jobs ticked here; every other job gets an empty value. A tick holds for the job on every branch and tag: everyone who can write to this repository can change what a ticked job does, so tick only where you trust them all with the secret. Pull requests from forks and mirrors never get it. Secrets of the organization or the project are ticked by an organization owner.",
 	"actions.secrets.ticks.workflow": "Workflow",
 	"actions.secrets.ticks.job": "Job",
 	"actions.secrets.ticks.owner": "owner",

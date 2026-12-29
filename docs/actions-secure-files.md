@@ -53,10 +53,11 @@ A Key Vault secret, of any type, is given only to the jobs it is ticked for: one
 
 **A tick trusts everyone who can write to the repository.** A ticked job gets the secret on every branch and tag and for every way a run starts (push, manual run, schedule), with the workflow file as it is on that branch. So someone with write access can push a branch that changes what the ticked job does with the secret, without a review, as someone who may configure a Jenkins job can use its credentials. Tick a secret only in repositories where that is acceptable.
 
-Some runs never get a Key Vault secret, ticked or not:
+Mirror repositories and refs other than branches, tags and same-repository pull requests get none, ticked or not:
 
-- a run in a mirror: a mirror's branches come from another server, so mirrors never get Key Vault secrets;
-- a run whose ref is not a branch or a tag. So no pull request run gets one, from a fork or from the repository itself: run the job on a push to the branch, on a schedule or by hand instead.
+- a run in a mirror: a mirror's branches come from another server;
+- a pull request from a fork, or one made by pushing to `refs/for/…` (AGit), which anyone who can read the repository can open;
+- a run of any other ref, or of a pull request ref outside a `pull_request` or `pull_request_target` run.
 
 Such a job gets an empty value (a download answers 403) and the usual line in its log.
 
