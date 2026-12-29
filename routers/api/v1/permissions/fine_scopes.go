@@ -60,7 +60,7 @@ func init() {
 		"GET /git/trees/{sha}", "GET /git/blobs", "GET /git/blobs/{sha}", "GET /git/tags/{sha}", "GET /git/notes/{sha}")
 	repo(auth_model.AccessTokenScopeCodeWrite,
 		"POST /branches", "PATCH /branches/*", "DELETE /branches/*", "POST /branches/delete",
-		"POST /tags", "DELETE /tags/*",
+		"POST /tags", "DELETE /tags/*", "PATCH /git/refs/*",
 		"POST /contents", "POST /contents/*", "PUT /contents/*", "DELETE /contents/*", "POST /diffpatch",
 		"POST /git/notes/{sha}", "DELETE /git/notes/{sha}")
 	// Reading protection rules only: creating, editing and deleting them is a repository setting, so those routes are
