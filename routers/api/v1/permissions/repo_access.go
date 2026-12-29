@@ -87,7 +87,8 @@ func dropReadOnlyUnits(permission *access_model.Permission) {
 	}
 }
 
-// CredentialRevokeRoutes revoke or disable access tokens, on the web and in the API. They stay open while an organization is
+// CredentialRevokeRoutes revoke or disable access tokens and take away secret store access, on the web and in the
+// API. They stay open while an organization is
 // archived (context.ArchivedOrgOpenRoutes) and in read-only maintenance mode (common.MaintenanceRevokeRoutes):
 // taking a leaked credential away must always be possible. They are kept here, the lowest package that needs them.
 var CredentialRevokeRoutes = []string{
@@ -101,6 +102,9 @@ var CredentialRevokeRoutes = []string{
 	"DELETE /api/v1/repos/{username}/{reponame}/tokens/{id}",
 	"DELETE /api/v1/repos/{username}/{groupname}/{reponame}/-/tokens/{id}",
 	"DELETE /api/v1/repositories/{repo_id}/tokens/{id}",
+	// a site admin takes away a secret store connection or a grant of secret references
+	"POST /admin/actions/key-vault/connections/{id}/delete",
+	"POST /admin/actions/key-vault/grants/{id}/delete",
 	"POST /org/{org}/settings/keys/tokens/disable",
 	"POST /org/{org}/groups/{id}/settings/keys/tokens/disable",
 	"POST /{username}/{reponame}/settings/keys/tokens/disable",

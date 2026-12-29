@@ -16,6 +16,7 @@ import (
 	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
@@ -203,9 +204,19 @@ func moveRepository(ctx context.Context, repo *repo_model.Repository, groupID in
 		if err := repo_model.UpdateRepositoryCols(ctx, repo, "group_id", "group_name", "storage_folder"); err != nil {
 			return err
 		}
+		// a grant to reference a vault was made for the repository in its old project
+		grants, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID})
+		if err != nil {
+			return err
+		}
+		// and the ticks of the old project's references
+		if err := secret_model.DropUninheritedTicks(ctx, repo); err != nil {
+			return err
+		}
 		if err := repo_model.RecordRepo(ctx, "repo.repository.moved", repo, map[string]any{
 			"before": map[string]any{"group_id": oldGroupID, "group_name": oldGroupName},
 			"after":  map[string]any{"group_id": groupID, "group_name": groupName},
+			"counts": map[string]int64{"secret_reference_grants": grants},
 		}); err != nil {
 			return err
 		}

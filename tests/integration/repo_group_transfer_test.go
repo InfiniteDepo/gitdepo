@@ -796,3 +796,37 @@ func TestRepoGroupTransferShareNotReady(t *testing.T) {
 	assert.Equal(t, []int64{moveOf(t, slow).ID}, enqueued)
 	assert.Equal(t, repo_model.RepoMoveQueued, moveOf(t, slow).State)
 }
+
+// A project's move to another organization takes its grants to reference a vault with it nowhere: the project's and
+// its repositories' grants are deleted, and the project's entry counts them.
+func TestRepoGroupTransferDeletesSecretReferenceGrants(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	ctx := audit_model.WithSystem(db.DefaultContext, "test")
+	org3 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 3})
+	org17 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 17})
+	admin := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	group, err := repo_model.CreateRepoGroup(ctx, org3, "granted", "")
+	require.NoError(t, err)
+	repo, err := repo_service.CreateRepository(ctx, admin, org3, repo_service.CreateRepoOptions{Name: "granted-repo", GroupID: group.ID})
+	require.NoError(t, err)
+	grant := func(groupID, repoID int64) *secret_model.ReferenceGrant {
+		g := &secret_model.ReferenceGrant{ConnectionID: 1, Vault: "https://kv1.vault.azure.net", SecretPattern: "db-*", OwnerID: org3.ID, GroupID: groupID, RepoID: repoID}
+		require.NoError(t, db.Insert(ctx, g)) // (no connection needed for the row)
+		return g
+	}
+	projectGrant, repoGrant, orgGrant := grant(group.ID, 0), grant(group.ID, repo.ID), grant(0, 0)
+	var since int64
+	_, err = db.GetEngine(ctx).Table("audit_event").Select("COALESCE(MAX(id), 0)").Get(&since)
+	require.NoError(t, err)
+
+	_, err = repo_service.TransferRepoGroup(ctx, admin, group, org17)
+	require.NoError(t, err)
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: projectGrant.ID})
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: repoGrant.ID})
+	unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceGrant{ID: orgGrant.ID})
+	var data string
+	has, err := db.GetEngine(ctx).Table("audit_event").Select("data").Where("id > ? AND action = ? AND owner_id = ?", since, "org.project.transferred", org3.ID).Get(&data)
+	require.NoError(t, err)
+	require.True(t, has)
+	assert.Contains(t, data, `"secret_reference_grants_deleted":2`)
+}

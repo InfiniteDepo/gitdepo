@@ -13,6 +13,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/container"
 	"forgejo.org/modules/keying"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/timeutil"
@@ -54,6 +55,8 @@ type Secret struct {
 	Name          string             `xorm:"UNIQUE(owner_repo_name) NOT NULL"`
 	Data          []byte             `xorm:"LONGBLOB"` // encrypted data; MaxValueSize plus the encryption overhead is more than a MySQL BLOB holds
 	CreatedUnix   timeutil.TimeStamp `xorm:"created NOT NULL"`
+	// Reference, if set, is the external secret this one is read from when a job starts; Data is empty then
+	Reference *Reference `xorm:"JSON TEXT"`
 }
 
 // ErrSecretNotFound represents a "secret not found" error.
@@ -189,6 +192,9 @@ func DeleteSecret(ctx context.Context, s *Secret) error {
 		if err := recordSecret(ctx, actions, s, nil); err != nil {
 			return err
 		}
+		if err := DeleteTicksOfSecret(ctx, s.ID); err != nil {
+			return err
+		}
 		_, err := db.DeleteByID[Secret](ctx, s.ID)
 		return err
 	})
@@ -264,6 +270,7 @@ func (opts FindSecretsOptions) ToOrders() string {
 
 func (s *Secret) SetData(data string) {
 	normalizedData := util.ReserveLineBreakForTextarea(data)
+	s.Reference = nil // a value replaces a reference
 	s.Data = keying.ActionSecret.Encrypt([]byte(normalizedData), keying.ColumnAndID("data", s.ID))
 }
 
@@ -340,6 +347,11 @@ func UpdateSecret(ctx context.Context, secret *Secret, valueChanged bool, column
 				return err
 			}
 		}
+		if secret.Reference == nil { // a value replaced the reference that was ticked
+			if err := DeleteTicksOfSecret(ctx, secret.ID); err != nil {
+				return err
+			}
+		}
 		var err error
 		if len(columns) == 0 {
 			_, err = e.ID(secret.ID).AllCols().Update(secret)
@@ -374,13 +386,30 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 		return nil, err
 	}
 
-	for _, secret := range slices.Concat(ownerSecrets, groupSecrets, repoSecrets) {
-		decryptedData, err := secret.GetDecryptedData()
-		if err != nil {
-			log.Error("%v", err)
-			return nil, err
+	// the closest level first: a secret whose names a closer level (or the job's environment) already gave is left
+	// out, so a reference that is overridden is never asked for
+	overridden, _ := ctx.Value(overriddenKey{}).([]string)
+	taken := container.SetOf(overridden...)
+	for _, level := range [][]*Secret{repoSecrets, groupSecrets, ownerSecrets} {
+		for _, secret := range level {
+			names := secret.valueNames()
+			if !slices.ContainsFunc(names, func(name string) bool { return !taken.Contains(name) }) {
+				continue
+			}
+			values := map[string]string{}
+			if err := addValue(ctx, values, secret); err != nil {
+				log.Error("%v", err)
+				return nil, err
+			}
+			for _, name := range names {
+				if value, ok := values[name]; ok && !taken.Contains(name) {
+					secrets[name] = value
+				}
+			}
 		}
-		secrets[secret.Name] = decryptedData
+		for _, secret := range level {
+			taken.AddMultiple(secret.valueNames()...)
+		}
 	}
 
 	return secrets, nil
@@ -396,12 +425,10 @@ func FetchEnvironmentSecrets(ctx context.Context, ownerID, repoID, environmentID
 	}
 	secrets := make(map[string]string, len(rows))
 	for _, secret := range rows {
-		decryptedData, err := secret.GetDecryptedData()
-		if err != nil {
+		if err := addValue(ctx, secrets, secret); err != nil {
 			log.Error("%v", err)
 			return nil, err
 		}
-		secrets[secret.Name] = decryptedData
 	}
 	return secrets, nil
 }

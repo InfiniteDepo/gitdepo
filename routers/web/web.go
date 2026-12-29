@@ -630,6 +630,7 @@ func registerRoutes(m *web.Route) {
 		m.Group("/secrets", func() {
 			m.Get("", repo_setting.Secrets)
 			m.Post("", web.Bind(forms.CreateSecretForm{}), repo_setting.SecretsCreatePost)
+			m.Post("/tick", repo_setting.SecretsTickPost)
 			m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), repo_setting.SecretsEditPost)
 			m.Post("/{secret_id}/delete", repo_setting.SecretsDeletePost)
 		})
@@ -1192,6 +1193,17 @@ func registerRoutes(m *web.Route) {
 			m.Get("/runs", admin.ActionsRuns)
 			m.Get("/runs/export", admin.ActionsRunsExport)
 			m.Get("/usage", admin.ActionsUsage)
+			m.Group("/key-vault", func() {
+				m.Get("", admin.KeyVault)
+				m.Post("/connections", admin.KeyVaultConnectionPost)
+				m.Group("/connections/{id}", func() {
+					m.Combo("").Get(admin.EditKeyVaultConnection).Post(admin.KeyVaultConnectionPost)
+					m.Post("/delete", admin.KeyVaultConnectionDelete)
+					m.Post("/test", admin.KeyVaultConnectionTest)
+				})
+				m.Post("/grants", admin.KeyVaultGrantPost)
+				m.Post("/grants/{id}/delete", admin.KeyVaultGrantDelete)
+			})
 			addSettingsRunnersRoutes()
 			addSettingsVariablesRoutes()
 		})
@@ -1289,6 +1301,7 @@ func registerRoutes(m *web.Route) {
 				m.Group("/secrets", func() {
 					m.Get("", org.RepoGroupSecrets)
 					m.Post("", web.Bind(forms.CreateSecretForm{}), org.RepoGroupSecretCreate)
+					m.Post("/tick", org.RepoGroupSecretUntick)
 					m.Post("/{secret_id}/edit", web.Bind(forms.EditSecretForm{}), org.RepoGroupSecretEdit)
 					m.Post("/{secret_id}/delete", org.RepoGroupSecretDelete)
 				})

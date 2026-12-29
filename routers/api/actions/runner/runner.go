@@ -160,6 +160,7 @@ func (s *Service) FetchTask(
 	req *connect.Request[runnerv1.FetchTaskRequest],
 ) (*connect.Response[runnerv1.FetchTaskResponse], error) {
 	runner := GetRunner(ctx)
+	ctx = actions_service.WithResolveDeadline(ctx) // one budget for the secret references of every task it hands out
 
 	requestKey := getRequestKey(ctx)
 	if requestKey != nil {
@@ -223,7 +224,7 @@ func (s *Service) FetchTask(
 
 			taskCapacity := req.Msg.GetTaskCapacity()
 			taskCapacity-- // remove 1 for the task already fetched as `task`
-			for taskCapacity > 0 {
+			for taskCapacity > 0 && !actions_service.ResolveDeadlinePassed(ctx) {
 				t, err := actions_service.PickTask(ctx, runner, requestKey, nil)
 				if err != nil {
 					if !actions_service.IsNoTaskAvailable(err) {
@@ -240,6 +241,9 @@ func (s *Service) FetchTask(
 			}
 		}
 	}
+	if actions_service.ResolveDeadlinePassed(ctx) {
+		latestVersion = 0 // a job with secret references may have been left waiting: the runner asks again
+	}
 	res := connect.NewResponse(&runnerv1.FetchTaskResponse{
 		Task:            task,
 		TasksVersion:    latestVersion,
@@ -253,6 +257,7 @@ func (*Service) FetchSingleTask(
 	req *connect.Request[runnerv1.FetchSingleTaskRequest],
 ) (*connect.Response[runnerv1.FetchSingleTaskResponse], error) {
 	runner := GetRunner(ctx)
+	ctx = actions_service.WithResolveDeadline(ctx) // one budget for the secret references of every task it hands out
 
 	requestKey := getRequestKey(ctx)
 	if requestKey != nil {
@@ -295,6 +300,9 @@ func (*Service) FetchSingleTask(
 		} else {
 			task = t
 		}
+	}
+	if actions_service.ResolveDeadlinePassed(ctx) {
+		latestVersion = 0 // a job with secret references may have been left waiting: the runner asks again
 	}
 	res := connect.NewResponse(&runnerv1.FetchSingleTaskResponse{
 		TasksVersion: latestVersion,

@@ -312,6 +312,9 @@ type swaggerParameterBodies struct {
 	CreateOrUpdateSecretOption api.CreateOrUpdateSecretOption
 
 	// in:body
+	SecretReferenceTickOption api.SecretReferenceTickOption
+
+	// in:body
 	CreateVariableOption api.CreateVariableOption
 
 	// in:body
