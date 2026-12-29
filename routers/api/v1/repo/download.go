@@ -43,6 +43,7 @@ func DownloadArchive(ctx *context.APIContext) {
 		ctx.ServerError("NewRequest", err)
 		return
 	}
+	r.Wake = ctx.Doer() != nil
 
 	need, err := r.NeedsBuild(ctx)
 	if err != nil {

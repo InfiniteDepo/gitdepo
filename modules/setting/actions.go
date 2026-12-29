@@ -26,6 +26,7 @@ var (
 		ZombieTaskTimeout            time.Duration     `ini:"ZOMBIE_TASK_TIMEOUT"`
 		EndlessTaskTimeout           time.Duration     `ini:"ENDLESS_TASK_TIMEOUT"`
 		AbandonedJobTimeout          time.Duration     `ini:"ABANDONED_JOB_TIMEOUT"`
+		StickyRunnerLostAfter        time.Duration     `ini:"STICKY_RUNNER_LOST_AFTER"`
 		DeploymentApprovalTimeout    time.Duration     `ini:"DEPLOYMENT_APPROVAL_TIMEOUT"`
 		SkipWorkflowStrings          []string          `ini:"SKIP_WORKFLOW_STRINGS"`
 		LimitDispatchInputs          int64             `ini:"LIMIT_DISPATCH_INPUTS"`
@@ -34,11 +35,14 @@ var (
 		IDTokenExpirationTime        int64             `ini:"ID_TOKEN_EXPIRATION_TIME"`
 		RunnerRegistration           string            `ini:"RUNNER_REGISTRATION"`
 		DefaultTokenPermissions      string            `ini:"DEFAULT_TOKEN_PERMISSIONS"`
+		SecureFileMaxSize            int64             `ini:"SECURE_FILE_MAX_SIZE"`       // bytes
+		SecureFilesMaxPerScope       int64             `ini:"SECURE_FILES_MAX_PER_SCOPE"` // per repository or organization
 
 		IDTokenKeyCfg *jwtx.KeyCfg
 	}{
 		Enabled:                      true,
 		DefaultActionsURL:            defaultActionsURLForgejo,
+		StickyRunnerLostAfter:        10 * time.Minute,
 		DeploymentApprovalTimeout:    720 * time.Hour,
 		SkipWorkflowStrings:          []string{"[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"},
 		LimitDispatchInputs:          100,
@@ -47,6 +51,8 @@ var (
 		IDTokenExpirationTime:        3600,
 		RunnerRegistration:           RunnerRegistrationEveryone,
 		DefaultTokenPermissions:      "write",
+		SecureFileMaxSize:            10 << 20,
+		SecureFilesMaxPerScope:       100,
 	}
 )
 
@@ -142,6 +148,14 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	Actions.AbandonedJobTimeout, err = sec.Key("ABANDONED_JOB_TIMEOUT").MustDuration(24 * time.Hour)
 	if err != nil {
 		return fmt.Errorf("failed to parse duration for [actions].ABANDONED_JOB_TIMEOUT: %w", err)
+	}
+
+	Actions.StickyRunnerLostAfter, err = sec.Key("STICKY_RUNNER_LOST_AFTER").MustDuration(10 * time.Minute)
+	if err != nil {
+		return fmt.Errorf("failed to parse duration for [actions].STICKY_RUNNER_LOST_AFTER: %w", err)
+	}
+	if Actions.StickyRunnerLostAfter < time.Minute {
+		return fmt.Errorf("[actions].STICKY_RUNNER_LOST_AFTER must be at least 1m: %v", Actions.StickyRunnerLostAfter)
 	}
 
 	Actions.DeploymentApprovalTimeout, err = sec.Key("DEPLOYMENT_APPROVAL_TIMEOUT").MustDuration(720 * time.Hour)

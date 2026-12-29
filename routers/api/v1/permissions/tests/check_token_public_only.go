@@ -230,6 +230,19 @@ var _ = registerFunctionTestWithCall(apiv1_permissions.CheckTokenPublicOnly, fun
 			),
 			error: "token scope is limited to public packages",
 		},
+		{
+			// fail if public only is set and a context package is present
+			// and the owner is a user of limited visibility
+			// and the token has a package scope
+			data: newTestData(map[string]string{
+				"requiredScopeCategories": categoryPackage,
+				"packageOwner":            "username",
+				"packageOwnerVisibility":  "limited",
+			}, newSharedData().
+				SetDoerScope(fmt.Sprintf("%s", auth_model.AccessTokenScopePublicOnly)),
+			),
+			error: "token scope is limited to public packages",
+		},
 	},
 	sequenceFilter: []string{
 		"APIAuthorization",

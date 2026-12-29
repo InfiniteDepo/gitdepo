@@ -66,6 +66,7 @@ type ConfigStruct struct {
 	// OrgCategoryOwnersCanAssign lets organization owners set their organization's category (site admins always can).
 	OrgCategoryOwnersCanAssign *config.Value[bool]
 	LogShipping                *config.Value[LogShippingState]
+	AI                         *config.Value[AIState]
 	AuditRetention             *config.Value[AuditRetentionState]
 	DependencyGraph            *config.Value[DependencyGraphState]
 	DependencyGraphConfig      *config.Value[DependencyGraphConfig]
@@ -97,6 +98,7 @@ func initDefaultConfig() {
 		DefaultBranchProtection:    config.ValueJSON[DefaultBranchProtectionState]("repository.default_branch_protection").WithInvalid(DefaultBranchProtectionState{Mode: DefaultBranchProtectionOn}),
 		OrgCategoryOwnersCanAssign: config.ValueJSON[bool]("org_category.owners_can_assign"),
 		LogShipping:                config.ValueJSON[LogShippingState]("log_shipping.destinations"),
+		AI:                         config.ValueJSON[AIState]("ai.providers"),
 		AuditRetention:             config.ValueJSON[AuditRetentionState]("audit.retention_days"),
 		DependencyGraph:            config.ValueJSON[DependencyGraphState]("dependency_graph.enabled").WithInvalid(DependencyGraphState{Mode: "invalid"}),
 		DependencyGraphConfig:      config.ValueJSON[DependencyGraphConfig]("dependency_graph.config").WithInvalid(DependencyGraphConfig{Invalid: true}),

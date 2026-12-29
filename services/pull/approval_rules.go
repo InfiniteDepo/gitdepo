@@ -184,31 +184,38 @@ func EvaluateApprovalRules(ctx context.Context, pb *git_model.ProtectedBranch, p
 	if err != nil || len(rules) == 0 {
 		return nil, err
 	}
-	if err := pr.LoadIssue(ctx); err != nil {
-		return nil, err
-	}
-	if err := pr.LoadBaseRepo(ctx); err != nil {
-		return nil, err
-	}
-	head, err := issues_model.PullHeadCommitID(ctx, pr)
-	if err != nil {
-		return nil, err
-	}
-	// read for every call, not cached: a merge into the base branch in the same request changes the changed files
-	base, err := gitrepo.GetBranchCommitID(ctx, pr.BaseRepo, pr.BaseBranch)
-	if err != nil {
-		return nil, err
-	}
-	state := fmt.Sprintf("%d:%s:%s:%s", pr.ID, head, pr.BaseBranch, base)
-	budget, err := cache.GetWithContextCache(ctx, "approval_rules_budget", state, func() (*git_model.PathMatchBudget, error) {
-		return git_model.NewPathMatchBudget(), nil
-	})
+	state, budget, err := pullState(ctx, pr)
 	if err != nil {
 		return nil, err
 	}
 	return cache.GetWithContextCache(ctx, "approval_rules", fmt.Sprintf("%d:%s", pb.ID, state), func() ([]*ApprovalRuleStatus, error) {
 		return evaluateApprovalRules(ctx, pb, pr, rules, budget, state)
 	})
+}
+
+// pullState returns the state of the pull request one evaluation of its rules is cached for (head and base commit),
+// and the path matching budget all evaluations of that state share.
+func pullState(ctx context.Context, pr *issues_model.PullRequest) (string, *git_model.PathMatchBudget, error) {
+	if err := pr.LoadIssue(ctx); err != nil {
+		return "", nil, err
+	}
+	if err := pr.LoadBaseRepo(ctx); err != nil {
+		return "", nil, err
+	}
+	head, err := issues_model.PullHeadCommitID(ctx, pr)
+	if err != nil {
+		return "", nil, err
+	}
+	// read for every call, not cached: a merge into the base branch in the same request changes the changed files
+	base, err := gitrepo.GetBranchCommitID(ctx, pr.BaseRepo, pr.BaseBranch)
+	if err != nil {
+		return "", nil, err
+	}
+	state := fmt.Sprintf("%d:%s:%s:%s", pr.ID, head, pr.BaseBranch, base)
+	budget, err := cache.GetWithContextCache(ctx, "approval_rules_budget", state, func() (*git_model.PathMatchBudget, error) {
+		return git_model.NewPathMatchBudget(), nil
+	})
+	return state, budget, err
 }
 
 func evaluateApprovalRules(ctx context.Context, pb *git_model.ProtectedBranch, pr *issues_model.PullRequest, rules []*git_model.ApprovalRule, budget *git_model.PathMatchBudget, state string) ([]*ApprovalRuleStatus, error) {

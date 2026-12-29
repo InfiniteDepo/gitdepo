@@ -6,6 +6,7 @@ package authz
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,7 +84,8 @@ func scopePolicyExempt(owner *user_model.User) bool {
 	return owner.IsAdmin && owner.IsActive && !owner.ProhibitLogin
 }
 
-// AllowedScopes returns the read/write scopes the owner may choose, or nil when any scope is allowed.
+// AllowedScopes returns the read/write scopes the owner may choose, and the fine-grained ones none of those holds,
+// or nil when any scope is allowed. A scope is allowed when one of them holds it.
 func AllowedScopes(owner *user_model.User) ([]string, error) {
 	if scopePolicyExempt(owner) || len(setting.AccessTokenScopes.Allowed) == 0 {
 		return nil, nil
@@ -101,6 +103,22 @@ func AllowedScopes(owner *user_model.User) ([]string, error) {
 				} else if has {
 					scopes = append(scopes, string(s))
 				}
+			}
+		}
+	}
+	listed := auth_model.AccessTokenScope(strings.Join(scopes, ","))
+	for _, r := range auth_model.AccessTokenScopeResources {
+		for _, s := range slices.Backward(r.Levels) {
+			if has, err := allowed.HasScope(s); err != nil {
+				return nil, err
+			} else if !has {
+				continue
+			}
+			if implied, err := listed.HasScope(s); err != nil {
+				return nil, err
+			} else if !implied {
+				scopes = append(scopes, string(s))
+				listed = auth_model.AccessTokenScope(strings.Join(scopes, ","))
 			}
 		}
 	}
@@ -140,7 +158,8 @@ func ValidateScopePolicy(owner *user_model.User, scope auth_model.AccessTokenSco
 			return err
 		}
 		for _, s := range setting.AccessTokenScopes.RequireRepoRestriction {
-			if has, err := scope.HasScope(auth_model.AccessTokenScope(s)); err != nil {
+			// any part of the scope counts: code:write is part of write:repository
+			if has, err := scope.HasPartOf(auth_model.AccessTokenScope(s)); err != nil {
 				return err
 			} else if has {
 				return &ScopePolicyError{Err: ErrScopeNeedsRepoRestriction, Scope: s}

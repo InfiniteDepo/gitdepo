@@ -16,6 +16,9 @@ const (
 	endpgp   = "\n-----END PGP SIGNATURE-----"
 	beginssh = "\n-----BEGIN SSH SIGNATURE-----\n"
 	endssh   = "\n-----END SSH SIGNATURE-----"
+	// X.509 (S/MIME), as gpgsm and smimesign write it
+	beginx509 = "\n-----BEGIN SIGNED MESSAGE-----\n"
+	endx509   = "\n-----END SIGNED MESSAGE-----"
 )
 
 // Tag represents a Git tag.
@@ -97,7 +100,10 @@ l:
 		// If not found, try an SSH one
 		found, sig, message = extractTagSignature(beginssh, endssh)
 	}
-	// If either is found, update the tag Signature and Message
+	if !found {
+		found, sig, message = extractTagSignature(beginx509, endx509)
+	}
+	// If one is found, update the tag Signature and Message
 	if found {
 		tag.Signature = sig
 		tag.Message = message

@@ -132,7 +132,7 @@ func ListQuotaPackages(ctx *context.APIContext) {
 		ctx.NotFound()
 		return
 	}
-	shared.ListQuotaPackages(ctx, ctx.Org().Organization.ID)
+	shared.ListQuotaPackages(ctx, ctx.Org().Organization.AsUser())
 }
 
 // ListQuotaArtifacts lists artifacts affecting the organization's quota

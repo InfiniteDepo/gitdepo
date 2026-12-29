@@ -17,6 +17,11 @@
 		</a>
 		{{end}}
 
+		{{if SnippetsEnabled}}
+		<a class="{{if .PageIsExploreSnippets}}active {{end}}item" href="{{AppSubUrl}}/explore/snippets">
+			{{svg "octicon-file-code"}} {{ctx.Locale.Tr "snippets.title"}}
+		</a>
+		{{end}}
 		{{if and (not $.UnitTypeCode.UnitGlobalDisabled) .IsRepoIndexerEnabled (not .CodePageIsDisabled)}}
 		<a class="{{if .PageIsExploreCode}}active {{end}}item" href="{{AppSubUrl}}/explore/code">
 			{{svg "octicon-code"}} {{ctx.Locale.Tr "explore.code"}}

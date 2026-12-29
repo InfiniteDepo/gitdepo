@@ -10,12 +10,12 @@ import (
 )
 
 // ParsePaginator parses a db.Paginator into a skip and limit
-func ParsePaginator(paginator *db.ListOptions, max ...int) (int, int) {
+func ParsePaginator(paginator *db.ListOptions, engineMax ...int) (int, int) {
 	// Use a very large number to indicate no limit
 	unlimited := math.MaxInt32
-	if len(max) > 0 {
+	if len(engineMax) > 0 {
 		// Some indexer engines have a limit on the page size, respect that
-		unlimited = max[0]
+		unlimited = engineMax[0]
 	}
 
 	if paginator == nil || paginator.IsListAll() {
@@ -30,5 +30,17 @@ func ParsePaginator(paginator *db.ListOptions, max ...int) (int, int) {
 		return 0, 0
 	}
 
-	return paginator.GetSkipTake()
+	// the page size is the caller's (no MaxResponseItems cap: an API paginator is capped already), within the
+	// engine's limit
+	if paginator.PageSize < 0 {
+		return paginator.GetSkipTake()
+	}
+	page, size := max(paginator.Page, 1), paginator.PageSize
+	if size > unlimited {
+		size = unlimited
+	}
+	if size > 0 && page-1 > math.MaxInt/2/size {
+		return math.MaxInt / 2, size
+	}
+	return (page - 1) * size, size
 }

@@ -24,3 +24,6 @@ settings.language.localization_project
 
 # models/issues/pull_attention.go: PullAttention.KindLocaleKey
 repo.pulls.attention.kind.
+
+# services/snippet: ErrInvalid.Key, rendered by routers/web/snippet renderForm
+snippets.error.

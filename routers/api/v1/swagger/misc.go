@@ -125,3 +125,31 @@ type swaggerResponseAuditEventList struct {
 	// in:body
 	Body []api.AuditEvent `json:"body"`
 }
+
+// BackupNotificationChannel
+// swagger:response BackupNotificationChannel
+type swaggerResponseBackupNotificationChannel struct {
+	// in:body
+	Body api.BackupNotificationChannel `json:"body"`
+}
+
+// BackupNotificationChannelList
+// swagger:response BackupNotificationChannelList
+type swaggerResponseBackupNotificationChannelList struct {
+	// in:body
+	Body []api.BackupNotificationChannel `json:"body"`
+}
+
+// BackupNotificationDelivery
+// swagger:response BackupNotificationDelivery
+type swaggerResponseBackupNotificationDelivery struct {
+	// in:body
+	Body api.BackupNotificationDelivery `json:"body"`
+}
+
+// BackupNotificationDeliveryList
+// swagger:response BackupNotificationDeliveryList
+type swaggerResponseBackupNotificationDeliveryList struct {
+	// in:body
+	Body []api.BackupNotificationDelivery `json:"body"`
+}

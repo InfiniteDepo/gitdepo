@@ -13,6 +13,7 @@ import (
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
+	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -429,9 +430,20 @@ func CreateCodeCommentKnownReviewID(ctx context.Context, doer *user_model.User, 
 }
 
 // SubmitReview creates a review out of the existing pending review or creates a new one if no pending review exist
-func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, issue *issues_model.Issue, reviewType issues_model.ReviewType, content, commitID string, attachmentUUIDs []string) (*issues_model.Review, *issues_model.Comment, error) {
+// labelVotes are the review label votes given with the review, by label ID (see issues_model.CheckReviewLabelVotes).
+func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, issue *issues_model.Issue, reviewType issues_model.ReviewType, content, commitID string, attachmentUUIDs []string, labelVotes ...map[int64]int) (*issues_model.Review, *issues_model.Comment, error) {
 	if err := checkCanReview(ctx, doer, issue); err != nil {
 		return nil, nil, err
+	}
+	var votes []*issues_model.ReviewLabelVote
+	if len(labelVotes) > 0 && len(labelVotes[0]) > 0 {
+		if reviewType == issues_model.ReviewTypePending {
+			return nil, nil, issues_model.ReviewLabelVoteError{Err: util.NewInvalidArgumentErrorf("a pending review can't vote on review labels: vote when you submit it")}
+		}
+		var err error
+		if votes, err = issues_model.CheckReviewLabelVotes(ctx, doer, issue, labelVotes[0]); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	if err := issue.LoadPullRequest(ctx); err != nil {
@@ -439,6 +451,15 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	}
 
 	pr := issue.PullRequest
+	if len(votes) > 0 {
+		// a vote is for the commit the review names, which must be the head: a vote for another commit would count
+		// as if given for the head (or survive a reset on push)
+		if head, err := issues_model.PullHeadCommitID(ctx, pr); err != nil && !git.IsErrNotExist(err) {
+			return nil, nil, err
+		} else if head == "" || head != commitID {
+			return nil, nil, issues_model.ReviewLabelVoteError{Err: util.NewInvalidArgumentErrorf("review label votes are given for the head commit of the pull request")}
+		}
+	}
 	var stale bool
 	if reviewType != issues_model.ReviewTypeApprove && reviewType != issues_model.ReviewTypeReject {
 		stale = false
@@ -473,9 +494,20 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 		}
 	}
 
-	review, comm, err := issues_model.SubmitReview(ctx, doer, issue, reviewType, content, commitID, reviewMergeBase(ctx, pr), stale, attachmentUUIDs)
+	review, comm, err := issues_model.SubmitReview(ctx, doer, issue, reviewType, content, commitID, reviewMergeBase(ctx, pr), stale, attachmentUUIDs, votes...)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(votes) > 0 {
+		// hardening: a push that moved the head while the votes were stored may have missed them, so they get the
+		// same marking again against the head as it is now (the check above read a cached head)
+		if head, err := git.GetFullCommitID(ctx, pr.BaseRepo.RepoPath(), pr.GetGitRefName()); err != nil || head != commitID {
+			if pr, err := issues_model.GetPullRequestByID(ctx, pr.ID); err != nil {
+				log.Error("GetPullRequestByID: %v", err)
+			} else {
+				dismissOnUpdate(ctx, doer, pr, nil, pr.MergeBase, "", nil, true, false)
+			}
+		}
 	}
 
 	mentions, err := issues_model.FindAndUpdateIssueMentions(ctx, issue, doer, comm.Content)
@@ -565,6 +597,39 @@ func dismissApprovals(ctx context.Context, doer *user_model.User, pull *issues_m
 	return nil
 }
 
+// checkMayDismissOrgVotes refuses a doer who is neither a site admin nor an acting owner of the organization to
+// dismiss or restore votes on its review labels: a repository admin must not lift an organization's veto. The
+// reviewer may dismiss their own reviews (they can take their votes back anyway).
+func checkMayDismissOrgVotes(ctx context.Context, doer *user_model.User, review *issues_model.Review, isDismiss, dismissPriors bool) error {
+	if doer.IsAdmin || doer.ID == review.ReviewerID {
+		return nil
+	}
+	has, err := issues_model.HasOrgReviewLabelVotes(ctx, []int64{review.ID}, !isDismiss)
+	if err == nil && !has && dismissPriors {
+		var reviews issues_model.ReviewList
+		if reviews, err = issues_model.FindReviews(ctx, issues_model.FindReviewOptions{IssueID: review.IssueID, ReviewerID: review.ReviewerID, Dismissed: optional.Some(false)}); err == nil {
+			ids := make([]int64, 0, len(reviews))
+			for _, r := range reviews {
+				ids = append(ids, r.ID)
+			}
+			has, err = issues_model.HasOrgReviewLabelVotes(ctx, ids, false)
+		}
+	}
+	if err != nil || !has {
+		return err
+	}
+	if err := review.Issue.LoadRepo(ctx); err != nil {
+		return err
+	}
+	if err := review.Issue.Repo.LoadOwner(ctx); err != nil {
+		return err
+	}
+	if owner, err := organization.OrgFromUser(review.Issue.Repo.Owner).IsActingOwner(ctx, doer); err != nil || owner {
+		return err
+	}
+	return util.NewPermissionDeniedErrorf("only an organization owner may dismiss votes on the organization's review labels")
+}
+
 // DismissReview dismissing stale review by repo admin
 func DismissReview(ctx context.Context, reviewID, repoID int64, message string, doer *user_model.User, isDismiss, dismissPriors bool) (comment *issues_model.Comment, err error) {
 	review, err := issues_model.GetReviewByID(ctx, reviewID)
@@ -573,7 +638,12 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 	}
 
 	if review.Type != issues_model.ReviewTypeApprove && review.Type != issues_model.ReviewTypeReject {
-		return nil, errors.New("not need to dismiss this review because it's type is not Approve or change request")
+		// a review that only votes on review labels is dismissed to clear its votes (e.g. the veto of an absent voter)
+		if hasVotes, err := issues_model.HasReviewLabelVotes(ctx, review.ID); err != nil {
+			return nil, err
+		} else if !hasVotes || review.Type != issues_model.ReviewTypeComment {
+			return nil, errors.New("not need to dismiss this review because it's type is not Approve or change request")
+		}
 	}
 
 	// load data for notify
@@ -601,24 +671,41 @@ func DismissReview(ctx context.Context, reviewID, repoID int64, message string, 
 		}
 	}
 
-	if err := issues_model.DismissReview(ctx, review, isDismiss); err != nil {
+	if err := checkMayDismissOrgVotes(ctx, doer, review, isDismiss, dismissPriors); err != nil {
 		return nil, err
 	}
 
-	if dismissPriors {
+	// the review and its label votes are dismissed together: a dismissed review's votes count for nothing (an
+	// automatic dismissal on push leaves them alone)
+	if err := db.WithTx(ctx, func(ctx context.Context) error {
+		if err := issues_model.DismissReview(ctx, review, isDismiss); err != nil {
+			return err
+		}
+		if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{review.ID}, isDismiss); err != nil {
+			return err
+		}
+		if !dismissPriors {
+			return nil
+		}
 		reviews, err := issues_model.FindReviews(ctx, issues_model.FindReviewOptions{
 			IssueID:    review.IssueID,
 			ReviewerID: review.ReviewerID,
 			Dismissed:  optional.Some(false),
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, oldReview := range reviews {
-			if err = issues_model.DismissReview(ctx, oldReview, true); err != nil {
-				return nil, err
+			if err := issues_model.DismissReview(ctx, oldReview, true); err != nil {
+				return err
+			}
+			if err := issues_model.SetReviewLabelVotesDismissed(ctx, []int64{oldReview.ID}, true); err != nil {
+				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	if !isDismiss {

@@ -62,9 +62,14 @@ func View(ctx *app_context.Context) {
 	// which uses 1-based numbering... would be confusing as "Index" if it later can't be used to index an slice/array.
 	attemptNumber := ctx.ParamsInt64("attempt")
 
-	job, _ := getRunJobs(ctx, runIndex, jobIndex)
+	job, jobs := getRunJobs(ctx, runIndex, jobIndex)
 	if ctx.Written() {
 		return
+	}
+	if summary := runTestSummary(ctx, jobs); ctx.Written() {
+		return
+	} else if summary.Reports > 0 {
+		ctx.Data["TestsSummary"] = ctx.Locale.TrString("actions.tests.summary", summary.Failed, summary.Passed, summary.Skipped)
 	}
 
 	workflowDefinitionCommitSHA := job.Run.CommitSHA
@@ -1074,6 +1079,12 @@ func statusDiagnostics(ctx *app_context.Context, status actions_model.Status, ta
 
 		diagnostics = append(diagnostics,
 			ctx.Locale.TrPluralString(len(job.RunsOn), "actions.status.info.waiting", templates.TimeDuration(job.Updated), joinedLabels))
+		// like the assigned runner below, the runner a sticky job waits for is shown to whoever sees the run
+		if job.Sticky != actions_model.StickyNone && job.Run.StickyRunnerID != 0 {
+			if runner, err := actions_model.GetRunnerByID(ctx, job.Run.StickyRunnerID); err == nil {
+				diagnostics = append(diagnostics, ctx.Locale.Tr("actions.status.info.sticky_runner", runner.Name, runner.UUID))
+			}
+		}
 	default:
 		diagnostics = append(diagnostics, template.HTML(status.LocaleString(ctx.Locale)))
 	}

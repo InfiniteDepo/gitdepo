@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"forgejo.org/models"
 	issues_model "forgejo.org/models/issues"
@@ -445,9 +447,27 @@ func SubmitReview(ctx *context.Context) {
 		attachments = form.Files
 	}
 
-	_, comm, err := pull_service.SubmitReview(ctx, ctx.Doer, ctx.Repo.GitRepo, issue, reviewType, form.Content, form.CommitID, attachments)
+	votes := make(map[int64]int, len(form.LabelVotes))
+	for _, v := range form.LabelVotes {
+		if v == "" {
+			continue // no vote
+		}
+		id, value, _ := strings.Cut(v, ":")
+		labelID, err1 := strconv.ParseInt(id, 10, 64)
+		n, err2 := strconv.Atoi(value)
+		if _, dup := votes[labelID]; err1 != nil || err2 != nil || dup {
+			ctx.Error(http.StatusBadRequest)
+			return
+		}
+		votes[labelID] = n
+	}
+
+	_, comm, err := pull_service.SubmitReview(ctx, ctx.Doer, ctx.Repo.GitRepo, issue, reviewType, form.Content, form.CommitID, attachments, votes)
 	if err != nil {
-		if issues_model.IsContentEmptyErr(err) {
+		if errors.As(err, &issues_model.ReviewLabelVoteError{}) {
+			ctx.Flash.Error(ctx.Tr("repo.diff.review.labels.refused"))
+			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
+		} else if issues_model.IsContentEmptyErr(err) {
 			ctx.Flash.Error(ctx.Tr("repo.issues.review.content.empty"))
 			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
 		} else if errors.Is(err, user_model.ErrBlockedByUser) {
@@ -467,6 +487,20 @@ func DismissReview(ctx *context.Context) {
 	if err != nil {
 		if pull_service.IsErrDismissRequestOnClosedPR(err) {
 			ctx.Status(http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, util.ErrPermissionDenied) {
+			ctx.Flash.Error(ctx.Tr("repo.issues.dismiss_review.org_votes"))
+			review, err := issues_model.GetReviewByID(ctx, form.ReviewID)
+			if err != nil {
+				ctx.ServerError("GetReviewByID", err)
+				return
+			}
+			if err := review.LoadIssue(ctx); err != nil {
+				ctx.ServerError("LoadIssue", err)
+				return
+			}
+			ctx.Redirect(fmt.Sprintf("%s/pulls/%d", ctx.Repo.RepoLink, review.Issue.Index))
 			return
 		}
 		ctx.ServerError("pull_service.DismissReview", err)

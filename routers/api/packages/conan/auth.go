@@ -12,6 +12,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/optional"
+	"forgejo.org/modules/timeutil"
 	"forgejo.org/services/auth"
 	"forgejo.org/services/packages"
 )
@@ -26,10 +27,16 @@ type conanAuthenticationResult struct {
 	user  *user_model.User
 	scope optional.Option[auth_model.AccessTokenScope]
 	cred  string
+	// expires is the token's own expiry: a token made with it never lasts longer
+	expires timeutil.TimeStamp
 }
 
 func (r *conanAuthenticationResult) Scope() optional.Option[auth_model.AccessTokenScope] {
 	return r.scope
+}
+
+func (r *conanAuthenticationResult) ExpiresAt() optional.Option[timeutil.TimeStamp] {
+	return optional.Some(r.expires)
 }
 
 func (r *conanAuthenticationResult) User() *user_model.User {
@@ -44,7 +51,7 @@ func (a *Auth) Name() string {
 
 // Verify extracts the user from the Bearer token
 func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.SessionStore) auth.MethodOutput {
-	uid, scope, cred, err := packages.ParseAuthorizationToken(req)
+	uid, scope, cred, rotated, expires, err := packages.ParseAuthorizationToken(req)
 	if err != nil {
 		log.Trace("ParseAuthorizationToken: %v", err)
 		// Errors from ParseAuthorizationToken are almost all from malformed incoming input, which we'll consider an
@@ -63,13 +70,18 @@ func (a *Auth) Verify(req *http.Request, w http.ResponseWriter, sess auth.Sessio
 		authScope = optional.Some(scope)
 	}
 
-	u, err := user_model.GetUserByID(req.Context(), uid)
-	if err != nil {
-		log.Error("GetUserByID:  %v", err)
-		return &auth.AuthenticationError{Error: fmt.Errorf("conan auth GetUserByID failed: %w", err)}
+	u, err := user_model.GetPossibleUserByID(req.Context(), uid)
+	if user_model.IsErrUserNotExist(err) { // deleted since the token was minted, or the access token it stands for
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("conan auth: %w", err)}
+	} else if err != nil {
+		log.Error("GetPossibleUserByID:  %v", err)
+		return &auth.AuthenticationError{Error: fmt.Errorf("conan auth GetPossibleUserByID failed: %w", err)}
+	}
+	if err := packages.LoginTokenRefusal(req, u, scope, cred, rotated); err != nil {
+		return &auth.AuthenticationAttemptedIncorrectCredential{Error: fmt.Errorf("conan auth: %w", err)}
 	}
 
-	return &auth.AuthenticationSuccess{Result: &conanAuthenticationResult{user: u, scope: authScope, cred: cred}}
+	return &auth.AuthenticationSuccess{Result: &conanAuthenticationResult{user: u, scope: authScope, cred: cred, expires: expires}}
 }
 
 // Credential is the credential the token was minted with; unknown for a token without the claim.

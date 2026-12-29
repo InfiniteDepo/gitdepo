@@ -105,7 +105,7 @@ func ListQuotaPackages(ctx *context.APIContext) {
 	//   "403":
 	//     "$ref": "#/responses/forbidden"
 
-	shared.ListQuotaPackages(ctx, ctx.Doer().ID)
+	shared.ListQuotaPackages(ctx, ctx.Doer())
 }
 
 // ListQuotaArtifacts lists artifacts affecting the authenticated user's quota

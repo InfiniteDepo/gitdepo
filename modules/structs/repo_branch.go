@@ -128,6 +128,8 @@ type BranchProtection struct {
 	ForcePushAllowlistDeployKeyIDs []int64  `json:"force_push_allowlist_deploy_key_ids"`
 	// ApprovalRules are the named approval requirements.
 	ApprovalRules []*ApprovalRule `json:"approval_rules"`
+	// ReviewLabelRequirements are the review label votes a pull request needs.
+	ReviewLabelRequirements []*ReviewLabelRequirement `json:"review_label_requirements"`
 	// swagger:strfmt date-time
 	Created time.Time `json:"created_at"`
 	// swagger:strfmt date-time
@@ -217,6 +219,9 @@ type CreateBranchProtectionOption struct {
 	ForcePushAllowlistDeployKeyIDs []int64  `json:"force_push_allowlist_deploy_key_ids"`
 	// ApprovalRules are the named approval requirements. On edit, null keeps them and an empty list removes them. At most 20.
 	ApprovalRules []*ApprovalRule `json:"approval_rules"`
+	// ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty
+	// list removes them. At most 20.
+	ReviewLabelRequirements []*ReviewLabelRequirement `json:"review_label_requirements"`
 }
 
 // EditBranchProtectionOption options for editing a branch protection
@@ -282,6 +287,9 @@ type EditBranchProtectionOption struct {
 	ForcePushAllowlistDeployKeyIDs []int64  `json:"force_push_allowlist_deploy_key_ids"`
 	// ApprovalRules are the named approval requirements. On edit, null keeps them and an empty list removes them. At most 20.
 	ApprovalRules []*ApprovalRule `json:"approval_rules"`
+	// ReviewLabelRequirements are the review label votes a pull request needs. On edit, null keeps them and an empty
+	// list removes them. At most 20.
+	ReviewLabelRequirements []*ReviewLabelRequirement `json:"review_label_requirements"`
 }
 
 // OrgBranchProtection represents a branch protection rule of an organization. It applies to the
