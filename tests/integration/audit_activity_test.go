@@ -902,7 +902,7 @@ func TestAuditContainerJWTCredential(t *testing.T) {
 
 	// a JWT without the claim
 	user := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
-	old, err := packages_service.CreateAuthorizationToken(user, auth_model.AccessTokenScopeAll, optional.None[timeutil.TimeStamp](), audit_model.Credential{})
+	old, err := packages_service.CreateAuthorizationToken(db.DefaultContext, user, auth_model.AccessTokenScopeAll, optional.None[timeutil.TimeStamp](), audit_model.Credential{})
 	require.NoError(t, err)
 	assert.Equal(t, audit_model.CredentialUnknown, push(t, old).CredentialType)
 }

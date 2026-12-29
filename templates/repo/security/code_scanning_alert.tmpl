@@ -1,0 +1,106 @@
+{{template "base/head" .}}
+<div role="main" aria-label="{{.Title}}" class="page-content repository security-alert">
+	{{template "repo/header" .}}
+	<div class="ui container">
+		{{template "base/alert" .}}
+		<div class="repo-security-layout">
+		{{template "repo/security/menu" .}}
+		<div class="repo-security-main">
+		{{$alert := .Alert}}
+		<div class="breadcrumb tw-mb-3">
+			<a href="{{.RepoLink}}/security/code-scanning">{{ctx.Locale.Tr "repo.code_scanning.title"}}</a> › #{{$alert.Index}}
+		</div>
+		<div class="repo-security-badges">
+			{{template "repo/security/code_scanning_severity" $alert.Severity}}
+			{{if eq $alert.State "open"}}<span class="ui small label vuln-state vuln-state-open" id="alert-state">{{ctx.Locale.Tr "repo.security.state.open"}}</span>
+			{{else if eq $alert.State "dismissed"}}<span class="ui small basic label" id="alert-state">{{ctx.Locale.Tr "repo.security.state.dismissed"}}</span>
+			{{else}}<span class="ui small label vuln-state vuln-state-fixed" id="alert-state">{{ctx.Locale.Tr "repo.security.state.fixed"}}</span>{{end}}
+			<span class="text grey">{{ctx.Locale.Tr "repo.code_scanning.first_seen" (DateUtils.TimeSince $alert.CreatedUnix) (HTMLFormat "<a href=\"%s/commit/%s\"><code>%s</code></a>" .RepoLink $alert.FirstSeenCommit (ShortSha $alert.FirstSeenCommit))}}</span>
+		</div>
+		<h2 class="ui header tw-mt-2">{{$alert.Title}}</h2>
+
+		<dl class="repo-security-facts">
+			<dt>{{ctx.Locale.Tr "repo.code_scanning.rule"}}</dt>
+			<dd><code>{{$alert.RuleID}}</code>{{if and $alert.RuleName (ne $alert.RuleName $alert.Title)}} {{$alert.RuleName}}{{end}}</dd>
+			<dt>{{ctx.Locale.Tr "repo.code_scanning.tool"}}</dt>
+			<dd>{{$alert.ToolName}}{{if $alert.ToolVersion}} <span class="text grey">{{$alert.ToolVersion}}</span>{{end}}</dd>
+			<dt>{{ctx.Locale.Tr "repo.code_scanning.location"}}</dt>
+			<dd>{{if $alert.Path}}<a id="alert-location" href="{{.RepoLink}}/src/commit/{{PathEscape $alert.CommitSHA}}/{{PathEscapeSegments $alert.Path}}{{if $alert.StartLine}}#L{{$alert.StartLine}}{{if gt $alert.EndLine $alert.StartLine}}-L{{$alert.EndLine}}{{end}}{{end}}">{{$alert.Path}}{{if $alert.StartLine}}:{{$alert.StartLine}}{{end}}</a>{{else}}<span class="text grey">{{ctx.Locale.Tr "repo.code_scanning.no_location"}}</span>{{end}}</dd>
+		</dl>
+		{{if $alert.Message}}
+			<h3>{{ctx.Locale.Tr "repo.code_scanning.message"}}</h3>
+			<div class="tw-whitespace-pre-wrap" id="alert-message">{{$alert.Message}}</div>
+		{{end}}
+		{{if and $alert.RuleDescription (ne $alert.RuleDescription $alert.Title)}}<p class="tw-whitespace-pre-wrap">{{$alert.RuleDescription}}</p>{{end}}
+
+		{{if .Instances}}
+			<h3>{{ctx.Locale.Tr "repo.code_scanning.analyses"}}</h3>
+			<div class="repo-security-table" role="table" id="alert-instances" aria-label="{{ctx.Locale.Tr "repo.code_scanning.analyses"}}">
+				<div class="repo-security-row repo-security-head" role="row">
+					<span role="columnheader">{{ctx.Locale.Tr "repo.code_scanning.ref"}}</span>
+					<span role="columnheader">{{ctx.Locale.Tr "repo.code_scanning.category"}}</span>
+					<span role="columnheader">{{ctx.Locale.Tr "repo.code_scanning.state"}}</span>
+				</div>
+				{{range .Instances}}
+					<div class="repo-security-row" role="row">
+						<span role="cell"><code>{{.Ref}}</code></span>
+						<span role="cell">{{.Category}}</span>
+						<span role="cell">{{if eq .State "open"}}{{ctx.Locale.Tr "repo.security.state.open"}}{{else}}{{ctx.Locale.Tr "repo.code_scanning.fixed_in" (HTMLFormat "<a href=\"%s/commit/%s\"><code>%s</code></a>" $.RepoLink .FixedCommit (ShortSha .FixedCommit))}}{{end}}</span>
+					</div>
+				{{end}}
+			</div>
+		{{end}}
+
+		{{if eq $alert.State "dismissed"}}
+			<div class="ui message" id="alert-dismissed-note">
+				{{if $alert.DismissedBy}}{{ctx.Locale.Tr "repo.security.dismissed_by" (DateUtils.TimeSince $alert.DismissedUnix) $alert.DismissedBy.GetDisplayName}}{{else}}{{ctx.Locale.Tr "repo.security.dismissed_at" (DateUtils.TimeSince $alert.DismissedUnix)}}{{end}}
+				<strong>{{template "repo/security/code_scanning_reason" $alert.DismissedReason}}</strong>
+				{{if $alert.DismissedComment}}<div class="tw-mt-1 tw-whitespace-pre-wrap">{{$alert.DismissedComment}}</div>{{end}}
+			</div>
+		{{else if eq $alert.State "fixed"}}
+			<div class="ui message" id="alert-fixed-note">
+				{{ctx.Locale.Tr "repo.code_scanning.fixed_note" (DateUtils.TimeSince $alert.FixedUnix) (HTMLFormat "<a href=\"%s/commit/%s\"><code>%s</code></a>" .RepoLink $alert.FixedCommit (ShortSha $alert.FixedCommit))}}
+			</div>
+		{{end}}
+
+		<div class="repo-security-buttons">
+			{{if and .CanDismissAlerts (eq $alert.State "open")}}
+				<button type="button" class="ui basic button show-modal" id="alert-dismiss" data-modal="#dismiss-alert-modal">{{ctx.Locale.Tr "repo.security.dismiss_button"}}</button>
+			{{end}}
+			{{if and .CanDismissAlerts (eq $alert.State "dismissed")}}
+				<form method="post" action="{{.RepoLink}}/security/code-scanning/{{$alert.Index}}/reopen">
+					<button class="ui basic button" id="alert-reopen">{{ctx.Locale.Tr "repo.security.reopen"}}</button>
+				</form>
+			{{end}}
+		</div>
+		</div>
+		</div>
+	</div>
+</div>
+{{if and .CanDismissAlerts (eq $alert.State "open")}}
+<dialog class="modal" id="dismiss-alert-modal" aria-labelledby="dismiss-alert-heading">
+	<article>
+		<header id="dismiss-alert-heading">{{ctx.Locale.Tr "repo.security.dismiss.title"}}</header>
+		<form class="ui form ignore-dirty" method="post" action="{{.RepoLink}}/security/code-scanning/{{$alert.Index}}/dismiss">
+			<div class="content">
+				<fieldset class="grouped fields repo-security-reasons">
+					<legend>{{ctx.Locale.Tr "repo.security.dismiss.reason"}}</legend>
+					{{range $i, $r := .DismissReasons}}
+						<div class="field"><div class="ui radio checkbox"><input type="radio" id="dismiss-reason-{{$r}}" name="reason" value="{{$r}}"{{if not $i}} checked{{end}}><label for="dismiss-reason-{{$r}}">{{template "repo/security/code_scanning_reason" $r}}</label></div></div>
+					{{end}}
+				</fieldset>
+				<div class="field">
+					<label for="dismiss-comment">{{ctx.Locale.Tr "repo.security.dismiss.comment"}}</label>
+					<textarea id="dismiss-comment" name="comment" rows="2" maxlength="{{.MaxCommentRunes}}"></textarea>
+				</div>
+				<p class="help">{{ctx.Locale.Tr "repo.code_scanning.dismiss_help"}}</p>
+			</div>
+			<div class="actions">
+				<button type="button" class="ui small basic cancel button">{{svg "octicon-x"}} {{ctx.Locale.Tr "cancel"}}</button>
+				<button class="ui small red approve button" type="submit">{{ctx.Locale.Tr "repo.security.dismiss.submit"}}</button>
+			</div>
+		</form>
+	</article>
+</dialog>
+{{end}}
+{{template "base/footer" .}}

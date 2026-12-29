@@ -995,6 +995,8 @@ func registerRoutes(m *web.Route) {
 		m.Combo("/personal-repos").Get(admin.PersonalRepos).Post(admin.PersonalReposPost)
 		m.Combo("/default-branch-protection").Get(admin.DefaultBranchProtection).Post(admin.DefaultBranchProtectionPost)
 		m.Combo("/ip-allowlist").Get(admin.IPAllowlist).Post(admin.IPAllowlistPost)
+		m.Combo("/signing/x509").Get(admin.X509TrustAnchors).Post(admin.X509TrustAnchorAdd)
+		m.Post("/signing/x509/{id}/delete", admin.X509TrustAnchorDelete)
 		m.Combo("/ai").Get(admin.AI).Post(admin.AIPost)
 		m.Post("/ai/test/{role}", admin.AITest)
 		m.Group("/log-shipping", func() {
@@ -2152,6 +2154,15 @@ func registerRoutes(m *web.Route) {
 				m.Post("/redact", context.RepoMustNotBeArchived(), repo.SecretAlertRedact)
 			}, repo.MustScanSecrets)
 		}, repo.MustSeeSecretAlerts)
+
+		m.Group("/security/code-scanning", func() {
+			m.Get("", repo.CodeScanningAlerts)
+			m.Group("/{index}", func() {
+				m.Get("", repo.CodeScanningAlert)
+				m.Post("/dismiss", context.RepoMustNotBeArchived(), repo.CodeScanningAlertDismiss)
+				m.Post("/reopen", context.RepoMustNotBeArchived(), repo.CodeScanningAlertReopen)
+			})
+		}, repo.MustSeeCodeScanning)
 
 		m.Group("/activity_author_data", func() {
 			m.Get("", repo.ActivityAuthors)

@@ -490,7 +490,7 @@ func linkPackage(ctx gocontext.Context, doer *user_model.User, pkg *packages_mod
 		}
 		unlinked := *pkg
 		unlinked.RepoID = 0
-		return packages_service.LinkToRepository(ctx, &unlinked, repo, doer)
+		return packages_service.LinkToRepository(ctx, &unlinked, repo, doer, nil)
 	})
 }
 

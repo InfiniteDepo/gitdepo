@@ -6,6 +6,7 @@ package tests
 import (
 	"testing"
 
+	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/perm"
 	apiv1_permissions "forgejo.org/routers/api/v1/permissions"
 )
@@ -31,6 +32,19 @@ var _ = registerFunctionTestBuilder([]string{"ReqPackageAccess "}, func(_ *testi
 					SetDoer(),
 				),
 				error: "user should have specific permission or be a site admin",
+			},
+			{
+				// fail read / write access because a public-only token reads the packages of public owners only,
+				// with no site admin's access
+				data: newTestData(map[string]string{
+					"packageOwner":           "someuser",
+					"packageOwnerVisibility": "limited",
+				}, newSharedData().
+					SetDoer().
+					SetDoerAdmin(true).
+					SetDoerScope(string(auth_model.AccessTokenScopePublicOnly)),
+				),
+				error: "token scope is limited to reading public packages",
 			},
 		},
 		sequenceFilter: []string{

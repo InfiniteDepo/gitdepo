@@ -2,9 +2,12 @@
 <nav class="repo-security-menu" aria-label="{{ctx.Locale.Tr "repo.security"}}">
 	<div class="repo-security-menu-head">{{ctx.Locale.Tr "repo.security"}}</div>
 	{{if .ShowVulnAlerts}}
-		<a class="item{{if not .PageIsSecretAlerts}} active{{end}}"{{if not .PageIsSecretAlerts}} aria-current="page"{{end}} href="{{.RepoLink}}/security/alerts">{{ctx.Locale.Tr "repo.security.alerts.title"}} <span class="ui small label">{{CountFmt .NumOpenVulnAlerts}}</span></a>
+		<a class="item{{if not (or .PageIsSecretAlerts .PageIsCodeScanning)}} active{{end}}"{{if not (or .PageIsSecretAlerts .PageIsCodeScanning)}} aria-current="page"{{end}} href="{{.RepoLink}}/security/alerts">{{ctx.Locale.Tr "repo.security.alerts.title"}} <span class="ui small label">{{CountFmt .NumOpenVulnAlerts}}</span></a>
 	{{end}}
 	{{if .ShowSecretAlerts}}
 		<a class="item{{if .PageIsSecretAlerts}} active{{end}}"{{if .PageIsSecretAlerts}} aria-current="page"{{end}} href="{{.RepoLink}}/security/secrets">{{ctx.Locale.Tr "repo.secrets.title"}} {{if .SecretCounted}}<span class="ui small label">{{CountFmt .SecretOpenCount}}</span>{{end}}</a>
+	{{end}}
+	{{if .ShowCodeScanning}}
+		<a class="item{{if .PageIsCodeScanning}} active{{end}}"{{if .PageIsCodeScanning}} aria-current="page"{{end}} href="{{.RepoLink}}/security/code-scanning">{{ctx.Locale.Tr "repo.code_scanning.title"}} <span class="ui small label">{{CountFmt .NumOpenCodeScanningAlerts}}</span></a>
 	{{end}}
 </nav>

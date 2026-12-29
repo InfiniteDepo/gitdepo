@@ -1282,13 +1282,19 @@ func approvalRulesFromAPI(ctx *context.APIContext, owner *user_model.User, rules
 // ProtectedBranchRefusal returns the hook's message if err is a push that a protected branch rule refused, else "".
 // Other rejected pushes (hook errors, a ref that can't be updated) are no refusal.
 func ProtectedBranchRefusal(err error) string {
+	message := hookMessage(err)
+	if !strings.Contains(message, "Not allowed to push to protected branch ") {
+		return ""
+	}
+	return message
+}
+
+// hookMessage is what the remote side printed for a rejected push, "" if err is no rejected push.
+func hookMessage(err error) string {
 	rejected, ok := err.(*git.ErrPushRejected)
 	if !ok {
 		return ""
 	}
 	rejected.GenerateMessage()
-	if !strings.Contains(rejected.Message, "Not allowed to push to protected branch ") {
-		return ""
-	}
 	return rejected.Message
 }
