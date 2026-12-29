@@ -146,3 +146,18 @@ func SecretsDeletePost(ctx *context.Context) {
 		sCtx.RedirectLink,
 	)
 }
+
+// SecretsTickPost changes who gets a secret reference: a cell of the repository's Key Vault access table, or, for an
+// organization or a user, a tick of one of their references taken away.
+func SecretsTickPost(ctx *context.Context) {
+	sCtx, err := getSecretsCtx(ctx)
+	if err != nil {
+		ctx.ServerError("getSecretsCtx", err)
+		return
+	}
+	if sCtx.IsRepo {
+		shared.TickPost(ctx, sCtx.RedirectLink)
+		return
+	}
+	shared.UntickPost(ctx, sCtx.OwnerID, 0, sCtx.RedirectLink)
+}

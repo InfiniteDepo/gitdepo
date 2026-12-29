@@ -98,6 +98,12 @@ func RepoGroupSecretDelete(ctx *context.Context) {
 	shared_secrets.DeleteSecretPost(ctx, orgID, groupID, 0, 0, ctx.ParamsInt64(":secret_id"), redirect)
 }
 
+// RepoGroupSecretUntick takes a repository's tick of a secret reference of the project away.
+func RepoGroupSecretUntick(ctx *context.Context) {
+	orgID, groupID, redirect := repoGroupLinks(ctx, "secrets")
+	shared_secrets.UntickPost(ctx, orgID, groupID, redirect)
+}
+
 // RepoGroupVariableCreate creates a project variable of the project.
 func RepoGroupVariableCreate(ctx *context.Context) {
 	orgID, groupID, redirect := repoGroupLinks(ctx, "variables")

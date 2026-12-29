@@ -23,3 +23,41 @@ Signing certificates, keystores, provisioning profiles and similar files that jo
 ## Log masking
 
 Text files up to 64 KiB, at most 1 MiB of them per job, are masked in job logs like secrets (and jobs can read them from the secrets context). **Binary files and larger text files are not masked**: a job that prints them, or a decoded form of them, shows them in its log. Don't print a secure file's content.
+
+## Files and SSH keys from Azure Key Vault
+
+A secret that is read from Azure Key Vault (Settings → Actions → Secrets, "Add a reference") has a type. `Text` and `Username and password` are given to the job as secrets (`NAME`, or `NAME_USERNAME` and `NAME_PASSWORD` from a vault value `{"username": "...", "password": "..."}`). `File` and `SSH key` are never in the secrets context: the job downloads them from the same endpoint as a secure file, by the secret's name, and the vault is read at that moment.
+
+```yaml
+    permissions:
+      contents: read
+      secure-files: read
+    steps:
+      - run: |
+          umask 077
+          curl --fail -H "Authorization: Bearer ${{ forgejo.token }}" -o "$RUNNER_TEMP/deploy_key" \
+            "${{ forgejo.server_url }}/api/v1/actions/secure_files/DEPLOY_KEY"
+          ssh -i "$RUNNER_TEMP/deploy_key" deploy@example.com true
+```
+
+- `umask 077` makes the file readable by the job's user only (mode 0600); ssh refuses a key that others can read. Write it outside the checkout, and don't print it: a downloaded file is not masked in the log.
+- An SSH key is delivered with Unix line ends and a last line break.
+- The rules above apply (job token only, `secure-files: read`, no forks, no reusable workflows), and the secret must be ticked for the job in the repository's "Key Vault access" table: without a tick the download answers 403. A secure file of the same name wins.
+- A job of a reusable workflow (`uses:`) can't download them, also when its caller is ticked: give such a job a `Text` secret through the caller's `secrets:` instead.
+- An environment can't hold a `File` or `SSH key` secret: make it a secret of the repository, the project or the organization.
+- A job downloads each of them at most 5 times, one at a time (then 429): keep the file for the later steps instead of downloading it again.
+
+### Who gets a Key Vault secret
+
+A Key Vault secret, of any type, is given only to the jobs it is ticked for: one tick per repository, workflow file, job and secret. The repository's own secrets are ticked by its admins; those of its organization or project only by an organization owner or a site admin.
+
+**A tick trusts everyone who can write to the repository.** A ticked job gets the secret on every branch and tag and for every way a run starts (push, manual run, schedule), with the workflow file as it is on that branch. So someone with write access can push a branch that changes what the ticked job does with the secret, without a review, as someone who may configure a Jenkins job can use its credentials. Tick a secret only in repositories where that is acceptable. A pull request from a fork never gets one.
+
+Where only reviewed code may use a secret, don't rely on the tick alone:
+
+- keep write access to the repository small, and protect its branches so that changes need a pull request and approvals;
+- put the secret in a deployment environment that allows only protected branches and requires reviewers: the job gets an environment's secrets only after the environment released it.
+
+A site admin's grant decides which vault secrets can be referenced at which level: a secret of a repository needs a grant for that repository, and a grant for an organization or a project allows only the organization's or project's own secrets.
+
+Job logs never name a Key Vault secret. A job that was refused one, or whose secret could not be read, says so with a count or a position; the audit log (`activity.actions_secret.resolved`, and the tick entries) has the names.

@@ -197,7 +197,7 @@ var Fields = map[string][]string{
 	},
 	"collaborator":       {"user_id", "mode"},
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
-	"tag":                {"name", "commit"},
+	"tag":                {"name", "commit", "from", "via"},
 	"snippet":            {"visibility", "from", "to", "service", "protocol", "bytes", "refs", "forced_count"},
 	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause"},
 	"queue":              {"name"},
@@ -243,8 +243,10 @@ var Fields = map[string][]string{
 	"vulnerability_alert": {
 		"alert_id", "advisory_id", "ecosystem", "package", "manifest", "reason", "comment", "previous_state", "previous_reason",
 	},
-	"secret_scanning_alert": {"index", "rule", "fingerprint", "path", "previous_state", "state", "comment", "issue", "field", "comment_id", "replaced", "history_only", "cleaned"},
-	"vulnerability_mirror":  {"ecosystems"},
+	"code_scanning_alert":    {"index", "tool", "rule", "path", "previous_state", "state", "reason", "comment", "previous_reason"},
+	"code_scanning_analysis": {"tool", "ref", "category", "commit", "results", "new", "fixed", "reopened"},
+	"secret_scanning_alert":  {"index", "rule", "fingerprint", "path", "previous_state", "state", "comment", "issue", "field", "comment_id", "replaced", "history_only", "cleaned"},
+	"vulnerability_mirror":   {"ecosystems"},
 	// dependency_graph: the settings saved in Site administration; the mirror token only as token_changed
 	"dependency_graph": {
 		"source", "mirror_url", "sign_in", "user", "allowed_hosts", "token_changed", "max_concurrent_scans", "scan_timeout",
@@ -257,8 +259,14 @@ var Fields = map[string][]string{
 		"max_file_size_mb", "banned_file_patterns", "pr_title_regex", "pr_title_banned_regex", "pr_title_message",
 		"pr_title_branches", "pr_title_block_merge",
 	},
-	"actions_secret":   {"name", "value_changed", "environment_id"},
-	"actions_variable": {"name", "value_changed", "environment_id"},
+	"actions_secret": {
+		"name", "value_changed", "environment_id", "provider", "connection_id", "vault", "vault_secret", "version", "type", "run_id", "job_id", "task_id",
+		"workflow", "job", "level",
+	},
+	// azure_connection, secret_reference_grant: Site administration's Key Vault settings, never a client secret
+	"azure_connection":       {"name", "cloud", "tenant_id", "client_id", "vaults", "auth", "secret_changed", "counts", "class"},
+	"secret_reference_grant": {"connection_id", "vault", "secret_pattern", "owner_id", "group_id", "repo_id"},
+	"actions_variable":       {"name", "value_changed", "environment_id"},
 	// actions_secure_file: never the content or its digest
 	"actions_secure_file": {"name", "size", "task_id", "job_id", "repo_id", "file_ids", "skipped_ids"},
 	// actions_environment: the rules of an environment (no secret); actions_deployment: why a job was refused

@@ -134,3 +134,10 @@ type swaggerResponseActionSecureFileList struct {
 	// The total number of secure files
 	TotalCount int64 `json:"X-Total-Count"`
 }
+
+// SecretReferenceTickList
+// swagger:response SecretReferenceTickList
+type swaggerResponseSecretReferenceTickList struct {
+	// in:body
+	Body []api.SecretReferenceTick `json:"body"`
+}

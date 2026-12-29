@@ -4,6 +4,7 @@
 package actions
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -1093,6 +1094,27 @@ func TestEnvironmentSecretsReferencedByName(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+
+	t.Run("an environment secret overrides the owner's key vault reference, which is then not read", func(t *testing.T) {
+		ref := &secret_model.Secret{OwnerID: 2, Name: "DEPLOY_KEY", Reference: &secret_model.Reference{Provider: secret_model.ProviderAzureKeyVault, Vault: "https://kv1.vault.azure.net", Name: "deploy-key"}}
+		require.NoError(t, db.Insert(ctx, ref))
+		defer func() { require.NoError(t, secret_model.DeleteSecret(ctx, ref)) }()
+		wf := "on: push\njobs:\n  produce-artifacts:\n    runs-on: docker\n    environment: prod\n    steps:\n      - run: echo ${{ secrets.DEPLOY_KEY }}\n"
+		job := gateJob(t, wf, "refs/heads/main")
+		_, err := db.GetEngine(ctx).Exec("DELETE FROM action_deployment")
+		require.NoError(t, err)
+		require.NoError(t, db.Insert(ctx, &actions_model.ActionDeployment{RepoID: 63, EnvironmentID: prod.ID, RunID: job.RunID, JobID: job.ID, Attempt: job.Attempt, Status: actions_model.DeploymentReleased}))
+		pctx, pending := secret_model.WithPendingReferences(ctx)
+		got, err := getSecretsOfJob(pctx, job)
+		require.NoError(t, err)
+		assert.Equal(t, "env-key", got["DEPLOY_KEY"])
+		assert.False(t, pending.Found(), "the pick needs no second pass")
+		got, err = getSecretsOfJob(secret_model.WithResolver(ctx, func(context.Context, *secret_model.Secret) (string, error) {
+			return "", assert.AnError
+		}), job)
+		require.NoError(t, err)
+		assert.Equal(t, "env-key", got["DEPLOY_KEY"])
+	})
 
 	t.Run("secrets: inherit gets none", func(t *testing.T) {
 		wf := "on: push\njobs:\n  produce-artifacts:\n    runs-on: docker\n    environment: prod\n    secrets: inherit\n    steps:\n      - run: echo ${{ secrets.DEPLOY_KEY }}\n"

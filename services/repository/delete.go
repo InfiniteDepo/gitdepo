@@ -15,6 +15,7 @@ import (
 	admin_model "forgejo.org/models/admin"
 	asymkey_model "forgejo.org/models/asymkey"
 	auth_model "forgejo.org/models/auth"
+	codescan_model "forgejo.org/models/codescan"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
@@ -240,6 +241,8 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&user_model.NotificationSetting{RepoID: repoID},
 			&webhook.Webhook{RepoID: repoID},
 			&secret_model.Secret{RepoID: repoID},
+			&secret_model.ReferenceGrant{RepoID: repoID},
+			&secret_model.ReferenceTick{RepoID: repoID},
 			&actions_model.ActionSecureFile{RepoID: repoID},
 			&actions_model.ActionTaskStepSummary{RepoID: repoID},
 			&actions_model.ActionTestCase{RepoID: repoID},
@@ -264,6 +267,9 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			&secretscan_model.Scan{RepoID: repoID},
 			&secretscan_model.Alert{RepoID: repoID},
 			&secretscan_model.Location{RepoID: repoID},
+			&codescan_model.Analysis{RepoID: repoID},
+			&codescan_model.Alert{RepoID: repoID},
+			&codescan_model.Instance{RepoID: repoID},
 			&actions_model.ActionRunnerToken{RepoID: optional.Some(repoID)},
 			&auth_model.AccessTokenResourceRepo{RepoID: repoID},
 		); err != nil {
@@ -317,6 +323,9 @@ func DeleteRepositoryDirectly(ctx context.Context, repoID int64, opts DeleteRepo
 			return err
 		}
 		if err := db.DeleteResourceIndex(ctx, "secret_scanning_alert_index", repoID); err != nil {
+			return err
+		}
+		if err := db.DeleteResourceIndex(ctx, "code_scanning_alert_index", repoID); err != nil {
 			return err
 		}
 
@@ -659,6 +668,7 @@ func deleteCounts(ctx context.Context, repoID int64) (map[string]int64, error) {
 		{"token_selections", "access_token_resource_repo", builder.Eq{"repo_id": repoID}},
 		{"access_tokens", "access_token", builder.Eq{"owner_type": auth_model.AccessTokenOwnerRepo, "owner_id": repoID}},
 		{"secrets", "secret", builder.Eq{"repo_id": repoID}},
+		{"secret_reference_grants", "secret_reference_grant", builder.Eq{"repo_id": repoID}},
 		{"variables", "action_variable", builder.Eq{"repo_id": repoID}},
 		{"environments", "action_environment", builder.Eq{"repo_id": repoID}},
 		{"deployments", "action_deployment", builder.Eq{"repo_id": repoID}},

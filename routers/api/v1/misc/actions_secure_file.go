@@ -12,6 +12,7 @@ import (
 	"forgejo.org/modules/util"
 	actions_service "forgejo.org/services/actions"
 	"forgejo.org/services/context"
+	"forgejo.org/services/externalsecret"
 )
 
 // DownloadActionsSecureFile answers the content of a secure file to the job that asks with its token
@@ -24,7 +25,9 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	//   (<code>Authorization: Bearer $&#x7b;&#x7b; forgejo.token &#x7d;&#x7d;</code>). The repository's own file
 	//   of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get
 	//   none, and so does a job whose <code>permissions:</code> don't grant <code>secure-files: read</code>.
-	//   Downloads are recorded in the audit log (aggregated per file and job).
+	//   Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault
+	//   secret with the type <code>file</code> or <code>ssh_key</code> is downloaded by its name in the same way, if
+	//   it is ticked for the job; one job gets each of them a few times at most, so keep the file.
 	// produces:
 	// - application/octet-stream
 	// parameters:
@@ -42,6 +45,12 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	//     "$ref": "#/responses/forbidden"
 	//   "404":
 	//     "$ref": "#/responses/notFound"
+	//   "429":
+	//     description: the job has downloaded this secret reference too often
+	//   "502":
+	//     description: the key vault of a secret reference could not be read
+	//   "503":
+	//     description: the key vault of a secret reference is busy, try again
 	hasTaskID, taskID := ctx.Authentication().ActionsTaskID().Get()
 	if !hasTaskID {
 		ctx.Error(http.StatusForbidden, "", "must use an automatic actions token")
@@ -61,8 +70,17 @@ func DownloadActionsSecureFile(ctx *context.APIContext) {
 	}
 	f, content, err := actions_service.GetSecureFileForTask(ctx, task, ctx.Params("filename"))
 	switch {
-	case errors.Is(err, actions_service.ErrNoSecureFiles):
+	case errors.Is(err, actions_service.ErrNoSecureFiles), errors.Is(err, actions_service.ErrReferenceNotReleased):
 		ctx.Error(http.StatusForbidden, "", err)
+		return
+	case errors.Is(err, actions_service.ErrTooManyReferenceDownloads):
+		ctx.Error(http.StatusTooManyRequests, "", err)
+		return
+	case externalsecret.Retryable(err):
+		ctx.Error(http.StatusServiceUnavailable, "", err)
+		return
+	case externalsecret.IsError(err): // a fixed sentence, never the store's text
+		ctx.Error(http.StatusBadGateway, "", err)
 		return
 	case errors.Is(err, util.ErrNotExist):
 		ctx.NotFound()

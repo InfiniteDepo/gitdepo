@@ -23,6 +23,7 @@ import (
 	"forgejo.org/models/perm"
 	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
@@ -294,6 +295,14 @@ func moveRepoToOwner(ctx context.Context, repo *repo_model.Repository, oldOwner,
 	}
 	if err := auth_model.DropOwnedAccessTokensOfTransferredRepo(ctx, repo.ID); err != nil {
 		return fmt.Errorf("DropOwnedAccessTokensOfTransferredRepo: %w", err)
+	}
+	// a grant to reference a vault was made for the repository where it was: it doesn't follow it, or come back with it
+	if _, err := db.DeleteByBean(ctx, &secret_model.ReferenceGrant{RepoID: repo.ID}); err != nil {
+		return fmt.Errorf("delete secret reference grants: %w", err)
+	}
+	// and the ticks of the references of the old owner and project
+	if err := secret_model.DropUninheritedTicks(ctx, repo); err != nil {
+		return fmt.Errorf("DropUninheritedTicks: %w", err)
 	}
 	oldKeyIDs := make([]int64, 0, len(oldOrgKeys))
 	for _, key := range oldOrgKeys {
@@ -673,7 +682,7 @@ func CancelRepositoryTransfer(ctx context.Context, repo *repo_model.Repository, 
 
 // transferCounts counts the rows transferring repo away from oldOwner removes, for its audit entry: the
 // collaborators who are members of the new owner (or it), the old organization's team rows, the deploy key
-// selections, the repository's own access tokens and its selections in organization tokens.
+// selections, the repository's own access tokens, its selections in organization tokens and its secret reference grants.
 func transferCounts(ctx context.Context, repo *repo_model.Repository, oldOwner *user_model.User) (map[string]int64, error) {
 	counts := map[string]int64{"collaborators": 0}
 	for _, c := range []struct {
@@ -683,6 +692,7 @@ func transferCounts(ctx context.Context, repo *repo_model.Repository, oldOwner *
 		{"teams", "team_repo", builder.Eq{"repo_id": repo.ID, "org_id": oldOwner.ID}},
 		{"deploy_key_selections", "org_deploy_key_repo", builder.Eq{"repo_id": repo.ID}},
 		{"environment_selections", "action_environment_repo", builder.Eq{"repo_id": repo.ID}},
+		{"secret_reference_grants", "secret_reference_grant", builder.Eq{"repo_id": repo.ID}},
 		{"access_tokens", "access_token", builder.Eq{"owner_type": auth_model.AccessTokenOwnerRepo, "owner_id": repo.ID}},
 		{"token_selections", "access_token_resource_repo", builder.Eq{"repo_id": repo.ID}.And(builder.In("token_id", builder.Select("id").From("access_token").Where(builder.Neq{"owner_type": auth_model.AccessTokenOwnerUser})))},
 	} {

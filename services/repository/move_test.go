@@ -15,6 +15,7 @@ import (
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/setting"
@@ -50,8 +51,11 @@ func TestMoveRepository(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(repoDir("org3", "api.wiki.git"), os.ModePerm))
 
-	// root → project
+	// root → project; a secret reference grant made for the repository where it was doesn't follow it
+	grant := &secret_model.ReferenceGrant{ConnectionID: 1, Vault: "https://kv1.vault.azure.net", SecretPattern: "db-*", OwnerID: org3.ID, RepoID: repo.ID}
+	require.NoError(t, db.Insert(ctx, grant)) // (no connection needed for the row)
 	require.NoError(t, MoveRepository(ctx, owner, reloadRepo(t, repo.ID), pay.ID))
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceGrant{ID: grant.ID})
 	repo = reloadRepo(t, repo.ID)
 	assert.Equal(t, "org3/pay/api", repo.FullName())
 	assertDir(t, true, repoDir("org3", "pay", "api.git"))

@@ -78,7 +78,7 @@
     },
     "/actions/secure_files/{filename}": {
       "get": {
-        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job).\n",
+        "description": "Only the automatic actions token of a running job can be used (\u003ccode\u003eAuthorization: Bearer $\u0026#x7b;\u0026#x7b; forgejo.token \u0026#x7d;\u0026#x7d;\u003c/code\u003e). The repository's own file of that name wins over its organization's. Jobs of pull requests from forks and of reusable workflows get none, and so does a job whose \u003ccode\u003epermissions:\u003c/code\u003e don't grant \u003ccode\u003esecure-files: read\u003c/code\u003e. Downloads are recorded in the audit log (aggregated per file and job). A secret that references a key vault secret with the type \u003ccode\u003efile\u003c/code\u003e or \u003ccode\u003essh_key\u003c/code\u003e is downloaded by its name in the same way, if it is ticked for the job; one job gets each of them a few times at most, so keep the file.\n",
         "produces": [
           "application/octet-stream"
         ],
@@ -108,6 +108,15 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          },
+          "429": {
+            "description": "the job has downloaded this secret reference too often"
+          },
+          "502": {
+            "description": "the key vault of a secret reference could not be read"
+          },
+          "503": {
+            "description": "the key vault of a secret reference is busy, try again"
           }
         }
       }
@@ -15712,6 +15721,140 @@
         }
       }
     },
+    "/repos/{owner}/{repo}/actions/secret_reference_ticks": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the jobs that get secrets read from a key vault",
+        "operationId": "repoListSecretReferenceTicks",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/SecretReferenceTickList"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "put": {
+        "description": "A repository admin ticks the repository's own secrets; a secret of its organization or project only an organization owner or a site admin.\n",
+        "consumes": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Release a secret read from a key vault to a job of a workflow file on the default branch",
+        "operationId": "repoTickSecretReference",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/SecretReferenceTickOption"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      },
+      "delete": {
+        "consumes": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Stop releasing a secret read from a key vault to a job",
+        "operationId": "repoUntickSecretReference",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repository",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repository",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/SecretReferenceTickOption"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
     "/repos/{owner}/{repo}/actions/secrets": {
       "get": {
         "produces": [
@@ -17444,6 +17587,262 @@
           },
           "422": {
             "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/code-scanning/alerts": {
+      "get": {
+        "description": "Newest first, of the default branch unless ref names another. Only people who can write to the code, and auditors, see them; everyone else gets 404.",
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "List the code scanning alerts of a repository",
+        "operationId": "repoListCodeScanningAlerts",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "enum": [
+              "open",
+              "fixed",
+              "dismissed"
+            ],
+            "type": "string",
+            "description": "only alerts in this state on the ref (dismissed is on every ref)",
+            "name": "state",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "only alerts of this tool",
+            "name": "tool_name",
+            "in": "query"
+          },
+          {
+            "type": "string",
+            "description": "only alerts an analysis of this ref reported (default the default branch)",
+            "name": "ref",
+            "in": "query"
+          },
+          {
+            "enum": [
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "error",
+              "warning",
+              "note",
+              "none"
+            ],
+            "type": "string",
+            "description": "only alerts of this security severity or, for rules without one, this SARIF level",
+            "name": "severity",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page number of results to return (1-based)",
+            "name": "page",
+            "in": "query"
+          },
+          {
+            "type": "integer",
+            "description": "page size of results",
+            "name": "limit",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeScanningAlertList"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/code-scanning/alerts/{alert_number}": {
+      "get": {
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Get a code scanning alert",
+        "operationId": "repoGetCodeScanningAlert",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "number of the alert",
+            "name": "alert_number",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeScanningAlert"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "description": "State dismissed needs a dismissed_reason and takes an optional dismissed_comment of at most 280 characters. State open reopens a dismissed alert (it is fixed if no analysis reports it any more); reopening an alert that is not dismissed is a 409.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Dismiss or reopen a code scanning alert",
+        "operationId": "repoEditCodeScanningAlert",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "integer",
+            "format": "int64",
+            "description": "number of the alert",
+            "name": "alert_number",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/EditCodeScanningAlertOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/CodeScanningAlert"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/conflict"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          }
+        }
+      }
+    },
+    "/repos/{owner}/{repo}/code-scanning/sarifs": {
+      "post": {
+        "description": "As GitHub's API. Needs write access to the code, so an Actions job token needs the contents write permission (a job of a pull request from a fork can't upload) and uploads only for the ref of its run. The commit must be the tip of the ref or an ancestor of it. Each run of the file is an analysis of its tool, ref and category (`runAutomationDetails.id`); an analysis fixes the open alerts of the same tool, ref and category that it no longer reports. The file is processed before the answer is sent. An upload over the limits (10 MiB compressed, 16 MiB uncompressed, 20 runs, 25,000 results) is refused whole.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Upload the results of a code scanning tool (SARIF 2.1.0)",
+        "operationId": "repoUploadCodeScanningSarif",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/UploadCodeScanningSarifOption"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "$ref": "#/responses/CodeScanningSarifsReceipt"
+          },
+          "403": {
+            "$ref": "#/responses/forbidden"
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "413": {
+            "$ref": "#/responses/error"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
           }
         }
       }
@@ -19559,6 +19958,82 @@
           },
           "404": {
             "$ref": "#/responses/notFound"
+          }
+        }
+      },
+      "patch": {
+        "description": "The change is a push by the caller, so branch and tag protection, force-push rules (a move that is not a fast-forward is a force push) and push rules apply as for a push. An empty or zero `old_sha` creates the ref (it must not exist), an empty or zero `new_sha` deletes it. When the ref is not at `old_sha`, nothing changes and the answer is 409 with the SHA it points at now. A name that can't be used (reserved, a part starting with `-`, longer than 100 characters, taken by a branch or tag of the same name) or a symbolic ref is a 422. Deleting a tag is a plain push too, so unlike `DELETE /tags/{tag}` it is not refused for a tag that has a release, and that release becomes a draft.",
+        "consumes": [
+          "application/json"
+        ],
+        "produces": [
+          "application/json"
+        ],
+        "tags": [
+          "repository"
+        ],
+        "summary": "Create, move or delete a branch or tag only if it points at the expected SHA",
+        "operationId": "repoUpdateGitRef",
+        "parameters": [
+          {
+            "type": "string",
+            "description": "owner of the repo",
+            "name": "owner",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "name of the repo",
+            "name": "repo",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "the ref without `refs/`, e.g. `heads/main` or `tags/v1.0`",
+            "name": "ref",
+            "in": "path",
+            "required": true
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "$ref": "#/definitions/UpdateGitRefOption"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/responses/Reference"
+          },
+          "201": {
+            "$ref": "#/responses/Reference"
+          },
+          "204": {
+            "$ref": "#/responses/empty"
+          },
+          "403": {
+            "description": "The repository is a mirror, or the push was refused (protection, push rules, permissions)."
+          },
+          "404": {
+            "$ref": "#/responses/notFound"
+          },
+          "409": {
+            "$ref": "#/responses/GitRefConflict"
+          },
+          "413": {
+            "$ref": "#/responses/quotaExceeded"
+          },
+          "422": {
+            "$ref": "#/responses/validationError"
+          },
+          "423": {
+            "$ref": "#/responses/repoArchivedError"
+          },
+          "503": {
+            "description": "The repository's storage is being moved; retry later."
           }
         }
       }
@@ -39035,6 +39510,207 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "CodeScanningAlert": {
+      "description": "CodeScanningAlert is a finding of a code scanning tool",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "CreatedAt"
+        },
+        "dismissed_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "DismissedAt"
+        },
+        "dismissed_by": {
+          "$ref": "#/definitions/User"
+        },
+        "dismissed_comment": {
+          "type": "string",
+          "x-go-name": "DismissedComment"
+        },
+        "dismissed_reason": {
+          "description": "\"false positive\", \"won't fix\" or \"used in tests\"",
+          "type": "string",
+          "x-go-name": "DismissedReason"
+        },
+        "first_seen_commit_sha": {
+          "description": "the commit of the first analysis that reported it",
+          "type": "string",
+          "x-go-name": "FirstSeenCommitSHA"
+        },
+        "fixed_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "FixedAt"
+        },
+        "fixed_commit_sha": {
+          "description": "the commit of the analysis that no longer reported it; null unless it was fixed",
+          "type": "string",
+          "x-go-name": "FixedCommitSHA"
+        },
+        "html_url": {
+          "type": "string",
+          "x-go-name": "HTMLURL"
+        },
+        "most_recent_instance": {
+          "$ref": "#/definitions/CodeScanningAlertInstance"
+        },
+        "number": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "Number"
+        },
+        "rule": {
+          "$ref": "#/definitions/CodeScanningAlertRule"
+        },
+        "state": {
+          "description": "open, fixed or dismissed",
+          "type": "string",
+          "x-go-name": "State"
+        },
+        "tool": {
+          "$ref": "#/definitions/CodeScanningAnalysisTool"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "UpdatedAt"
+        },
+        "url": {
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningAlertInstance": {
+      "description": "CodeScanningAlertInstance is the place an alert was last reported at",
+      "type": "object",
+      "properties": {
+        "commit_sha": {
+          "type": "string",
+          "x-go-name": "CommitSHA"
+        },
+        "location": {
+          "$ref": "#/definitions/CodeScanningAlertLocation"
+        },
+        "message": {
+          "$ref": "#/definitions/CodeScanningAlertMessage"
+        },
+        "ref": {
+          "type": "string",
+          "x-go-name": "Ref"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningAlertLocation": {
+      "description": "CodeScanningAlertLocation is a place in a file",
+      "type": "object",
+      "properties": {
+        "end_column": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "EndColumn"
+        },
+        "end_line": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "EndLine"
+        },
+        "path": {
+          "type": "string",
+          "x-go-name": "Path"
+        },
+        "start_column": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "StartColumn"
+        },
+        "start_line": {
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "StartLine"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningAlertMessage": {
+      "description": "CodeScanningAlertMessage is the text a tool gave for a result",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "x-go-name": "Text"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningAlertRule": {
+      "description": "CodeScanningAlertRule is the rule an alert was reported for",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "x-go-name": "Description"
+        },
+        "id": {
+          "type": "string",
+          "x-go-name": "ID"
+        },
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "security_severity_level": {
+          "description": "critical, high, medium or low, from the rule's security-severity; null if it has none",
+          "type": "string",
+          "x-go-name": "SecuritySeverityLevel"
+        },
+        "severity": {
+          "description": "the SARIF level: error, warning, note or none",
+          "type": "string",
+          "x-go-name": "Severity"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningAnalysisTool": {
+      "description": "CodeScanningAnalysisTool is the tool that reported an alert",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-go-name": "Name"
+        },
+        "version": {
+          "type": "string",
+          "x-go-name": "Version"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "CodeScanningSarifsReceipt": {
+      "description": "CodeScanningSarifsReceipt is the answer to a SARIF upload",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "the ID of the (first) analysis the upload made; an upload is processed before the answer is sent",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "ID"
+        },
+        "url": {
+          "description": "the alerts of the uploaded ref",
+          "type": "string",
+          "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "CodeSearchIndexSet": {
       "description": "CodeSearchIndexSet is the state of an index set of the search pods",
       "type": "object",
@@ -42885,6 +43561,31 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "EditCodeScanningAlertOption": {
+      "description": "EditCodeScanningAlertOption dismisses or reopens a code scanning alert",
+      "type": "object",
+      "required": [
+        "state"
+      ],
+      "properties": {
+        "dismissed_comment": {
+          "description": "at most 280 characters",
+          "type": "string",
+          "x-go-name": "DismissedComment"
+        },
+        "dismissed_reason": {
+          "description": "required to dismiss: \"false positive\", \"won't fix\" or \"used in tests\"",
+          "type": "string",
+          "x-go-name": "DismissedReason"
+        },
+        "state": {
+          "description": "open (reopen a dismissed alert) or dismissed",
+          "type": "string",
+          "x-go-name": "State"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "EditDeadlineOption": {
       "description": "EditDeadlineOption options for creating a deadline",
       "type": "object",
@@ -45048,6 +45749,22 @@
         "url": {
           "type": "string",
           "x-go-name": "URL"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "GitRefConflict": {
+      "description": "GitRefConflict is the answer when a ref is not at the expected SHA",
+      "type": "object",
+      "properties": {
+        "current_sha": {
+          "description": "the SHA the ref points at now, empty when it does not exist",
+          "type": "string",
+          "x-go-name": "CurrentSHA"
+        },
+        "message": {
+          "type": "string",
+          "x-go-name": "Message"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -50678,6 +51395,68 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "SecretReferenceTick": {
+      "description": "SecretReferenceTick releases an Actions secret that is read from a key vault to one job of a workflow file",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "Created"
+        },
+        "job": {
+          "description": "ID of the job in the workflow file",
+          "type": "string",
+          "x-go-name": "Job"
+        },
+        "secret_id": {
+          "description": "ID of the secret",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SecretID"
+        },
+        "ticked_by_id": {
+          "description": "ID of the user who ticked it",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "TickedByID"
+        },
+        "workflow": {
+          "description": "path of the workflow file, such as .forgejo/workflows/deploy.yml",
+          "type": "string",
+          "x-go-name": "Workflow"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "SecretReferenceTickOption": {
+      "description": "SecretReferenceTickOption names the cell to tick or untick",
+      "type": "object",
+      "required": [
+        "workflow",
+        "job",
+        "secret_id"
+      ],
+      "properties": {
+        "job": {
+          "description": "ID of the job in the workflow file",
+          "type": "string",
+          "x-go-name": "Job"
+        },
+        "secret_id": {
+          "description": "ID of the secret: a reference of the repository, its project or its organization",
+          "type": "integer",
+          "format": "int64",
+          "x-go-name": "SecretID"
+        },
+        "workflow": {
+          "description": "path of the workflow file on the default branch",
+          "type": "string",
+          "x-go-name": "Workflow"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "SecretScanningAlert": {
       "description": "SecretScanningAlert is a secret found in the code or wiki of a repository. It never holds the secret. The shape\nfollows GitHub's secret scanning alerts.",
       "type": "object",
@@ -51875,6 +52654,23 @@
       },
       "x-go-package": "forgejo.org/modules/structs"
     },
+    "UpdateGitRefOption": {
+      "description": "UpdateGitRefOption creates, moves or deletes a branch or tag only while it points at an expected SHA",
+      "type": "object",
+      "properties": {
+        "new_sha": {
+          "description": "the full SHA to point the ref at; empty or the zero ID deletes the ref",
+          "type": "string",
+          "x-go-name": "NewSHA"
+        },
+        "old_sha": {
+          "description": "the full SHA the ref must point at now; empty or the zero ID: the ref must not exist (create)",
+          "type": "string",
+          "x-go-name": "OldSHA"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
     "UpdateRepoAvatarOption": {
       "description": "UpdateRepoAvatarUserOption options when updating the repo avatar",
       "type": "object",
@@ -51915,6 +52711,49 @@
           "description": "Value of the variable to update. Special characters will be retained. Line endings will be normalized to LF to\nmatch the behaviour of browsers. Encode the data with Base64 if line endings should be retained.",
           "type": "string",
           "x-go-name": "Value"
+        }
+      },
+      "x-go-package": "forgejo.org/modules/structs"
+    },
+    "UploadCodeScanningSarifOption": {
+      "description": "UploadCodeScanningSarifOption uploads the results of a code scanning tool, as GitHub's API",
+      "type": "object",
+      "required": [
+        "commit_sha",
+        "ref",
+        "sarif"
+      ],
+      "properties": {
+        "checkout_uri": {
+          "description": "the directory the tool ran in, so that absolute file URIs become paths in the repository",
+          "type": "string",
+          "x-go-name": "CheckoutURI"
+        },
+        "commit_sha": {
+          "description": "the full commit ID the results are for",
+          "type": "string",
+          "x-go-name": "CommitSHA"
+        },
+        "ref": {
+          "description": "refs/heads/\u003cbranch\u003e, refs/tags/\u003ctag\u003e or refs/pull/\u003cnumber\u003e/head|merge",
+          "type": "string",
+          "x-go-name": "Ref"
+        },
+        "sarif": {
+          "description": "the SARIF 2.1.0 file, gzip-compressed (at most 10 MiB) and then base64-encoded",
+          "type": "string",
+          "x-go-name": "Sarif"
+        },
+        "started_at": {
+          "description": "when the analysis started (accepted for GitHub compatibility, not stored)",
+          "type": "string",
+          "format": "date-time",
+          "x-go-name": "StartedAt"
+        },
+        "tool_name": {
+          "description": "accepted for GitHub compatibility; the tool name is read from the SARIF file",
+          "type": "string",
+          "x-go-name": "ToolName"
         }
       },
       "x-go-package": "forgejo.org/modules/structs"
@@ -53127,6 +53966,34 @@
         }
       }
     },
+    "CodeScanningAlert": {
+      "description": "CodeScanningAlert",
+      "schema": {
+        "$ref": "#/definitions/CodeScanningAlert"
+      }
+    },
+    "CodeScanningAlertList": {
+      "description": "CodeScanningAlertList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/CodeScanningAlert"
+        }
+      },
+      "headers": {
+        "X-Total-Count": {
+          "type": "integer",
+          "format": "int64",
+          "description": "The total number of alerts that match"
+        }
+      }
+    },
+    "CodeScanningSarifsReceipt": {
+      "description": "CodeScanningSarifsReceipt",
+      "schema": {
+        "$ref": "#/definitions/CodeScanningSarifsReceipt"
+      }
+    },
     "CodeSearchIndexSet": {
       "description": "CodeSearchIndexSet",
       "schema": {
@@ -53467,6 +54334,12 @@
         "items": {
           "$ref": "#/definitions/GitHook"
         }
+      }
+    },
+    "GitRefConflict": {
+      "description": "GitRefConflict",
+      "schema": {
+        "$ref": "#/definitions/GitRefConflict"
       }
     },
     "GitTreeResponse": {
@@ -54511,6 +55384,15 @@
         "additionalProperties": {}
       }
     },
+    "SecretReferenceTickList": {
+      "description": "SecretReferenceTickList",
+      "schema": {
+        "type": "array",
+        "items": {
+          "$ref": "#/definitions/SecretReferenceTick"
+        }
+      }
+    },
     "SecretScanningAlert": {
       "description": "SecretScanningAlert",
       "schema": {
@@ -54905,6 +55787,12 @@
       "description": "Boolean",
       "schema": {
         "type": "boolean"
+      }
+    },
+    "codeScanningParameterBodies": {
+      "description": "codeScanningParameterBodies is not a response: it includes the code scanning options in the definitions",
+      "schema": {
+        "$ref": "#/definitions/EditCodeScanningAlertOption"
       }
     },
     "conflict": {
