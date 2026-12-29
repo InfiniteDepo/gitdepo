@@ -5604,7 +5604,7 @@
 	"actions.secrets.reference.type.file": "File (download)",
 	"actions.secrets.reference.type_description": "Username and password: the vault value is JSON with \"username\" and \"password\", and jobs get the secrets NAME_USERNAME and NAME_PASSWORD. An SSH key or a file is never in the secrets of a job: the job downloads it by the secret's name like a secure file. An environment can't hold one.",
 	"actions.secrets.ticks.title": "Key Vault access",
-	"actions.secrets.ticks.description": "A secret that is read from a key vault is given only to the jobs ticked here; every other job gets an empty value. A tick holds for the job on every branch and tag: everyone who can write to this repository can change what a ticked job does, so tick only where you trust them all with the secret. Pull requests from forks never get it. Secrets of the organization or the project are ticked by an organization owner.",
+	"actions.secrets.ticks.description": "A secret that is read from a key vault is given only to the jobs ticked here; every other job gets an empty value. A tick holds for the job on every branch and tag: everyone who can write to this repository can change what a ticked job does, so tick only where you trust them all with the secret. Pull requests and mirrors never get it. Secrets of the organization or the project are ticked by an organization owner.",
 	"actions.secrets.ticks.workflow": "Workflow",
 	"actions.secrets.ticks.job": "Job",
 	"actions.secrets.ticks.owner": "owner",
@@ -5616,6 +5616,7 @@
 	"actions.secrets.ticks.no_jobs": "The default branch has no workflows yet.",
 	"actions.secrets.ticks.used_by": "Ticked for %[1]s: %[2]s, job %[3]s",
 	"admin.key_vault.reason.busy": "too many secrets of the owner are being read",
+	"admin.key_vault.reason.cancelled": "the request ended first",
 	"admin.key_vault.reason.invalid_value": "the value is not JSON with a username and a password",
 	"admin.audit.action.repo.actions_secret.ticked": "Ticked Key Vault secret %s for a job",
 	"admin.audit.action.repo.actions_secret.unticked": "Unticked Key Vault secret %s for a job"

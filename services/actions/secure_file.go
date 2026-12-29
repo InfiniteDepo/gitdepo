@@ -107,8 +107,8 @@ func referenceFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	if err != nil {
 		return nil, nil, err
 	}
-	defer done()
 	r, err := externalsecret.NewSession().Resolve(ctx, sec)
+	done(externalsecret.Retryable(err))
 	recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 	if err != nil {
 		return nil, nil, err
@@ -143,9 +143,10 @@ var (
 // referenceDownloadsIdle is how long the count of a task is kept after its last download.
 const referenceDownloadsIdle = 24 * time.Hour
 
-// referenceDownload counts one more lookup of the reference secretID for the task (ErrTooManyReferenceDownloads past
-// the limit) and waits until no other lookup of the task runs, or ctx is done; done ends the lookup.
-func referenceDownload(ctx context.Context, taskID, secretID int64) (done func(), err error) {
+// referenceDownload waits until no other lookup of the task runs, or ctx is done, and then counts one more lookup of
+// the reference secretID for the task (ErrTooManyReferenceDownloads past the limit); done ends the lookup, and takes
+// it off the count again if refund (it failed in a way that can pass when it is tried again).
+func referenceDownload(ctx context.Context, taskID, secretID int64) (done func(refund bool), err error) {
 	referenceDownloadsMu.Lock()
 	now := time.Now()
 	d := referenceDownloads[taskID]
@@ -159,18 +160,31 @@ func referenceDownload(ctx context.Context, taskID, secretID int64) (done func()
 		referenceDownloads[taskID] = d
 	}
 	d.used = now
-	if d.counts[secretID] >= MaxReferenceDownloadsPerTask {
-		referenceDownloadsMu.Unlock()
+	full := d.counts[secretID] >= MaxReferenceDownloadsPerTask
+	referenceDownloadsMu.Unlock()
+	if full { // no need to wait to be refused
 		return nil, ErrTooManyReferenceDownloads
 	}
-	d.counts[secretID]++
-	referenceDownloadsMu.Unlock()
 	select {
 	case d.busy <- struct{}{}:
-		return func() { <-d.busy }, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	referenceDownloadsMu.Lock()
+	defer referenceDownloadsMu.Unlock()
+	if d.counts[secretID] >= MaxReferenceDownloadsPerTask { // the lookups it waited for used the count up
+		<-d.busy
+		return nil, ErrTooManyReferenceDownloads
+	}
+	d.counts[secretID]++
+	return func(refund bool) {
+		if refund {
+			referenceDownloadsMu.Lock()
+			d.counts[secretID]--
+			referenceDownloadsMu.Unlock()
+		}
+		<-d.busy
+	}, nil
 }
 
 // withSecureFileMasks adds the content of the maskable secure files of the job of task to secrets, so that the runner

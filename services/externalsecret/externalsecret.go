@@ -33,6 +33,7 @@ const (
 	ReasonBlocked    = "blocked_host"
 	ReasonTooLarge   = "too_large"
 	ReasonBusy       = "busy"
+	ReasonCancelled  = "cancelled"
 	ReasonValue      = "invalid_value"
 	ReasonError      = "error"
 )
@@ -47,6 +48,7 @@ var reasonText = map[string]string{
 	ReasonBlocked:    "the outbound host policy refuses the address",
 	ReasonTooLarge:   "the value is larger than 64 KiB",
 	ReasonBusy:       "too many secrets of this owner were being read for too long; run the job again",
+	ReasonCancelled:  "the request ended before the secret was read; run the job again",
 	ReasonValue:      `its value is not a JSON object with "username" and "password"`,
 	ReasonError:      "the store could not be read",
 }
@@ -72,7 +74,7 @@ func IsError(err error) bool { _, ok := errors.AsType[*Error](err); return ok }
 // Retryable tells if the same resolution can succeed when it is tried again later, with nothing changed.
 func Retryable(err error) bool {
 	e, ok := errors.AsType[*Error](err)
-	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout)
+	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout || e.Reason == ReasonCancelled)
 }
 
 // MaxConcurrentPerOwner is how many references of one owner (organization or user) are read from a store at a time,
@@ -177,8 +179,14 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	wait, cancelWait := context.WithDeadline(ctx, deadline)
 	release, ok := acquireOwner(wait, scope.OwnerID)
 	cancelWait()
-	if !ok {
+	switch {
+	case ok:
+	case ctx.Err() == nil: // only the wait's own deadline: the owner's slots stayed taken
 		return Resolved{}, fail(ReasonBusy)
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return Resolved{}, fail(ReasonTimeout)
+	default: // the request or the job ended
+		return Resolved{}, fail(ReasonCancelled)
 	}
 	defer release()
 	if d := time.Now().Add(RequestTimeout); d.Before(deadline) {

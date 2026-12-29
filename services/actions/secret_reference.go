@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	actions_model "forgejo.org/models/actions"
@@ -14,6 +15,7 @@ import (
 	"forgejo.org/models/db"
 	secret_model "forgejo.org/models/secret"
 	actions_module "forgejo.org/modules/actions"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/services/externalsecret"
 
@@ -72,7 +74,7 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	session.Deadline, _ = WithResolveDeadline(ctx).Value(resolveDeadlineKey{}).(time.Time)
 	release := &referenceRelease{task: task}
 	var msg string
-	asked, refused := 0, 0
+	asked, refused := 0, map[string]int{}
 	rctx := secret_model.WithResolver(ctx, func(_ context.Context, sec *secret_model.Secret) (string, error) {
 		if msg != "" {
 			return "", errSecretReference
@@ -83,13 +85,13 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 			msg = "The secrets of the job could not be read."
 			return "", errSecretReference
 		} else if !ok {
-			refused++
+			refused[sec.Level()]++
 			return "", nil
 		}
 		r, err := session.Resolve(ctx, sec)
 		recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 		if err != nil {
-			msg = resolveFailure(asked, err)
+			msg = resolveFailure(asked, sec.Level(), err)
 			return "", err
 		}
 		return r.Value, nil
@@ -98,9 +100,9 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	if msg != "" {
 		return nil, msg
 	}
-	if err == nil && refused > 0 && task.LogLength == 0 {
+	if err == nil && len(refused) > 0 && task.LogLength == 0 {
 		// the first line of the job's log; the runner's own first line (which task it received) gives way to it
-		if err := appendTaskLog(context.WithoutCancel(ctx), task, NotReleasedNotice(refused)); err != nil {
+		if err := appendTaskLog(context.WithoutCancel(ctx), task, NotReleasedNotice(refused["repo"], refused["project"], refused["org"])); err != nil {
 			log.Error("write the notice of task %d: %v", task.ID, err)
 		}
 	}
@@ -111,22 +113,39 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 	return secrets, ""
 }
 
-// NotReleasedNotice is the line in the log of a job that got an empty value for n secret references. Like every line
-// about a reference, it names none: a log can be public, now or later. The audit log has the names.
-func NotReleasedNotice(n int) string {
-	return fmt.Sprintf("Key vault secrets not released to this job: %d. Their values are empty, because nobody ticked them for this job. "+
-		"Ask a repository admin or an organization owner to tick them in the repository's Settings > Actions > Secrets.", n)
+// NotReleasedNotice is the line in the log of a job that got an empty value for secret references: so many of its
+// repository, its project and its organization (or user). Like every line about a reference, it names none: a log can
+// be public, now or later. It sends the reader to the table that shows the job's cells, which repository admins see.
+func NotReleasedNotice(repo, project, org int) string {
+	var levels []string
+	for _, l := range []struct {
+		name string
+		n    int
+	}{{"repository", repo}, {"project", project}, {"organization", org}} {
+		if l.n > 0 {
+			levels = append(levels, fmt.Sprintf("%s: %d", l.name, l.n))
+		}
+	}
+	return fmt.Sprintf("Key vault secrets not released to this job: %d (%s). Their values are empty: they are not ticked for this job, "+
+		"or the run is of a mirror, a pull request or a ref that is neither a branch nor a tag, which never get them. "+
+		`The job's unticked cells show in the repository's Settings > Actions > Secrets, "Key Vault access": `+
+		"a repository admin ticks a repository secret, an organization owner a project or organization secret.",
+		repo+project+org, strings.Join(levels, ", "))
 }
 
-// resolveFailure is the log line of a job whose reference could not be read: the n-th of those it asked for.
-func resolveFailure(n int, err error) string {
-	return fmt.Sprintf("Key vault secret %d of this job could not be read: %v. The audit log names it.", n, err)
+var levelNames = map[string]string{"repo": "a repository", "project": "a project", "org": "an organization"}
+
+// resolveFailure is the log line of a job whose reference of level could not be read: the n-th of those it asked for.
+func resolveFailure(n int, level string, err error) string {
+	return fmt.Sprintf("Key vault secret %d of this job, %s secret, could not be read: %v. "+
+		`The job's ticked cells in the repository's Settings > Actions > Secrets, "Key Vault access", show the secrets it reads.`, n, levelNames[level], err)
 }
 
 // referenceRelease decides whether the secret references are released to the job of a task: a reference needs a tick
 // (secret_model.ReferenceTick) for the job's workflow file and job ID in the run's repository, whatever the run's
 // branch, tag or event is; a job of a reusable workflow follows the job that calls it. So whoever can write to the
-// repository can run a ticked job with a workflow file of their own. A pull request from a fork never gets one.
+// repository can run a ticked job with a workflow file of their own. Only a run of a branch or a tag gets one (so no
+// pull request, from a fork or not, and no other ref), and never a run in a mirror.
 type referenceRelease struct {
 	task *actions_model.ActionTask
 	job  *actions_model.ActionRunJob // the job that decides
@@ -134,8 +153,11 @@ type referenceRelease struct {
 
 func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secret) (bool, error) {
 	run := r.task.Job.Run
-	if run.IsForkPullRequest {
+	if ref := git.RefName(run.Ref); run.IsForkPullRequest || !ref.IsBranch() && !ref.IsTag() {
 		return false, nil
+	}
+	if err := run.LoadRepo(ctx); err != nil || run.Repo.IsMirror {
+		return false, err
 	}
 	if r.job == nil {
 		job, err := callerJob(ctx, r.task.Job)

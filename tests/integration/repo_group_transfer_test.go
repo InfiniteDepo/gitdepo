@@ -815,6 +815,16 @@ func TestRepoGroupTransferDeletesSecretReferenceGrants(t *testing.T) {
 		return g
 	}
 	projectGrant, repoGrant, orgGrant := grant(group.ID, 0), grant(group.ID, repo.ID), grant(0, 0)
+	// the ticks of the project's own references go too: the new organization's owners never ticked them
+	ticked := func(s *secret_model.Secret) *secret_model.ReferenceTick {
+		s.Reference = &secret_model.Reference{Provider: secret_model.ProviderAzureKeyVault, ConnectionID: 1, Vault: "https://kv1.vault.azure.net", Name: "db-password"}
+		require.NoError(t, db.Insert(ctx, s))
+		tick := &secret_model.ReferenceTick{RepoID: repo.ID, WorkflowPath: ".forgejo/workflows/deploy.yml", JobID: "deploy", SecretID: s.ID, TickedBy: admin.ID}
+		require.NoError(t, db.Insert(ctx, tick))
+		return tick
+	}
+	projectTick := ticked(&secret_model.Secret{OwnerID: org3.ID, GroupID: group.ID, Name: "PROJECT_DB"})
+	repoTick := ticked(&secret_model.Secret{RepoID: repo.ID, Name: "REPO_DB"})
 	var since int64
 	_, err = db.GetEngine(ctx).Table("audit_event").Select("COALESCE(MAX(id), 0)").Get(&since)
 	require.NoError(t, err)
@@ -829,4 +839,8 @@ func TestRepoGroupTransferDeletesSecretReferenceGrants(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, has)
 	assert.Contains(t, data, `"secret_reference_grants_deleted":2`)
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceTick{ID: projectTick.ID})
+	unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: repoTick.ID}) // the repository's own reference keeps its tick
+	unittest.AssertExistsAndLoadBean(t, &secret_model.Secret{ID: projectTick.SecretID, OwnerID: org17.ID, GroupID: group.ID})
+	assert.Contains(t, data, `"secret_reference_ticks_deleted":1`)
 }

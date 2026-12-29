@@ -156,7 +156,7 @@ func TestActionsSecretReferenceRelease(t *testing.T) {
 			value, task := next(t, event, ref)
 			assert.Empty(t, value)
 			log := taskLog(t, task.Id)
-			assert.Contains(t, log, actions_service.NotReleasedNotice(1))
+			assert.Contains(t, log, actions_service.NotReleasedNotice(1, 0, 0))
 			assert.NotContains(t, log, "DB", "the log doesn't name the secret")
 		}
 		dispatch := func(t *testing.T, branch string) {
@@ -496,7 +496,7 @@ jobs:
 		require.True(t, has)
 		require.Equal(t, actions_model.StatusFailure, job2.Status)
 		log := taskLog(t, job2.TaskID)
-		assert.Contains(t, log, "Key vault secret 1 of this job could not be read: its value is not a JSON object with \"username\" and \"password\". The audit log names it.")
+		assert.Contains(t, log, "Key vault secret 1 of this job, a repository secret, could not be read: its value is not a JSON object with \"username\" and \"password\". The job's ticked cells")
 		assert.NotContains(t, log, "only-a-name-from-vault")
 		assert.NotContains(t, log, "BROKEN", "a public repository's log doesn't name the secret")
 

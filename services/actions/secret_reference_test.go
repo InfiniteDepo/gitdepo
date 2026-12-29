@@ -5,6 +5,8 @@ package actions
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +52,10 @@ func TestSecretReferences(t *testing.T) {
 	})
 	require.NoError(t, err)
 	fake.Set("db-json", "", `{"user":"alice"}`)
+
+	// the fixture runs have no ref: they are runs of a branch
+	_, err = db.GetEngine(ctx).Exec("UPDATE action_run SET ref = 'refs/heads/main' WHERE repo_id = 63 AND (ref IS NULL OR ref = '')")
+	require.NoError(t, err)
 
 	// tick ticks secret for the workflow file of the fixture runs and a job without an ID (jobs 600 and 611)
 	tick := func(t *testing.T, secretID int64) *secret_model.ReferenceTick {
@@ -126,8 +132,10 @@ func TestSecretReferences(t *testing.T) {
 		assert.Equal(t, map[string]string{"SECRET_1": "the sky is blue", "DB": ""}, withoutTokens(secrets))
 		assert.Empty(t, fake.Gets(), "the store is not asked")
 		log := logOf(t, task)
-		assert.Equal(t, NotReleasedNotice(1)+"\n", log)
-		assert.Contains(t, log, "not released to this job: 1.")
+		assert.Equal(t, NotReleasedNotice(0, 0, 1)+"\n", log)
+		assert.Contains(t, log, "not released to this job: 1 (organization: 1).")
+		assert.Contains(t, log, `Settings > Actions > Secrets, "Key Vault access"`)
+		assert.NotContains(t, log, "audit log", "a repository admin can't read it")
 		assert.NotContains(t, log, "DB")
 		assert.Empty(t, resolutions(t, audit_model.ResultSuccess))
 	})
@@ -135,18 +143,40 @@ func TestSecretReferences(t *testing.T) {
 	refTick := tick(t, ref.ID)
 
 	t.Run("Release rule", func(t *testing.T) {
-		get := func(t *testing.T, jobID int64) string {
+		get := func(t *testing.T, jobID int64, change ...func(*actions_model.ActionRun)) string {
 			job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: jobID})
 			require.NoError(t, job.LoadRun(ctx))
 			require.NoError(t, job.Run.LoadRepo(ctx))
+			for _, f := range change {
+				f(job.Run)
+			}
 			job.WorkflowPayload = []byte(readsDB)
-			task := &actions_model.ActionTask{ID: 80, JobID: job.ID, Job: job, LogFilename: "release-rule.log"}
+			task := &actions_model.ActionTask{ID: 80, JobID: job.ID, Job: job, LogFilename: fmt.Sprintf("release-rule-%d.log", time.Now().UnixNano())}
+			gets := len(fake.Gets())
 			secrets, msg := resolveSecretReferences(ctx, task)
 			require.Empty(t, msg)
+			if secrets["DB"] == "" {
+				assert.Len(t, fake.Gets(), gets, "the store is not asked")
+				if len(change) > 0 { // (a pull request from a fork gets no secrets at all, and so no notice)
+					assert.Equal(t, NotReleasedNotice(0, 0, 1)+"\n", logOf(t, task))
+				}
+			}
 			return secrets["DB"]
 		}
-		// the fixture repository has no git data: a ticked job gets the value whatever its ref and workflow file are
-		assert.Equal(t, "hunter2", get(t, 600), "a ticked job")
+		ref := func(ref string) func(*actions_model.ActionRun) {
+			return func(run *actions_model.ActionRun) { run.Ref = ref }
+		}
+		// the fixture repository has no git data: a ticked job gets the value whatever its workflow file is
+		assert.Equal(t, "hunter2", get(t, 600), "a ticked job of a branch")
+		assert.Equal(t, "hunter2", get(t, 600, ref("refs/heads/feature/x")))
+		assert.Equal(t, "hunter2", get(t, 600, ref("refs/tags/v1")), "a ticked job of a tag")
+
+		// only runs of a branch or a tag get one
+		for _, r := range []string{"refs/merge-requests/1/head", "refs/changes/01/1/1", "refs/pull/1/head", "refs/headsx/main", "main", ""} {
+			assert.Empty(t, get(t, 600, ref(r)), r)
+		}
+		// and never a run in a mirror
+		assert.Empty(t, get(t, 600, func(run *actions_model.ActionRun) { run.Repo.IsMirror = true }), "a push run in a pull mirror")
 
 		// jobs 602 and 604 are runs of a pull request from a fork (pull_request_target and pull_request)
 		assert.Empty(t, get(t, 602), "a pull request from a fork, even of a ticked job")
@@ -159,6 +189,62 @@ func TestSecretReferences(t *testing.T) {
 		_, err = db.GetEngine(ctx).Exec("UPDATE secret_reference_tick SET job_id = '' WHERE id = ?", refTick.ID)
 		require.NoError(t, err)
 		assert.Equal(t, "hunter2", get(t, 600))
+	})
+
+	t.Run("Downloads follow the release rule", func(t *testing.T) {
+		cert, err := secret_model.InsertSecretReference(ctx, 2, 0, 0, 0, "CERT", &secret_model.Reference{
+			Provider: secret_model.ProviderAzureKeyVault, ConnectionID: c.ID, Vault: vault, Name: "db-cert", Type: secret_model.TypeFile,
+		})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, secret_model.DeleteSecret(ctx, cert)) }()
+		fake.Set("db-cert", "", "PEM")
+		tick(t, cert.ID)
+		task := taskOf(t, readsDB)
+		_, content, err := referenceFileForTask(ctx, task, "cert")
+		require.NoError(t, err)
+		assert.Equal(t, "PEM", string(content))
+
+		gets := len(fake.Gets())
+		task.Job.Run.Ref = "refs/merge-requests/1/head"
+		_, _, err = referenceFileForTask(ctx, task, "cert")
+		require.ErrorIs(t, err, ErrReferenceNotReleased)
+		task.Job.Run.Ref = "refs/tags/v1"
+		task.Job.Run.Repo.IsMirror = true
+		_, _, err = referenceFileForTask(ctx, task, "cert")
+		require.ErrorIs(t, err, ErrReferenceNotReleased)
+		assert.Len(t, fake.Gets(), gets)
+	})
+
+	t.Run("A download the store was too slow or too busy for is not counted", func(t *testing.T) {
+		cert, err := secret_model.InsertSecretReference(ctx, 2, 0, 0, 0, "SLOW_CERT", &secret_model.Reference{
+			Provider: secret_model.ProviderAzureKeyVault, ConnectionID: c.ID, Vault: vault, Name: "db-slow-cert", Type: secret_model.TypeFile,
+		})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, secret_model.DeleteSecret(ctx, cert)) }()
+		fake.Set("db-slow-cert", "", "PEM")
+		tick(t, cert.ID)
+		task := taskOf(t, readsDB)
+		task.ID = 9100
+
+		func() {
+			defer test.MockVariableValue(&externalsecret.RequestTimeout, 20*time.Millisecond)()
+			fake.SetDelay(200 * time.Millisecond)
+			defer fake.SetDelay(0)
+			for range MaxReferenceDownloadsPerTask + 1 {
+				_, _, err := referenceFileForTask(ctx, task, "slow_cert")
+				require.True(t, externalsecret.Retryable(err), "%v", err)
+			}
+		}()
+		// a failure that would only repeat is counted
+		fake.SetStatus(http.StatusForbidden)
+		defer fake.SetStatus(0)
+		for range MaxReferenceDownloadsPerTask {
+			_, _, err := referenceFileForTask(ctx, task, "slow_cert")
+			require.True(t, externalsecret.IsError(err), "%v", err)
+			require.False(t, externalsecret.Retryable(err))
+		}
+		_, _, err = referenceFileForTask(ctx, task, "slow_cert")
+		require.ErrorIs(t, err, ErrTooManyReferenceDownloads)
 	})
 
 	t.Run("Resolved", func(t *testing.T) {
@@ -243,17 +329,74 @@ __metadata:
 		}
 	})
 
+	// the inner job's environment secret overrides the organization's reference its caller passes on with
+	// secrets: inherit: the reference is not asked for (no read, no notice, no failure)
+	t.Run("An inherited reference the inner job's environment overrides is not asked for", func(t *testing.T) {
+		actx := audit_model.WithSystem(ctx, "test")
+		prod := newEnvironment(t, &actions_model.ActionEnvironment{Name: "prod"})
+		defer func() {
+			require.NoError(t, actions_model.DeleteEnvironment(actx, prod, func(context.Context) error { return nil }))
+		}()
+		_, err := secret_model.InsertEncryptedEnvironmentSecret(actx, 0, 63, prod.ID, "DB", "env-db")
+		require.NoError(t, err)
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_run_job SET repo_id = 63, attempt = 1, environment_name = 'prod' WHERE id = 610")
+		require.NoError(t, err)
+		_, err = db.GetEngine(ctx).Exec("UPDATE action_run_job SET workflow_payload = ? WHERE id = 611", `"on":
+  workflow_dispatch:
+jobs:
+  invoke-reusable:
+    uses: ./.forgejo/workflows/produce-specific.yml
+    secrets: inherit
+__metadata:
+  workflow_call_id: b5a9f46f1f2513d7777fde50b169d323a6519e349cc175484c947ac315a209ed
+`)
+		require.NoError(t, err)
+		job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: 610})
+		job.WorkflowPayload = []byte(strings.Replace(string(job.WorkflowPayload), `echo "OK!"`, "echo ${{ secrets.DB }}", 1))
+		require.NoError(t, db.Insert(ctx, &actions_model.ActionDeployment{RepoID: 63, EnvironmentID: prod.ID, RunID: job.RunID, JobID: job.ID, Attempt: job.Attempt, Status: actions_model.DeploymentReleased}))
+		defer func() {
+			_, err := db.GetEngine(ctx).Exec("DELETE FROM action_deployment WHERE job_id = 610")
+			require.NoError(t, err)
+			_, err = db.GetEngine(ctx).Exec("UPDATE action_run_job SET environment_name = '' WHERE id = 610")
+			require.NoError(t, err)
+		}()
+
+		pctx, pending := secret_model.WithPendingReferences(ctx)
+		got, err := getSecretsOfJob(pctx, job)
+		require.NoError(t, err)
+		assert.Equal(t, "env-db", got["DB"])
+		assert.False(t, pending.Found(), "the pick needs no second pass")
+
+		// ticked or not, and even with a store that fails
+		for _, ticked := range []bool{true, false} {
+			if !ticked {
+				require.NoError(t, secret_model.DeleteTicksOfSecret(ctx, ref.ID))
+				defer tick(t, ref.ID)
+			}
+			gets, resolved := len(fake.Gets()), len(resolutions(t, audit_model.ResultSuccess))
+			require.NoError(t, job.LoadRun(ctx))
+			require.NoError(t, job.Run.LoadRepo(ctx))
+			task := &actions_model.ActionTask{ID: 81, JobID: job.ID, Job: job, Attempt: job.Attempt, LogFilename: "inner-environment.log"}
+			secrets, msg := resolveSecretReferences(ctx, task)
+			assert.Empty(t, msg)
+			assert.Equal(t, "env-db", secrets["DB"])
+			assert.Len(t, fake.Gets(), gets, "no vault read")
+			assert.Len(t, resolutions(t, audit_model.ResultSuccess), resolved)
+			assert.Zero(t, task.LogLength, "no notice")
+		}
+	})
+
 	t.Run("The references of a fetch request share a time budget", func(t *testing.T) {
 		defer test.MockVariableValue(&ResolveBudget, 0)()
 		_, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 
 		// a request's deadline is set once: a later task of the same request gets what is left of it, not a new one
 		rctx := WithResolveDeadline(ctx)
 		ResolveBudget = time.Hour
 		assert.True(t, ResolveDeadlinePassed(WithResolveDeadline(rctx)))
 		_, msg = resolveSecretReferences(rctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 		assert.False(t, ResolveDeadlinePassed(WithResolveDeadline(ctx)))
 	})
 
@@ -261,7 +404,7 @@ __metadata:
 		require.NoError(t, secret_model.DeleteGrant(ctx, g.ID))
 		secrets, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
 		assert.Nil(t, secrets)
-		assert.Equal(t, "Key vault secret 1 of this job could not be read: no grant allows this reference here (it may have been revoked). The audit log names it.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: no grant allows this reference here (it may have been revoked). The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 		assert.NotContains(t, msg, "DB", "the log of a private repository names no secret either: it can be made public")
 		entries := resolutions(t, audit_model.ResultFailure)
 		require.NotEmpty(t, entries)
@@ -277,7 +420,7 @@ func TestFailTaskForSecretAfterCancel(t *testing.T) {
 	task.LogFilename, task.LogSize, task.LogLength, task.LogIndexes = "fail-after-cancel.log", 0, 0, nil // the fixture's log file doesn't exist
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, failTaskForSecret(ctx, task, "Key vault secret 1 of this job could not be read: the store did not answer in time. The audit log names it."))
+	require.NoError(t, failTaskForSecret(ctx, task, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads."))
 	task = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
 	assert.Equal(t, actions_model.StatusFailure, task.Status)
 	assert.EqualValues(t, 1, task.LogLength)
@@ -319,27 +462,41 @@ func TestMayTickReference(t *testing.T) {
 func TestReferenceDownloadLimit(t *testing.T) {
 	ctx := t.Context()
 	for range MaxReferenceDownloadsPerTask {
-		release, err := referenceDownload(ctx, 9001, 10)
+		done, err := referenceDownload(ctx, 9001, 10)
 		require.NoError(t, err)
-		release()
+		done(false)
 	}
 	_, err := referenceDownload(ctx, 9001, 10)
 	require.ErrorIs(t, err, ErrTooManyReferenceDownloads)
 
 	// another reference of the task, and another task, have their own count
-	release, err := referenceDownload(ctx, 9001, 11)
+	done, err := referenceDownload(ctx, 9001, 11)
 	require.NoError(t, err)
 
 	// while that lookup runs, the task's next one waits, another task's doesn't
 	other, err := referenceDownload(ctx, 9002, 10)
 	require.NoError(t, err)
-	other()
-	wctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	defer cancel()
-	_, err = referenceDownload(wctx, 9001, 12)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
-	release()
-	release, err = referenceDownload(ctx, 9001, 12)
-	require.NoError(t, err)
-	release()
+	other(false)
+	// a wait that is given up is no download: it doesn't count
+	for range MaxReferenceDownloadsPerTask + 1 {
+		wctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		_, err = referenceDownload(wctx, 9001, 12)
+		cancel()
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	}
+	done(false)
+
+	// neither does a lookup that failed in a way that can pass when it is tried again
+	for range MaxReferenceDownloadsPerTask + 1 {
+		done, err = referenceDownload(ctx, 9001, 12)
+		require.NoError(t, err)
+		done(true)
+	}
+	for range MaxReferenceDownloadsPerTask {
+		done, err = referenceDownload(ctx, 9001, 12)
+		require.NoError(t, err)
+		done(false)
+	}
+	_, err = referenceDownload(ctx, 9001, 12)
+	require.ErrorIs(t, err, ErrTooManyReferenceDownloads)
 }

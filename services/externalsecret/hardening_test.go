@@ -78,8 +78,20 @@ func TestPerOwnerCap(t *testing.T) {
 		assert.True(t, externalsecret.Retryable(err))
 		assert.Contains(t, err.Error(), "run the job again")
 
-		// and a request that is given up stops waiting
+		// a request that ends while it waits was not held up by the owner's other jobs: it is not "busy"
 		cctx, cancel := context.WithCancel(ctx)
+		time.AfterFunc(20*time.Millisecond, cancel)
+		_, err = externalsecret.NewSession().Resolve(cctx, s)
+		requireReason(t, err, externalsecret.ReasonCancelled)
+		assert.True(t, externalsecret.Retryable(err))
+		assert.NotContains(t, err.Error(), "too many")
+		dctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+		defer cancel()
+		_, err = externalsecret.NewSession().Resolve(dctx, s)
+		requireReason(t, err, externalsecret.ReasonTimeout)
+
+		// and a request that is given up stops waiting
+		cctx, cancel = context.WithCancel(ctx)
 		cancel()
 		_, ok := externalsecret.AcquireOwner(cctx, 2)
 		assert.False(t, ok)

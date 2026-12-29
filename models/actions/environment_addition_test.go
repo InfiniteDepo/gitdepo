@@ -145,6 +145,18 @@ func TestEnvironmentAdditionValues(t *testing.T) {
 	unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 5, EnvironmentID: prod.ID})
 }
 
+// tickedEnvironmentReference adds a secret reference of the repository to the environment, ticked for a job of it.
+func tickedEnvironmentReference(t *testing.T, repoID, environmentID int64) *secret_model.ReferenceTick {
+	t.Helper()
+	s := &secret_model.Secret{RepoID: repoID, EnvironmentID: environmentID, Name: "VAULT_REF", Reference: &secret_model.Reference{
+		Provider: secret_model.ProviderAzureKeyVault, Vault: "https://kv1.vault.azure.net", Name: "db-password",
+	}}
+	require.NoError(t, db.Insert(t.Context(), s))
+	tick := &secret_model.ReferenceTick{RepoID: repoID, WorkflowPath: ".forgejo/workflows/deploy.yml", JobID: "deploy", SecretID: s.ID, TickedBy: 2}
+	require.NoError(t, db.Insert(t.Context(), tick))
+	return tick
+}
+
 func TestDeleteEnvironmentAdditionsOfRepo(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	ctx := auditCtx()
@@ -155,8 +167,11 @@ func TestDeleteEnvironmentAdditionsOfRepo(t *testing.T) {
 		_, err := InsertEnvironmentVariable(ctx, 0, repoID, prod.ID, "color", "blue")
 		require.NoError(t, err)
 	}
+	gone, kept := tickedEnvironmentReference(t, 3, prod.ID), tickedEnvironmentReference(t, 5, prod.ID)
 	_, _, err := DeleteEnvironmentAdditions(ctx, builder.Eq{"repo_id": 3})
 	require.NoError(t, err)
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceTick{ID: gone.ID}) // no tick outlives its secret
+	unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: kept.ID})
 	unittest.AssertCount(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID}, 1)
 	unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
 	unittest.AssertExistsAndLoadBean(t, &ActionVariable{RepoID: 5, EnvironmentID: prod.ID})
@@ -186,7 +201,10 @@ func TestEnvironmentAdditionCleanup(t *testing.T) {
 
 	t.Run("deselected repository", func(t *testing.T) {
 		since := auditMax(t)
+		gone, kept := tickedEnvironmentReference(t, 3, prod.ID), tickedEnvironmentReference(t, 5, prod.ID)
 		selectRepos(5)
+		unittest.AssertNotExistsBean(t, &secret_model.ReferenceTick{ID: gone.ID})
+		unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: kept.ID})
 		unittest.AssertNotExistsBean(t, &ActionEnvironmentAddition{EnvironmentID: prod.ID, RepoID: 3})
 		unittest.AssertNotExistsBean(t, &secret_model.Secret{RepoID: 3, EnvironmentID: prod.ID})
 		unittest.AssertNotExistsBean(t, &ActionVariable{RepoID: 3, EnvironmentID: prod.ID})
@@ -201,7 +219,7 @@ func TestEnvironmentAdditionCleanup(t *testing.T) {
 		}
 		require.Len(t, deleted, 1)
 		assert.Equal(t, true, deleted[0]["addition"])
-		assert.Equal(t, map[string]any{"secrets": float64(1), "variables": float64(1)}, deleted[0]["counts"])
+		assert.Equal(t, map[string]any{"secrets": float64(2), "variables": float64(1)}, deleted[0]["counts"])
 
 		// selected again, it starts with nothing
 		selectRepos(3, 5)
@@ -283,6 +301,6 @@ func TestEnvironmentAdditionCleanup(t *testing.T) {
 			}
 		}
 		require.NotNil(t, data)
-		assert.Equal(t, map[string]any{"secrets": float64(0), "variables": float64(0), "repo_secrets": float64(1), "repo_variables": float64(1)}, data["counts"])
+		assert.Equal(t, map[string]any{"secrets": float64(0), "variables": float64(0), "repo_secrets": float64(2), "repo_variables": float64(1)}, data["counts"])
 	})
 }
