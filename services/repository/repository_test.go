@@ -95,7 +95,8 @@ func TestConvertMirrorWaitsForSync(t *testing.T) {
 
 	_, endSync, err := repo_module.LockWriteWait(context.Background(), &repo_model.Repository{ID: repo.ID}) // as a sync holds it
 	require.NoError(t, err)
-	require.ErrorIs(t, ConvertMirrorToNormalRepo(t.Context(), repo), repo_module.ErrWriteBusy)
+	err = ConvertMirrorToNormalRepo(t.Context(), repo)
+	require.ErrorIs(t, err, repo_model.ErrSwitchingStorage{RepoID: repo.ID}, "answered as a busy repository: try again")
 	assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror, "still a mirror")
 	unittest.AssertExistsAndLoadBean(t, &repo_model.Mirror{RepoID: 5})
 	assert.Equal(t, actions_model.StatusWaiting, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: run.ID}).Status)
@@ -126,4 +127,25 @@ func TestConvertMirrorCancelFails(t *testing.T) {
 	require.NoError(t, ConvertMirrorToNormalRepo(t.Context(), repo))
 	assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror)
 	assert.Equal(t, actions_model.StatusCancelled, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: run.ID}).Status)
+}
+
+// While a storage move keeps the repository read-only, it stays a mirror.
+func TestConvertMirrorReadOnlyMove(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5})
+	run := &actions_model.ActionRun{RepoID: repo.ID, OwnerID: repo.OwnerID, Index: 9005, WorkflowID: "sync.yml", TriggerUserID: repo.OwnerID, Ref: "refs/heads/master", Status: actions_model.StatusWaiting}
+	require.NoError(t, db.Insert(t.Context(), run))
+	require.NoError(t, db.Insert(t.Context(), &actions_model.ActionRunJob{RunID: run.ID, RepoID: repo.ID, OwnerID: repo.OwnerID, Status: run.Status, Handle: "mirror-run-9005"}))
+	move := &repo_model.RepoMove{RepoID: repo.ID, Active: repo.ID, State: repo_model.RepoMoveCopying, ReadOnly: true}
+	require.NoError(t, db.Insert(t.Context(), move))
+
+	require.ErrorIs(t, ConvertMirrorToNormalRepo(t.Context(), repo), repo_model.ErrSwitchingStorage{RepoID: repo.ID, ReadOnly: true})
+	assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror, "still a mirror")
+	unittest.AssertExistsAndLoadBean(t, &repo_model.Mirror{RepoID: 5})
+	assert.Equal(t, actions_model.StatusWaiting, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: run.ID}).Status)
+
+	_, err := db.DeleteByID[repo_model.RepoMove](t.Context(), move.ID)
+	require.NoError(t, err)
+	require.NoError(t, ConvertMirrorToNormalRepo(t.Context(), unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5})))
+	assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror)
 }

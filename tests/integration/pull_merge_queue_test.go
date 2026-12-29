@@ -251,6 +251,27 @@ jobs:
 					assert.Equal(t, ea.TempCommitID, eb.BaseCommitID)
 					assert.Equal(t, eb.TempCommitID, ec.BaseCommitID)
 				}
+				// a copy of an older build, or of one that is being merged, changes nothing
+				left := func(t *testing.T, stale *pull_model.MergeQueueEntry) {
+					t.Helper()
+					before := runs(eb.TempCommitID)
+					notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, stale)
+					got := entry(b)
+					assert.Equal(t, pull_model.MergeQueueBuilding, got.Status)
+					assert.Equal(t, eb.TempCommitID, got.TempCommitID)
+					assert.Equal(t, before, runs(eb.TempCommitID))
+				}
+				older := *eb
+				older.BaseCommitID, older.TempCommitID = ec.TempCommitID, ea.TempCommitID
+				left(t, &older)
+				merging := *eb
+				merging.BaseCommitID = ec.TempCommitID
+				_, err := db.GetEngine(t.Context()).Exec("UPDATE merge_queue_entry SET merging_unix = 1 WHERE id = ?", eb.ID)
+				require.NoError(t, err)
+				left(t, &merging)
+				_, err = db.GetEngine(t.Context()).Exec("UPDATE merge_queue_entry SET merging_unix = 0 WHERE id = ?", eb.ID)
+				require.NoError(t, err)
+
 				onOther := *eb // not made on the entry ahead
 				onOther.BaseCommitID = ec.TempCommitID
 				rebuilt(t, &onOther, b)

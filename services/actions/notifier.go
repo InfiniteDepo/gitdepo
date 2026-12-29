@@ -746,8 +746,8 @@ func (n *actionsNotifier) MergeGroupChecksRequested(ctx context.Context, doer *u
 	if errors.Is(err, errMergeGroupChanged) {
 		// the queue builds the entry again, if it still has it
 		log.Info("No merge_group run for the build of merge queue entry %d in %-v: %v", entry.ID, repo, err)
-		if err := pull_model.ResetMergeQueueBuilds(ctx, []int64{entry.ID}); err != nil {
-			log.Error("ResetMergeQueueBuilds [entry: %d]: %v", entry.ID, err)
+		if _, err := pull_model.ResetMergeQueueBuild(ctx, entry.ID, entry.TempCommitID); err != nil {
+			log.Error("ResetMergeQueueBuild [entry: %d]: %v", entry.ID, err)
 		}
 		return
 	}

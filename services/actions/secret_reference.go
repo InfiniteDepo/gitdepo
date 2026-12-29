@@ -199,7 +199,8 @@ func (r *referenceRelease) runReleased(ctx context.Context) (bool, error) {
 			return false, err
 		}
 	}
-	if id := r.task.Job.AttemptTriggerUserID; id != 0 && id != run.TriggerUserID {
+	// a schedule's trigger user wasn't checked, so whoever ran it again is
+	if id := r.task.Job.AttemptTriggerUserID; id != 0 && (id != run.TriggerUserID || run.ScheduleID != 0) {
 		return canWriteCode(ctx, run.Repo, id)
 	}
 	return true, nil

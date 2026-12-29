@@ -135,10 +135,12 @@ func UpdateRepository(ctx context.Context, repo *repo_model.Repository, visibili
 }
 
 // ConvertMirrorToNormalRepo converts a mirror to a normal repo. It holds the write lock exclusively: a sync that is
-// running ends first (repo_module.ErrWriteBusy if it doesn't in time), so no run of the mirror starts afterwards.
+// running ends first (repo_model.ErrSwitchingStorage if it doesn't in time), so no run of the mirror starts afterwards.
 func ConvertMirrorToNormalRepo(ctx context.Context, repo *repo_model.Repository) (err error) {
 	ctx, release, err := repo_module.LockWriteExclusive(ctx, repo.ID)
-	if err != nil {
+	if errors.Is(err, repo_module.ErrWriteBusy) {
+		return repo_model.ErrSwitchingStorage{RepoID: repo.ID} // answered as "try again"
+	} else if err != nil {
 		return err
 	}
 	defer release()

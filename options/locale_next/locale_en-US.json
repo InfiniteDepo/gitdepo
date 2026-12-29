@@ -5597,7 +5597,6 @@
 	"actions.tests.history.commit": "Commit",
 	"actions.tests.history.duration": "Duration",
 	"actions.tests.history.time": "Time",
-	"repo.settings.convert_busy": "The mirror is being synchronized or changed right now. Try again when that has finished.",
 	"actions.secrets.reference.type": "Type",
 	"actions.secrets.reference.type.text": "Text: the secret's value",
 	"actions.secrets.reference.type.username_password": "Username and password",

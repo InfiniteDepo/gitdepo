@@ -274,6 +274,17 @@ func TestSecretReferences(t *testing.T) {
 		assert.Equal(t, "hunter2", get(t, 600, func(run *actions_model.ActionRun) {
 			run.TriggerUserID, run.TriggerEvent, run.ScheduleID = user_model.ActionsUserID, "schedule", 7
 		}), "a schedule")
+		// a schedule's run has no trigger user to check, so whoever runs it again always is
+		schedule := func(run *actions_model.ActionRun) {
+			run.TriggerUserID, run.TriggerEvent, run.ScheduleID = user_model.ActionsUserID, "schedule", 7
+		}
+		rerunBy = user_model.ActionsUserID
+		assert.Empty(t, get(t, 600, schedule), "a schedule run again with a job token")
+		rerunBy = 5
+		assert.Empty(t, get(t, 600, schedule), "a schedule run again by a user who can't write the code")
+		rerunBy = 4
+		assert.Equal(t, "hunter2", get(t, 600, schedule), "a schedule run again by a writer")
+		rerunBy = 0
 
 		// and never a run in a mirror
 		assert.Empty(t, get(t, 600, func(run *actions_model.ActionRun) { run.Repo.IsMirror = true }), "a push run in a pull mirror")

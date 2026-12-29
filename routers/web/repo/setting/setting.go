@@ -948,11 +948,7 @@ func SettingsPost(ctx *context.Context) {
 			return
 		}
 
-		if err := repo_service.ConvertMirrorToNormalRepo(ctx, ctx.Repo.Repository); errors.Is(err, repo_module.ErrWriteBusy) {
-			ctx.Flash.Error(ctx.Tr("repo.settings.convert_busy")) // a sync is running
-			ctx.Redirect(ctx.Repo.RepoLink + "/settings")
-			return
-		} else if err != nil {
+		if err := repo_service.ConvertMirrorToNormalRepo(ctx, ctx.Repo.Repository); err != nil {
 			ctx.ServerError("ConvertMirror", err)
 			return
 		}
