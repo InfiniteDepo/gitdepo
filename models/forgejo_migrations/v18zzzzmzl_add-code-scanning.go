@@ -16,7 +16,7 @@ func init() {
 	})
 }
 
-type v18zzzzlaAnalysis struct {
+type v18zzzzmzlAnalysis struct {
 	ID           int64              `xorm:"pk autoincr"`
 	RepoID       int64              `xorm:"INDEX(repo_key) NOT NULL"`
 	AnalysisKey  string             `xorm:"VARCHAR(64) INDEX(repo_key) NOT NULL"`
@@ -30,9 +30,9 @@ type v18zzzzlaAnalysis struct {
 	CreatedUnix  timeutil.TimeStamp `xorm:"created"`
 }
 
-func (v18zzzzlaAnalysis) TableName() string { return "code_scanning_analysis" }
+func (v18zzzzmzlAnalysis) TableName() string { return "code_scanning_analysis" }
 
-type v18zzzzlaAlert struct {
+type v18zzzzmzlAlert struct {
 	ID               int64              `xorm:"pk autoincr"`
 	RepoID           int64              `xorm:"UNIQUE(repo_finding) UNIQUE(repo_index) INDEX(repo_state) NOT NULL"`
 	Index            int64              `xorm:"UNIQUE(repo_index) NOT NULL"`
@@ -64,9 +64,9 @@ type v18zzzzlaAlert struct {
 	UpdatedUnix      timeutil.TimeStamp `xorm:"updated"`
 }
 
-func (v18zzzzlaAlert) TableName() string { return "code_scanning_alert" }
+func (v18zzzzmzlAlert) TableName() string { return "code_scanning_alert" }
 
-type v18zzzzlaInstance struct {
+type v18zzzzmzlInstance struct {
 	ID          int64              `xorm:"pk autoincr"`
 	AlertID     int64              `xorm:"UNIQUE(alert_key) NOT NULL"`
 	RepoID      int64              `xorm:"INDEX(repo_key_state) NOT NULL"`
@@ -78,15 +78,15 @@ type v18zzzzlaInstance struct {
 	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
 }
 
-func (v18zzzzlaInstance) TableName() string { return "code_scanning_alert_instance" }
+func (v18zzzzmzlInstance) TableName() string { return "code_scanning_alert_instance" }
 
-type v18zzzzlaAlertIndex struct {
+type v18zzzzmzlAlertIndex struct {
 	GroupID  int64 `xorm:"pk"`
 	MaxIndex int64 `xorm:"index"`
 }
 
-func (v18zzzzlaAlertIndex) TableName() string { return "code_scanning_alert_index" }
+func (v18zzzzmzlAlertIndex) TableName() string { return "code_scanning_alert_index" }
 
 func addCodeScanning(x *xorm.Engine) error {
-	return x.Sync(new(v18zzzzlaAnalysis), new(v18zzzzlaAlert), new(v18zzzzlaInstance), new(v18zzzzlaAlertIndex))
+	return x.Sync(new(v18zzzzmzlAnalysis), new(v18zzzzmzlAlert), new(v18zzzzmzlInstance), new(v18zzzzmzlAlertIndex))
 }
