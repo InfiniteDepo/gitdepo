@@ -235,6 +235,40 @@ func TestSecretReferences(t *testing.T) {
 		rerunBy = user_model.ActionsUserID
 		assert.Empty(t, get(t, 600, by(2, "push", "refs/heads/main")), "run again with a job token")
 		rerunBy = 0
+		// a user who can no longer sign in starts nothing that gets it, whatever rights the account still has
+		disable := func(t *testing.T, userID int64, col string, value bool) {
+			t.Helper()
+			_, err := db.GetEngine(ctx).Exec("UPDATE `user` SET "+col+" = ? WHERE id = ?", value, userID)
+			require.NoError(t, err)
+		}
+		for userID, name := range map[int64]string{4: "a writer", 1: "a site admin", 2: "the owner"} {
+			disable(t, userID, "is_active", false)
+			assert.Empty(t, get(t, 600, by(userID, "push", "refs/heads/main")), name+" who is deactivated")
+			disable(t, userID, "is_active", true)
+			disable(t, userID, "prohibit_login", true)
+			assert.Empty(t, get(t, 600, by(userID, "push", "refs/heads/main")), name+" who may not sign in")
+			disable(t, userID, "prohibit_login", false)
+			assert.Equal(t, "hunter2", get(t, 600, by(userID, "push", "refs/heads/main")), name)
+		}
+		// both users are checked: a writer's rerun of a run that a deactivated user started
+		disable(t, 2, "is_active", false)
+		rerunBy = 4
+		assert.Empty(t, get(t, 600, by(2, "push", "refs/heads/main")), "run again by a writer, started by a deactivated user")
+		disable(t, 2, "is_active", true)
+		assert.Equal(t, "hunter2", get(t, 600, by(2, "push", "refs/heads/main")))
+		rerunBy = 0
+		// an organization starts the runs of its deploy keys' pushes: it has no sign-in to lose
+		orgRepo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 3})
+		org := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: orgRepo.OwnerID})
+		require.True(t, org.IsOrganization())
+		disable(t, org.ID, "is_active", false)
+		ok, err := canWriteCode(ctx, orgRepo, org.ID)
+		require.NoError(t, err)
+		assert.True(t, ok, "the organization that owns the repository")
+		disable(t, org.ID, "is_active", true)
+		ok, err = canWriteCode(ctx, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 63}), org.ID)
+		require.NoError(t, err)
+		assert.False(t, ok, "an organization that doesn't own it")
 		// never a run a job token started; a schedule, which the Actions user starts by itself, is no such run
 		assert.Empty(t, get(t, 600, by(user_model.ActionsUserID, "workflow_dispatch", "refs/heads/main")), "started with a job token")
 		assert.Equal(t, "hunter2", get(t, 600, func(run *actions_model.ActionRun) {

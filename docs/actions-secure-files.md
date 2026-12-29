@@ -55,11 +55,11 @@ A Key Vault secret, of any type, is given only to the jobs it is ticked for: one
 
 Mirror repositories and refs other than branches, tags and same-repository pull requests get none, ticked or not:
 
-- a run in a mirror: a mirror's branches come from another server. When a mirror is made a normal repository, its runs that still wait are cancelled;
+- a run in a mirror: a mirror's branches come from another server. When a mirror is made a normal repository, the conversion waits for a running sync to end (and asks to try again if it takes long), and the mirror's runs that still wait are cancelled;
 - a pull request from a fork, or one made by pushing to `refs/for/…` (AGit), which anyone who can read the repository can open. A review of such a pull request runs as a run of that pull request: it waits for the same approval and gets no secrets;
 - a run of any other ref. The ref of a pull request, or a commit, counts only in a run of that pull request's own events (`pull_request`, `pull_request_target`, a review, a merged pull request that is closed);
 - a run started with a job token (a manual run a job starts, for example);
-- a run started by someone who can't write the code of the repository at the time the job starts: a comment or an issue by a reader, a tag or a release by someone who may only write releases, a run started by someone who has lost write access since. If a job is run again, whoever ran it again must be able to write the code too. Only a schedule skips this rule: no user starts it, and it runs the workflow file of the default branch.
+- a run started by someone who can't write the code of the repository at the time the job starts, or whose account is deactivated or may not sign in by then: a comment or an issue by a reader, a tag or a release by someone who may only write releases, a run started by someone who has lost write access since. If a job is run again, whoever ran it again must be able to write the code too. Only a schedule skips this rule: no user starts it, and it runs the workflow file of the default branch.
 
 Such a job gets an empty value (a download answers 403) and the usual line in its log.
 

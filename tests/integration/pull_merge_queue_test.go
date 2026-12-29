@@ -230,16 +230,33 @@ jobs:
 				gone := *eb
 				gone.ID = 1 << 40
 				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &gone)
+				assert.Equal(t, before+1, runs(eb.TempCommitID))
+				assert.Equal(t, pull_model.MergeQueueBuilding, entry(b).Status, "the queue's own entries are left alone")
+
+				// such an entry that the queue still has is built again, with the ones behind it
+				rebuilt := func(t *testing.T, changed *pull_model.MergeQueueEntry, pr *issues_model.PullRequest) {
+					t.Helper()
+					old := changed.TempCommitID
+					before := runs(old)
+					notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, changed)
+					assert.Equal(t, before, runs(old), "no run")
+					assert.Equal(t, pull_model.MergeQueueWaiting, entry(pr).Status)
+					settleMergeQueues(t)
+					ea, eb, ec = entry(a), entry(b), entry(c)
+					for _, e := range []*pull_model.MergeQueueEntry{ea, eb, ec} {
+						require.Equal(t, pull_model.MergeQueueBuilding, e.Status)
+						assert.Equal(t, 1, runs(e.TempCommitID), "the run of the new build")
+					}
+					assert.Equal(t, tip, ea.BaseCommitID)
+					assert.Equal(t, ea.TempCommitID, eb.BaseCommitID)
+					assert.Equal(t, eb.TempCommitID, ec.BaseCommitID)
+				}
 				onOther := *eb // not made on the entry ahead
 				onOther.BaseCommitID = ec.TempCommitID
-				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &onOther)
-				assert.Equal(t, before+1, runs(eb.TempCommitID))
-
-				before = runs(ea.TempCommitID)
+				rebuilt(t, &onOther, b)
 				offBranch := *ea // the first one, made on a commit the branch doesn't have
 				offBranch.BaseCommitID = eb.TempCommitID
-				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &offBranch)
-				assert.Equal(t, before, runs(ea.TempCommitID))
+				rebuilt(t, &offBranch, a)
 			})
 
 			t.Run("Queue API", func(t *testing.T) {

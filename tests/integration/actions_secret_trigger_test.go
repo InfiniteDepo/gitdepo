@@ -29,6 +29,7 @@ import (
 	pull_service "forgejo.org/services/pull"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
+	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
 
 	runnerv1 "code.forgejo.org/forgejo/actions-proto/runner/v1"
@@ -197,6 +198,44 @@ func TestActionsSecretReferenceTriggers(t *testing.T) {
 			assert.False(t, has, "no secret of the repository")
 			assert.True(t, run.IsForkPullRequest)
 			assert.Len(t, fake.Gets(), gets)
+		})
+
+		// the base branch of a closed pull request may be gone: a review still starts its run, from the reviewed commit
+		t.Run("a review of a closed pull request without its base branch", func(t *testing.T) {
+			defer tests.PrintCurrentTest(t)() // fails on an error in the log
+			fork := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{OwnerID: stranger.ID, Name: "trigger-fork"})
+			closed := func(t *testing.T, head *repo_model.Repository, poster *user_model.User, name string) *issues_model.PullRequest {
+				t.Helper()
+				base := "base-of-" + name
+				MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/%s/branches", repo.FullName()),
+					&api.CreateBranchRepoOption{BranchName: base, OldRefName: "main"}).AddTokenAuth(token2), http.StatusCreated)
+				pr := pull(t, repo, head, poster, name)
+				_, err := db.GetEngine(ctx).ID(pr.ID).Cols("base_branch").Update(&issues_model.PullRequest{BaseBranch: base})
+				require.NoError(t, err)
+				state := "closed"
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("/api/v1/repos/%s/pulls/%d", repo.FullName(), pr.Index),
+					&api.EditPullRequestOption{State: &state}).AddTokenAuth(token2), http.StatusCreated)
+				MakeRequest(t, NewRequest(t, "DELETE", fmt.Sprintf("/api/v1/repos/%s/branches/%s", repo.FullName(), base)).AddTokenAuth(token2), http.StatusNoContent)
+				return pr
+			}
+
+			pr := closed(t, repo, user2, "closed-own")
+			next(t, runner, "pull_request") // the run of closing it
+			review(t, repo, pr, writerToken, api.ReviewStateComment)
+			value, _, run, _ := next(t, runner, "pull_request_review")
+			assert.Equal(t, released, value)
+			assert.Equal(t, pr.ID, run.PullRequestID)
+
+			// one from a fork keeps its rules
+			pr = closed(t, fork, stranger, "closed-fork")
+			next(t, runner, "pull_request") // closed by a maintainer
+			review(t, repo, pr, readerToken, api.ReviewStateComment)
+			var forkRuns []*actions_model.ActionRun
+			require.NoError(t, db.GetEngine(ctx).Where("repo_id = ? AND pull_request_id = ? AND trigger_event = ?", repo.ID, pr.ID, "pull_request_review").Find(&forkRuns))
+			require.Len(t, forkRuns, 1)
+			assert.True(t, forkRuns[0].IsForkPullRequest)
+			assert.True(t, forkRuns[0].NeedApproval)
+			assert.Nil(t, runner.maybeFetchTask(t), "nothing runs before the approval")
 		})
 
 		t.Run("a comment", func(t *testing.T) {

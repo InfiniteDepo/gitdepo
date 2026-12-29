@@ -205,7 +205,7 @@ func (r *referenceRelease) runReleased(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// canWriteCode tells if the user userID, who is no job token, can write the code of repo.
+// canWriteCode tells if the user userID, who is no job token and can sign in, can write the code of repo.
 func canWriteCode(ctx context.Context, repo *repo_model.Repository, userID int64) (bool, error) {
 	if userID == user_model.ActionsUserID {
 		return false, nil
@@ -216,6 +216,10 @@ func canWriteCode(ctx context.Context, repo *repo_model.Repository, userID int64
 			return false, nil
 		}
 		return false, err
+	}
+	// an organization (it starts the runs of its deploy keys' pushes) has no sign-in to lose
+	if !user.IsOrganization() && (!user.IsActive || user.ProhibitLogin) {
+		return false, nil
 	}
 	perm, err := access_model.GetUserRepoPermission(ctx, repo, user)
 	return err == nil && perm.CanWrite(unit.TypeCode), err
