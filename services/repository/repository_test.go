@@ -4,8 +4,10 @@
 package repository
 
 import (
+	"fmt"
 	"testing"
 
+	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
@@ -53,4 +55,25 @@ func TestConvertMirrorToNormalRepo(t *testing.T) {
 	err = ConvertMirrorToNormalRepo(db.DefaultContext, repo)
 	require.NoError(t, err)
 	assert.False(t, repo.IsMirror)
+}
+
+// The runs that wait when a mirror becomes a normal repository were started by the mirror: they are cancelled.
+func TestConvertMirrorCancelsRuns(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := t.Context()
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5})
+	require.True(t, repo.IsMirror)
+	insert := func(status actions_model.Status, index int64) *actions_model.ActionRun {
+		run := &actions_model.ActionRun{RepoID: repo.ID, OwnerID: repo.OwnerID, Index: index, WorkflowID: "sync.yml", TriggerUserID: repo.OwnerID, Ref: "refs/heads/master", Status: status}
+		require.NoError(t, db.Insert(ctx, run))
+		require.NoError(t, db.Insert(ctx, &actions_model.ActionRunJob{RunID: run.ID, RepoID: repo.ID, OwnerID: repo.OwnerID, Status: status, Handle: fmt.Sprint("mirror-run-", index)}))
+		return run
+	}
+	waiting, done := insert(actions_model.StatusWaiting, 9001), insert(actions_model.StatusSuccess, 9002)
+
+	require.NoError(t, ConvertMirrorToNormalRepo(ctx, repo))
+	assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror)
+	assert.Equal(t, actions_model.StatusCancelled, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: waiting.ID}).Status)
+	assert.Equal(t, actions_model.StatusCancelled, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{RunID: waiting.ID}).Status)
+	assert.Equal(t, actions_model.StatusSuccess, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{ID: done.ID}).Status)
 }

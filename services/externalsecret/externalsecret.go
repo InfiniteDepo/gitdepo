@@ -54,7 +54,10 @@ var reasonText = map[string]string{
 }
 
 // Error is a failed resolution; its text is a fixed sentence for its Reason.
-type Error struct{ Reason string }
+type Error struct {
+	Reason   string
+	notAsked bool // it failed before the store was asked
+}
 
 func (e *Error) Error() string { return reasonText[e.Reason] }
 
@@ -75,6 +78,12 @@ func IsError(err error) bool { _, ok := errors.AsType[*Error](err); return ok }
 func Retryable(err error) bool {
 	e, ok := errors.AsType[*Error](err)
 	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout || e.Reason == ReasonCancelled)
+}
+
+// NotAsked tells if the resolution failed before its store was asked: while it waited for its turn.
+func NotAsked(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.notAsked
 }
 
 // MaxConcurrentPerOwner is how many references of one owner (organization or user) are read from a store at a time,
@@ -172,7 +181,7 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	deadline := time.Now().Add(RequestTimeout)
 	if !s.Deadline.IsZero() {
 		if !s.Deadline.After(time.Now()) {
-			return Resolved{}, fail(ReasonTimeout)
+			return Resolved{}, &Error{ReasonTimeout, true}
 		}
 		deadline = s.Deadline
 	}
@@ -182,11 +191,11 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	switch {
 	case ok:
 	case ctx.Err() == nil: // only the wait's own deadline: the owner's slots stayed taken
-		return Resolved{}, fail(ReasonBusy)
+		return Resolved{}, &Error{ReasonBusy, true}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return Resolved{}, fail(ReasonTimeout)
+		return Resolved{}, &Error{ReasonTimeout, true}
 	default: // the request or the job ended
-		return Resolved{}, fail(ReasonCancelled)
+		return Resolved{}, &Error{ReasonCancelled, true}
 	}
 	defer release()
 	if d := time.Now().Add(RequestTimeout); d.Before(deadline) {

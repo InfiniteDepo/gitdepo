@@ -107,8 +107,11 @@ func referenceFileForTask(ctx context.Context, task *actions_model.ActionTask, n
 	if err != nil {
 		return nil, nil, err
 	}
-	r, err := externalsecret.NewSession().Resolve(ctx, sec)
-	done(externalsecret.Retryable(err))
+	var r externalsecret.Resolved
+	func() {
+		defer func() { done(externalsecret.NotAsked(err)) }() // also when the lookup panics
+		r, err = externalsecret.NewSession().Resolve(ctx, sec)
+	}()
 	recordResolution(context.WithoutCancel(ctx), task, sec, r.Version, err)
 	if err != nil {
 		return nil, nil, err
@@ -145,7 +148,7 @@ const referenceDownloadsIdle = 24 * time.Hour
 
 // referenceDownload waits until no other lookup of the task runs, or ctx is done, and then counts one more lookup of
 // the reference secretID for the task (ErrTooManyReferenceDownloads past the limit); done ends the lookup, and takes
-// it off the count again if refund (it failed in a way that can pass when it is tried again).
+// it off the count again if refund (it failed before the store was asked).
 func referenceDownload(ctx context.Context, taskID, secretID int64) (done func(refund bool), err error) {
 	referenceDownloadsMu.Lock()
 	now := time.Now()

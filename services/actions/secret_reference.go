@@ -14,7 +14,11 @@ import (
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
+	access_model "forgejo.org/models/perm/access"
+	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
+	"forgejo.org/models/unit"
+	user_model "forgejo.org/models/user"
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
@@ -115,52 +119,58 @@ func resolveSecretReferences(ctx context.Context, task *actions_model.ActionTask
 }
 
 // NotReleasedNotice is the line in the log of a job that got an empty value for secret references: so many of its
-// repository, its project and its organization (or user). Like every line about a reference, it names none: a log can
-// be public, now or later. It sends the reader to the table that shows the job's cells, which repository admins see.
-func NotReleasedNotice(repo, project, org int) string {
+// repository, its project and its owner (an organization or a user). Like every line about a reference, it names
+// none: a log can be public, now or later. It sends the reader to the table that shows the job's cells, which
+// repository admins see.
+func NotReleasedNotice(repo, project, owner int) string {
 	var levels []string
 	for _, l := range []struct {
 		name string
 		n    int
-	}{{"repository", repo}, {"project", project}, {"organization", org}} {
+	}{{"repository", repo}, {"project", project}, {"owner", owner}} {
 		if l.n > 0 {
 			levels = append(levels, fmt.Sprintf("%s: %d", l.name, l.n))
 		}
 	}
 	return fmt.Sprintf("Key vault secrets not released to this job: %d (%s). Their values are empty: they are not ticked for this job, "+
-		"or the run is of a mirror, a pull request from a fork or a ref that is no branch, tag or pull request, which never get them. "+
+		"or the run is one that never gets them: of a mirror, of a pull request from a fork, of a ref that is no branch, tag or pull request, "+
+		"or started with a job token or by someone who can't write the repository's code. "+
 		`The job's unticked cells show in the repository's Settings > Actions > Secrets, "Key Vault access": `+
-		"a repository admin ticks a repository secret, an organization owner a project or organization secret.",
-		repo+project+org, strings.Join(levels, ", "))
+		"a repository admin ticks a repository secret, the repository's owner (an owner of its organization) a project or owner secret.",
+		repo+project+owner, strings.Join(levels, ", "))
 }
 
-var levelNames = map[string]string{"repo": "a repository", "project": "a project", "org": "an organization"}
+var levelNames = map[string]string{"repo": "a repository secret", "project": "a project secret", "org": "a secret of the repository's owner"}
 
 // resolveFailure is the log line of a job whose reference of level could not be read: the n-th of those it asked for.
 func resolveFailure(n int, level string, err error) string {
-	return fmt.Sprintf("Key vault secret %d of this job, %s secret, could not be read: %v. "+
+	return fmt.Sprintf("Key vault secret %d of this job, %s, could not be read: %v. "+
 		`The job's ticked cells in the repository's Settings > Actions > Secrets, "Key Vault access", show the secrets it reads.`, n, levelNames[level], err)
 }
 
 // referenceRelease decides whether the secret references are released to the job of a task: a reference needs a tick
 // (secret_model.ReferenceTick) for the job's workflow file and job ID in the run's repository, whatever the run's
 // branch, tag or event is; a job of a reusable workflow follows the job that calls it. So whoever can write to the
-// repository can run a ticked job with a workflow file of their own. Only a run of a branch, a tag or a pull
-// request of the repository itself gets one (none from a fork, which an AGit pull request counts as, and no other
-// ref), and never a run in a mirror.
+// repository can run a ticked job with a workflow file of their own. The run itself must be one that gets them
+// (runReleased).
 type referenceRelease struct {
 	task *actions_model.ActionTask
 	job  *actions_model.ActionRunJob // the job that decides
+	run  *bool                       // what runReleased answered
 }
 
 func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secret) (bool, error) {
-	run := r.task.Job.Run
-	if run.IsForkPullRequest || !releasableRun(run) {
+	if r.run == nil {
+		ok, err := r.runReleased(ctx)
+		if err != nil {
+			return false, err
+		}
+		r.run = &ok
+	}
+	if !*r.run {
 		return false, nil
 	}
-	if err := run.LoadRepo(ctx); err != nil || run.Repo.IsMirror {
-		return false, err
-	}
+	run := r.task.Job.Run
 	if r.job == nil {
 		job, err := callerJob(ctx, r.task.Job)
 		if err != nil {
@@ -172,16 +182,63 @@ func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secre
 	return tick != nil, err
 }
 
+// runReleased tells if the run of the task is one that can get a reference: not in a mirror, not of a pull request
+// from a fork (which an AGit one counts as), of a ref releasableRun accepts, and started (and, if the job was run
+// again, restarted) by a user who can write the code of the repository now, so never with a job token. Only a
+// schedule skips the last rule: no user starts it, and it runs the workflow file of the default branch.
+func (r *referenceRelease) runReleased(ctx context.Context) (bool, error) {
+	run := r.task.Job.Run
+	if run.IsForkPullRequest || !releasableRun(run) {
+		return false, nil
+	}
+	if err := run.LoadRepo(ctx); err != nil || run.Repo.IsMirror {
+		return false, err
+	}
+	if run.ScheduleID == 0 {
+		if ok, err := canWriteCode(ctx, run.Repo, run.TriggerUserID); err != nil || !ok {
+			return false, err
+		}
+	}
+	if id := r.task.Job.AttemptTriggerUserID; id != 0 && id != run.TriggerUserID {
+		return canWriteCode(ctx, run.Repo, id)
+	}
+	return true, nil
+}
+
+// canWriteCode tells if the user userID, who is no job token, can write the code of repo.
+func canWriteCode(ctx context.Context, repo *repo_model.Repository, userID int64) (bool, error) {
+	if userID == user_model.ActionsUserID {
+		return false, nil
+	}
+	user, err := user_model.GetPossibleUserByID(ctx, userID)
+	if err != nil {
+		if user_model.IsErrUserNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	perm, err := access_model.GetUserRepoPermission(ctx, repo, user)
+	return err == nil && perm.CanWrite(unit.TypeCode), err
+}
+
 var pullHeadRef = regexp.MustCompile(`^refs/pull/[0-9]+/head$`)
 
-// releasableRun tells if the ref of run is one whose runs can get a reference: a branch, a tag, or the head of a pull
-// request in a run of that pull request (the caller refuses one from a fork).
+// releasableRun tells if the ref of run is one whose runs can get a reference: a branch, a tag, or, in a run of an
+// event of a pull request (the caller refuses one from a fork), its head or a commit (a review, a merged one that is
+// closed).
 func releasableRun(run *actions_model.ActionRun) bool {
 	if ref := git.RefName(run.Ref); ref.IsBranch() || ref.IsTag() {
 		return true
 	}
-	return pullHeadRef.MatchString(run.Ref) && run.PullRequestID != 0 &&
-		(run.TriggerEvent == actions_module.GithubEventPullRequest || run.TriggerEvent == actions_module.GithubEventPullRequestTarget)
+	if _, err := git.NewIDFromString(run.Ref); run.PullRequestID == 0 || err != nil && !pullHeadRef.MatchString(run.Ref) {
+		return false
+	}
+	switch run.TriggerEvent {
+	case actions_module.GithubEventPullRequest, actions_module.GithubEventPullRequestTarget,
+		actions_module.GithubEventPullRequestReview, actions_module.GithubEventPullRequestReviewComment:
+		return true
+	}
+	return false
 }
 
 // callerJob returns the job of the run's own workflow file that job belongs to: itself, or the job that calls the

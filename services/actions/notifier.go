@@ -5,6 +5,8 @@ package actions
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 
 	actions_model "forgejo.org/models/actions"
@@ -17,6 +19,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
@@ -487,7 +490,9 @@ func (n *actionsNotifier) PullRequestReview(ctx context.Context, pr *issues_mode
 				Type:    string(reviewHookType),
 				Content: review.Content,
 			},
-		}).Notify(ctx)
+		}).
+		WithPullRequest(pr).
+		Notify(ctx)
 }
 
 func (n *actionsNotifier) PullRequestReviewRequest(ctx context.Context, doer *user_model.User, issue *issues_model.Issue, reviewer *user_model.User, isRequest bool, comment *issues_model.Comment) {
@@ -738,6 +743,11 @@ func (n *actionsNotifier) MergeGroupChecksRequested(ctx context.Context, doer *u
 		return
 	}
 	fork, err := mergeGroupForkPull(ctx, repo, entry)
+	if errors.Is(err, errMergeGroupChanged) {
+		// the queue builds the entry again, if it still has it
+		log.Info("No merge_group run for the build of merge queue entry %d in %-v: %v", entry.ID, repo, err)
+		return
+	}
 	if err != nil {
 		log.Error("mergeGroupForkPull [entry: %d]: %v", entry.ID, err)
 		return
@@ -754,14 +764,39 @@ func (n *actionsNotifier) MergeGroupChecksRequested(ctx context.Context, doer *u
 	input.Notify(ctx)
 }
 
+var errMergeGroupChanged = errors.New("the merge queue no longer holds the build as it was made")
+
 // mergeGroupForkPull returns a fork pull request whose code is in the build of entry (it and the entries ahead of it),
-// one whose poster isn't trusted with Actions first; nil if there is none.
+// one whose poster isn't trusted with Actions first; nil if there is none. It returns errMergeGroupChanged if the
+// pull requests of the build can't be told: the entry is no longer in the queue, or the builds ahead of it are not the
+// ones it was made on, down to a commit of the branch.
 func mergeGroupForkPull(ctx context.Context, repo *repo_model.Repository, entry *pull_model.MergeQueueEntry) (*issues_model.PullRequest, error) {
 	entries, err := pull_model.FindMergeQueue(ctx, repo.ID, entry.BaseBranch)
 	if err != nil {
 		return nil, err
 	}
-	var fork *issues_model.PullRequest
+	i := slices.IndexFunc(entries, func(e *pull_model.MergeQueueEntry) bool { return e.ID == entry.ID })
+	if i < 0 {
+		return nil, errMergeGroupChanged
+	}
+	entries = entries[:i+1]
+	entries[i] = entry // as the queue just built it
+	for j, e := range entries {
+		if j > 0 && e.BaseCommitID != entries[j-1].TempCommitID {
+			return nil, errMergeGroupChanged
+		}
+	}
+	gitRepo, closer, err := gitrepo.RepositoryFromContextOrOpen(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	defer closer.Close()
+	if onBranch, err := gitRepo.IsCommitInBranch(entries[0].BaseCommitID, entry.BaseBranch); err != nil {
+		return nil, err
+	} else if !onBranch {
+		return nil, errMergeGroupChanged
+	}
+	var trusted *issues_model.PullRequest
 	for _, e := range entries {
 		pr, err := issues_model.GetPullRequestByID(ctx, e.PullID)
 		if err != nil {
@@ -775,15 +810,12 @@ func mergeGroupForkPull(ctx context.Context, repo *repo_model.Repository, entry 
 			if !trust.IsTrusted() {
 				return pr, nil
 			}
-			if fork == nil {
-				fork = pr
+			if trusted == nil {
+				trusted = pr
 			}
 		}
-		if e.ID == entry.ID {
-			break
-		}
 	}
-	return fork, nil
+	return trusted, nil
 }
 
 func (n *actionsNotifier) PullRequestSynchronized(ctx context.Context, doer *user_model.User, pr *issues_model.PullRequest) {

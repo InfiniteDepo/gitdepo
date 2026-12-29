@@ -65,6 +65,18 @@ func TestPerOwnerCap(t *testing.T) {
 		assert.Len(t, fake.Gets(), cap(errs))
 	})
 
+	t.Run("a store that was asked and didn't answer in time was asked", func(t *testing.T) {
+		defer test.MockVariableValue(&externalsecret.RequestTimeout, 20*time.Millisecond)()
+		fake.SetDelay(200 * time.Millisecond)
+		defer fake.SetDelay(0)
+		_, err := externalsecret.NewSession().Resolve(ctx, s)
+		requireReason(t, err, externalsecret.ReasonTimeout)
+		assert.True(t, externalsecret.Retryable(err))
+		assert.False(t, externalsecret.NotAsked(err))
+		assert.False(t, externalsecret.NotAsked(nil))
+		assert.False(t, externalsecret.NotAsked(assert.AnError))
+	})
+
 	defer test.MockVariableValue(&externalsecret.MaxConcurrentPerOwner, 1)()
 	gets := len(fake.Gets())
 	release, ok := externalsecret.AcquireOwner(ctx, 2)
@@ -76,6 +88,7 @@ func TestPerOwnerCap(t *testing.T) {
 		_, err := session.Resolve(ctx, s)
 		requireReason(t, err, externalsecret.ReasonBusy)
 		assert.True(t, externalsecret.Retryable(err))
+		assert.True(t, externalsecret.NotAsked(err))
 		assert.Contains(t, err.Error(), "run the job again")
 
 		// a request that ends while it waits was not held up by the owner's other jobs: it is not "busy"
@@ -84,11 +97,13 @@ func TestPerOwnerCap(t *testing.T) {
 		_, err = externalsecret.NewSession().Resolve(cctx, s)
 		requireReason(t, err, externalsecret.ReasonCancelled)
 		assert.True(t, externalsecret.Retryable(err))
+		assert.True(t, externalsecret.NotAsked(err))
 		assert.NotContains(t, err.Error(), "too many")
 		dctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer cancel()
 		_, err = externalsecret.NewSession().Resolve(dctx, s)
 		requireReason(t, err, externalsecret.ReasonTimeout)
+		assert.True(t, externalsecret.NotAsked(err), "it timed out before the store was asked")
 
 		// and a request that is given up stops waiting
 		cctx, cancel = context.WithCancel(ctx)

@@ -15,8 +15,11 @@ import (
 	audit_model "forgejo.org/models/audit"
 	auth_model "forgejo.org/models/auth"
 	"forgejo.org/models/db"
+	perm_model "forgejo.org/models/perm"
+	access_model "forgejo.org/models/perm/access"
 	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
+	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
 	actions_module "forgejo.org/modules/actions"
@@ -55,6 +58,10 @@ func TestSecretReferences(t *testing.T) {
 
 	// the fixture runs have no ref: they are runs of a branch
 	_, err = db.GetEngine(ctx).Exec("UPDATE action_run SET ref = 'refs/heads/main' WHERE repo_id = 63 AND (ref IS NULL OR ref = '')")
+	require.NoError(t, err)
+	// the fixture repository has no code, and none of its runs names who started it: the repository's owner did
+	require.NoError(t, db.Insert(ctx, &repo_model.RepoUnit{RepoID: 63, Type: unit.TypeCode}))
+	_, err = db.GetEngine(ctx).Exec("UPDATE action_run SET trigger_user_id = 2 WHERE repo_id = 63")
 	require.NoError(t, err)
 
 	// tick ticks secret for the workflow file of the fixture runs and a job without an ID (jobs 600 and 611)
@@ -133,7 +140,7 @@ func TestSecretReferences(t *testing.T) {
 		assert.Empty(t, fake.Gets(), "the store is not asked")
 		log := logOf(t, task)
 		assert.Equal(t, NotReleasedNotice(0, 0, 1)+"\n", log)
-		assert.Contains(t, log, "not released to this job: 1 (organization: 1).")
+		assert.Contains(t, log, "not released to this job: 1 (owner: 1).")
 		assert.Contains(t, log, `Settings > Actions > Secrets, "Key Vault access"`)
 		assert.NotContains(t, log, "audit log", "a repository admin can't read it")
 		assert.NotContains(t, log, "DB")
@@ -143,8 +150,10 @@ func TestSecretReferences(t *testing.T) {
 	refTick := tick(t, ref.ID)
 
 	t.Run("Release rule", func(t *testing.T) {
+		var rerunBy int64 // who started the attempt of the job, if it is a rerun
 		get := func(t *testing.T, jobID int64, change ...func(*actions_model.ActionRun)) string {
 			job := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRunJob{ID: jobID})
+			job.AttemptTriggerUserID = rerunBy
 			require.NoError(t, job.LoadRun(ctx))
 			require.NoError(t, job.Run.LoadRepo(ctx))
 			for _, f := range change {
@@ -157,7 +166,7 @@ func TestSecretReferences(t *testing.T) {
 			require.Empty(t, msg)
 			if secrets["DB"] == "" {
 				assert.Len(t, fake.Gets(), gets, "the store is not asked")
-				if len(change) > 0 { // (a pull request from a fork gets no secrets at all, and so no notice)
+				if _, has := secrets["DB"]; has { // (a pull_request run from a fork gets no secrets at all, and so no notice)
 					assert.Equal(t, NotReleasedNotice(0, 0, 1)+"\n", logOf(t, task))
 				}
 			}
@@ -188,6 +197,50 @@ func TestSecretReferences(t *testing.T) {
 		for _, r := range []string{"refs/pull/1/merge", "refs/pull/x/head", "refs/pull/1/head/x", "refs/pull//head", "refs/pull-requests/1/from"} {
 			assert.Empty(t, get(t, 600, pull("pull_request", r, 5, false)), r)
 		}
+		// a pull request event of the repository itself whose ref is a commit: a merged one that is closed, a review
+		const sha = "0123456789abcdef0123456789abcdef01234567"
+		assert.Equal(t, "hunter2", get(t, 600, pull("pull_request", sha, 5, false)), "a merged pull request")
+		assert.Equal(t, "hunter2", get(t, 600, pull("pull_request_target", sha+sha[:24], 5, false)), "a SHA-256 commit")
+		for _, event := range []string{"pull_request_review", "pull_request_review_comment"} {
+			assert.Equal(t, "hunter2", get(t, 600, pull(event, sha, 5, false)), event)
+			assert.Equal(t, "hunter2", get(t, 600, pull(event, "refs/pull/1/head", 5, false)), event)
+			assert.Empty(t, get(t, 600, pull(event, sha, 5, true)), "a review of a pull request from a fork")
+			assert.Empty(t, get(t, 600, pull(event, sha, 0, false)), "a run without its pull request")
+		}
+		assert.Empty(t, get(t, 600, pull("push", sha, 5, false)), "a commit as the ref of another event")
+		assert.Empty(t, get(t, 600, pull("pull_request", sha[:39], 5, false)), "no full commit ID")
+		assert.Empty(t, get(t, 600, pull("pull_request", sha[:39]+"g", 5, false)))
+
+		// whoever started the run must be able to write the code of the repository now
+		by := func(userID int64, event, ref string) func(*actions_model.ActionRun) {
+			return func(run *actions_model.ActionRun) { run.TriggerUserID, run.TriggerEvent, run.Ref = userID, event, ref }
+		}
+		assert.Equal(t, "hunter2", get(t, 600, by(1, "push", "refs/heads/main")), "a site admin")
+		assert.Empty(t, get(t, 600, by(4, "release", "refs/tags/v1")), "a tag by a user who can't write the code")
+		assert.Empty(t, get(t, 600, by(4, "issue_comment", "refs/heads/main")), "a comment by a reader")
+		assert.Empty(t, get(t, 600, by(user_model.GhostUserID, "push", "refs/heads/main")))
+		assert.Empty(t, get(t, 600, by(0, "push", "refs/heads/main")))
+		assert.Empty(t, get(t, 600, by(99999, "push", "refs/heads/main")), "a user who is gone")
+		require.NoError(t, db.Insert(ctx, &repo_model.Collaboration{RepoID: 63, UserID: 4, Mode: perm_model.AccessModeRead}))
+		assert.Empty(t, get(t, 600, by(4, "push", "refs/heads/main")), "a collaborator who reads")
+		_, err := db.GetEngine(ctx).Exec("UPDATE collaboration SET mode = ? WHERE repo_id = 63 AND user_id = 4", perm_model.AccessModeWrite)
+		require.NoError(t, err)
+		require.NoError(t, access_model.RecalculateUserAccess(ctx, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 63}), 4))
+		assert.Equal(t, "hunter2", get(t, 600, by(4, "push", "refs/heads/main")), "a collaborator who writes")
+		// and so must whoever ran the job again
+		rerunBy = 4
+		assert.Equal(t, "hunter2", get(t, 600))
+		rerunBy = 5
+		assert.Empty(t, get(t, 600, by(2, "push", "refs/heads/main")), "run again by a user who can't write the code")
+		rerunBy = user_model.ActionsUserID
+		assert.Empty(t, get(t, 600, by(2, "push", "refs/heads/main")), "run again with a job token")
+		rerunBy = 0
+		// never a run a job token started; a schedule, which the Actions user starts by itself, is no such run
+		assert.Empty(t, get(t, 600, by(user_model.ActionsUserID, "workflow_dispatch", "refs/heads/main")), "started with a job token")
+		assert.Equal(t, "hunter2", get(t, 600, func(run *actions_model.ActionRun) {
+			run.TriggerUserID, run.TriggerEvent, run.ScheduleID = user_model.ActionsUserID, "schedule", 7
+		}), "a schedule")
+
 		// and never a run in a mirror
 		assert.Empty(t, get(t, 600, func(run *actions_model.ActionRun) { run.Repo.IsMirror = true }), "a push run in a pull mirror")
 
@@ -196,7 +249,7 @@ func TestSecretReferences(t *testing.T) {
 		assert.Empty(t, get(t, 604))
 
 		// a tick for another job of the same file doesn't count
-		_, err := db.GetEngine(ctx).ID(refTick.ID).Cols("job_id").Update(&secret_model.ReferenceTick{JobID: "other"})
+		_, err = db.GetEngine(ctx).ID(refTick.ID).Cols("job_id").Update(&secret_model.ReferenceTick{JobID: "other"})
 		require.NoError(t, err)
 		assert.Empty(t, get(t, 600), "another job's tick")
 		_, err = db.GetEngine(ctx).Exec("UPDATE secret_reference_tick SET job_id = '' WHERE id = ?", refTick.ID)
@@ -226,9 +279,29 @@ func TestSecretReferences(t *testing.T) {
 		_, _, err = referenceFileForTask(ctx, task, "cert")
 		require.ErrorIs(t, err, ErrReferenceNotReleased)
 		assert.Len(t, fake.Gets(), gets)
+		task.Job.Run.Repo.IsMirror = false
+
+		// a lookup that panics doesn't keep the task's next download waiting
+		conn := unittest.AssertExistsAndLoadBean(t, &secret_model.AzureConnection{ID: c.ID})
+		setClientSecret := func(v string) {
+			_, err := db.GetEngine(ctx).ID(c.ID).Cols("client_secret").Update(&secret_model.AzureConnection{ClientSecret: v})
+			require.NoError(t, err)
+		}
+		setClientSecret("") // it signs in with an assertion
+		defer setClientSecret(conn.ClientSecret)
+		func() {
+			defer test.MockVariableValue(&externalsecret.SignAssertion, func(map[string]any) (string, error) { panic("no key") })()
+			assert.Panics(t, func() { _, _, _ = referenceFileForTask(ctx, task, "cert") })
+		}()
+		setClientSecret(conn.ClientSecret)
+		wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		_, content, err = referenceFileForTask(wctx, task, "cert")
+		require.NoError(t, err)
+		assert.Equal(t, "PEM", string(content))
 	})
 
-	t.Run("A download the store was too slow or too busy for is not counted", func(t *testing.T) {
+	t.Run("Only a download that did not reach the store is not counted", func(t *testing.T) {
 		cert, err := secret_model.InsertSecretReference(ctx, 2, 0, 0, 0, "SLOW_CERT", &secret_model.Reference{
 			Provider: secret_model.ProviderAzureKeyVault, ConnectionID: c.ID, Vault: vault, Name: "db-slow-cert", Type: secret_model.TypeFile,
 		})
@@ -239,23 +312,44 @@ func TestSecretReferences(t *testing.T) {
 		task := taskOf(t, readsDB)
 		task.ID = 9100
 
+		// the owner's one slot is taken by another job for a while: the downloads wait for it in vain
+		func() {
+			defer test.MockVariableValue(&externalsecret.MaxConcurrentPerOwner, 1)()
+			fake.SetDelay(time.Second)
+			defer fake.SetDelay(0)
+			held := make(chan error, 1)
+			go func() {
+				_, err := externalsecret.NewSession().Resolve(ctx, ref)
+				held <- err
+			}()
+			time.Sleep(200 * time.Millisecond)
+			gets := len(fake.Gets())
+			func() {
+				defer test.MockVariableValue(&externalsecret.RequestTimeout, 20*time.Millisecond)()
+				for range MaxReferenceDownloadsPerTask + 1 {
+					_, _, err := referenceFileForTask(ctx, task, "slow_cert")
+					require.Equal(t, externalsecret.ReasonBusy, externalsecret.Reason(err), "%v", err)
+				}
+			}()
+			require.NoError(t, <-held)
+			assert.Len(t, fake.Gets(), gets+1, "only the other job reached the store")
+		}()
+
+		// a store that was asked and was too slow, or refused, is counted
 		func() {
 			defer test.MockVariableValue(&externalsecret.RequestTimeout, 20*time.Millisecond)()
 			fake.SetDelay(200 * time.Millisecond)
 			defer fake.SetDelay(0)
-			for range MaxReferenceDownloadsPerTask + 1 {
+			for range MaxReferenceDownloadsPerTask - 1 {
 				_, _, err := referenceFileForTask(ctx, task, "slow_cert")
-				require.True(t, externalsecret.Retryable(err), "%v", err)
+				require.Equal(t, externalsecret.ReasonTimeout, externalsecret.Reason(err), "%v", err)
 			}
 		}()
-		// a failure that would only repeat is counted
 		fake.SetStatus(http.StatusForbidden)
 		defer fake.SetStatus(0)
-		for range MaxReferenceDownloadsPerTask {
-			_, _, err := referenceFileForTask(ctx, task, "slow_cert")
-			require.True(t, externalsecret.IsError(err), "%v", err)
-			require.False(t, externalsecret.Retryable(err))
-		}
+		_, _, err = referenceFileForTask(ctx, task, "slow_cert")
+		require.True(t, externalsecret.IsError(err), "%v", err)
+		require.False(t, externalsecret.Retryable(err))
 		_, _, err = referenceFileForTask(ctx, task, "slow_cert")
 		require.ErrorIs(t, err, ErrTooManyReferenceDownloads)
 	})
@@ -402,14 +496,14 @@ __metadata:
 	t.Run("The references of a fetch request share a time budget", func(t *testing.T) {
 		defer test.MockVariableValue(&ResolveBudget, 0)()
 		_, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, a secret of the repository's owner, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 
 		// a request's deadline is set once: a later task of the same request gets what is left of it, not a new one
 		rctx := WithResolveDeadline(ctx)
 		ResolveBudget = time.Hour
 		assert.True(t, ResolveDeadlinePassed(WithResolveDeadline(rctx)))
 		_, msg = resolveSecretReferences(rctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
-		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, a secret of the repository's owner, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 		assert.False(t, ResolveDeadlinePassed(WithResolveDeadline(ctx)))
 	})
 
@@ -417,7 +511,7 @@ __metadata:
 		require.NoError(t, secret_model.DeleteGrant(ctx, g.ID))
 		secrets, msg := resolveSecretReferences(ctx, taskOf(t, "jobs:\n  j:\n    steps:\n      - run: echo ${{ secrets.DB }}\n"))
 		assert.Nil(t, secrets)
-		assert.Equal(t, "Key vault secret 1 of this job, an organization secret, could not be read: no grant allows this reference here (it may have been revoked). The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
+		assert.Equal(t, "Key vault secret 1 of this job, a secret of the repository's owner, could not be read: no grant allows this reference here (it may have been revoked). The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads.", msg)
 		assert.NotContains(t, msg, "DB", "the log of a private repository names no secret either: it can be made public")
 		entries := resolutions(t, audit_model.ResultFailure)
 		require.NotEmpty(t, entries)
@@ -433,7 +527,7 @@ func TestFailTaskForSecretAfterCancel(t *testing.T) {
 	task.LogFilename, task.LogSize, task.LogLength, task.LogIndexes = "fail-after-cancel.log", 0, 0, nil // the fixture's log file doesn't exist
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.NoError(t, failTaskForSecret(ctx, task, "Key vault secret 1 of this job, an organization secret, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads."))
+	require.NoError(t, failTaskForSecret(ctx, task, "Key vault secret 1 of this job, a secret of the repository's owner, could not be read: the store did not answer in time. The job's ticked cells in the repository's Settings > Actions > Secrets, \"Key Vault access\", show the secrets it reads."))
 	task = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionTask{ID: 47})
 	assert.Equal(t, actions_model.StatusFailure, task.Status)
 	assert.EqualValues(t, 1, task.LogLength)

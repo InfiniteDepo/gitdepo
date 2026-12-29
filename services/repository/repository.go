@@ -137,7 +137,7 @@ func UpdateRepository(ctx context.Context, repo *repo_model.Repository, visibili
 // ConvertMirrorToNormalRepo converts a mirror to a normal repo
 func ConvertMirrorToNormalRepo(ctx context.Context, repo *repo_model.Repository) (err error) {
 	// the remote is removed from the git config: a storage switch waits, and the location is read once held
-	return repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
+	if err := repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
 		repo.IsMirror = false
 
 		if _, err := CleanUpMigrateInfo(ctx, repo); err != nil {
@@ -145,7 +145,11 @@ func ConvertMirrorToNormalRepo(ctx context.Context, repo *repo_model.Repository)
 		}
 
 		return repo_model.DeleteMirrorByRepoID(ctx, repo.ID)
-	})
+	}); err != nil {
+		return err
+	}
+	// the runs that still wait were started by the mirror, with what it mirrored
+	return cancelPendingRuns(ctx, repo)
 }
 
 // LinkedRepository returns the linked repo if any

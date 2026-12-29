@@ -30,6 +30,7 @@ import (
 	webhook_module "forgejo.org/modules/webhook"
 	"forgejo.org/services/forms"
 	"forgejo.org/services/mergequeue"
+	notify_service "forgejo.org/services/notify"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
@@ -213,6 +214,32 @@ jobs:
 				run := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{RepoID: repo.ID, CommitSHA: ea.TempCommitID})
 				assert.Equal(t, webhook_module.HookEventMergeGroup, run.Event)
 				assert.Equal(t, git.BranchPrefix+ea.TempBranch(), run.Ref)
+			})
+
+			// a build whose pull requests can't be told (the queue changed since it was made) starts no run
+			t.Run("merge_group run of a build the queue no longer holds", func(t *testing.T) {
+				runs := func(sha string) int {
+					n, err := db.GetEngine(t.Context()).Where("repo_id = ? AND commit_sha = ?", repo.ID, sha).Count(&actions_model.ActionRun{})
+					require.NoError(t, err)
+					return int(n)
+				}
+				before := runs(eb.TempCommitID)
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, eb)
+				require.Equal(t, before+1, runs(eb.TempCommitID), "a build as the queue holds it")
+
+				gone := *eb
+				gone.ID = 1 << 40
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &gone)
+				onOther := *eb // not made on the entry ahead
+				onOther.BaseCommitID = ec.TempCommitID
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &onOther)
+				assert.Equal(t, before+1, runs(eb.TempCommitID))
+
+				before = runs(ea.TempCommitID)
+				offBranch := *ea // the first one, made on a commit the branch doesn't have
+				offBranch.BaseCommitID = eb.TempCommitID
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &offBranch)
+				assert.Equal(t, before, runs(ea.TempCommitID))
 			})
 
 			t.Run("Queue API", func(t *testing.T) {
