@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
+	"time"
 
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
@@ -440,26 +442,54 @@ func CreateCodeCommentKnownReviewID(ctx context.Context, doer *user_model.User, 
 // ErrReviewCommit is the refusal of a review that names a commit which is not one of its pull request.
 var ErrReviewCommit = util.NewInvalidArgumentErrorf("the commit is not one of the pull request")
 
-// ReviewCommit returns the full ID of the commit a review of pr names: the head for an empty commitID, else a commit
-// in the history of the head (the head itself or an earlier commit of the pull request). Anything else is refused
-// with ErrReviewCommit. gitRepo is the base repository.
+// ReviewCommitTimeout bounds the check that a review's commit is one of its pull request.
+var ReviewCommitTimeout = 30 * time.Second
+
+// reviewCommitPattern is a commit ID, full or abbreviated.
+var reviewCommitPattern = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+
+// ReviewCommit returns the full ID of the commit a review of pr names: the head for an empty commitID or "HEAD", else
+// a commit in the history of the head (the head itself or an earlier commit of the pull request), by its full or
+// abbreviated ID. Anything else is refused with ErrReviewCommit, as is a pull request without a head. A check that
+// fails or takes too long refuses the review as busy, to be tried again. gitRepo is the base repository.
 func ReviewCommit(ctx context.Context, gitRepo *git.Repository, pr *issues_model.PullRequest, commitID string) (string, error) {
 	head, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
-	if err != nil {
+	if git.IsErrNotExist(err) {
+		return "", ErrReviewCommit
+	} else if err != nil {
 		return "", err
 	}
-	return reviewCommit(ctx, gitRepo, head, commitID)
+	return reviewCommit(ctx, gitRepo, pr.BaseRepoID, head, commitID)
 }
 
-func reviewCommit(ctx context.Context, gitRepo *git.Repository, head, commitID string) (string, error) {
-	if commitID == "" || commitID == head {
+func reviewCommit(ctx context.Context, gitRepo *git.Repository, repoID int64, head, commitID string) (string, error) {
+	if commitID == "" || commitID == "HEAD" || commitID == head {
 		return head, nil
 	}
 	// only a commit ID: a name (a branch, another pull request's ref) is no commit of the pull request
-	if _, err := git.NewIDFromString(commitID); err != nil || !isAncestor(ctx, gitRepo.Path, commitID, head) {
+	if !reviewCommitPattern.MatchString(commitID) {
 		return "", ErrReviewCommit
 	}
-	return commitID, nil
+	commit, err := gitRepo.GetCommit(commitID)
+	if git.IsErrNotExist(err) {
+		return "", ErrReviewCommit
+	} else if err != nil {
+		log.Error("GetCommit %s in %s: %v", commitID, gitRepo.Path, err)
+		return "", repo_model.ErrSwitchingStorage{RepoID: repoID}
+	}
+	id := commit.ID.String()
+	if id == head {
+		return head, nil
+	}
+	_, _, runErr := git.NewCommand(ctx, "merge-base", "--is-ancestor").AddDynamicArguments(id, head).
+		RunStdString(&git.RunOpts{Dir: gitRepo.Path, Timeout: ReviewCommitTimeout})
+	if runErr == nil {
+		return id, nil
+	} else if git.IsErrorExitCode(runErr, 1) {
+		return "", ErrReviewCommit
+	}
+	log.Error("merge-base --is-ancestor %s %s in %s: %v", id, head, gitRepo.Path, runErr)
+	return "", repo_model.ErrSwitchingStorage{RepoID: repoID}
 }
 
 // SubmitReview creates a review out of the existing pending review or creates a new one if no pending review exist
@@ -488,7 +518,7 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	if err != nil {
 		return nil, nil, err
 	}
-	if commitID, err = reviewCommit(ctx, gitRepo, headCommitID, commitID); err != nil {
+	if commitID, err = reviewCommit(ctx, gitRepo, pr.BaseRepoID, headCommitID, commitID); err != nil {
 		return nil, nil, err
 	}
 	if len(votes) > 0 {

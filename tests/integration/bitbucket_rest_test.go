@@ -1929,6 +1929,19 @@ func TestBitbucketREST(t *testing.T) {
 				errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "Where?", "anchor": anchor}, http.StatusBadRequest))
 			}
 
+			// while the pull request has no pull ref, a line comment is refused: the server has no error
+			pullRef := "refs/pull/" + id + "/head"
+			pullHead, _, runErr := git.NewCommand(ctx, "rev-parse").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
+			_, _, runErr = git.NewCommand(ctx, "update-ref", "--no-deref", "-d").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
+			_, exception = errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{
+				"text": "No head", "anchor": map[string]any{"path": "topic.txt", "line": 1},
+			}, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			_, _, runErr = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pullRef, strings.TrimSpace(pullHead)).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
+
 			// a new line comment would submit the doer's pending review: refused, while a reply leaves it pending
 			index, err := strconv.ParseInt(id, 10, 64)
 			require.NoError(t, err)

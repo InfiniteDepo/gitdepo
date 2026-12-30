@@ -4,11 +4,13 @@
 package integration
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"forgejo.org/models/db"
 	issues_model "forgejo.org/models/issues"
 	"forgejo.org/models/perm"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	secret_model "forgejo.org/models/secret"
 	unit_model "forgejo.org/models/unit"
@@ -26,13 +29,16 @@ import (
 	actions_module "forgejo.org/modules/actions"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/ratelimit"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
 	actions_service "forgejo.org/services/actions"
 	app_context "forgejo.org/services/context"
 	"forgejo.org/services/externalsecret/externalsecrettest"
 	pull_service "forgejo.org/services/pull"
+	release_service "forgejo.org/services/release"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
 	"forgejo.org/tests/forgery"
@@ -172,6 +178,45 @@ jobs:
 			}), http.StatusOK)
 			unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: own.IssueID, CommitID: head, Content: "no commit named"})
 		})
+
+		t.Run("HEAD, an upper-case and a short commit ID are stored as the full ID", func(t *testing.T) {
+			for content, commit := range map[string]string{"by HEAD": "HEAD", "in upper case": strings.ToUpper(head), "short head": head[:10]} {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiLink, map[string]any{
+					"event": "COMMENT", "body": content, "commit_id": commit,
+				}).AddTokenAuth(token), http.StatusOK)
+				review := unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: own.IssueID, Content: content})
+				assert.Equal(t, head, review.CommitID)
+				assert.False(t, review.Stale)
+			}
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", webLink+"/submit", map[string]string{
+				"commit_id": "HEAD", "content": "web by HEAD", "type": "comment",
+			}), http.StatusOK)
+			assert.Nil(t, session.GetCookie(app_context.CookieNameFlash))
+			unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: own.IssueID, CommitID: head, Content: "web by HEAD"})
+
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiLink, map[string]any{
+				"event": "COMMENT", "body": "short first", "commit_id": strings.ToUpper(first[:10]),
+			}).AddTokenAuth(token), http.StatusOK)
+			unittest.AssertExistsAndLoadBean(t, &issues_model.Review{IssueID: own.IssueID, CommitID: first, Content: "short first"})
+
+			// a short ID of another pull request's commit is no more one of this pull request than the full one
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiLink, map[string]any{
+				"event": "COMMENT", "body": "short foreign", "commit_id": foreign[:10],
+			}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+		})
+
+		t.Run("a check that can't finish asks to try again", func(t *testing.T) {
+			defer test.MockVariableValue(&pull_service.ReviewCommitTimeout, time.Nanosecond)()
+			before := reviews()
+			resp := MakeRequest(t, NewRequestWithJSON(t, "POST", apiLink, map[string]any{
+				"event": "COMMENT", "body": "no time", "commit_id": first,
+			}).AddTokenAuth(token), http.StatusServiceUnavailable)
+			assert.NotEmpty(t, resp.Header().Get("Retry-After"))
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", webLink+"/submit", map[string]string{
+				"commit_id": first, "content": "no time", "type": "comment",
+			}), http.StatusServiceUnavailable)
+			assert.Equal(t, before, reviews())
+		})
 	})
 }
 
@@ -308,6 +353,75 @@ func TestActionsHardeningTagTarget(t *testing.T) {
 			}
 		})
 
+		t.Run("the target is checked outside a transaction, a branch or a tag by name without a search", func(t *testing.T) {
+			searches, inTransaction := 0, false
+			search := release_service.SearchTagTarget
+			defer test.MockVariableValue(&release_service.SearchTagTarget, func(ctx context.Context, repoPath, commitID string) (string, error) {
+				searches++
+				inTransaction = inTransaction || db.InTransaction(ctx)
+				return search(ctx, repoPath, commitID)
+			})()
+			create := func(target string) {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: name(), Target: target}).AddTokenAuth(token), http.StatusCreated)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: name(), Target: target}).AddTokenAuth(token), http.StatusCreated)
+				tag := name()
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": tag, "tag_target": target, "title": tag}), http.StatusSeeOther)
+			}
+			for _, target := range []string{"main", "refs/heads/main", "base-tag", "refs/tags/base-tag"} {
+				create(target)
+			}
+			// the tag API resolves its target to a commit ID first, so it searches; the release routes don't
+			assert.Equal(t, 4, searches)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": name(), "tag_target": "main", "tag_only": "1"}), http.StatusSeeOther)
+			assert.Equal(t, 4, searches)
+			create(old)
+			assert.Equal(t, 7, searches)
+			assert.False(t, inTransaction)
+		})
+
+		t.Run("a search that can't finish asks to try again", func(t *testing.T) {
+			defer test.MockVariableValue(&release_service.SearchTagTarget, func(context.Context, string, string) (string, error) {
+				return "", context.DeadlineExceeded
+			})()
+			for _, target := range []string{old, foreign} {
+				tag := name()
+				resp := MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: tag, Target: target}).AddTokenAuth(token), http.StatusServiceUnavailable)
+				assert.NotEmpty(t, resp.Header().Get("Retry-After"))
+				noTag(t, tag)
+				tag = name()
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: tag, Target: target}).AddTokenAuth(token), http.StatusServiceUnavailable)
+				noTag(t, tag)
+				tag = name()
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": tag, "tag_target": target, "title": tag}), http.StatusServiceUnavailable)
+				noTag(t, tag)
+				tag = name()
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/branches/_new/commit/"+target, map[string]string{"new_branch_name": tag, "create_tag": "true"}), http.StatusServiceUnavailable)
+				noTag(t, tag)
+			}
+		})
+
+		t.Run("creating tags and releases is heavy work", func(t *testing.T) {
+			mockRateLimit(t, map[string]setting.RateLimitClass{
+				ratelimit.Heavy: {AuthenticatedRate: slow, AuthenticatedBurst: 1, AnonymousRate: slow, AnonymousBurst: 1},
+			}, "")
+			for i, send := range []func(status int){
+				func(status int) {
+					MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: name(), Target: "main"}).AddTokenAuth(token), status)
+				},
+				func(status int) {
+					MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: name(), Target: "main"}).AddTokenAuth(token), status)
+				},
+				func(status int) {
+					tag := name()
+					session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": tag, "tag_target": "main", "title": tag}), status)
+				},
+			} {
+				ratelimit.ResetForTest()
+				send([]int{http.StatusCreated, http.StatusCreated, http.StatusSeeOther}[i])
+				send(http.StatusTooManyRequests)
+			}
+		})
+
 		t.Run("web tag from a commit, branch or tag page", func(t *testing.T) {
 			link := repo.Link() + "/branches/_new/"
 			tag := name()
@@ -319,6 +433,111 @@ func TestActionsHardeningTagTarget(t *testing.T) {
 				session.MakeRequest(t, NewRequestWithValues(t, "POST", link+from, map[string]string{"new_branch_name": tag, "create_tag": "true"}), http.StatusSeeOther)
 				tagged(t, tag, commit)
 			}
+		})
+	})
+}
+
+// The merge queue's build branches hold pull request content: no tag, release or manual run is made from them, and
+// only the queue's own event runs on them.
+func TestActionsHardeningMergeQueueBranches(t *testing.T) {
+	onApplicationRun(t, func(t *testing.T, u *url.URL) {
+		repo := forgery.CreateRepository(t, nil, &forgery.CreateRepositoryOptions{Files: forgery.FilesInit{}})
+		forgery.EnableRepoUnits(t, repo, unit_model.TypeCode, unit_model.TypePullRequests, unit_model.TypeReleases)
+		forgery.EnableRepoUnit(t, repo, unit_model.TypeActions, nil)
+		owner := repo.Owner
+		session := loginUser(t, owner.Name)
+		token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+		workflow := func(name, on string) *files_service.ChangeRepoFile {
+			return &files_service.ChangeRepoFile{Operation: "create", TreePath: ".forgejo/workflows/" + name, ContentReader: strings.NewReader(on + `
+jobs:
+  test:
+    runs-on: docker
+    steps:
+      - run: true
+`)}
+		}
+		_, err := files_service.ChangeRepoFiles(t.Context(), repo, owner, &files_service.ChangeRepoFilesOptions{
+			Files: []*files_service.ChangeRepoFile{
+				workflow("queue.yml", "on:\n  merge_group:\n    types: [checks_requested]"),
+				workflow("any.yml", "on: [push, create, delete, workflow_dispatch]"),
+			},
+		})
+		require.NoError(t, err)
+		session.MakeRequest(t, NewRequestWithValues(t, "POST", fmt.Sprintf("/%s/settings/branches/edit", repo.FullName()), map[string]string{
+			"rule_name": "main", "enable_push": "all", "enable_status_check": "true", "status_check_contexts": "ci", "require_merge_queue": "true",
+		}), http.StatusSeeOther)
+
+		_, err = files_service.ChangeRepoFiles(t.Context(), repo, owner, &files_service.ChangeRepoFilesOptions{
+			OldBranch: "main", NewBranch: "topic",
+			Files: []*files_service.ChangeRepoFile{{Operation: "create", TreePath: "topic.txt", ContentReader: strings.NewReader("topic")}},
+		})
+		require.NoError(t, err)
+		testPullCreate(t, session, owner.Name, repo.Name, true, "main", "topic", "topic")
+		pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{BaseRepoID: repo.ID, HeadBranch: "topic"})
+		gitRepo, err := gitrepo.OpenRepository(t.Context(), repo)
+		require.NoError(t, err)
+		defer gitRepo.Close()
+		head, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
+		require.NoError(t, err)
+		setStatus(t, APITestContext{Session: session, Token: token, Username: owner.Name, Reponame: repo.Name}, head, api.CommitStatusSuccess)
+		testPullMergeForm(t, session, http.StatusOK, owner.Name, repo.Name, strconv.FormatInt(pr.Index, 10), optionsPullMerge{"do": "merge"})
+		settleMergeQueues(t)
+
+		entry, err := pull_model.GetMergeQueueEntryByPullID(t.Context(), pr.ID)
+		require.NoError(t, err)
+		build := entry.TempBranch()
+		buildCommit, err := gitRepo.GetBranchCommitID(build)
+		require.NoError(t, err)
+		runs := func(t *testing.T, event string) []*actions_model.ActionRun {
+			t.Helper()
+			var found []*actions_model.ActionRun
+			require.NoError(t, db.GetEngine(t.Context()).Where("repo_id = ? AND trigger_event = ?", repo.ID, event).Find(&found))
+			return found
+		}
+
+		t.Run("only the queue's event runs on a build branch", func(t *testing.T) {
+			var onBuild []*actions_model.ActionRun
+			require.NoError(t, db.GetEngine(t.Context()).Where("repo_id = ?", repo.ID).Find(&onBuild))
+			queued := 0
+			for _, run := range onBuild {
+				if run.Ref == git.BranchPrefix+build || run.CommitSHA == buildCommit {
+					assert.Equal(t, "merge_group", run.TriggerEvent)
+					queued++
+				}
+			}
+			assert.Equal(t, 1, queued)
+		})
+
+		t.Run("no tag or release from a build branch or its commit", func(t *testing.T) {
+			for i, target := range []string{buildCommit, build, git.BranchPrefix + build} {
+				tag := fmt.Sprintf("from-build-%d", i)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: tag, Target: target}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: tag, Target: target}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+				resp := session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": tag, "tag_target": target, "title": tag}), http.StatusOK)
+				assert.Contains(t, resp.Body.String(), "must be a branch, a tag")
+				assert.False(t, gitRepo.IsTagExist(tag))
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: "from-topic", Target: "topic"}).AddTokenAuth(token), http.StatusCreated)
+		})
+
+		t.Run("no manual run on a build branch", func(t *testing.T) {
+			dispatches := len(runs(t, "workflow_dispatch"))
+			webDispatch := func(ref string) string {
+				session.SetCookie(&http.Cookie{Name: app_context.CookieNameFlash, Value: "", MaxAge: -1})
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/actions/manual", map[string]string{"ref": ref, "workflow": "any.yml"}), http.StatusSeeOther)
+				return bwFlash(session)
+			}
+			for _, ref := range []string{build, git.BranchPrefix + build, "heads/" + build} {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/actions/workflows/any.yml/dispatches",
+					&api.DispatchWorkflowOption{Ref: ref}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+				assert.Contains(t, webDispatch(ref), "error")
+			}
+			assert.Len(t, runs(t, "workflow_dispatch"), dispatches)
+
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/actions/workflows/any.yml/dispatches",
+				&api.DispatchWorkflowOption{Ref: "topic"}).AddTokenAuth(token), http.StatusNoContent)
+			assert.NotContains(t, webDispatch("topic"), "error")
+			assert.Len(t, runs(t, "workflow_dispatch"), dispatches+2)
 		})
 	})
 }

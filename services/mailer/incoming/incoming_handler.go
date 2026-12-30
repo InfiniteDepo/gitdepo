@@ -137,10 +137,10 @@ func (h *ReplyHandler) Handle(ctx context.Context, content *MailContent, doer *u
 				return fmt.Errorf("LoadPullRequest failed: %w", err)
 			}
 			repo, err := gitrepo.OpenRepository(ctx, issue.Repo)
-			defer repo.Close()
 			if err != nil {
 				return fmt.Errorf("OpenRepository failed: %w", err)
 			}
+			defer repo.Close()
 			afterCommitID, err := repo.GetRefCommitID(issue.PullRequest.GetGitRefName())
 			if err != nil {
 				return fmt.Errorf("GetRefCommitID failed: %w", err)

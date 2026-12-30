@@ -14,6 +14,7 @@ import (
 	actions_model "forgejo.org/models/actions"
 	"forgejo.org/models/perm"
 	"forgejo.org/models/perm/access"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/user"
@@ -282,6 +283,10 @@ func resolveDispatchRef(gitRepo *git.Repository, name string) (ref, commitID str
 		return "", "", ErrDispatchRefNotAllowed
 	}
 	for _, candidate := range candidates {
+		// the merge queue's build branches hold pull request content that nobody pushed to a branch
+		if branch, ok := strings.CutPrefix(candidate, git.BranchPrefix); ok && pull_model.IsMergeQueueBranch(branch) {
+			return "", "", ErrDispatchRefNotAllowed
+		}
 		// one exact call: the commit is the one of this ref, never of another that git would resolve the name to
 		id, ok, err := gitRepo.GetExactRefCommitID(candidate)
 		if err != nil {
