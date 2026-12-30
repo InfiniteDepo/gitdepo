@@ -38,7 +38,7 @@ func TestRenderConversation(t *testing.T) {
 	repo, err := git.OpenRepository(t.Context(), pr.HeadRepo.RepoPath())
 	defer repo.Close()
 	require.NoError(t, err)
-	prHeadCommitID, err := repo.GetBranchCommitID(pr.HeadBranch)
+	prHeadCommitID, err := repo.GetRefCommitID(pr.GetGitRefName())
 	require.NoError(t, err)
 
 	run := func(name string, cb func(t *testing.T, ctx *context.Context, resp *httptest.ResponseRecorder)) {

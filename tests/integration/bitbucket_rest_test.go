@@ -884,6 +884,15 @@ func TestBitbucketREST(t *testing.T) {
 		_, exception := errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v4", "startPoint": "nope"}, http.StatusNotFound))
 		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
 
+		// a start point must be on a branch or a tag
+		elsewhere, _, err := git.NewCommand(ctx, "commit-tree", "-m", "on no branch").AddDynamicArguments(head.ID.String() + "^{tree}").
+			RunStdString(&git.RunOpts{Dir: repo3.RepoPath(), Env: append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")})
+		require.NoError(t, err)
+		elsewhere = strings.TrimSpace(elsewhere)
+		require.NoError(t, git.NewCommand(ctx, "update-ref", "refs/pull/99/head").AddDynamicArguments(elsewhere).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v5", "startPoint": elsewhere}, http.StatusBadRequest))
+		get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v5", http.StatusNotFound)
+
 		// protected tags refuse create and delete
 		send(t, "POST", writer, tags, map[string]any{"name": "locked-1"}, http.StatusOK)
 		require.NoError(t, git_model.InsertProtectedTag(ctx, &git_model.ProtectedTag{RepoID: repo3.ID, NamePattern: "locked-*"}))

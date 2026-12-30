@@ -589,6 +589,12 @@ func NewReleasePost(ctx *context.Context) {
 					return
 				}
 
+				if models.IsErrInvalidTagTarget(err) {
+					ctx.Flash.Error(ctx.Tr("repo.release.target_invalid"))
+					ctx.Redirect(ctx.Repo.RepoLink + "/src/" + ctx.Repo.BranchNameSubURL())
+					return
+				}
+
 				ctx.ServerError("releaseservice.CreateNewTag", err)
 				return
 			}
@@ -622,6 +628,8 @@ func NewReleasePost(ctx *context.Context) {
 				ctx.RenderWithErr(ctx.Tr("repo.release.tag_name_invalid"), tplReleaseNew, &form)
 			case models.IsErrProtectedTagName(err):
 				ctx.RenderWithErr(ctx.Tr("repo.release.tag_name_protected"), tplReleaseNew, &form)
+			case models.IsErrInvalidTagTarget(err):
+				ctx.RenderWithErr(ctx.Tr("repo.release.target_invalid"), tplReleaseNew, &form)
 			case repo_model.IsErrInvalidExternalURL(err):
 				ctx.RenderWithErr(ctx.Tr("repo.release.invalid_external_url", err.(repo_model.ErrInvalidExternalURL).ExternalURL), tplReleaseNew, &form)
 			default:
@@ -650,6 +658,8 @@ func NewReleasePost(ctx *context.Context) {
 			switch {
 			case repo_model.IsErrInvalidExternalURL(err):
 				ctx.RenderWithErr(ctx.Tr("repo.release.invalid_external_url", err.(repo_model.ErrInvalidExternalURL).ExternalURL), tplReleaseNew, &form)
+			case models.IsErrInvalidTagTarget(err):
+				ctx.RenderWithErr(ctx.Tr("repo.release.target_invalid"), tplReleaseNew, &form)
 			default:
 				ctx.ServerError("UpdateRelease", err)
 			}
@@ -852,6 +862,8 @@ func EditReleasePost(ctx *context.Context) {
 		switch {
 		case repo_model.IsErrInvalidExternalURL(err):
 			ctx.RenderWithErr(ctx.Tr("repo.release.invalid_external_url", err.(repo_model.ErrInvalidExternalURL).ExternalURL), tplReleaseNew, &form)
+		case models.IsErrInvalidTagTarget(err):
+			ctx.RenderWithErr(ctx.Tr("repo.release.target_invalid"), tplReleaseNew, &form)
 		default:
 			ctx.ServerError("UpdateRelease", err)
 		}

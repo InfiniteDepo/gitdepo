@@ -164,6 +164,14 @@ func CreateCodeComment(ctx context.Context, doer *user_model.User, gitRepo *git.
 	if err := checkCanReview(ctx, doer, issue); err != nil {
 		return nil, err
 	}
+	if latestCommitID != "" {
+		if err := issue.LoadPullRequest(ctx); err != nil {
+			return nil, err
+		}
+		if latestCommitID, err = ReviewCommit(ctx, gitRepo, issue.PullRequest, latestCommitID); err != nil {
+			return nil, err
+		}
+	}
 
 	// CreateCodeComment() is used for:
 	// - Single comments
@@ -429,6 +437,31 @@ func CreateCodeCommentKnownReviewID(ctx context.Context, doer *user_model.User, 
 	})
 }
 
+// ErrReviewCommit is the refusal of a review that names a commit which is not one of its pull request.
+var ErrReviewCommit = util.NewInvalidArgumentErrorf("the commit is not one of the pull request")
+
+// ReviewCommit returns the full ID of the commit a review of pr names: the head for an empty commitID, else a commit
+// in the history of the head (the head itself or an earlier commit of the pull request). Anything else is refused
+// with ErrReviewCommit. gitRepo is the base repository.
+func ReviewCommit(ctx context.Context, gitRepo *git.Repository, pr *issues_model.PullRequest, commitID string) (string, error) {
+	head, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
+	if err != nil {
+		return "", err
+	}
+	return reviewCommit(ctx, gitRepo, head, commitID)
+}
+
+func reviewCommit(ctx context.Context, gitRepo *git.Repository, head, commitID string) (string, error) {
+	if commitID == "" || commitID == head {
+		return head, nil
+	}
+	// only a commit ID: a name (a branch, another pull request's ref) is no commit of the pull request
+	if _, err := git.NewIDFromString(commitID); err != nil || !isAncestor(ctx, gitRepo.Path, commitID, head) {
+		return "", ErrReviewCommit
+	}
+	return commitID, nil
+}
+
 // SubmitReview creates a review out of the existing pending review or creates a new one if no pending review exist
 // labelVotes are the review label votes given with the review, by label ID (see issues_model.CheckReviewLabelVotes).
 func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repository, issue *issues_model.Issue, reviewType issues_model.ReviewType, content, commitID string, attachmentUUIDs []string, labelVotes ...map[int64]int) (*issues_model.Review, *issues_model.Comment, error) {
@@ -451,6 +484,13 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	}
 
 	pr := issue.PullRequest
+	headCommitID, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
+	if err != nil {
+		return nil, nil, err
+	}
+	if commitID, err = reviewCommit(ctx, gitRepo, headCommitID, commitID); err != nil {
+		return nil, nil, err
+	}
 	if len(votes) > 0 {
 		// a vote is for the commit the review names, which must be the head: a vote for another commit would count
 		// as if given for the head (or survive a reset on push)
@@ -464,11 +504,6 @@ func SubmitReview(ctx context.Context, doer *user_model.User, gitRepo *git.Repos
 	if reviewType != issues_model.ReviewTypeApprove && reviewType != issues_model.ReviewTypeReject {
 		stale = false
 	} else {
-		headCommitID, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
-		if err != nil {
-			return nil, nil, err
-		}
-
 		if headCommitID == commitID {
 			stale = false
 		} else {

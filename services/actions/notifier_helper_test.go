@@ -455,18 +455,26 @@ func TestActionsNotifier_ForgedWorkflowMetadata(t *testing.T) {
 	assert.Equal(t, actions_model.ErrorCodeJobParsingError, runs[0].PreExecutionErrorCode)
 }
 
-// A review runs as a run of its pull request: with the trust of the pull request, on the commit that was reviewed.
+// A review runs as a run of its pull request: with the trust of the pull request, on its head, whatever commit the
+// review names.
 func TestActionsNotifier_PullRequestReview(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
 	ctx := db.DefaultContext
 	reviewer := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
-	const sha = "0123456789abcdef0123456789abcdef01234567"
+	const reviewed = "0123456789abcdef0123456789abcdef01234567"
 
 	for prID, fork := range map[int64]bool{3: true, 2: false} {
 		pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: prID})
 		require.Equal(t, fork, pr.IsFromFork())
 		require.NoError(t, pr.LoadIssue(ctx))
 		require.NoError(t, pr.Issue.LoadRepo(ctx))
+		// the fixture repositories don't all have the pull request's ref
+		tip, err := git.GetFullCommitID(ctx, pr.Issue.Repo.RepoPath(), pr.Issue.Repo.DefaultBranch)
+		require.NoError(t, err)
+		require.NoError(t, git.NewCommand(ctx, "update-ref").AddDynamicArguments(pr.GetGitRefName(), tip).Run(&git.RunOpts{Dir: pr.Issue.Repo.RepoPath()}))
+		sha, err := issues_model.PullHeadCommitID(ctx, pr)
+		require.NoError(t, err)
+		require.Equal(t, tip, sha)
 		for _, reviewType := range []issues_model.ReviewType{issues_model.ReviewTypeApprove, issues_model.ReviewTypeComment, issues_model.ReviewTypeReject} {
 			var got *NotifyInput
 			func() {
@@ -474,7 +482,7 @@ func TestActionsNotifier_PullRequestReview(t *testing.T) {
 					got = input
 					return nil
 				})()
-				(&actionsNotifier{}).PullRequestReview(ctx, pr, &issues_model.Review{Type: reviewType, Reviewer: reviewer, Issue: pr.Issue, CommitID: sha}, nil, nil)
+				(&actionsNotifier{}).PullRequestReview(ctx, pr, &issues_model.Review{Type: reviewType, Reviewer: reviewer, Issue: pr.Issue, CommitID: reviewed}, nil, nil)
 			}()
 			require.NotNil(t, got)
 			assert.Same(t, pr, got.PullRequest)

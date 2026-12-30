@@ -478,8 +478,15 @@ func (n *actionsNotifier) PullRequestReview(ctx context.Context, pr *issues_mode
 		return
 	}
 
+	// the run is one of the pull request's head as it is now, whatever commit the review names
+	head, err := issues_model.PullHeadCommitID(ctx, pr)
+	if err != nil {
+		log.Error("PullHeadCommitID: %v", err)
+		return
+	}
+
 	NewNotifyInput(review.Issue.Repo, review.Reviewer, reviewHookType).
-		WithRef(review.CommitID).
+		WithRef(head).
 		WithPayload(&api.PullRequestPayload{
 			Action:      api.HookIssueReviewed,
 			Index:       review.Issue.Index,

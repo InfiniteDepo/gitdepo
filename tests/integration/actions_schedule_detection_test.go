@@ -128,7 +128,7 @@ jobs:
 				assert.Equal(t, testCase.workflowID, schedules[0].WorkflowID)
 				assert.Equal(t, testCase.workflowDirectory, schedules[0].WorkflowDirectory)
 				assert.Equal(t, "refs/heads/main", schedules[0].Ref)
-				assert.Equal(t, int64(-2), schedules[0].TriggerUserID)
+				assert.Equal(t, user2.ID, schedules[0].TriggerUserID, "the pusher")
 				assert.Equal(t, sha, schedules[0].CommitSHA)
 				assert.Equal(t, webhook_module.HookEventPush, schedules[0].Event)
 				assert.Equal(t, []byte(testCase.workflowContent), schedules[0].Content)

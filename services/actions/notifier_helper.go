@@ -86,7 +86,7 @@ func NewNotifyInput(repo *repo_model.Repository, doer *user_model.User, event we
 }
 
 func NewNotifyInputForSchedules(repo *repo_model.Repository) *NotifyInput {
-	// the doer here will be ignored as we force using action user when handling schedules
+	// no push, so no pusher: the schedules belong to the Actions user, like those of a push with a job token
 	return NewNotifyInput(repo, user_model.NewActionsUser(), webhook_module.HookEventSchedule)
 }
 
@@ -621,7 +621,7 @@ func handleSchedules(
 			OwnerID:           input.Repo.OwnerID,
 			WorkflowID:        dwf.EntryName,
 			WorkflowDirectory: dwf.EntryDirectory,
-			TriggerUserID:     user_model.ActionsUserID,
+			TriggerUserID:     input.Doer.ID, // the pusher: the schedule's runs are started in their name
 			Ref:               input.Ref.String(),
 			CommitSHA:         commit.ID.String(),
 			Event:             input.Event,

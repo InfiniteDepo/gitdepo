@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
@@ -87,6 +88,9 @@ func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Rel
 			if err != nil {
 				return false, err
 			}
+			if !onBranchOrTag(ctx, gitRepo, commit.ID.String()) {
+				return false, models.ErrInvalidTagTarget{Target: rel.Target}
+			}
 
 			if len(msg) > 0 {
 				if err = gitRepo.CreateAnnotatedTag(rel.TagName, msg, commit.ID.String()); err != nil {
@@ -133,6 +137,18 @@ func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Rel
 		rel.CreatedUnix = timeutil.TimeStampNow()
 	}
 	return created, nil
+}
+
+// onBranchOrTag tells if a branch or a tag of the repository contains the commit: what only another ref reaches (a
+// pull request's, for example) is no target for a new tag. An error or a search that takes too long counts as no.
+func onBranchOrTag(ctx context.Context, gitRepo *git.Repository, commitID string) bool {
+	out, _, err := git.NewCommand(ctx, "for-each-ref", "--count=1", "--format=%(refname)").AddOptionValues("--contains", commitID).
+		AddArguments("refs/heads", "refs/tags").RunStdString(&git.RunOpts{Dir: gitRepo.Path, Timeout: 30 * time.Second})
+	if err != nil {
+		log.Error("for-each-ref --contains %s in %s: %v", commitID, gitRepo.Path, err)
+		return false
+	}
+	return strings.TrimSpace(out) != ""
 }
 
 // notifyTagCreated notifies about the new tag of rel on commit.

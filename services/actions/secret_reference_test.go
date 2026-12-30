@@ -269,21 +269,27 @@ func TestSecretReferences(t *testing.T) {
 		ok, err = canWriteCode(ctx, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 63}), org.ID)
 		require.NoError(t, err)
 		assert.False(t, ok, "an organization that doesn't own it")
-		// never a run a job token started; a schedule, which the Actions user starts by itself, is no such run
+		// never a run a job token started
 		assert.Empty(t, get(t, 600, by(user_model.ActionsUserID, "workflow_dispatch", "refs/heads/main")), "started with a job token")
-		assert.Equal(t, "hunter2", get(t, 600, func(run *actions_model.ActionRun) {
-			run.TriggerUserID, run.TriggerEvent, run.ScheduleID = user_model.ActionsUserID, "schedule", 7
-		}), "a schedule")
-		// a schedule's run has no trigger user to check, so whoever runs it again always is
-		schedule := func(run *actions_model.ActionRun) {
-			run.TriggerUserID, run.TriggerEvent, run.ScheduleID = user_model.ActionsUserID, "schedule", 7
+		// a schedule's run is started by whoever pushed the default branch last: the same rule applies to them
+		schedule := func(pusher int64) func(run *actions_model.ActionRun) {
+			return func(run *actions_model.ActionRun) {
+				run.TriggerUserID, run.TriggerEvent, run.ScheduleID = pusher, "schedule", 7
+			}
 		}
+		assert.Equal(t, "hunter2", get(t, 600, schedule(2)), "a schedule of a writer's push")
+		assert.Empty(t, get(t, 600, schedule(user_model.ActionsUserID)), "a schedule of a push with a job token, or made without a push")
+		assert.Empty(t, get(t, 600, schedule(5)), "a schedule of a push by a user who can't write the code now")
+		disable(t, 2, "is_active", false)
+		assert.Empty(t, get(t, 600, schedule(2)), "a schedule of a push by a deactivated user")
+		disable(t, 2, "is_active", true)
 		rerunBy = user_model.ActionsUserID
-		assert.Empty(t, get(t, 600, schedule), "a schedule run again with a job token")
+		assert.Empty(t, get(t, 600, schedule(2)), "a schedule run again with a job token")
 		rerunBy = 5
-		assert.Empty(t, get(t, 600, schedule), "a schedule run again by a user who can't write the code")
+		assert.Empty(t, get(t, 600, schedule(2)), "a schedule run again by a user who can't write the code")
 		rerunBy = 4
-		assert.Equal(t, "hunter2", get(t, 600, schedule), "a schedule run again by a writer")
+		assert.Equal(t, "hunter2", get(t, 600, schedule(2)), "a schedule run again by a writer")
+		assert.Empty(t, get(t, 600, schedule(user_model.ActionsUserID)), "a schedule of a push with a job token, run again by a writer")
 		rerunBy = 0
 
 		// and never a run in a mirror

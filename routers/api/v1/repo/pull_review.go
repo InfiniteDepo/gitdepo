@@ -509,22 +509,20 @@ func CreatePullReview(ctx *context.APIContext) {
 		return
 	}
 
-	// if CommitID is empty, set it as lastCommitID
-	if opts.CommitID == "" {
-		gitRepo, closer, err := gitrepo.RepositoryFromContextOrOpen(ctx, pr.Issue.Repo)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "git.OpenRepository", err)
-			return
+	// an empty CommitID is the head; any other must be a commit of the pull request
+	gitRepo, closer, err := gitrepo.RepositoryFromContextOrOpen(ctx, pr.Issue.Repo)
+	if err != nil {
+		ctx.Error(http.StatusInternalServerError, "git.OpenRepository", err)
+		return
+	}
+	defer closer.Close()
+	if opts.CommitID, err = pull_service.ReviewCommit(ctx, gitRepo, pr, opts.CommitID); err != nil {
+		if errors.Is(err, util.ErrInvalidArgument) {
+			ctx.Error(http.StatusUnprocessableEntity, "ReviewCommit", err)
+		} else {
+			ctx.Error(http.StatusInternalServerError, "ReviewCommit", err)
 		}
-		defer closer.Close()
-
-		headCommitID, err := gitRepo.GetRefCommitID(pr.GetGitRefName())
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "GetRefCommitID", err)
-			return
-		}
-
-		opts.CommitID = headCommitID
+		return
 	}
 
 	// create review comments

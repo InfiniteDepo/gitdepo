@@ -130,7 +130,7 @@ func TestDashboardReviewWorkflows(t *testing.T) {
 
 		pr := createPullRequest(t, user, repo, "testing", "My very first PR!")
 
-		review, _, err := pull_service.SubmitReview(t.Context(), user, gitRepo, pr.Issue, issues.ReviewTypeReject, "This isn't good enough!", "HEAD", []string{})
+		review, _, err := pull_service.SubmitReview(t.Context(), user, gitRepo, pr.Issue, issues.ReviewTypeReject, "This isn't good enough!", "", []string{})
 		require.NoError(t, err)
 
 		_, err = pull_service.DismissReview(t.Context(), review.ID, repo.ID, "Come on, give the newbie a break!", user, true, true)

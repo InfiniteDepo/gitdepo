@@ -311,6 +311,9 @@ func CreateTag(ctx *context.APIContext) {
 	case models.IsErrInvalidTagName(err):
 		ctx.Error(http.StatusBadRequest, "", fmt.Sprintf("'%s' is not a valid tag name.", name))
 		return
+	case models.IsErrInvalidTagTarget(err):
+		ctx.Error(http.StatusBadRequest, "", "The start point must be a branch, a tag or a commit of one.")
+		return
 	default:
 		serverError(ctx, "CreateNewTag", err)
 		return
