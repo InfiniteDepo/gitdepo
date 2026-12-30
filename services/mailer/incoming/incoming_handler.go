@@ -148,7 +148,7 @@ func (h *ReplyHandler) Handle(ctx context.Context, content *MailContent, doer *u
 			_, err = pull_service.CreateCodeComment(
 				ctx,
 				doer,
-				nil,
+				repo,
 				issue,
 				comment.Line,
 				comment.ExtraLinesCount, // inherit the parent's range so the reply threads under a multi-line comment
