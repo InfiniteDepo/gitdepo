@@ -33,6 +33,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/ratelimit"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -892,6 +893,21 @@ func TestBitbucketREST(t *testing.T) {
 		require.NoError(t, git.NewCommand(ctx, "update-ref", "refs/pull/99/head").AddDynamicArguments(elsewhere).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
 		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v5", "startPoint": elsewhere}, http.StatusBadRequest))
 		get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v5", http.StatusNotFound)
+		// a tag named like the start point doesn't make it one: the name is read as the commit or the other ref first
+		for _, tag := range []string{elsewhere, "pull/99/head"} {
+			require.NoError(t, git.NewCommand(ctx, "update-ref").AddDynamicArguments(git.TagPrefix+tag, head.ID.String()).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+			errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v5", "startPoint": tag}, http.StatusBadRequest))
+			require.NoError(t, git.NewCommand(ctx, "update-ref", "-d").AddDynamicArguments(git.TagPrefix+tag).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+		}
+		get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v5", http.StatusNotFound)
+
+		t.Run("creating a tag is heavy work", func(t *testing.T) {
+			mockRateLimit(t, map[string]setting.RateLimitClass{
+				ratelimit.Heavy: {AuthenticatedRate: slow, AuthenticatedBurst: 1, AnonymousRate: slow, AnonymousBurst: 1},
+			}, "")
+			send(t, "POST", writer, tags, map[string]any{"name": "heavy-1"}, http.StatusOK)
+			send(t, "POST", writer, tags, map[string]any{"name": "heavy-2"}, http.StatusTooManyRequests)
+		})
 
 		// protected tags refuse create and delete
 		send(t, "POST", writer, tags, map[string]any{"name": "locked-1"}, http.StatusOK)

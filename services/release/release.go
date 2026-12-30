@@ -161,7 +161,8 @@ func tagTarget(ctx context.Context, gitRepo *git.Repository, repo *repo_model.Re
 		return nil, err
 	}
 	id := commit.ID.String()
-	// a tag or a branch by its name needs no search
+	// a tag or a branch by its name needs no search, when it is what the target resolved to: git reads a name as
+	// another ref (refs/<name>) or as a commit ID before it reads it as a tag or a branch
 	for _, prefix := range []string{git.TagPrefix, git.BranchPrefix} {
 		ref := prefix + target
 		if strings.HasPrefix(target, prefix) {
@@ -170,7 +171,10 @@ func tagTarget(ctx context.Context, gitRepo *git.Repository, repo *repo_model.Re
 		if pull_model.IsMergeQueueBranch(strings.TrimPrefix(ref, git.BranchPrefix)) {
 			continue
 		}
-		if at, ok, _ := gitRepo.GetExactRefCommitID(ref); ok && (prefix == git.TagPrefix || at == id) {
+		if _, ok, _ := gitRepo.GetExactRefCommitID(ref); !ok {
+			continue
+		}
+		if at, err := gitRepo.ConvertToGitID(ref + "^{commit}"); err == nil && at.String() == id {
 			return commit, nil
 		}
 	}

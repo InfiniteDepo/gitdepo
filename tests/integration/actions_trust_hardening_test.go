@@ -401,6 +401,8 @@ func TestActionsHardeningTagTarget(t *testing.T) {
 		})
 
 		t.Run("creating tags and releases is heavy work", func(t *testing.T) {
+			var edited api.Release
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: name(), Target: "main"}).AddTokenAuth(token), http.StatusCreated), &edited)
 			mockRateLimit(t, map[string]setting.RateLimitClass{
 				ratelimit.Heavy: {AuthenticatedRate: slow, AuthenticatedBurst: 1, AnonymousRate: slow, AnonymousBurst: 1},
 			}, "")
@@ -415,11 +417,57 @@ func TestActionsHardeningTagTarget(t *testing.T) {
 					tag := name()
 					session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": tag, "tag_target": "main", "title": tag}), status)
 				},
+				// an edit can publish a draft, which makes its tag
+				func(status int) {
+					title := "edited"
+					MakeRequest(t, NewRequestWithJSON(t, "PATCH", fmt.Sprintf("%s/releases/%d", repo.APIURL(), edited.ID), &api.EditReleaseOption{Title: title}).AddTokenAuth(token), status)
+				},
+				func(status int) {
+					session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/edit/"+edited.TagName, map[string]string{"title": "edited"}), status)
+				},
 			} {
 				ratelimit.ResetForTest()
-				send([]int{http.StatusCreated, http.StatusCreated, http.StatusSeeOther}[i])
+				send([]int{http.StatusCreated, http.StatusCreated, http.StatusSeeOther, http.StatusOK, http.StatusSeeOther}[i])
 				send(http.StatusTooManyRequests)
 			}
+		})
+
+		t.Run("a target's name is read as git reads it", func(t *testing.T) {
+			searches := 0
+			search := release_service.SearchTagTarget
+			defer test.MockVariableValue(&release_service.SearchTagTarget, func(ctx context.Context, repoPath, commitID string) (string, error) {
+				searches++
+				return search(ctx, repoPath, commitID)
+			})()
+			// tags on main, named like another ref and like a commit ID: as a target, git reads the other ref and the commit
+			pullName := fmt.Sprintf("pull/%d/head", fork.Index)
+			for _, tag := range []string{pullName, foreign} {
+				require.NoError(t, git.NewCommand(t.Context(), "update-ref").AddDynamicArguments(git.TagPrefix+tag, tip).Run(&git.RunOpts{Dir: repo.RepoPath()}))
+				created := name()
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: created, Target: tag}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: created, Target: tag}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+				resp := session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": created, "tag_target": tag, "title": created}), http.StatusOK)
+				assert.Contains(t, resp.Body.String(), "must be a branch, a tag")
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": created, "tag_target": tag, "tag_only": "1"}), http.StatusSeeOther)
+				flashError(t)
+				noTag(t, created)
+				// the tag itself, by its full name, is a tag
+				created = name()
+				MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: created, Target: git.TagPrefix + tag}).AddTokenAuth(token), http.StatusCreated)
+				tagged(t, created, tip)
+			}
+
+			// a branch and a tag of one name: the tag, as git reads it, and without a search
+			require.NoError(t, git.NewCommand(t.Context(), "update-ref").AddDynamicArguments(git.BranchPrefix+"both", tip).Run(&git.RunOpts{Dir: repo.RepoPath()}))
+			require.NoError(t, gitRepo.CreateTag("both", old))
+			searches = 0
+			created := name()
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: created, Target: "both"}).AddTokenAuth(token), http.StatusCreated)
+			tagged(t, created, old)
+			created = name()
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": created, "tag_target": "both", "title": created}), http.StatusSeeOther)
+			tagged(t, created, old)
+			assert.Zero(t, searches)
 		})
 
 		t.Run("web tag from a commit, branch or tag page", func(t *testing.T) {
@@ -517,6 +565,13 @@ jobs:
 				assert.Contains(t, resp.Body.String(), "must be a branch, a tag")
 				assert.False(t, gitRepo.IsTagExist(tag))
 			}
+			// nor by a tag that is named like the build branch: the name is read as the branch
+			require.NoError(t, git.NewCommand(t.Context(), "update-ref").AddDynamicArguments(git.TagPrefix+"heads/"+build, head).Run(&git.RunOpts{Dir: repo.RepoPath()}))
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: "from-build-tag", Target: "heads/" + build}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/tags", &api.CreateTagOption{TagName: "from-build-tag", Target: "heads/" + build}).AddTokenAuth(token), http.StatusUnprocessableEntity)
+			resp := session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/releases/new", map[string]string{"tag_name": "from-build-tag", "tag_target": "heads/" + build, "title": "x"}), http.StatusOK)
+			assert.Contains(t, resp.Body.String(), "must be a branch, a tag")
+			assert.False(t, gitRepo.IsTagExist("from-build-tag"))
 			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/releases", &api.CreateReleaseOption{TagName: "from-topic", Target: "topic"}).AddTokenAuth(token), http.StatusCreated)
 		})
 

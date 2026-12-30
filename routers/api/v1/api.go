@@ -1186,7 +1186,7 @@ func Routes() *web.Route {
 					m.Post("/generate-notes", reqToken(), reqRepoWriter(unit.TypeReleases), reqRepoReader(unit.TypeCode), reqRepoReader(unit.TypePullRequests), context.ReferencesGitRepo(), bind(api.GenerateReleaseNotesOption{}), repo.GenerateReleaseNotes)
 					m.Group("/{id}", func() {
 						m.Combo("").Get(repo.GetRelease).
-							Patch(reqToken(), reqRepoWriter(unit.TypeReleases), context.ReferencesGitRepo(), bind(api.EditReleaseOption{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), repo.EditRelease).
+							Patch(reqToken(), reqRepoWriter(unit.TypeReleases), context.ReferencesGitRepo(), bind(api.EditReleaseOption{}), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), common.RateLimitAPIHeavy, repo.EditRelease).
 							Delete(reqToken(), reqRepoWriter(unit.TypeReleases), repo.DeleteRelease)
 						m.Group("/assets", func() {
 							m.Combo("").Get(repo.ListReleaseAttachments).

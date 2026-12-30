@@ -17,7 +17,6 @@ import (
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
 	pull_service "forgejo.org/services/pull"
@@ -151,7 +150,7 @@ func commentError(ctx *context.APIContext, title string, err error) {
 	switch {
 	case errors.Is(err, user_model.ErrBlockedByUser):
 		writeError(ctx, http.StatusForbidden, exCommentPermission, "You are not permitted to comment on this pull request.")
-	case errors.Is(err, util.ErrInvalidArgument):
+	case errors.Is(err, pull_service.ErrReviewCommit):
 		writeError(ctx, http.StatusConflict, exIllegalPullState, "The commits of this pull request are not available to comment on.")
 	default:
 		serverError(ctx, title, err)

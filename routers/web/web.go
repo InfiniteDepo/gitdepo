@@ -1970,7 +1970,7 @@ func registerRoutes(m *web.Route) {
 			// the edit page stays open while the size limit of personal repositories is reached: its Delete button is
 			// the web UI's way to delete a release
 			m.Get("/edit/*", repo.EditRelease)
-			m.Post("/edit/*", web.Bind(forms.EditReleaseForm{}), context.EnforceQuotaWeb(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), repo.EditReleasePost)
+			m.Post("/edit/*", web.Bind(forms.EditReleaseForm{}), context.EnforceQuotaWeb(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), common.RateLimitHeavy, repo.EditReleasePost)
 		}, reqSignIn, repo.MustBeNotEmpty, context.RepoMustNotBeArchived(), reqRepoReleaseWriter, repo.CommitInfoCache)
 	}, ignSignIn, context.RepoAssignment, context.UnitTypes(), reqRepoReleaseReader)
 
