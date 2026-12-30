@@ -439,6 +439,18 @@ jobs:
 			assert.EqualValues(t, user_model.ActionsUserID, owner)
 			assert.Empty(t, value)
 
+			// a person who changes the default branch owns the schedules made from it
+			MakeRequest(t, NewRequestWithJSON(t, "POST", repo.APIURL()+"/branches",
+				&api.CreateBranchRepoOption{BranchName: "next", OldRefName: "main"}).AddTokenAuth(token2), http.StatusCreated)
+			for _, branch := range []string{"next", "main"} {
+				MakeRequest(t, NewRequestWithJSON(t, "PATCH", repo.APIURL(),
+					&api.EditRepoOption{DefaultBranch: &branch}).AddTokenAuth(token2), http.StatusOK)
+				owner, value = scheduled(t)
+				assert.Equal(t, user2.ID, owner)
+				assert.Equal(t, "hunter2-from-vault", value)
+			}
+			require.NoError(t, actions_service.DetectAndHandleSchedules(ctx, repo))
+
 			push(t, writer)
 			owner, value = scheduled(t)
 			assert.Equal(t, writer.ID, owner)

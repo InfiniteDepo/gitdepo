@@ -637,6 +637,11 @@ func handleSchedules(
 
 // DetectAndHandleSchedules detects the schedule workflows on the default branch and create schedule tasks
 func DetectAndHandleSchedules(ctx context.Context, repo *repo_model.Repository) error {
+	return detectAndHandleSchedules(ctx, repo, user_model.NewActionsUser())
+}
+
+// detectAndHandleSchedules makes the schedules again as doer's, the one their runs are started as.
+func detectAndHandleSchedules(ctx context.Context, repo *repo_model.Repository, doer *user_model.User) error {
 	if repo.IsEmpty || repo.IsArchived {
 		return nil
 	}
@@ -663,7 +668,7 @@ func DetectAndHandleSchedules(ctx context.Context, repo *repo_model.Repository) 
 	// We need a notifyInput to call handleSchedules
 	// if repo is a mirror, commit author maybe an external user,
 	// so we use action user as the Doer of the notifyInput
-	notifyInput := NewNotifyInputForSchedules(repo).
+	notifyInput := NewNotifyInputForSchedules(repo).WithDoer(doer).
 		WithRef(git.RefNameFromBranch(repo.DefaultBranch).String())
 
 	return handleSchedules(ctx, scheduleWorkflows, commit, notifyInput)
