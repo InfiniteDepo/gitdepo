@@ -62,17 +62,22 @@ func FindTicks(ctx context.Context, cond builder.Cond) ([]*ReferenceTick, error)
 	return ticks, db.GetEngine(ctx).Where(cond).OrderBy("repo_id, workflow_path, job_id, id").Find(&ticks)
 }
 
-func recordTick(ctx context.Context, action string, repo *repo_model.Repository, s *Secret, t *ReferenceTick) error {
-	level := "repo"
-	if s.RepoID == 0 && s.GroupID != 0 {
-		level = "project"
-	} else if s.RepoID == 0 {
-		level = "org"
+// Level names the level of the secret: "repo", "project" or "org" (an organization's or a user's).
+func (s *Secret) Level() string {
+	switch {
+	case s.RepoID != 0:
+		return "repo"
+	case s.GroupID != 0:
+		return "project"
 	}
+	return "org"
+}
+
+func recordTick(ctx context.Context, action string, repo *repo_model.Repository, s *Secret, t *ReferenceTick) error {
 	return audit_model.Record(ctx, audit_model.Event{
 		Action: action, OwnerID: repo.OwnerID, GroupID: repo.GroupID, RepoID: repo.ID,
 		TargetType: "actions_secret", TargetID: s.ID, TargetName: s.Name,
-		Data: map[string]any{"name": s.Name, "workflow": t.WorkflowPath, "job": t.JobID, "level": level},
+		Data: map[string]any{"name": s.Name, "workflow": t.WorkflowPath, "job": t.JobID, "level": s.Level()},
 	})
 }
 

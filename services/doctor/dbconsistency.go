@@ -16,6 +16,7 @@ import (
 	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	webhook_model "forgejo.org/models/webhook"
 	"forgejo.org/modules/log"
@@ -243,14 +244,7 @@ func checkDBConsistency(ctx context.Context, logger log.Logger, autofix bool) er
 				}
 				return n, nil
 			},
-			Fixer: func(ctx context.Context) (int64, error) {
-				for _, table := range []string{"secret", "action_variable"} {
-					if _, err := db.GetEngine(ctx).Table(table).Where(orphanedGroupRowsCond(table, "owner_id")).Delete(); err != nil {
-						return 0, err
-					}
-				}
-				return -1, nil
-			},
+			Fixer: deleteOrphanedGroupSecretsAndVariables,
 		},
 		// find grants to reference a vault whose owner, project or repository is gone
 		consistencyCheck{
@@ -340,6 +334,17 @@ func init() {
 		Run:       checkDBConsistency,
 		Priority:  3,
 	})
+}
+
+// deleteOrphanedGroupSecretsAndVariables deletes the Actions secrets and variables of projects that are gone, and the
+// ticks of the secret references among them.
+func deleteOrphanedGroupSecretsAndVariables(ctx context.Context) (int64, error) {
+	for _, table := range []string{"secret", "action_variable"} {
+		if _, err := db.GetEngine(ctx).Table(table).Where(orphanedGroupRowsCond(table, "owner_id")).Delete(); err != nil {
+			return 0, err
+		}
+	}
+	return -1, secret_model.DeleteTicksWithoutSecret(ctx)
 }
 
 // orphanedGrantCond matches the secret reference grants whose owner is gone, and the project and repository grants

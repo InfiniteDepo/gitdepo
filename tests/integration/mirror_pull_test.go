@@ -5,12 +5,14 @@
 package integration
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +29,7 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/migration"
 	"forgejo.org/modules/process"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -794,4 +797,29 @@ func TestMirrorPullLFS(t *testing.T) {
 			assert.True(t, logFiltered[0], "expected migration error output")
 		})
 	})
+}
+
+// A mirror that a sync holds can't be converted now: the API and the page say to try again.
+func TestConvertMirrorBusy(t *testing.T) {
+	defer tests.PrepareTestEnv(t)()
+	defer test.MockVariableValue(&setting.RepoStorage.MoveLockTimeout, 200*time.Millisecond)()
+	repo := unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5})
+	require.True(t, repo.IsMirror)
+	session := loginUser(t, "user2")
+	token := getTokenForLoggedInUser(t, session, auth.AccessTokenScopeWriteRepository)
+
+	_, endSync, err := repo_module.LockWriteWait(context.Background(), &repo_model.Repository{ID: repo.ID}) // as a sync holds it
+	require.NoError(t, err)
+	defer endSync()
+
+	resp := MakeRequest(t, NewRequest(t, "POST", "/api/v1/repos/"+repo.FullName()+"/convert").AddTokenAuth(token), http.StatusServiceUnavailable)
+	assert.Equal(t, strconv.Itoa(repo_model.SwitchingStorageRetryAfter), resp.Header().Get("Retry-After"))
+	var apiErr structs.APIError
+	DecodeJSON(t, resp, &apiErr)
+	assert.Equal(t, repo_model.SwitchingStorageMessage, apiErr.Message)
+
+	resp = session.MakeRequest(t, NewRequestWithValues(t, "POST", repo.Link()+"/settings", map[string]string{"action": "convert", "repo_name": repo.FullName()}), http.StatusServiceUnavailable)
+	assert.NotEmpty(t, resp.Header().Get("Retry-After"))
+
+	assert.True(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: 5}).IsMirror, "still a mirror")
 }

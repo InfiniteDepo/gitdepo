@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"slices"
+	"sync"
 
 	"forgejo.org/models/db"
 	"forgejo.org/models/organization"
@@ -84,19 +85,36 @@ func ListTickJobs(ctx context.Context, repo *repo_model.Repository) ([]TickJob, 
 // that, and that the credential is the user's own): the repository's own reference, yes; a reference of its
 // organization or project only as an acting owner of the organization or a site admin (of a user's: that user).
 func MayTickReference(ctx context.Context, doer *user_model.User, repo *repo_model.Repository, s *secret_model.Secret) (bool, error) {
+	return tickRights(ctx, doer, repo)(s)
+}
+
+// tickRights returns the decision of MayTickReference for the references of repo. It asks who doer is to the owner
+// at most once, and only when a reference of the owner or a project is asked about.
+func tickRights(ctx context.Context, doer *user_model.User, repo *repo_model.Repository) func(s *secret_model.Secret) (bool, error) {
 	if doer == nil || doer.ID <= 0 || doer.IsAccessTokenBot() {
-		return false, nil
+		return func(*secret_model.Secret) (bool, error) { return false, nil }
 	}
-	if s.RepoID == repo.ID || doer.IsAdmin {
-		return s.RepoID == repo.ID || s.OwnerID == repo.OwnerID, nil
+	actsAsOwner := sync.OnceValues(func() (bool, error) {
+		if doer.IsAdmin {
+			return true, nil
+		}
+		if err := repo.LoadOwner(ctx); err != nil {
+			return false, err
+		}
+		if !repo.Owner.IsOrganization() {
+			return doer.ID == repo.OwnerID, nil
+		}
+		return organization.OrgFromUser(repo.Owner).IsActingOwner(ctx, doer)
+	})
+	return func(s *secret_model.Secret) (bool, error) {
+		if s.RepoID == repo.ID {
+			return true, nil
+		}
+		if s.RepoID != 0 || s.OwnerID != repo.OwnerID {
+			return false, nil
+		}
+		return actsAsOwner()
 	}
-	if err := repo.LoadOwner(ctx); err != nil {
-		return false, err
-	}
-	if !repo.Owner.IsOrganization() {
-		return doer.ID == repo.OwnerID, nil
-	}
-	return organization.OrgFromUser(repo.Owner).IsActingOwner(ctx, doer)
 }
 
 // LoadTickTable returns the table of repo as doer sees it.
@@ -122,9 +140,10 @@ func LoadTickTable(ctx context.Context, doer *user_model.User, repo *repo_model.
 			table.Rows = append(table.Rows, TickRow{TickJob: TickJob{WorkflowPath: t.WorkflowPath, JobID: t.JobID}, Missing: true})
 		}
 	}
+	mayTick := tickRights(ctx, doer, repo)
 	may := make([]bool, len(refs))
 	for i, s := range refs {
-		if may[i], err = MayTickReference(ctx, doer, repo, s); err != nil {
+		if may[i], err = mayTick(s); err != nil {
 			return nil, err
 		}
 	}

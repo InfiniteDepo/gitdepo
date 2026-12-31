@@ -454,3 +454,42 @@ func TestActionsNotifier_ForgedWorkflowMetadata(t *testing.T) {
 	require.Len(t, runs, 1)
 	assert.Equal(t, actions_model.ErrorCodeJobParsingError, runs[0].PreExecutionErrorCode)
 }
+
+// A review runs as a run of its pull request: with the trust of the pull request, on the commit that was reviewed.
+func TestActionsNotifier_PullRequestReview(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	ctx := db.DefaultContext
+	reviewer := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 1})
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+
+	for prID, fork := range map[int64]bool{3: true, 2: false} {
+		pr := unittest.AssertExistsAndLoadBean(t, &issues_model.PullRequest{ID: prID})
+		require.Equal(t, fork, pr.IsFromFork())
+		require.NoError(t, pr.LoadIssue(ctx))
+		require.NoError(t, pr.Issue.LoadRepo(ctx))
+		for _, reviewType := range []issues_model.ReviewType{issues_model.ReviewTypeApprove, issues_model.ReviewTypeComment, issues_model.ReviewTypeReject} {
+			var got *NotifyInput
+			func() {
+				defer test.MockVariableValue(&Notify, func(_ context.Context, input *NotifyInput) error {
+					got = input
+					return nil
+				})()
+				(&actionsNotifier{}).PullRequestReview(ctx, pr, &issues_model.Review{Type: reviewType, Reviewer: reviewer, Issue: pr.Issue, CommitID: sha}, nil, nil)
+			}()
+			require.NotNil(t, got)
+			assert.Same(t, pr, got.PullRequest)
+			assert.Equal(t, sha, got.Ref.String())
+
+			// the run it makes
+			unittest.AssertSuccessfulDelete(t, &actions_model.ActionRun{RepoID: pr.Issue.RepoID})
+			require.NoError(t, handleWorkflows(ctx, []*actions_module.DetectedWorkflow{{
+				EntryName: "review.yml", EntryDirectory: ".forgejo/workflows", TriggerEvent: &jobparser.Event{Name: "pull_request_review"},
+				Content: []byte("on: pull_request_review\njobs: { job_a: {} }"),
+			}}, &git.Commit{ID: git.MustIDFromString(sha), CommitMessage: "test"}, got, sha))
+			run := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{RepoID: pr.Issue.RepoID})
+			assert.Equal(t, fork, run.IsForkPullRequest)
+			assert.Equal(t, pr.ID, run.PullRequestID)
+			assert.Equal(t, sha, run.Ref)
+		}
+	}
+}
