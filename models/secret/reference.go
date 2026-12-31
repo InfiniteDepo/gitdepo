@@ -291,6 +291,12 @@ func WithOverriddenNames(ctx context.Context, names []string) context.Context {
 	return context.WithValue(ctx, overriddenKey{}, names)
 }
 
+// OverriddenNames returns the names WithOverriddenNames set.
+func OverriddenNames(ctx context.Context) []string {
+	names, _ := ctx.Value(overriddenKey{}).([]string)
+	return names
+}
+
 // valueNames returns the names of what a job gets of the secret; a reference that is only downloaded gives none.
 func (s *Secret) valueNames() []string {
 	switch {

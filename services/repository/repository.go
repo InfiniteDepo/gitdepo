@@ -134,9 +134,27 @@ func UpdateRepository(ctx context.Context, repo *repo_model.Repository, visibili
 	return committer.Commit()
 }
 
-// ConvertMirrorToNormalRepo converts a mirror to a normal repo
+// ConvertMirrorToNormalRepo converts a mirror to a normal repo. It holds the write lock exclusively: a sync that is
+// running ends first (repo_model.ErrSwitchingStorage if it doesn't in time), so no run of the mirror starts afterwards.
 func ConvertMirrorToNormalRepo(ctx context.Context, repo *repo_model.Repository) (err error) {
-	// the remote is removed from the git config: a storage switch waits, and the location is read once held
+	ctx, release, err := repo_module.LockWriteExclusive(ctx, repo.ID)
+	if errors.Is(err, repo_module.ErrWriteBusy) {
+		return repo_model.ErrSwitchingStorage{RepoID: repo.ID} // answered as "try again"
+	} else if err != nil {
+		return err
+	}
+	defer release()
+	if readOnly, err := repo_model.IsReadOnlyForMove(ctx, repo.ID); err != nil {
+		return err
+	} else if readOnly {
+		return repo_model.ErrSwitchingStorage{RepoID: repo.ID, ReadOnly: true}
+	}
+	// The runs that still wait were started by the mirror, with what it mirrored. They are cancelled first: if that
+	// fails, the repository is still a mirror and the conversion can be tried again.
+	if err := cancelPendingRuns(ctx, repo); err != nil {
+		return err
+	}
+	// the remote is removed from the git config; the location is read once the lock is held
 	return repo_module.WithWrite(ctx, repo, func(ctx context.Context) error {
 		repo.IsMirror = false
 

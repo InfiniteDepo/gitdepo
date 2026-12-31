@@ -45,13 +45,32 @@ A secret that is read from Azure Key Vault (Settings → Actions → Secrets, "A
 - The rules above apply (job token only, `secure-files: read`, no forks, no reusable workflows), and the secret must be ticked for the job in the repository's "Key Vault access" table: without a tick the download answers 403. A secure file of the same name wins.
 - A job of a reusable workflow (`uses:`) can't download them, also when its caller is ticked: give such a job a `Text` secret through the caller's `secrets:` instead.
 - An environment can't hold a `File` or `SSH key` secret: make it a secret of the repository, the project or the organization.
-- A job downloads each of them at most 5 times, one at a time (then 429): keep the file for the later steps instead of downloading it again.
+- A job downloads each of them at most 5 times, one at a time (then 429): keep the file for the later steps instead of downloading it again. The limit is per gitdepo instance: with several instances, each counts the downloads it served. A download that never reached the vault (503: it waited for its turn in vain, because other jobs of the owner were reading secrets) doesn't count; one the vault was asked for and didn't answer in time does.
 
 ### Who gets a Key Vault secret
 
 A Key Vault secret, of any type, is given only to the jobs it is ticked for: one tick per repository, workflow file, job and secret. The repository's own secrets are ticked by its admins; those of its organization or project only by an organization owner or a site admin.
 
-**A tick trusts everyone who can write to the repository.** A ticked job gets the secret on every branch and tag and for every way a run starts (push, manual run, schedule), with the workflow file as it is on that branch. So someone with write access can push a branch that changes what the ticked job does with the secret, without a review, as someone who may configure a Jenkins job can use its credentials. Tick a secret only in repositories where that is acceptable. A pull request from a fork never gets one.
+**A tick trusts everyone who can write to the repository.** A ticked job gets the secret on every branch and tag and for every way a run starts (push, manual run, schedule), with the workflow file as it is on that branch. So someone with write access can push a branch that changes what the ticked job does with the secret, without a review, as someone who may configure a Jenkins job can use its credentials. Tick a secret only in repositories where that is acceptable.
+
+Mirror repositories and refs other than branches, tags and same-repository pull requests get none, ticked or not:
+
+- a run in a mirror: a mirror's branches come from another server. When a mirror is made a normal repository, the conversion waits for a running sync to end (and asks to try again if it takes long), and the mirror's runs that still wait are cancelled;
+- a pull request from a fork, or one made by pushing to `refs/for/…` (AGit), which anyone who can read the repository can open. A review of such a pull request runs as a run of that pull request: it waits for the same approval and gets no secrets;
+- a run of any other ref. The ref of a pull request, or a commit, counts only in a run of that pull request's own events (`pull_request`, `pull_request_target`, a review, a merged pull request that is closed);
+- a run started with a job token (a manual run a job starts, for example);
+- a run started by someone who can't write the code of the repository at the time the job starts, or whose account is deactivated or may not sign in by then: a comment or an issue by a reader, a tag or a release by someone who may only write releases, a run started by someone who has lost write access since. If a job is run again, whoever ran it again must be able to write the code too. Only a schedule skips this rule: no user starts it, and it runs the workflow file of the default branch.
+
+Such a job gets an empty value (a download answers 403) and the usual line in its log.
+
+A job of a reusable workflow follows the tick of the job that calls it:
+
+- with `secrets: inherit`, a secret of the called job's own environment overrides the caller's secret of the same name, and a Key Vault secret that is overridden this way is not read;
+- with a `secrets:` mapping, the mapping is evaluated first, on the caller's secrets: every Key Vault secret it reads is read, also when the called job's environment then sets a secret of the mapped name.
+
+Names are compared by what the job gets. The closest level wins for each name in the secrets context (environment, repository, project, organization), and for each download name. A `File` or `SSH key` secret gives no name to the secrets context, and `Username and password` gives `NAME_USERNAME` and `NAME_PASSWORD`, so secrets of one name but different types at two levels don't hide each other: with a repository `File` secret `X` and an organization `Text` secret `X`, `secrets.X` is the organization's text and the download `X` is the repository's file. Give secrets of different types different names.
+
+When a project moves to another organization, the ticks of the project's own Key Vault secrets are removed (like its grants): the new organization's owners tick them again. The ticks its repositories had for secrets of the old organization stay stored but do nothing: the repositories no longer get those secrets.
 
 Where only reviewed code may use a secret, don't rely on the tick alone:
 
@@ -60,4 +79,4 @@ Where only reviewed code may use a secret, don't rely on the tick alone:
 
 A site admin's grant decides which vault secrets can be referenced at which level: a secret of a repository needs a grant for that repository, and a grant for an organization or a project allows only the organization's or project's own secrets.
 
-Job logs never name a Key Vault secret. A job that was refused one, or whose secret could not be read, says so with a count or a position; the audit log (`activity.actions_secret.resolved`, and the tick entries) has the names.
+Job logs never name a Key Vault secret. A job that was refused one, or whose secret could not be read, says so with a count or a position and the level of the secret (repository, project or owner: the repository's organization or user), and points to the "Key Vault access" table in the repository's Settings → Actions → Secrets, where the job's ticked and unticked cells show. For site admins and auditors, the audit log (`activity.actions_secret.resolved`, and the tick entries) has the names.

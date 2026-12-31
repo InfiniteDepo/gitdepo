@@ -257,22 +257,24 @@ func detectWorkflows(ctx context.Context, input *NotifyInput, gitRepo *git.Repos
 	if input.PullRequest != nil && !actions_module.IsDefaultBranchWorkflow(input.Event) {
 		// detect pull_request_target workflows
 		baseRef := git.BranchPrefix + input.PullRequest.BaseBranch
+		var baseWorkflows []*actions_module.DetectedWorkflow
 		baseCommit, err := gitRepo.GetCommit(baseRef)
-		if err != nil {
-			if prp, ok := input.Payload.(*api.PullRequestPayload); ok && errors.Is(err, util.ErrNotExist) {
-				// the baseBranch was deleted and the PR closed: the action can be skipped
-				if prp.Action == api.HookIssueClosed {
-					return nil, nil, nil
-				}
+		if err == nil {
+			baseWorkflows, _, err = actions_module.DetectWorkflows(gitRepo, baseCommit, input.Event, input.Payload, false)
+			if err != nil {
+				return nil, nil, fmt.Errorf("DetectWorkflows: %w", err)
 			}
+		} else if !errors.Is(err, util.ErrNotExist) {
+			return nil, nil, fmt.Errorf("gitRepo.GetCommit: %w", err)
+		} else if prp, ok := input.Payload.(*api.PullRequestPayload); ok && prp.Action == api.HookIssueClosed {
+			// the baseBranch was deleted and the PR closed: the action can be skipped
+			return nil, nil, nil
+		} else if input.PullRequest.Issue == nil || !input.PullRequest.Issue.IsClosed {
 			return nil, nil, fmt.Errorf("gitRepo.GetCommit: %w", err)
 		}
-		baseWorkflows, _, err := actions_module.DetectWorkflows(gitRepo, baseCommit, input.Event, input.Payload, false)
-		if err != nil {
-			return nil, nil, fmt.Errorf("DetectWorkflows: %w", err)
-		}
+		// (a review of a closed pull request whose base branch is gone has no workflows of the base, and goes on)
 		if len(baseWorkflows) == 0 {
-			log.Trace("repo %s with commit %s couldn't find pull_request_target workflows", input.Repo.RepoPath(), baseCommit.ID)
+			log.Trace("repo %s with pull request %d couldn't find pull_request_target workflows", input.Repo.RepoPath(), input.PullRequest.ID)
 		} else {
 			for _, wf := range baseWorkflows {
 				if wf.TriggerEvent.Name == actions_module.GithubEventPullRequestTarget {

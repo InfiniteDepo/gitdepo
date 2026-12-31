@@ -10,6 +10,7 @@ import (
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	"forgejo.org/modules/timeutil"
 
 	"xorm.io/builder"
@@ -371,6 +372,11 @@ func deleteAdditions(ctx context.Context, cond builder.Cond) (secrets, variables
 			return 0, 0, err
 		}
 		secrets, variables = secrets+n, variables+m
+	}
+	if secrets > 0 { // a secret reference among them may have been ticked
+		if err := secret_model.DeleteTicksWithoutSecret(ctx); err != nil {
+			return 0, 0, err
+		}
 	}
 	return secrets, variables, nil
 }

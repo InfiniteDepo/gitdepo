@@ -24,6 +24,7 @@ import (
 	access_model "forgejo.org/models/perm/access"
 	quota_model "forgejo.org/models/quota"
 	repo_model "forgejo.org/models/repo"
+	secret_model "forgejo.org/models/secret"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/globallock"
@@ -590,6 +591,12 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 	if err != nil {
 		return err
 	}
+	// and so are the ticks of the project's own references: the new organization's owners never gave them
+	ticks, err := db.GetEngine(ctx).Where(builder.In("secret_id", builder.Select("id").From("secret").
+		Where(builder.Eq{"owner_id": oldOrg.ID, "group_id": group.ID, "repo_id": 0}))).Delete(new(secret_model.ReferenceTick))
+	if err != nil {
+		return err
+	}
 	if err := repo_model.MoveRepoGroupOwner(ctx, group, oldOrg, newOrg); err != nil {
 		return err
 	}
@@ -694,7 +701,7 @@ func moveGroupTransferRows(ctx context.Context, doer *user_model.User, p *groupT
 		}
 	}
 
-	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens)), "storage_moves": int64(len(p.moves)), "secret_reference_grants_deleted": grants}
+	counts := map[string]int64{"repos": int64(len(p.repos)), "teams_unlinked": unlinked, "access_tokens_revoked": int64(len(tokens)), "storage_moves": int64(len(p.moves)), "secret_reference_grants_deleted": grants, "secret_reference_ticks_deleted": ticks}
 	maps.Copy(counts, p.Moved)
 	before := map[string]any{"owner_id": oldOrg.ID, "owner_name": oldOrg.Name}
 	after := map[string]any{"owner_id": newOrg.ID, "owner_name": newOrg.Name}

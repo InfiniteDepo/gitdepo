@@ -186,6 +186,15 @@ func ResetMergeQueueBuilds(ctx context.Context, ids []int64) error {
 	return err
 }
 
+// ResetMergeQueueBuild makes the entry wait for a new build if it still has the build tempCommitID and isn't being
+// merged; false if it was left as it is.
+func ResetMergeQueueBuild(ctx context.Context, id int64, tempCommitID string) (bool, error) {
+	n, err := db.GetEngine(ctx).Where("id = ? AND temp_commit_id = ? AND merging_unix = 0", id, tempCommitID).
+		Cols("status", "base_commit_id", "temp_commit_id", "build_style", "started_unix").
+		Update(&MergeQueueEntry{Status: MergeQueueWaiting})
+	return n > 0, err
+}
+
 // StartMergeQueueMerge marks the entry as being merged at its build tempCommitID; false if it was removed or built
 // again meanwhile.
 func StartMergeQueueMerge(ctx context.Context, id int64, tempCommitID string) (bool, error) {

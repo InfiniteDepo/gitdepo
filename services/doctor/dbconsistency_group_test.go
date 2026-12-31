@@ -64,6 +64,21 @@ func TestOrphanedGroupRows(t *testing.T) {
 		require.NoError(t, err)
 		assert.EqualValues(t, 1, n, table)
 	}
+
+	// the fix takes the ticks of the secret references it deletes with them
+	tick := func(s *secret_model.Secret) *secret_model.ReferenceTick {
+		s.Reference = &secret_model.Reference{Provider: secret_model.ProviderAzureKeyVault, Vault: "https://kv1.vault.azure.net", Name: "db-password"}
+		require.NoError(t, db.Insert(ctx, s))
+		tick := &secret_model.ReferenceTick{RepoID: 3, WorkflowPath: ".forgejo/workflows/deploy.yml", JobID: "deploy", SecretID: s.ID, TickedBy: 2}
+		require.NoError(t, db.Insert(ctx, tick))
+		return tick
+	}
+	gone, kept := tick(&secret_model.Secret{OwnerID: 3, GroupID: 999, Name: "BAD_REF"}), tick(&secret_model.Secret{OwnerID: 3, GroupID: group.ID, Name: "GOOD_REF"})
+	_, err = deleteOrphanedGroupSecretsAndVariables(ctx)
+	require.NoError(t, err)
+	unittest.AssertNotExistsBean(t, &secret_model.Secret{ID: gone.SecretID})
+	unittest.AssertNotExistsBean(t, &secret_model.ReferenceTick{ID: gone.ID})
+	unittest.AssertExistsAndLoadBean(t, &secret_model.ReferenceTick{ID: kept.ID})
 }
 
 // Project deploy keys whose project is gone or belongs to another organization are orphans: the fix deletes them

@@ -52,6 +52,14 @@ func (f *Fake) MaxConcurrentGets() int {
 	return f.maxReading
 }
 
+// ConcurrentGets returns the delayed secret requests being answered now: a request the client gave up on is
+// still answered, and noted in Gets once its delay is over.
+func (f *Fake) ConcurrentGets() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reading
+}
+
 // SetStatus makes every secret request answer status (0: the usual answers).
 func (f *Fake) SetStatus(status int) {
 	f.mu.Lock()
