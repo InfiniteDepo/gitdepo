@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	actions_model "forgejo.org/models/actions"
+	audit_model "forgejo.org/models/audit"
 	issues_model "forgejo.org/models/issues"
 	packages_model "forgejo.org/models/packages"
 	perm_model "forgejo.org/models/perm"
@@ -478,8 +479,15 @@ func (n *actionsNotifier) PullRequestReview(ctx context.Context, pr *issues_mode
 		return
 	}
 
+	// the run is one of the pull request's head as it is now, whatever commit the review names
+	head, err := issues_model.PullHeadCommitID(ctx, pr)
+	if err != nil {
+		log.Error("PullHeadCommitID: %v", err)
+		return
+	}
+
 	NewNotifyInput(review.Issue.Repo, review.Reviewer, reviewHookType).
-		WithRef(review.CommitID).
+		WithRef(head).
 		WithPayload(&api.PullRequestPayload{
 			Action:      api.HookIssueReviewed,
 			Index:       review.Issue.Index,
@@ -613,7 +621,14 @@ func (n *actionsNotifier) ChangeDefaultBranch(ctx context.Context, repo *repo_mo
 	// Re-detect scheduled workflows when the default branch changes,
 	// since schedules are registered from workflows in the default branch.
 	if repo.UnitEnabled(ctx, unit.TypeActions) {
-		if err := DetectAndHandleSchedules(ctx, repo); err != nil {
+		// the schedules belong to the person who changed the default branch, as after their push to it
+		doer := user_model.NewActionsUser()
+		if actor := audit_model.ActorFromContext(ctx); actor != nil && actor.Type == audit_model.ActorUser && actor.ID > 0 {
+			if user, err := user_model.GetUserByID(ctx, actor.ID); err == nil {
+				doer = user
+			}
+		}
+		if err := detectAndHandleSchedules(ctx, repo, doer); err != nil {
 			log.Error("DetectAndHandleSchedules failed for change default branch repo %s/%s: %v", repo.Owner.Name, repo.Name, err)
 		}
 	}

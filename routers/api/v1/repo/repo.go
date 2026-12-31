@@ -1362,10 +1362,13 @@ func convertMirrorToNormalRepo(ctx *context.APIContext) error {
 	}
 
 	if err := repo_service.ConvertMirrorToNormalRepo(ctx, repo); err != nil {
-		if !repo_model.IsErrSwitchingStorage(err) { // that one is answered 503: try again
-			log.Error("Failed to Disable Mirror: %s", err)
+		if repo_model.IsErrSwitchingStorage(err) { // that one is answered 503: try again
+			ctx.Error(http.StatusUnprocessableEntity, "ConvertMirror", err)
+			return err
 		}
-		ctx.Error(http.StatusUnprocessableEntity, "ConvertMirror", err)
+		// the error can hold git's output and paths of the server: it goes to the log only
+		log.Error("Failed to Disable Mirror: %s", err)
+		ctx.Error(http.StatusUnprocessableEntity, "ConvertMirror", "The repository could not be converted. Try again, or ask an administrator to look at the server log.")
 		return err
 	}
 

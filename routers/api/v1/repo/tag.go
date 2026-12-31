@@ -242,6 +242,10 @@ func CreateTag(ctx *context.APIContext) {
 			ctx.Error(http.StatusUnprocessableEntity, "CreateNewTag", "the tag name is not valid")
 			return
 		}
+		if models.IsErrInvalidTagTarget(err) {
+			ctx.Error(http.StatusUnprocessableEntity, "CreateNewTag", "the target must be a branch, a tag or a commit of one")
+			return
+		}
 
 		ctx.InternalServerError(err)
 		return

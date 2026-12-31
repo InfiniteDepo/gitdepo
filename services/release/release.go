@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
 	git_model "forgejo.org/models/git"
+	pull_model "forgejo.org/models/pull"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/container"
@@ -37,8 +39,9 @@ type AttachmentChange struct {
 }
 
 // createTag creates the git tag of rel unless it exists; notify tells whether to notify about it now (false in a
-// transaction, whose caller calls notifyTagCreated after the commit).
-func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Release, msg string, notify bool) (bool, error) {
+// transaction, whose caller calls notifyTagCreated after the commit). target is the commit of rel.Target when the
+// caller has checked it already with tagTarget (a caller in a transaction does, before it), else nil.
+func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Release, msg string, notify bool, target *git.Commit) (bool, error) {
 	err := rel.LoadAttributes(ctx)
 	if err != nil {
 		return false, err
@@ -83,9 +86,11 @@ func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Rel
 				}
 			}
 
-			commit, err := gitRepo.GetCommit(rel.Target)
-			if err != nil {
-				return false, err
+			commit := target
+			if commit == nil {
+				if commit, err = tagTarget(ctx, gitRepo, rel.Repo, rel.Target); err != nil {
+					return false, err
+				}
 			}
 
 			if len(msg) > 0 {
@@ -135,6 +140,57 @@ func createTag(ctx context.Context, gitRepo *git.Repository, rel *repo_model.Rel
 	return created, nil
 }
 
+// SearchTagTarget lists the branches and tags (full ref names, one a line) that contain the commit; the search is
+// bounded in time. A variable for tests.
+var SearchTagTarget = func(ctx context.Context, repoPath, commitID string) (string, error) {
+	out, _, err := git.NewCommand(ctx, "for-each-ref", "--format=%(refname)").AddOptionValues("--contains", commitID).
+		AddArguments("refs/heads", "refs/tags").RunStdString(&git.RunOpts{Dir: repoPath, Timeout: 30 * time.Second})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
+
+// tagTarget returns the commit a new tag on target points to. The target must be a branch, a tag, or a commit that a
+// branch or a tag of the repository contains: what only another ref reaches (a pull request's, a build branch of the
+// merge queue) is no target for a new tag. A search that fails or takes too long refuses the tag as busy, to be tried
+// again. It runs git, so call it outside a transaction.
+func tagTarget(ctx context.Context, gitRepo *git.Repository, repo *repo_model.Repository, target string) (*git.Commit, error) {
+	commit, err := gitRepo.GetCommit(target)
+	if err != nil {
+		return nil, err
+	}
+	id := commit.ID.String()
+	// a tag or a branch by its name needs no search, when it is what the target resolved to: git reads a name as
+	// another ref (refs/<name>) or as a commit ID before it reads it as a tag or a branch
+	for _, prefix := range []string{git.TagPrefix, git.BranchPrefix} {
+		ref := prefix + target
+		if strings.HasPrefix(target, prefix) {
+			ref = target
+		}
+		if pull_model.IsMergeQueueBranch(strings.TrimPrefix(ref, git.BranchPrefix)) {
+			continue
+		}
+		if _, ok, _ := gitRepo.GetExactRefCommitID(ref); !ok {
+			continue
+		}
+		if at, err := gitRepo.ConvertToGitID(ref + "^{commit}"); err == nil && at.String() == id {
+			return commit, nil
+		}
+	}
+	out, err := SearchTagTarget(ctx, gitRepo.Path, id)
+	if err != nil {
+		log.Error("search for a branch or a tag with %s in %s: %v", id, gitRepo.Path, err)
+		return nil, repo_model.ErrSwitchingStorage{RepoID: repo.ID}
+	}
+	for ref := range strings.SplitSeq(out, "\n") {
+		if ref != "" && !pull_model.IsMergeQueueBranch(strings.TrimPrefix(ref, git.BranchPrefix)) {
+			return commit, nil
+		}
+	}
+	return nil, models.ErrInvalidTagTarget{Target: target}
+}
+
 // notifyTagCreated notifies about the new tag of rel on commit.
 func notifyTagCreated(ctx context.Context, rel *repo_model.Release, commit *git.Commit) {
 	objectFormat := git.ObjectFormatFromName(rel.Repo.ObjectFormatName)
@@ -165,7 +221,7 @@ func CreateRelease(gitRepo *git.Repository, rel *repo_model.Release, msg string,
 		}
 	}
 
-	if _, err = createTag(gitRepo.Ctx, gitRepo, rel, msg, true); err != nil {
+	if _, err = createTag(gitRepo.Ctx, gitRepo, rel, msg, true, nil); err != nil {
 		return err
 	}
 
@@ -250,6 +306,14 @@ func CreateNewTag(ctx context.Context, doer *user_model.User, repo *repo_model.R
 		IsTag:        true,
 	}
 
+	// the target is checked with git: before the transaction, never inside it
+	var target *git.Commit
+	if !gitRepo.IsTagExist(tagName) {
+		if target, err = tagTarget(ctx, gitRepo, repo, commit); err != nil {
+			return err
+		}
+	}
+
 	if err := db.WithTx(ctx, func(ctx context.Context) error {
 		// recorded before the tag is created: a failed tag rolls the entry back
 		if err := repo_model.RecordRepoTarget(ctx, repo, audit_model.Event{
@@ -257,7 +321,7 @@ func CreateNewTag(ctx context.Context, doer *user_model.User, repo *repo_model.R
 		}); err != nil {
 			return err
 		}
-		if _, err := createTag(ctx, gitRepo, rel, msg, false); err != nil {
+		if _, err := createTag(ctx, gitRepo, rel, msg, false, target); err != nil {
 			return err
 		}
 		return db.Insert(ctx, rel)
@@ -282,7 +346,7 @@ func UpdateRelease(ctx context.Context, doer *user_model.User, gitRepo *git.Repo
 	if rel.ID == 0 {
 		return errors.New("UpdateRelease only accepts an exist release")
 	}
-	isCreated, err := createTag(gitRepo.Ctx, gitRepo, rel, "", true)
+	isCreated, err := createTag(gitRepo.Ctx, gitRepo, rel, "", true, nil)
 	if err != nil {
 		return err
 	}

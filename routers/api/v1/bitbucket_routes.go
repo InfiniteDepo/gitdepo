@@ -170,7 +170,7 @@ func BitbucketRoutes() *web.Route {
 			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryUser), reqToken())
 			// git: create and delete tags, through the release service (protected tags apply)
 			m.Group("/git/"+version+"/projects/{projectKey}/repos/{repositorySlug}/tags", func() {
-				m.Post("", context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), bitbucket.CreateTag)
+				m.Post("", context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), common.RateLimitAPIHeavy, bitbucket.CreateTag)
 				m.Delete("/*", bitbucket.DeleteTag)
 			}, tokenRequiresScopes(auth_model.AccessTokenScopeCategoryRepository), bitbucket.RepoAssignment, repoAccess(), checkTokenPublicOnly(),
 				reqRepoReader(unit.TypeCode), context.ReferencesGitRepo(true),

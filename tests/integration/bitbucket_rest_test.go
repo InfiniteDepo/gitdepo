@@ -33,6 +33,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
+	"forgejo.org/modules/ratelimit"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
@@ -883,6 +884,30 @@ func TestBitbucketREST(t *testing.T) {
 		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "bad..tag"}, http.StatusBadRequest))
 		_, exception := errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v4", "startPoint": "nope"}, http.StatusNotFound))
 		assert.Equal(t, "com.atlassian.bitbucket.commit.NoSuchCommitException", exception)
+
+		// a start point must be on a branch or a tag
+		elsewhere, _, err := git.NewCommand(ctx, "commit-tree", "-m", "on no branch").AddDynamicArguments(head.ID.String() + "^{tree}").
+			RunStdString(&git.RunOpts{Dir: repo3.RepoPath(), Env: append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")})
+		require.NoError(t, err)
+		elsewhere = strings.TrimSpace(elsewhere)
+		require.NoError(t, git.NewCommand(ctx, "update-ref", "refs/pull/99/head").AddDynamicArguments(elsewhere).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+		errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v5", "startPoint": elsewhere}, http.StatusBadRequest))
+		get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v5", http.StatusNotFound)
+		// a tag named like the start point doesn't make it one: the name is read as the commit or the other ref first
+		for _, tag := range []string{elsewhere, "pull/99/head"} {
+			require.NoError(t, git.NewCommand(ctx, "update-ref").AddDynamicArguments(git.TagPrefix+tag, head.ID.String()).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+			errorOf(t, send(t, "POST", writer, tags, map[string]any{"name": "v5", "startPoint": tag}, http.StatusBadRequest))
+			require.NoError(t, git.NewCommand(ctx, "update-ref", "-d").AddDynamicArguments(git.TagPrefix+tag).Run(&git.RunOpts{Dir: repo3.RepoPath()}))
+		}
+		get(t, owner, "/rest/api/1.0/projects/PLAT/repos/repo3/tags/v5", http.StatusNotFound)
+
+		t.Run("creating a tag is heavy work", func(t *testing.T) {
+			mockRateLimit(t, map[string]setting.RateLimitClass{
+				ratelimit.Heavy: {AuthenticatedRate: slow, AuthenticatedBurst: 1, AnonymousRate: slow, AnonymousBurst: 1},
+			}, "")
+			send(t, "POST", writer, tags, map[string]any{"name": "heavy-1"}, http.StatusOK)
+			send(t, "POST", writer, tags, map[string]any{"name": "heavy-2"}, http.StatusTooManyRequests)
+		})
 
 		// protected tags refuse create and delete
 		send(t, "POST", writer, tags, map[string]any{"name": "locked-1"}, http.StatusOK)
@@ -1919,6 +1944,19 @@ func TestBitbucketREST(t *testing.T) {
 			} {
 				errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{"text": "Where?", "anchor": anchor}, http.StatusBadRequest))
 			}
+
+			// while the pull request has no pull ref, a line comment is refused: the server has no error
+			pullRef := "refs/pull/" + id + "/head"
+			pullHead, _, runErr := git.NewCommand(ctx, "rev-parse").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
+			_, _, runErr = git.NewCommand(ctx, "update-ref", "--no-deref", "-d").AddDynamicArguments(pullRef).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
+			_, exception = errorOf(t, send(t, "POST", writer, path+"/comments", map[string]any{
+				"text": "No head", "anchor": map[string]any{"path": "topic.txt", "line": 1},
+			}, http.StatusConflict))
+			assert.Equal(t, "com.atlassian.bitbucket.pull.IllegalPullRequestStateException", exception)
+			_, _, runErr = git.NewCommand(ctx, "update-ref").AddDynamicArguments(pullRef, strings.TrimSpace(pullHead)).RunStdString(&git.RunOpts{Dir: repo3.RepoPath()})
+			require.NoError(t, runErr)
 
 			// a new line comment would submit the doer's pending review: refused, while a reply leaves it pending
 			index, err := strconv.ParseInt(id, 10, 64)

@@ -137,10 +137,10 @@ func (h *ReplyHandler) Handle(ctx context.Context, content *MailContent, doer *u
 				return fmt.Errorf("LoadPullRequest failed: %w", err)
 			}
 			repo, err := gitrepo.OpenRepository(ctx, issue.Repo)
-			defer repo.Close()
 			if err != nil {
 				return fmt.Errorf("OpenRepository failed: %w", err)
 			}
+			defer repo.Close()
 			afterCommitID, err := repo.GetRefCommitID(issue.PullRequest.GetGitRefName())
 			if err != nil {
 				return fmt.Errorf("GetRefCommitID failed: %w", err)
@@ -148,7 +148,7 @@ func (h *ReplyHandler) Handle(ctx context.Context, content *MailContent, doer *u
 			_, err = pull_service.CreateCodeComment(
 				ctx,
 				doer,
-				nil,
+				repo,
 				issue,
 				comment.Line,
 				comment.ExtraLinesCount, // inherit the parent's range so the reply threads under a multi-line comment

@@ -151,6 +151,9 @@ func CreateCodeComment(ctx *context.Context) {
 	if errors.Is(err, user_model.ErrBlockedByUser) {
 		ctx.Error(http.StatusForbidden)
 		return
+	} else if errors.Is(err, pull_service.ErrReviewCommit) {
+		ctx.JSONError(ctx.Tr("repo.pulls.review.commit_not_in_pull"))
+		return
 	} else if err != nil {
 		ctx.ServerError("CreateCodeComment", err)
 		return
@@ -469,6 +472,9 @@ func SubmitReview(ctx *context.Context) {
 			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
 		} else if issues_model.IsContentEmptyErr(err) {
 			ctx.Flash.Error(ctx.Tr("repo.issues.review.content.empty"))
+			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
+		} else if errors.Is(err, pull_service.ErrReviewCommit) {
+			ctx.Flash.Error(ctx.Tr("repo.pulls.review.commit_not_in_pull"))
 			ctx.JSONRedirect(fmt.Sprintf("%s/pulls/%d/files", ctx.Repo.RepoLink, issue.Index))
 		} else if errors.Is(err, user_model.ErrBlockedByUser) {
 			ctx.Error(http.StatusForbidden)

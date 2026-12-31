@@ -178,6 +178,26 @@ func (err ErrInvalidTagName) Unwrap() error {
 	return util.ErrInvalidArgument
 }
 
+// ErrInvalidTagTarget is the refusal of a new tag whose target is no branch, no tag and no commit that a branch or a
+// tag of the repository contains.
+type ErrInvalidTagTarget struct {
+	Target string
+}
+
+// IsErrInvalidTagTarget checks if an error is an ErrInvalidTagTarget.
+func IsErrInvalidTagTarget(err error) bool {
+	_, ok := err.(ErrInvalidTagTarget)
+	return ok
+}
+
+func (err ErrInvalidTagTarget) Error() string {
+	return fmt.Sprintf("the target of a new tag must be a branch, a tag or a commit of one [target: %s]", err.Target)
+}
+
+func (err ErrInvalidTagTarget) Unwrap() error {
+	return util.ErrInvalidArgument
+}
+
 // ErrProtectedTagName represents a "ProtectedTagName" kind of error.
 type ErrProtectedTagName struct {
 	TagName string
