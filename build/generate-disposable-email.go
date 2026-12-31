@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto"
+	"errors"
 	"flag"
 	"fmt"
 	"go/format"
@@ -18,6 +19,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const disposableEmailListURL string = "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/%s/disposable_email_blocklist.conf"
@@ -128,13 +130,7 @@ func get_remote() ([]string, error) {
 	var url string = fmt.Sprintf(disposableEmailListURL, *gitRef)
 
 	// download the domain list
-	res, err := http.Get(url)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-
-	body, err := io.ReadAll(res.Body)
+	body, err := download(url)
 	if err != nil {
 		return nil, err
 	}
@@ -149,6 +145,47 @@ func get_remote() ([]string, error) {
 	}
 
 	return arrDomains, err
+}
+
+// download fetches url, retrying transient failures (network errors, 429 and 5xx), so that an unavailable
+// upstream is reported as a download error rather than as a changed domain list.
+func download(url string) ([]byte, error) {
+	var lastErr error
+	for attempt := range 5 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+		}
+		body, retry, err := downloadOnce(url)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+		if !retry {
+			break
+		}
+	}
+	return nil, fmt.Errorf("download %s: %w", url, lastErr)
+}
+
+func downloadOnce(url string) ([]byte, bool, error) {
+	res, err := http.Get(url)
+	if err != nil {
+		return nil, true, err
+	}
+	defer res.Body.Close()
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, true, err
+	}
+	if res.StatusCode != http.StatusOK {
+		transient := res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500
+		return nil, transient, fmt.Errorf("status %s", res.Status)
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil, true, errors.New("empty response")
+	}
+	return body, false, nil
 }
 
 func generate() ([]byte, error) {

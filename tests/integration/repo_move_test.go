@@ -56,6 +56,9 @@ import (
 // test ends it.
 func readOnlyMove(t *testing.T, repo *repo_model.Repository) func() {
 	t.Helper()
+	// the move is a stand-in that never runs: a resume (at start or from the cron task) would otherwise queue it,
+	// and its run fails at once and ends the read-only state while the test still expects it
+	t.Cleanup(test.MockVariableValue(&repomove.Enqueue, func(context.Context, int64) error { return nil }))
 	m := &repo_model.RepoMove{RepoID: repo.ID, Active: repo.ID, State: repo_model.RepoMoveQueued, ReadOnly: true}
 	_, err := db.GetEngine(db.DefaultContext).Insert(m)
 	require.NoError(t, err)
