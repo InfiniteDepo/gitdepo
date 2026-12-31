@@ -256,7 +256,7 @@ func doWake(ctx context.Context, share string) error {
 	return nil
 }
 
-// scaleUp moves a share that is scaled to zero to waking and scales its Deployment to one pod. A share already
+// scaleUp moves a share that is scaled to zero to waking and scales its Deployment to MIN_REPLICAS pods. A share already
 // waking is scaled again (in case the instance that woke it stopped before it could) only once its state is
 // wakeEvery old, so a share gets at most one scale-up a minute however many requests arrive.
 func scaleUp(ctx context.Context, share string) error {
@@ -284,7 +284,7 @@ func scaleUp(ctx context.Context, share string) error {
 	}
 	err = errors.New("no Kubernetes client")
 	if Kube != nil {
-		err = Kube.Scale(held, gitpod.ServiceName(share), 1)
+		err = Kube.Scale(held, gitpod.ServiceName(share), setting.GitPods.MinReplicas)
 	}
 	if err != nil {
 		// nothing was scaled: put the state back, so the next request tries again at once
@@ -351,7 +351,7 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 				return false, false, err
 			}
 			log.Info("Git pods: %s is pinned warm, wake it", share)
-			return false, false, c.Scale(held, name, 1)
+			return false, false, c.Scale(held, name, setting.GitPods.MinReplicas)
 		}
 		if replicas != 0 {
 			return false, false, c.Scale(held, name, 0)
@@ -359,7 +359,7 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 		return false, false, nil
 	case repo_model.GitPodWaking:
 		if replicas == 0 {
-			return false, false, c.Scale(held, name, 1)
+			return false, false, c.Scale(held, name, setting.GitPods.MinReplicas)
 		}
 		// the Deployment's ready count may be older than the wake: ask the pod itself
 		if gitpod.Healthy(held, share) {
@@ -368,23 +368,22 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 		}
 		return false, false, nil
 	}
-	if replicas == 0 || !autoscale && replicas != 1 {
-		if err := c.Scale(held, name, 1); err != nil {
+	if replicas < setting.GitPods.MinReplicas || !autoscale && replicas != setting.GitPods.MinReplicas {
+		if err := c.Scale(held, name, setting.GitPods.MinReplicas); err != nil {
 			return false, false, err
 		}
-		replicas = 1
+		replicas = setting.GitPods.MinReplicas
 	}
-	if !autoscale {
-		return false, false, nil
-	}
-	if _, err := c.Apply(held, HPAs, name, hpa(share)); err != nil {
-		return false, false, err
+	if autoscale {
+		if _, err := c.Apply(held, HPAs, name, hpa(share)); err != nil {
+			return false, false, err
+		}
 	}
 	if replicas <= 1 {
-		return true, false, nil
+		return autoscale, false, nil
 	}
 	_, err = c.Apply(held, PDBs, name, pdb(share))
-	return true, err == nil, err
+	return autoscale, err == nil, err
 }
 
 // number reads a JSON number of an object (absent: 0).
@@ -406,14 +405,14 @@ func podLabels(share string) map[string]any {
 	return l
 }
 
-// hpa scales the share's Deployment from one to AUTOSCALE_MAX_REPLICAS pods on CPU. It exists only while the share
+// hpa scales the share's Deployment from MIN_REPLICAS to AUTOSCALE_MAX_REPLICAS pods on CPU. It exists only while the share
 // runs: an autoscaler leaves a Deployment at zero replicas alone, but one deleted before the scale-down can't race it.
 func hpa(share string) Object {
 	return Object{
 		"apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler", "metadata": meta(gitpod.ServiceName(share), share),
 		"spec": map[string]any{
 			"scaleTargetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": gitpod.ServiceName(share)},
-			"minReplicas":    1,
+			"minReplicas":    setting.GitPods.MinReplicas,
 			"maxReplicas":    setting.GitPods.AutoscaleMaxReplicas,
 			"metrics": []any{map[string]any{"type": "Resource", "resource": map[string]any{
 				"name": "cpu", "target": map[string]any{"type": "Utilization", "averageUtilization": setting.GitPods.AutoscaleCPUPercent},

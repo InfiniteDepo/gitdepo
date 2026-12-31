@@ -30,6 +30,7 @@ func mockScaleSettings(t *testing.T, kube *fakeKube) {
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.IdleTimeout, 2*time.Hour))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.WakeTimeout, 5*time.Second))
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 0))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.MinReplicas, 1))
 	t.Cleanup(test.MockVariableValue(&wakePoll, 10*time.Millisecond))
 	t.Cleanup(test.MockVariableValue(&Kube, Client(kube)))
 	activity.Lock()
@@ -459,6 +460,47 @@ func TestAutoscaleLifecycle(t *testing.T) {
 	require.NoError(t, Reconcile(ctx, kube))
 	assert.Empty(t, kube.names(HPAs))
 	assert.Equal(t, 1, kube.replicas["gitdepo-git-p-1"])
+}
+
+// MIN_REPLICAS pods run while the share isn't scaled to zero, with a budget that keeps all but one through a drain.
+func TestMinReplicas(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube)
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.MinReplicas, 2))
+	ctx := t.Context()
+	setShare(t, 1, "p-1")
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, 2, kube.replicas["gitdepo-git-p-1"])
+	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
+	assert.Empty(t, kube.names(HPAs))
+
+	kube.replicas["gitdepo-git-p-1"] = 1 // changed by hand
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, 2, kube.replicas["gitdepo-git-p-1"])
+
+	idleFor(t, "p-1", 3*time.Hour)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, 0, kube.replicas["gitdepo-git-p-1"])
+	assert.Empty(t, kube.names(PDBs))
+
+	var ready atomic.Bool
+	ready.Store(true)
+	podServer(t, &ready)
+	_, done, err := Use(ctx, "p-1")
+	done()
+	require.NoError(t, err)
+	assert.Equal(t, 2, kube.replicas["gitdepo-git-p-1"], "woken at the minimum")
+
+	// with the autoscaler: never below the minimum, and the rest is left to it
+	defer test.MockVariableValue(&setting.GitPods.AutoscaleMaxReplicas, 4)()
+	kube.replicas["gitdepo-git-p-1"] = 1
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, 2, kube.replicas["gitdepo-git-p-1"])
+	assert.Equal(t, 2, kube.objs[HPAs]["gitdepo-git-p-1"]["spec"].(map[string]any)["minReplicas"])
+	kube.replicas["gitdepo-git-p-1"] = 4
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, 4, kube.replicas["gitdepo-git-p-1"])
 }
 
 // Personal shares scale to zero after PERSONAL_IDLE_TIMEOUT, the others after IDLE_TIMEOUT.

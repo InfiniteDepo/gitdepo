@@ -9,7 +9,7 @@ What runs where:
 | gitdepo instances (web, API, SSH, git of repositories outside projects, controller of the Git pods) | AKS user pool `gitdepo` | 3, one per zone |
 | PgBouncer (transaction pooling) | AKS user pool | 2 |
 | Search pods (zoekt) | AKS user pool, one zone-redundant disk each | 2 |
-| Project Git pods (git over HTTP of repositories in projects) | AKS, any node | one per project share in use, 0 while idle |
+| Project Git pods (git over HTTP of repositories in projects) | AKS, any node | two per project share in use, in different zones where possible, 0 while idle |
 | PostgreSQL | Azure Database for PostgreSQL flexible server | 1 primary + zone-redundant standby |
 | Redis (locks, queues, cache, sessions) | Azure Cache for Redis | 1 (Premium: with replica) |
 | Repositories (and project shares as sub-directories) | Azure Files Premium NFS share | 1 share |
@@ -185,7 +185,7 @@ The example is sized for about 2,000 users: a few hundred signed in at once, CI 
 | Redis | P1 6 GB | Used memory above 70 %, server load above 70 % | P2, or C3 for Standard |
 | Repositories share | 2 TiB | Used above 70 %, or IOPS/throughput at the share's limit | Raise the provisioned size (no downtime; also raises IOPS) |
 | Search pods | 2 × 100 GiB | Disk above 70 % | `size` first (the class allows expansion; resize the PVCs by hand, StatefulSet templates don't change), more `replicas` only with a reindex |
-| Git pods | 1 to 4 pods per busy share, 0 while idle | Wakes that time out, a share at `maxReplicas` | `gitPods.autoscale.maxReplicas`, `resources`; pin very busy projects warm |
+| Git pods | 2 to 4 pods per running share, 0 while idle | Wakes that time out, a share at `maxReplicas` | `gitPods.autoscale.maxReplicas`, `resources`; pin very busy projects warm |
 | User pool | 3-9 × D8ds_v5 | Pending pods | The autoscaler adds nodes; raise its maximum |
 
 Rules of thumb: about 1.5 CPU and 2 GiB of instance memory per 100 users active at once; PostgreSQL storage about 10 GiB per 1,000 users plus the audit log (one row per change and sign-in, kept for `audit.retention_days`); the code index about 3-3.5 times the source it holds.
@@ -209,7 +209,7 @@ Rules of thumb: about 1.5 CPU and 2 GiB of instance memory per 100 users active 
 
 ## Draining nodes and upgrading node pools
 
-The budgets keep the service up while nodes are drained one at a time: instances `maxUnavailable: 1` with three or more (the example's three keep two; with two, `minAvailable: 1`), PgBouncer and search pods `maxUnavailable: 1`, Git pod shares with an autoscaler and more than one pod `maxUnavailable: 1`.
+The budgets keep the service up while nodes are drained one at a time: instances `maxUnavailable: 1` with three or more (the example's three keep two; with two, `minAvailable: 1`), PgBouncer and search pods `maxUnavailable: 1`, Git pod shares with more than one pod `maxUnavailable: 1`.
 
 1. Set the pool's surge: `az aks nodepool update -g <rg> --cluster-name <aks> -n gitdepo --max-surge 33%` (a new node per zone before an old one goes), and `--drain-timeout 30` minutes (long clones).
 2. Upgrade one pool at a time: `az aks nodepool upgrade -g <rg> --cluster-name <aks> -n gitdepo --kubernetes-version <v>`.
@@ -220,7 +220,7 @@ What users see:
 - An instance stops after its endpoint is removed; SSH sessions and long HTTP clones on it are cut (clients retry). Web and API requests move to the others.
 - A PgBouncer pod lets its transactions finish, then closes; requests in a transaction on it fail once.
 - A search pod is away until its disk is attached elsewhere (a minute or two with ZRS disks): searches of its repositories return fewer results meanwhile.
-- A share with one Git pod: git over HTTP for that project answers 503 "starting" until the new pod is ready (seconds to a minute; git shows the message). Pin a project warm *and* raise `gitPods.autoscale.maxReplicas` if it can't take that.
+- A share with one Git pod (`gitPods.minReplicas: 1`; the example has 2): git over HTTP for that project answers 503 "starting" until the new pod is ready (seconds to a minute; git shows the message). With two or more, the other pods take new requests. Pin a project warm if it can't take the wake after an idle time either.
 
 A drain blocked for more than a few minutes is usually a budget that can't be met: `kubectl get pdb -n gitdepo` (`ALLOWED DISRUPTIONS 0`). Check that the other pods of that kind are ready instead of deleting the budget.
 
