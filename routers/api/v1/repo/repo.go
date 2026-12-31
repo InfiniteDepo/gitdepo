@@ -747,6 +747,8 @@ func Convert(ctx *context.APIContext) {
 	//     "$ref": "#/responses/notFound"
 	//   "422":
 	//     "$ref": "#/responses/validationError"
+	//   "503":
+	//     description: The mirror is being synchronized or its storage moved; retry later.
 
 	if err := convertMirrorToNormalRepo(ctx); err != nil {
 		return
@@ -1360,7 +1362,9 @@ func convertMirrorToNormalRepo(ctx *context.APIContext) error {
 	}
 
 	if err := repo_service.ConvertMirrorToNormalRepo(ctx, repo); err != nil {
-		log.Error("Failed to Disable Mirror: %s", err)
+		if !repo_model.IsErrSwitchingStorage(err) { // that one is answered 503: try again
+			log.Error("Failed to Disable Mirror: %s", err)
+		}
 		ctx.Error(http.StatusUnprocessableEntity, "ConvertMirror", err)
 		return err
 	}

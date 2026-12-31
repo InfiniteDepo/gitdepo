@@ -30,6 +30,7 @@ import (
 	webhook_module "forgejo.org/modules/webhook"
 	"forgejo.org/services/forms"
 	"forgejo.org/services/mergequeue"
+	notify_service "forgejo.org/services/notify"
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/tests"
@@ -213,6 +214,83 @@ jobs:
 				run := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionRun{RepoID: repo.ID, CommitSHA: ea.TempCommitID})
 				assert.Equal(t, webhook_module.HookEventMergeGroup, run.Event)
 				assert.Equal(t, git.BranchPrefix+ea.TempBranch(), run.Ref)
+			})
+
+			// a build whose pull requests can't be told (the queue changed since it was made) starts no run
+			t.Run("merge_group run of a build the queue no longer holds", func(t *testing.T) {
+				runs := func(sha string) int {
+					n, err := db.GetEngine(t.Context()).Where("repo_id = ? AND commit_sha = ?", repo.ID, sha).Count(&actions_model.ActionRun{})
+					require.NoError(t, err)
+					return int(n)
+				}
+				before := runs(eb.TempCommitID)
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, eb)
+				require.Equal(t, before+1, runs(eb.TempCommitID), "a build as the queue holds it")
+
+				gone := *eb
+				gone.ID = 1 << 40
+				notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, &gone)
+				assert.Equal(t, before+1, runs(eb.TempCommitID))
+				assert.Equal(t, pull_model.MergeQueueBuilding, entry(b).Status, "the queue's own entries are left alone")
+
+				// such an entry that the queue still has is built again, with the ones behind it
+				rebuilt := func(t *testing.T, changed *pull_model.MergeQueueEntry, pr *issues_model.PullRequest) {
+					t.Helper()
+					old := changed.TempCommitID
+					before := runs(old)
+					notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, changed)
+					assert.Equal(t, before, runs(old), "no run")
+					assert.Equal(t, pull_model.MergeQueueWaiting, entry(pr).Status)
+					// a build made in the same second as the one it replaces is the same commit, with that one's runs
+					var all []*actions_model.ActionRun
+					require.NoError(t, db.GetEngine(t.Context()).Where("repo_id = ?", repo.ID).Find(&all))
+					had := map[string]int{}
+					for _, run := range all {
+						had[run.CommitSHA]++
+					}
+					settleMergeQueues(t)
+					ea, eb, ec = entry(a), entry(b), entry(c)
+					built := false // pr's entry and the ones behind it are built again, the ones ahead keep their build
+					for _, e := range []*pull_model.MergeQueueEntry{ea, eb, ec} {
+						require.Equal(t, pull_model.MergeQueueBuilding, e.Status)
+						built = built || e.PullID == pr.ID
+						want := 1
+						if built {
+							want = had[e.TempCommitID] + 1
+						}
+						assert.Equal(t, want, runs(e.TempCommitID), "the run of the new build")
+					}
+					assert.Equal(t, tip, ea.BaseCommitID)
+					assert.Equal(t, ea.TempCommitID, eb.BaseCommitID)
+					assert.Equal(t, eb.TempCommitID, ec.BaseCommitID)
+				}
+				// a copy of an older build, or of one that is being merged, changes nothing
+				left := func(t *testing.T, stale *pull_model.MergeQueueEntry) {
+					t.Helper()
+					before := runs(eb.TempCommitID)
+					notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, stale)
+					got := entry(b)
+					assert.Equal(t, pull_model.MergeQueueBuilding, got.Status)
+					assert.Equal(t, eb.TempCommitID, got.TempCommitID)
+					assert.Equal(t, before, runs(eb.TempCommitID))
+				}
+				older := *eb
+				older.BaseCommitID, older.TempCommitID = ec.TempCommitID, ea.TempCommitID
+				left(t, &older)
+				merging := *eb
+				merging.BaseCommitID = ec.TempCommitID
+				_, err := db.GetEngine(t.Context()).Exec("UPDATE merge_queue_entry SET merging_unix = 1 WHERE id = ?", eb.ID)
+				require.NoError(t, err)
+				left(t, &merging)
+				_, err = db.GetEngine(t.Context()).Exec("UPDATE merge_queue_entry SET merging_unix = 0 WHERE id = ?", eb.ID)
+				require.NoError(t, err)
+
+				onOther := *eb // not made on the entry ahead
+				onOther.BaseCommitID = ec.TempCommitID
+				rebuilt(t, &onOther, b)
+				offBranch := *ea // the first one, made on a commit the branch doesn't have
+				offBranch.BaseCommitID = eb.TempCommitID
+				rebuilt(t, &offBranch, a)
 			})
 
 			t.Run("Queue API", func(t *testing.T) {

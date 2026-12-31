@@ -82,6 +82,8 @@ func TrashOwnerRepositories(ctx context.Context, doer, owner *user_model.User, i
 	return nil
 }
 
+var cancelRun = actions_service.CancelRun // tests make it fail
+
 // cancelPendingRuns stops what is running while the repository can still be loaded by the Actions code.
 func cancelPendingRuns(ctx context.Context, repo *repo_model.Repository) error {
 	runs, err := db.Find[actions_model.ActionRun](ctx, actions_model.FindRunOptions{RepoID: repo.ID, Status: actions_model.PendingStatuses()})
@@ -89,7 +91,7 @@ func cancelPendingRuns(ctx context.Context, repo *repo_model.Repository) error {
 		return fmt.Errorf("find pending runs: %w", err)
 	}
 	for _, run := range runs {
-		if err := actions_service.CancelRun(ctx, run); err != nil {
+		if err := cancelRun(ctx, run); err != nil {
 			return fmt.Errorf("cancel run %d: %w", run.ID, err)
 		}
 	}

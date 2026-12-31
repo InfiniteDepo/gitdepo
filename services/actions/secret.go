@@ -53,11 +53,21 @@ func getSecretsOfJobNamed(ctx context.Context, job *actions_model.ActionRunJob) 
 	}
 
 	if isInnerWorkflowCall {
-		secrets, err := getSecretsOfInnerWorkflowCall(ctx, job)
+		// as below, the environment's secrets first: with secrets: inherit, a reference of the caller that they
+		// override is then not asked for
+		environmentSecrets, err := namedEnvironmentSecrets(ctx, job)
 		if err != nil {
 			return nil, err
 		}
-		return withEnvironmentSecrets(ctx, job, secrets)
+		secrets, err := getSecretsOfInnerWorkflowCall(overriding(ctx, environmentSecrets), job)
+		if err != nil {
+			return nil, err
+		}
+		if secrets == nil {
+			secrets = map[string]string{}
+		}
+		maps.Copy(secrets, environmentSecrets)
+		return secrets, nil
 	}
 
 	if isForkRun(job.Run) {
@@ -77,8 +87,7 @@ func getSecretsOfJobNamed(ctx context.Context, job *actions_model.ActionRunJob) 
 	if err != nil {
 		return nil, err
 	}
-	jobSecrets, err := secret_model.FetchActionSecrets(secret_model.WithOverriddenNames(ctx, slices.Collect(maps.Keys(environmentSecrets))),
-		job.Run.Repo.OwnerID, job.Run.Repo.GroupID, job.Run.RepoID)
+	jobSecrets, err := secret_model.FetchActionSecrets(overriding(ctx, environmentSecrets), job.Run.Repo.OwnerID, job.Run.Repo.GroupID, job.Run.RepoID)
 	if err != nil {
 		// Don't return error details, just in case they contain confidential details and error reaches a user;
 		// FetchActionSecrets logs all errors to the server log.
@@ -88,18 +97,10 @@ func getSecretsOfJobNamed(ctx context.Context, job *actions_model.ActionRunJob) 
 	return jobSecrets, nil
 }
 
-// withEnvironmentSecrets adds the secrets of the environment that released the job that its payload names, which win
-// over the others; a job of a reusable workflow gets those of its own payload.
-func withEnvironmentSecrets(ctx context.Context, job *actions_model.ActionRunJob, secrets map[string]string) (map[string]string, error) {
-	environmentSecrets, err := namedEnvironmentSecrets(ctx, job)
-	if err != nil || len(environmentSecrets) == 0 {
-		return secrets, err
-	}
-	if secrets == nil {
-		secrets = make(map[string]string, len(environmentSecrets))
-	}
-	maps.Copy(secrets, environmentSecrets)
-	return secrets, nil
+// overriding returns a context in which the names of secrets, which the caller sets itself, are overridden too
+// (secret_model.WithOverriddenNames).
+func overriding(ctx context.Context, secrets map[string]string) context.Context {
+	return secret_model.WithOverriddenNames(ctx, slices.AppendSeq(slices.Clone(secret_model.OverriddenNames(ctx)), maps.Keys(secrets)))
 }
 
 // namedEnvironmentSecrets returns the secrets of the environment that released the job that its payload names; a job
@@ -144,7 +145,8 @@ func getSecretsOfInnerWorkflowCall(ctx context.Context, job *actions_model.Actio
 		// all of them: an unrelated reference that fails would fail the job
 		return getSecretsOfJobNamed(ctx, outerWorkflowCall)
 	}
-	outerSecrets, err := getSecretsOfJob(ctx, outerWorkflowCall)
+	// a mapping reads the caller's secrets under names of its own: nothing this job sets overrides them
+	outerSecrets, err := getSecretsOfJob(secret_model.WithOverriddenNames(ctx, nil), outerWorkflowCall)
 	if err != nil {
 		return nil, err
 	}

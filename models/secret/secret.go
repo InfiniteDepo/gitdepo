@@ -388,8 +388,7 @@ func FetchActionSecrets(ctx context.Context, ownerID, groupID, repoID int64) (ma
 
 	// the closest level first: a secret whose names a closer level (or the job's environment) already gave is left
 	// out, so a reference that is overridden is never asked for
-	overridden, _ := ctx.Value(overriddenKey{}).([]string)
-	taken := container.SetOf(overridden...)
+	taken := container.SetOf(OverriddenNames(ctx)...)
 	for _, level := range [][]*Secret{repoSecrets, groupSecrets, ownerSecrets} {
 		for _, secret := range level {
 			names := secret.valueNames()

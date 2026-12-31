@@ -33,6 +33,7 @@ const (
 	ReasonBlocked    = "blocked_host"
 	ReasonTooLarge   = "too_large"
 	ReasonBusy       = "busy"
+	ReasonCancelled  = "cancelled"
 	ReasonValue      = "invalid_value"
 	ReasonError      = "error"
 )
@@ -47,12 +48,16 @@ var reasonText = map[string]string{
 	ReasonBlocked:    "the outbound host policy refuses the address",
 	ReasonTooLarge:   "the value is larger than 64 KiB",
 	ReasonBusy:       "too many secrets of this owner were being read for too long; run the job again",
+	ReasonCancelled:  "the request ended before the secret was read; run the job again",
 	ReasonValue:      `its value is not a JSON object with "username" and "password"`,
 	ReasonError:      "the store could not be read",
 }
 
 // Error is a failed resolution; its text is a fixed sentence for its Reason.
-type Error struct{ Reason string }
+type Error struct {
+	Reason   string
+	notAsked bool // it failed before the store was asked
+}
 
 func (e *Error) Error() string { return reasonText[e.Reason] }
 
@@ -72,7 +77,13 @@ func IsError(err error) bool { _, ok := errors.AsType[*Error](err); return ok }
 // Retryable tells if the same resolution can succeed when it is tried again later, with nothing changed.
 func Retryable(err error) bool {
 	e, ok := errors.AsType[*Error](err)
-	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout)
+	return ok && (e.Reason == ReasonBusy || e.Reason == ReasonTimeout || e.Reason == ReasonCancelled)
+}
+
+// NotAsked tells if the resolution failed before its store was asked: while it waited for its turn.
+func NotAsked(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && e.notAsked
 }
 
 // MaxConcurrentPerOwner is how many references of one owner (organization or user) are read from a store at a time,
@@ -170,15 +181,21 @@ func (s *Session) Resolve(ctx context.Context, sec *secret_model.Secret) (Resolv
 	deadline := time.Now().Add(RequestTimeout)
 	if !s.Deadline.IsZero() {
 		if !s.Deadline.After(time.Now()) {
-			return Resolved{}, fail(ReasonTimeout)
+			return Resolved{}, &Error{ReasonTimeout, true}
 		}
 		deadline = s.Deadline
 	}
 	wait, cancelWait := context.WithDeadline(ctx, deadline)
 	release, ok := acquireOwner(wait, scope.OwnerID)
 	cancelWait()
-	if !ok {
-		return Resolved{}, fail(ReasonBusy)
+	switch {
+	case ok:
+	case ctx.Err() == nil: // only the wait's own deadline: the owner's slots stayed taken
+		return Resolved{}, &Error{ReasonBusy, true}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return Resolved{}, &Error{ReasonTimeout, true}
+	default: // the request or the job ended
+		return Resolved{}, &Error{ReasonCancelled, true}
 	}
 	defer release()
 	if d := time.Now().Add(RequestTimeout); d.Before(deadline) {
