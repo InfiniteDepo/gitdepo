@@ -629,7 +629,7 @@ func WikiPages(ctx *context.Context) {
 		ctx.ServerError("ListEntries", err)
 		return
 	}
-	allEntries.CustomSort(base.NaturalSortLess)
+	allEntries.CustomSort(util.NaturalSortLess)
 
 	entries, _, err := allEntries.GetCommitsInfo(gocontext.Context(ctx), commit, treePath)
 	if err != nil {

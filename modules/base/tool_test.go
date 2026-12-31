@@ -111,8 +111,6 @@ func TestInt64sToStrings(t *testing.T) {
 	)
 }
 
-// TODO: Test EntryIcon
-
 func TestSetupProjectRoot(t *testing.T) {
 	t.Setenv("PROJECT_ROOT", "test")
 	assert.Equal(t, "test", SetupProjectRoot())

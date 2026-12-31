@@ -16,9 +16,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"forgejo.org/modules/git"
-	"forgejo.org/modules/log"
-
 	"github.com/dustin/go-humanize"
 )
 
@@ -97,36 +94,6 @@ func Int64sToStrings(ints []int64) []string {
 		strs[i] = strconv.FormatInt(ints[i], 10)
 	}
 	return strs
-}
-
-// EntryIcon returns the octicon class for displaying files/directories
-func EntryIcon(entry *git.TreeEntry) string {
-	switch {
-	case entry.IsLink():
-		te, err := entry.FollowLink()
-		if err != nil {
-			log.Debug(err.Error())
-			return "file-symlink-file"
-		}
-		if te.IsDir() {
-			return "file-directory-symlink"
-		}
-		return "file-symlink-file"
-	case entry.IsDir():
-		return "file-directory-fill"
-	case entry.IsSubmodule():
-		return "file-submodule"
-	}
-
-	if IsCitationFile(entry) {
-		return "cross-reference"
-	}
-
-	return "file"
-}
-
-func IsCitationFile(entry *git.TreeEntry) bool {
-	return entry.Name() == "CITATION.cff" || entry.Name() == "CITATION.bib"
 }
 
 // SetupProjectRoot sets PROJECT_ROOT if it is not already set and returns the value

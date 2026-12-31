@@ -38,6 +38,8 @@ func TestOpValid(t *testing.T) {
 		{Name: OpFile, Commit: sha, Path: "--output=x"}, // a file can be called that: it is never an argument of its own
 		{Name: OpFile, Commit: sha, Path: ":(glob)**&op=blob\xff"},
 		{Name: OpBlob, Commit: sha},
+		{Name: OpView, Commit: sha},
+		{Name: OpView, Commit: sha, Path: "docs/--output=x", Lang: "pt-BR", Full: true},
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -68,6 +70,15 @@ func TestOpValid(t *testing.T) {
 		{Name: OpFile, Commit: sha, Path: "a\x00b"},
 		{Name: OpFile, Commit: sha, Path: strings.Repeat("a", 4097)},
 		{Name: OpBlob, Commit: sha, Path: "a"},
+		{Name: OpBlob, Commit: sha, Full: true},
+		{Name: OpFile, Commit: sha, Path: "a", Lang: "en"},
+		{Name: OpView, Commit: "main"},
+		{Name: OpView, Commit: sha, Path: "a/../b"},
+		{Name: OpView, Commit: sha, Path: "/"},
+		{Name: OpView, Commit: sha, Lang: "en US"},
+		{Name: OpView, Commit: sha, Lang: "--all"},
+		{Name: OpView, Commit: sha, Lang: "en/../x"},
+		{Name: OpView, Commit: sha, Format: "zip"},
 		{Name: OpArchive, Commit: sha, Format: "zip", Path: "a"},
 	} {
 		assert.False(t, op.Valid(), "%+v", op)
@@ -163,6 +174,9 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpPullDiff, Base: first, Pull: 1, Type: "binary"},
 		{Name: OpFile, Commit: second, Path: "a.txt"},
 		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171"},
+		{Name: OpView, Commit: second, Full: true},
+		{Name: OpView, Commit: first, Lang: "en-US"},
+		{Name: OpView, Commit: second, Path: "a.txt"},
 	} {
 		var want bytes.Buffer
 		require.NoError(t, runOp(t.Context(), gitRepo, op, &want))
@@ -186,6 +200,8 @@ func TestOpenSameOutput(t *testing.T) {
 		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpRawDiff, Commit: strings.Repeat("f", 40), Type: "diff"})
 		assert.True(t, git.IsErrNotExist(err), "%v", err)
 		_, err = Open(t.Context(), "p-1", "10.git", Op{Name: OpFile, Commit: second, Path: "none.txt"})
+		assert.True(t, git.IsErrNotExist(err), "%v", err)
+		_, err = Open(t.Context(), "p-1", "10.git", Op{Name: OpView, Commit: second, Path: "none"})
 		assert.True(t, git.IsErrNotExist(err), "%v", err)
 		_, err = Open(t.Context(), "p-1", "11.git", Op{Name: OpBundle, Commit: second})
 		require.ErrorIs(t, err, ErrUnavailable, "a repository the pod lacks runs in the main instance")

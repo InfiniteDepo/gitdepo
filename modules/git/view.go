@@ -1,0 +1,427 @@
+// Copyright 2026 The gitdepo contributors. All rights reserved.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package git
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"forgejo.org/modules/json"
+	"forgejo.org/modules/util"
+)
+
+// The kinds of View.
+const (
+	ViewTree      = "tree"      // a folder
+	ViewFile      = "file"      // a file or a symbolic link
+	ViewSubmodule = "submodule" // a submodule
+)
+
+// viewCommitsTimeout is how long a view that isn't full looks for the last commits of a folder's entries.
+const viewCommitsTimeout = time.Second
+
+// View is what a page of the code shows of a path in a commit: for a folder its entries, the last commit of each
+// and the files that can be its README. A complete one never changes for a commit ID and a path.
+type View struct {
+	Kind     string
+	Entries  []*ViewEntry  `json:",omitempty"` // of a folder, folders first, in natural order
+	Latest   string        `json:",omitempty"` // the ID of the last commit that changed the folder, "" when not found in time
+	Complete bool          `json:",omitempty"` // Latest and every entry's commit were found in time
+	Readmes  []*ViewReadme `json:",omitempty"` // what can be the README of a folder: see Readme
+	URL      string        `json:",omitempty"` // of a submodule
+	// Raw has the commits of Latest and of the entries, as git stores them, by ID: set by WriteView for ReadView.
+	Raw map[string][]byte `json:",omitempty"`
+
+	commits map[string]*Commit
+}
+
+// ViewEntry is an entry of a folder.
+type ViewEntry struct {
+	Name      string
+	Mode      EntryMode
+	ID        string
+	Commit    string `json:",omitempty"` // the ID of the last commit that changed it, "" when not found in time
+	Jump      string `json:",omitempty"` // of a folder: its path through the folders that hold nothing but one folder
+	LinkToDir bool   `json:",omitempty"` // a symbolic link to a folder
+	URL       string `json:",omitempty"` // of a submodule
+}
+
+// ViewReadme is a file that can be the README of a folder, by its name. The file to show is the blob ID, which a
+// symbolic link points to.
+type ViewReadme struct {
+	Dir    string `json:",omitempty"` // the well-known folder it is in (docs, .forgejo, .gitea, .github), "" for the folder itself
+	Name   string
+	Link   bool   `json:",omitempty"` // Name is a symbolic link
+	Broken bool   `json:",omitempty"` // a symbolic link that doesn't lead to a file: never the README
+	Target string `json:",omitempty"` // the name of the file
+	ID     string `json:",omitempty"` // of its blob
+	Size   int64  `json:",omitempty"`
+}
+
+// IsDir reports whether the entry is a folder.
+func (e *ViewEntry) IsDir() bool { return e.Mode == EntryModeTree }
+
+// IsSubmodule reports whether the entry is a submodule.
+func (e *ViewEntry) IsSubmodule() bool { return e.Mode == EntryModeCommit }
+
+// IsLink reports whether the entry is a symbolic link.
+func (e *ViewEntry) IsLink() bool { return e.Mode == EntryModeSymlink }
+
+// Icon returns the octicon of the entry.
+func (e *ViewEntry) Icon() string {
+	switch {
+	case e.LinkToDir:
+		return "file-directory-symlink"
+	case e.IsLink():
+		return "file-symlink-file"
+	case e.IsDir():
+		return "file-directory-fill"
+	case e.IsSubmodule():
+		return "file-submodule"
+	case IsCitationFile(e.Name):
+		return "cross-reference"
+	}
+	return "file"
+}
+
+// IsCitationFile reports whether a file of this name says how to cite the repository.
+func IsCitationFile(name string) bool { return name == "CITATION.cff" || name == "CITATION.bib" }
+
+// RefURL returns the link to the repository of a submodule, "" when it has none.
+func (e *ViewEntry) RefURL(repoURL string) string {
+	return Submodule{URL: e.URL}.ResolveUpstreamURL(repoURL)
+}
+
+// Commit returns a commit of the view by its ID, nil when it has none.
+func (v *View) Commit(id string) *Commit { return v.commits[id] }
+
+// GetView returns the view of treePath ("" for the root) in a commit, and ErrNotExist when the commit has no such
+// path. Unless full, the last commits of the entries are only looked for during viewCommitsTimeout.
+func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, full bool) (*View, error) {
+	commit, err := repo.GetCommit(commitID)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := commit.GetTreeEntryByPath(treePath)
+	if err != nil {
+		return nil, err
+	}
+	if entry.IsSubmodule() {
+		submodule, err := commit.GetSubmodule(treePath, entry)
+		if err != nil {
+			return nil, err
+		}
+		return &View{Kind: ViewSubmodule, URL: submodule.URL}, nil
+	}
+	if !entry.IsDir() {
+		return &View{Kind: ViewFile}, nil
+	}
+	tree, err := commit.SubTree(treePath)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := tree.ListEntries()
+	if err != nil {
+		return nil, err
+	}
+	entries.CustomSort(util.NaturalSortLess)
+
+	infoCtx := ctx
+	if !full {
+		var cancel context.CancelFunc
+		infoCtx, cancel = context.WithTimeout(ctx, viewCommitsTimeout)
+		defer cancel()
+	}
+	infos, latest, err := entries.GetCommitsInfo(infoCtx, commit, treePath)
+	if err != nil {
+		return nil, err
+	}
+
+	view := &View{Kind: ViewTree, Entries: make([]*ViewEntry, len(infos)), Complete: latest != nil, commits: map[string]*Commit{}}
+	if latest != nil {
+		view.Latest = latest.ID.String()
+		view.commits[view.Latest] = latest
+	}
+	for i, info := range infos {
+		e := &ViewEntry{Name: info.Entry.Name(), Mode: info.Entry.Mode(), ID: info.Entry.ID.String(), URL: info.Submodule.URL}
+		if info.Commit != nil {
+			e.Commit = info.Commit.ID.String()
+			view.commits[e.Commit] = info.Commit
+		} else {
+			view.Complete = false
+		}
+		switch {
+		case e.IsDir():
+			e.Jump = info.Entry.GetSubJumpablePathName()
+		case e.IsLink():
+			target, err := info.Entry.FollowLink()
+			e.LinkToDir = err == nil && target.IsDir()
+		}
+		view.Entries[i] = e
+	}
+
+	readmes, err := findReadmes(entries, true, treePath == "")
+	if err != nil {
+		return nil, err
+	}
+	for _, readme := range readmes {
+		r := &ViewReadme{Dir: readme.dir, Name: readme.Name(), Link: readme.IsLink(), Broken: readme.target == nil}
+		if readme.target != nil {
+			target := readme.target.Blob()
+			r.Target, r.ID, r.Size = target.Name(), target.ID.String(), target.Size()
+		}
+		view.Readmes = append(view.Readmes, r)
+	}
+	return view, nil
+}
+
+// Readme returns the README of a folder for a reader of language lang, nil when it has none.
+func (v *View) Readme(lang string) *ViewReadme {
+	return pickReadme(v.Readmes, ReadmeExtensions(lang))
+}
+
+// WriteView writes the view of treePath in a commit to w: the View as one line of JSON, then the content of its
+// README for a reader of language lang, if it has one.
+func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full bool, w io.Writer) error {
+	view, err := repo.GetView(ctx, commitID, treePath, full)
+	if err != nil {
+		return err
+	}
+	if len(view.commits) > 0 {
+		view.Raw = make(map[string][]byte, len(view.commits))
+		if err := repo.WithCatFileBatch(ctx, func(batch io.Writer, reader *bufio.Reader) error {
+			for id := range view.commits {
+				if _, err := batch.Write([]byte(id + "\n")); err != nil {
+					return err
+				}
+				_, typ, size, err := ReadBatchLine(reader)
+				if err != nil {
+					return err
+				}
+				raw := make([]byte, size)
+				if _, err := io.ReadFull(reader, raw); err != nil {
+					return err
+				}
+				if _, err := reader.Discard(1); err != nil {
+					return err
+				}
+				if typ != "commit" {
+					return fmt.Errorf("unexpected type %s of commit %s", typ, id)
+				}
+				view.Raw[id] = raw
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	line, err := json.Marshal(view)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	if readme := view.Readme(lang); readme != nil {
+		return repo.WriteBlob(readme.ID, w)
+	}
+	return nil
+}
+
+// ReadView reads the View of the first line of WriteView's output. The commits belong to repo, which may be nil.
+func ReadView(repo *Repository, line []byte) (*View, error) {
+	view := &View{}
+	if err := json.Unmarshal(line, view); err != nil {
+		return nil, err
+	}
+	view.commits = make(map[string]*Commit, len(view.Raw))
+	for id, raw := range view.Raw {
+		objectID, err := NewIDFromString(id)
+		if err != nil {
+			return nil, err
+		}
+		if view.commits[id], err = CommitFromReader(repo, objectID, bytes.NewReader(raw)); err != nil {
+			return nil, err
+		}
+	}
+	view.Raw = nil
+	return view, nil
+}
+
+// ReadmeExtensions returns the extensions of a README in the order to prefer them, for a reader of language lang
+// (such as en-US, or ""):
+// 1. Markdown files, with and without localisation, e.g. README.en-us.md or README.md
+// 2. Org-Mode files, with and without localisation, e.g. README.en-us.org or README.org
+// 3. Txt files, e.g. README.txt
+// 4. No extension, e.g. README
+func ReadmeExtensions(lang string) []string {
+	return append(append(localizedExtensions(".md", lang), localizedExtensions(".org", lang)...), ".txt", "")
+}
+
+// localizedExtensions prepends the provided language code with and without a
+// regional identifier to the provided extension.
+// Note: the language code will always be lower-cased, if a region is present it must be separated with a `-`
+// Note: ext should be prefixed with a `.`
+func localizedExtensions(ext, languageCode string) (localizedExts []string) {
+	if len(languageCode) < 1 {
+		return []string{ext}
+	}
+
+	lowerLangCode := "." + strings.ToLower(languageCode)
+
+	if strings.Contains(lowerLangCode, "-") {
+		underscoreLangCode := strings.ReplaceAll(lowerLangCode, "-", "_")
+		indexOfDash := strings.Index(lowerLangCode, "-")
+		// e.g. [.zh-cn.md, .zh_cn.md, .zh.md, _zh.md, .md]
+		return []string{lowerLangCode + ext, underscoreLangCode + ext, lowerLangCode[:indexOfDash] + ext, "_" + lowerLangCode[1:indexOfDash] + ext, ext}
+	}
+
+	// e.g. [.en.md, .md]
+	return []string{lowerLangCode + ext, ext}
+}
+
+// FindReadme locates the README among the entries of a tree, with the extensions exts in the order to prefer them.
+// With tryWellKnownDirs, for the root of a repository, it falls back to one in docs/, .forgejo/, .gitea/ or .github/,
+// whose name it returns first.
+func FindReadme(entries Entries, exts []string, tryWellKnownDirs, root bool) (string, *TreeEntry, error) {
+	readmes, err := findReadmes(entries, tryWellKnownDirs, root)
+	if err != nil {
+		return "", nil, err
+	}
+	var dir string
+	var entry *TreeEntry
+	if readme := pickReadme(readmes, exts); readme != nil {
+		dir, entry = readme.dir, readme.TreeEntry
+	}
+	return dir, entry, nil
+}
+
+// readme is an entry that can be the README of a tree, by its name.
+type readme struct {
+	*TreeEntry
+	dir    string     // the well-known folder it is in, "" for the tree itself
+	target *TreeEntry // the file: the entry or what the symbolic link leads to, nil for a link that leads to no file
+}
+
+func (r *readme) readmeName() (dir, name string, usable bool) {
+	return r.dir, r.Name(), r.target != nil
+}
+
+func (r *ViewReadme) readmeName() (dir, name string, usable bool) { return r.Dir, r.Name, !r.Broken }
+
+// findReadmes returns the entries of a tree that can be its README whatever the reader's language, in the order of
+// entries. With tryWellKnownDirs, for the root of a repository, those of docs/, .forgejo/ or .gitea/, and .github/
+// follow, in this order.
+func findReadmes(entries Entries, tryWellKnownDirs, root bool) ([]*readme, error) {
+	var readmes []*readme
+	docsEntries := make([]*TreeEntry, 3) // (one of docs/, .gitea/ or .github/)
+	for _, entry := range entries {
+		if tryWellKnownDirs && entry.IsDir() {
+			// as a special case for the top-level repo introduction README,
+			// fall back to subfolders, looking for e.g. docs/README.md, .gitea/README.zh-CN.txt, .github/README.txt, ...
+			// (note that docsEntries is ignored unless we are at the root)
+			lowerName := strings.ToLower(entry.Name())
+			switch lowerName {
+			case "docs":
+				if entry.Name() == "docs" || docsEntries[0] == nil {
+					docsEntries[0] = entry
+				}
+			case ".forgejo":
+				if entry.Name() == ".forgejo" || docsEntries[1] == nil {
+					docsEntries[1] = entry
+				}
+			case ".gitea":
+				if entry.Name() == ".gitea" || docsEntries[1] == nil {
+					docsEntries[1] = entry
+				}
+			case ".github":
+				if entry.Name() == ".github" || docsEntries[2] == nil {
+					docsEntries[2] = entry
+				}
+			}
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(entry.Name()), "readme") {
+			continue
+		}
+		r := &readme{TreeEntry: entry, target: entry}
+		if entry.IsLink() {
+			target, err := entry.FollowLinks()
+			if err != nil && !IsErrBadLink(err) {
+				return nil, err
+			}
+			if target != nil && !target.IsExecutable() && !target.IsRegular() {
+				target = nil
+			}
+			r.target = target
+		}
+		readmes = append(readmes, r)
+	}
+	if !root {
+		return readmes, nil
+	}
+	for _, subTreeEntry := range docsEntries {
+		if subTreeEntry == nil {
+			continue
+		}
+		subTree := subTreeEntry.Tree()
+		if subTree == nil {
+			// this should be impossible; if subTreeEntry exists so should this.
+			continue
+		}
+		childEntries, err := subTree.ListEntries()
+		if err != nil {
+			return nil, err
+		}
+		children, err := findReadmes(childEntries, false, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range children {
+			child.dir = subTreeEntry.Name()
+		}
+		readmes = append(readmes, children...)
+	}
+	return readmes, nil
+}
+
+// pickReadme returns the README among what findReadmes found, with the extensions exts in the order to prefer them:
+// of the first folder that has one, the one with the first of exts, and of several of these the last by name.
+func pickReadme[T interface {
+	readmeName() (dir, name string, usable bool)
+}](readmes []T, exts []string) (picked T) {
+	files := make([]*T, len(exts)+1)
+	names := make([]string, len(exts)+1)
+	first := func() *T {
+		for _, f := range files {
+			if f != nil {
+				return f
+			}
+		}
+		return nil
+	}
+	current := ""
+	for i := range readmes {
+		dir, name, usable := readmes[i].readmeName()
+		if dir != current {
+			if f := first(); f != nil {
+				return *f
+			}
+			clear(files)
+			current = dir
+		}
+		if n, ok := util.IsReadmeFileExtension(name, exts...); ok && usable && (files[n] == nil || util.NaturalSortLess(names[n], name)) {
+			files[n], names[n] = &readmes[i], name
+		}
+	}
+	if f := first(); f != nil {
+		return *f
+	}
+	return picked
+}

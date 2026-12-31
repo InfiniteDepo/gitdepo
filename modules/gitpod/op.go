@@ -31,6 +31,7 @@ const (
 	OpRawDiff  = "raw-diff"  // git.GetRawDiff of Commit, Type diff or patch
 	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details, then its content
 	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit
+	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page shows, then its README
 	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 )
 
@@ -42,12 +43,20 @@ type Op struct {
 	Pull   int64  // a pull request index (OpPullDiff)
 	Format string // zip or tar.gz (OpArchive)
 	Type   string // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
-	Path   string // a path in the tree of Commit (OpFile)
+	Path   string // a path in the tree of Commit (OpFile; OpView, where "" is the root)
+	Lang   string // the language to prefer for a README, such as en-US (OpView)
+	Full   bool   // OpView: look for the last commit of every entry, however long it takes
 	Prefix bool   // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
 }
 
 // commitID is what an operation takes as a commit: hex only, so it can never be read as an option or a ref.
 var commitID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
+
+// language is what an operation takes as a language: a locale's name.
+var language = regexp.MustCompile(`^[A-Za-z0-9]{1,8}(-[A-Za-z0-9]{1,8}){0,3}$`)
+
+// ValidLanguage reports whether an operation takes lang as a language.
+func ValidLanguage(lang string) bool { return language.MatchString(lang) }
 
 // validPath reports whether p is a path git can have in a tree. It is only looked up in trees and given to git as a
 // literal path after "--", so it is never an option, a ref or a pattern.
@@ -68,6 +77,10 @@ func (op Op) encode() string {
 	set("format", op.Format)
 	set("type", op.Type)
 	set("path", op.Path)
+	set("lang", op.Lang)
+	if op.Full {
+		v.Set("full", "1")
+	}
 	if op.Pull != 0 {
 		v.Set("pull", strconv.FormatInt(op.Pull, 10))
 	}
@@ -79,10 +92,16 @@ func (op Op) encode() string {
 
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
-	if op.Path != "" && op.Name != OpFile {
+	if op.Path != "" && op.Name != OpFile && op.Name != OpView {
+		return false
+	}
+	if (op.Lang != "" || op.Full) && op.Name != OpView {
 		return false
 	}
 	switch op.Name {
+	case OpView:
+		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && (op.Lang == "" || ValidLanguage(op.Lang)) &&
+			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpFile:
 		return commitID.MatchString(op.Commit) && validPath(op.Path) && op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpBlob:
@@ -112,7 +131,7 @@ func decodeOp(encoded string) (Op, error) {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Prefix: v.Get("prefix") == "1"}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1"}
 	if p := v.Get("pull"); p != "" {
 		if op.Pull, err = strconv.ParseInt(p, 10, 64); err != nil {
 			return Op{}, err
@@ -286,7 +305,7 @@ func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTok
 		return
 	}
 	slots := limits.heavy
-	if op.Name == OpFile || op.Name == OpBlob {
+	if op.Name == OpFile || op.Name == OpBlob || op.Name == OpView {
 		slots = limits.files
 	}
 	select {
@@ -348,6 +367,8 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.WriteFile(op.Commit, op.Path, w)
 	case OpBlob:
 		return repo.WriteBlob(op.Commit, w)
+	case OpView:
+		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}

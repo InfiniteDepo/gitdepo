@@ -72,7 +72,8 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | Archive builds (zip, tar.gz, bundle) | very high: compresses a whole tree, a bundle packs the whole history | no (only the archive storage) | **Git pod** |
 | Raw `.diff`/`.patch` of a commit (web and API) and of a pull request (web and API) | high on large commits and pull requests, unbounded output | no | **Git pod** |
 | Raw and media files by branch, tag or commit (web and API, so also the MCP tool that reads files) | low per request, many requests | no | **Git pod**, one operation per file (finding the commit a branch or tag names is still the main instance's) |
-| File, tree and README views, blobs by ID, last-commit info, file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| Folder pages: the file list, the last commit of each entry and the README (repository home, folders, the list's later load of missing commits) | low to medium per request (a walk of the history for the last commits), many requests | no | **Git pod**, one operation per page ([below](#folder-pages); finding the commit a branch or tag names and the rest of the page are still the main instance's) |
+| File views, blobs by ID, the contents and tree APIs, file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
@@ -104,7 +105,7 @@ Two kinds of repositories have no share a pod could serve: those on the legacy s
 
 ### The RPC
 
-Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). The path of a file (`file`) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
+Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). The path of a file (`file`) or of a page (`view`, where an empty path is the root) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. The reader's language (`view`, to pick a README such as `README.pt-br.md`) is letters and digits in at most four parts joined by `-`, and is only compared with file names. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
 
 The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-pod-op`), so a git token is no operation token and the other way round: signed with the share's key, naming the share, the repository folder, the operation and a hash of its arguments (the canonical encoding in the `Gitdepo-Op` header, which the pod decodes and re-encodes before it compares), valid once for a minute. As for `/git`, "once" is per pod: a token taken by one pod could be replayed, within its minute, to another replica of the share (`MIN_REPLICAS`, autoscaled, or during a rollout), where it runs the same read once more; nothing it returns goes anywhere but to the caller.
 
@@ -123,6 +124,25 @@ Measured on one machine (4 cores, the pod in the same process, 2 ms of delay add
 | README of a repository with one commit (100 requests) | 35 / 42 | 47 / 55 | 40 / 45 |
 | 60,000 commits, 10,000 files: a file changed lately (100 requests) | 95 / 123 | 109 / 132 | 96 / 120 |
 | The same repository: a file no commit changed since the first (40 requests) | 672 / 930 | 667 / 949 | 102 / 133 |
+
+### Folder pages
+
+The home page of a repository and every folder page is one `view` operation: the pod answers what the page shows of the path (for a folder its entries with the last commit that changed each, the last commit of the folder itself, and the files that can be its README whatever the reader's language) and then the content of the README for this reader. A path that is a file or a submodule is answered as such, so the page of a path needs one call whatever it turns out to be (the file's own page is still read by the main instance until the next part of #798). As before, the page looks for last commits for one second and loads the rest later (`/lastcommit/`), which is one more `view` that takes as long as it needs.
+
+The main instance keeps a folder's view in its cache (`[cache.last_commit] ITEM_TTL`) by repository, commit and path, once every last commit was found and if it is at most 256 KiB; it can't go stale and serves readers of every language. The content of a README is never cached: a page whose view is cached asks the pod for it with a `blob` operation, and a folder without README makes no call at all. Permissions are checked before the cache is read. For a repository with at least `[cache.last_commit] COMMITS_COUNT` commits a push fills this cache for the root, as it fills the last-commit cache of a repository the main instance reads itself, so the home page of a big repository doesn't walk the history at its first view. The pod doesn't have the main instance's last-commit cache. These operations share the slots of file reads.
+
+A pod that fails in the middle of an answer changes nothing for the reader: the main instance reads the view, or the rest of the README, from its own mount (logged as an error). A view never wakes a share that is scaled to zero.
+
+Measured as for files above (one machine, 4 cores, the pod in the same process, 2 ms of delay added to each call; whole web requests, p50/p95 in ms, the ways taken in turn). "Nothing cached" empties the main instance's whole cache before the request, "cached" follows a full load of the last commits. Before this change the main instance's disk gave 40 / 48 and 38 / 47 for the first row and 1150 / 1348 and 311 / 341 for the second.
+
+| Page | Main instance's disk, nothing cached | Main instance's disk, cached | Pod, nothing cached | Pod, cached |
+| --- | --- | --- | --- | --- |
+| Home of a repository with one commit (100 requests) | 35 / 42 | 36 / 42 | 46 / 55 | 39 / 46 |
+| 60,000 commits, 10,000 files: home with 100 folders (120 requests) | 1108 / 1329 | 304 / 387 | 1108 / 1336 | 281 / 376 |
+| The same repository: a folder of 100 files with a README (40 requests) | 894 / 1004 | 294 / 393 | 895 / 1053 | 286 / 353 |
+| The same repository: a folder nothing changed since the first commit (20 requests) | 969 / 1139 | 273 / 392 | 977 / 1112 | 265 / 300 |
+
+The rows without cache of the large repository are the one second the page looks for last commits, in the pod as in the main instance. With the view cached a page of that repository still takes about 270 ms: that is the rest of the page, not the file list (the last row makes no call to the pod).
 
 ### Checks of a push
 
