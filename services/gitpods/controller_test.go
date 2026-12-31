@@ -599,6 +599,13 @@ func TestDeploymentShape(t *testing.T) {
 	d := deployment("p-7")
 	spec := d["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
 	assert.Equal(t, false, spec["automountServiceAccountToken"], "the Git pods never talk to the API server")
+	var keys []any
+	for _, c := range spec["topologySpreadConstraints"].([]any) {
+		c := c.(map[string]any)
+		keys = append(keys, c["topologyKey"])
+		assert.Equal(t, "ScheduleAnyway", c["whenUnsatisfiable"], "a preference: a small cluster still runs every pod")
+	}
+	assert.Equal(t, []any{"topology.kubernetes.io/zone", "kubernetes.io/hostname"}, keys)
 	podSec := spec["securityContext"].(map[string]any)
 	assert.Equal(t, true, podSec["runAsNonRoot"])
 	assert.Equal(t, "RuntimeDefault", podSec["seccompProfile"].(map[string]any)["type"])

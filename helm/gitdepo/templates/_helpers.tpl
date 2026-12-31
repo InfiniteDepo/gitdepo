@@ -231,6 +231,7 @@ order (a pod holds the repositories whose ID modulo the number of pods is its or
 - {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: {{ .Values.gitPods.idleTimeout | quote }}}
 - {name: GITEA__GIT_PODS__PERSONAL_IDLE_TIMEOUT, value: {{ .Values.gitPods.personalIdleTimeout | quote }}}
 - {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: {{ .Values.gitPods.wakeTimeout | quote }}}
+- {name: GITEA__GIT_PODS__MIN_REPLICAS, value: {{ .Values.gitPods.minReplicas | quote }}}
 - {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: {{ .Values.gitPods.autoscale.maxReplicas | quote }}}
 - {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: {{ .Values.gitPods.autoscale.cpuPercent | quote }}}
 - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://{{ include "gitdepo.fullname" . }}-http.{{ .Release.Namespace }}.svc:{{ .Values.service.http.port }}/"}

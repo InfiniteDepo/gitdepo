@@ -471,6 +471,19 @@ func gitEnv() []any {
 	return vars
 }
 
+// spread puts a share's Git pods on different zones, then nodes, where the cluster has them: a preference, so a small
+// cluster still runs them all. Each rollout counts only its own pods.
+func spread(podLabels map[string]any) []any {
+	var constraints []any
+	for _, key := range []string{"topology.kubernetes.io/zone", "kubernetes.io/hostname"} {
+		constraints = append(constraints, map[string]any{
+			"maxSkew": 1, "topologyKey": key, "whenUnsatisfiable": "ScheduleAnyway",
+			"labelSelector": map[string]any{"matchLabels": podLabels}, "matchLabelKeys": []string{"pod-template-hash"},
+		})
+	}
+	return constraints
+}
+
 // deployment runs the share's Git pod: `gitdepo git-pod`, non-root and within the Restricted Pod Security Standard,
 // with the share at the path the main instances have it and every path the hooks need (the repository root, the
 // config file, which `git-pod` writes from the GITEA__ variables) on emptyDirs.
@@ -490,6 +503,7 @@ func deployment(share string) Object {
 				"metadata": map[string]any{"labels": podLabels},
 				"spec": map[string]any{
 					"automountServiceAccountToken":  false,
+					"topologySpreadConstraints":     spread(podLabels),
 					"enableServiceLinks":            false,
 					"terminationGracePeriodSeconds": 600, // a long clone finishes
 					"securityContext": map[string]any{
