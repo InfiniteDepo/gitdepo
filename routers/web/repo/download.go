@@ -5,7 +5,8 @@
 package repo
 
 import (
-	"time"
+	"bytes"
+	"io"
 
 	git_model "forgejo.org/models/git"
 	"forgejo.org/modules/git"
@@ -14,108 +15,85 @@ import (
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
+	"forgejo.org/modules/util"
 	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 )
 
-// ServeBlobOrLFS download a git.Blob redirecting to LFS if necessary
-func ServeBlobOrLFS(ctx *context.Context, blob *git.Blob, lastModified *time.Time) error {
-	if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+blob.ID.String()+`"`, lastModified) {
+// serveFileOrLFS serves a file, or the LFS object it points to
+func serveFileOrLFS(ctx *context.Context, file *files_service.File) error {
+	if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+file.ID+`"`, &file.LastModified) {
 		return nil
 	}
 
-	dataRc, err := blob.DataAsync()
+	content, err := file.Open()
 	if err != nil {
 		return err
 	}
-	closed := false
-	defer func() {
-		if closed {
-			return
-		}
-		if err = dataRc.Close(); err != nil {
-			log.Error("ServeBlobOrLFS: Close: %v", err)
-		}
-	}()
+	head := make([]byte, lfs.BlobSizeCutoff)
+	n, err := util.ReadAtMost(content, head)
+	if err != nil {
+		return err
+	}
+	head = head[:n]
 
-	pointer, _ := lfs.ReadPointer(dataRc)
-	if pointer.IsValid() {
-		meta, _ := git_model.GetLFSMetaObjectByOid(ctx, ctx.Repo.Repository.ID, pointer.Oid)
-		if meta == nil {
-			if err = dataRc.Close(); err != nil {
-				log.Error("ServeBlobOrLFS: Close: %v", err)
-			}
-			closed = true
-			return common.ServeBlob(ctx.Base, ctx.Repo.TreePath, blob, lastModified)
-		}
-		if httpcache.HandleGenericETagCache(ctx.Req, ctx.Resp, `"`+pointer.Oid+`"`) {
-			return nil
-		}
-
-		if setting.LFS.Storage.ServeDirect() {
-			// If we have a signed url (S3, object storage, blob storage), redirect to this directly.
-			u, err := storage.LFS.URL(pointer.RelativePath(), blob.Name(), nil)
-			if u != nil && err == nil {
-				ctx.Redirect(u.String())
+	if pointer, _ := lfs.ReadPointerFromBuffer(head); pointer.IsValid() {
+		if meta, _ := git_model.GetLFSMetaObjectByOid(ctx, ctx.Repo.Repository.ID, pointer.Oid); meta != nil {
+			if httpcache.HandleGenericETagCache(ctx.Req, ctx.Resp, `"`+pointer.Oid+`"`) {
 				return nil
 			}
-		}
 
-		lfsDataRc, err := lfs.ReadMetaObject(meta.Pointer)
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if err = lfsDataRc.Close(); err != nil {
-				log.Error("ServeBlobOrLFS: Close: %v", err)
+			if setting.LFS.Storage.ServeDirect() {
+				// If we have a signed url (S3, object storage, blob storage), redirect to this directly.
+				u, err := storage.LFS.URL(pointer.RelativePath(), file.Name, nil)
+				if u != nil && err == nil {
+					ctx.Redirect(u.String())
+					return nil
+				}
 			}
-		}()
-		common.ServeContentByReadSeeker(ctx.Base, ctx.Repo.TreePath, lastModified, lfsDataRc)
-		return nil
-	}
-	if err = dataRc.Close(); err != nil {
-		log.Error("ServeBlobOrLFS: Close: %v", err)
-	}
-	closed = true
 
-	return common.ServeBlob(ctx.Base, ctx.Repo.TreePath, blob, lastModified)
+			lfsDataRc, err := lfs.ReadMetaObject(meta.Pointer)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				if err := lfsDataRc.Close(); err != nil {
+					log.Error("serveFileOrLFS: Close: %v", err)
+				}
+			}()
+			common.ServeContentByReadSeeker(ctx.Base, ctx.Repo.TreePath, &file.LastModified, lfsDataRc)
+			return nil
+		}
+	}
+
+	common.ServeContentByReader(ctx.Base, ctx.Repo.TreePath, file.Size, io.MultiReader(bytes.NewReader(head), content))
+	return nil
 }
 
-func getBlobForEntry(ctx *context.Context) (*git.Blob, *time.Time) {
-	entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
-	if err != nil {
-		if git.IsErrNotExist(err) {
-			ctx.NotFound("GetTreeEntryByPath", err)
-		} else {
-			ctx.ServerError("GetTreeEntryByPath", err)
-		}
-		return nil, nil
+// openFile returns the file the request names, or nil once it has answered that there is none. The caller closes it.
+func openFile(ctx *context.Context) *files_service.File {
+	file, err := files_service.OpenFile(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath)
+	if git.IsErrNotExist(err) {
+		ctx.NotFound("OpenFile", err)
+		return nil
+	} else if err != nil {
+		ctx.ServerError("OpenFile", err)
+		return nil
 	}
-
-	if entry.IsDir() || entry.IsSubmodule() {
-		ctx.NotFound("getBlobForEntry", nil)
-		return nil, nil
-	}
-
-	latestCommit, err := ctx.Repo.GitRepo.GetTreePathLatestCommit(ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath)
-	if err != nil {
-		ctx.ServerError("GetTreePathLatestCommit", err)
-		return nil, nil
-	}
-	lastModified := &latestCommit.Committer.When
-
-	return entry.Blob(), lastModified
+	return file
 }
 
 // SingleDownload download a file by repos path
 func SingleDownload(ctx *context.Context) {
-	blob, lastModified := getBlobForEntry(ctx)
-	if blob == nil {
+	file := openFile(ctx)
+	if file == nil {
 		return
 	}
+	defer file.Close()
 
-	if err := common.ServeBlob(ctx.Base, ctx.Repo.TreePath, blob, lastModified); err != nil {
-		ctx.ServerError("ServeBlob", err)
+	if err := common.ServeFile(ctx.Base, ctx.Repo.TreePath, file); err != nil {
+		ctx.ServerError("ServeFile", err)
 		return
 	}
 	common.RecordDownload(ctx.Base, ctx.Repo.Repository, "raw", ctx.Repo.TreePath)
@@ -123,13 +101,14 @@ func SingleDownload(ctx *context.Context) {
 
 // SingleDownloadOrLFS download a file by repos path redirecting to LFS if necessary
 func SingleDownloadOrLFS(ctx *context.Context) {
-	blob, lastModified := getBlobForEntry(ctx)
-	if blob == nil {
+	file := openFile(ctx)
+	if file == nil {
 		return
 	}
+	defer file.Close()
 
-	if err := ServeBlobOrLFS(ctx, blob, lastModified); err != nil {
-		ctx.ServerError("ServeBlobOrLFS", err)
+	if err := serveFileOrLFS(ctx, file); err != nil {
+		ctx.ServerError("serveFileOrLFS", err)
 		return
 	}
 	common.RecordDownload(ctx.Base, ctx.Repo.Repository, "raw", ctx.Repo.TreePath)
@@ -164,7 +143,9 @@ func DownloadByIDOrLFS(ctx *context.Context) {
 		}
 		return
 	}
-	if err = ServeBlobOrLFS(ctx, blob, nil); err != nil {
+	file := files_service.BlobFile(blob, nil)
+	defer file.Close()
+	if err = serveFileOrLFS(ctx, file); err != nil {
 		ctx.ServerError("ServeBlob", err)
 		return
 	}

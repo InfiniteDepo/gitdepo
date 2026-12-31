@@ -34,6 +34,10 @@ func TestOpValid(t *testing.T) {
 		{Name: OpRawDiff, Commit: "abcd", Type: "diff"},
 		{Name: OpRawDiff, Commit: sha, Type: "patch"},
 		{Name: OpPullDiff, Base: sha, Pull: 3, Type: "binary"},
+		{Name: OpFile, Commit: sha, Path: "a/b c.txt"},
+		{Name: OpFile, Commit: sha, Path: "--output=x"}, // a file can be called that: it is never an argument of its own
+		{Name: OpFile, Commit: sha, Path: ":(glob)**&op=blob\xff"},
+		{Name: OpBlob, Commit: sha},
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -54,6 +58,17 @@ func TestOpValid(t *testing.T) {
 		{Name: OpPullDiff, Base: sha, Type: "diff"},
 		{Name: OpPullDiff, Base: sha, Pull: -1, Type: "diff"},
 		{Name: OpPullDiff, Base: sha, Pull: 1, Type: "diff", Commit: sha},
+		{Name: OpFile, Commit: sha},
+		{Name: OpFile, Commit: "main", Path: "a"},
+		{Name: OpFile, Commit: sha, Path: "/etc/passwd"},
+		{Name: OpFile, Commit: sha, Path: "../a"},
+		{Name: OpFile, Commit: sha, Path: "a/../../b"},
+		{Name: OpFile, Commit: sha, Path: "a//b"},
+		{Name: OpFile, Commit: sha, Path: "a/"},
+		{Name: OpFile, Commit: sha, Path: "a\x00b"},
+		{Name: OpFile, Commit: sha, Path: strings.Repeat("a", 4097)},
+		{Name: OpBlob, Commit: sha, Path: "a"},
+		{Name: OpArchive, Commit: sha, Format: "zip", Path: "a"},
 	} {
 		assert.False(t, op.Valid(), "%+v", op)
 		_, err := decodeOp(op.encode())
@@ -146,6 +161,8 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpRawDiff, Commit: first[:7], Type: "patch"},
 		{Name: OpPullDiff, Base: first, Pull: 1, Type: "patch"},
 		{Name: OpPullDiff, Base: first, Pull: 1, Type: "binary"},
+		{Name: OpFile, Commit: second, Path: "a.txt"},
+		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171"},
 	} {
 		var want bytes.Buffer
 		require.NoError(t, runOp(t.Context(), gitRepo, op, &want))
@@ -167,6 +184,8 @@ func TestOpenSameOutput(t *testing.T) {
 
 	t.Run("unknown commit", func(t *testing.T) {
 		_, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpRawDiff, Commit: strings.Repeat("f", 40), Type: "diff"})
+		assert.True(t, git.IsErrNotExist(err), "%v", err)
+		_, err = Open(t.Context(), "p-1", "10.git", Op{Name: OpFile, Commit: second, Path: "none.txt"})
 		assert.True(t, git.IsErrNotExist(err), "%v", err)
 		_, err = Open(t.Context(), "p-1", "11.git", Op{Name: OpBundle, Commit: second})
 		require.ErrorIs(t, err, ErrUnavailable, "a repository the pod lacks runs in the main instance")
@@ -252,24 +271,30 @@ func TestOpenFallbackStatuses(t *testing.T) {
 func TestServeOpBusy(t *testing.T) {
 	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
 	_, _, second := newOpRepo(t)
-	slots := make(chan struct{}, 1)
+	slots := newOpSlots(1)
 	used := &usedTokens{ids: map[string]time.Time{}}
 	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveOp(w, r, "p-1", used, slots) }))
 	defer pod.Close()
 	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
 	op := Op{Name: OpRawDiff, Commit: second, Type: "diff"}
 
-	slots <- struct{}{} // one operation running
+	slots.heavy <- struct{}{} // one operation running
 	_, err := Open(t.Context(), "p-1", "10.git", op)
 	require.ErrorIs(t, err, ErrUnavailable)
 	assert.Empty(t, used.ids, "a busy pod takes no token")
-	<-slots
+	file, err := Open(t.Context(), "p-1", "10.git", Op{Name: OpFile, Commit: second, Path: "a.txt"})
+	require.NoError(t, err, "file reads have slots of their own")
+	_, err = io.ReadAll(file)
+	file.Close()
+	require.NoError(t, err)
+	clear(used.ids)
+	<-slots.heavy
 	rc, err := Open(t.Context(), "p-1", "10.git", op)
 	require.NoError(t, err)
 	_, err = io.ReadAll(rc)
 	rc.Close()
 	require.NoError(t, err)
-	assert.Empty(t, slots, "the slot is free again")
+	assert.Empty(t, slots.heavy, "the slot is free again")
 }
 
 // A caller that goes away mid-stream gets an error, and the pod's request is cancelled with it.

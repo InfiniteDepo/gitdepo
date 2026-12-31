@@ -46,7 +46,7 @@ var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z
 // mounted.
 func Handler(share string) http.Handler {
 	used := &usedTokens{ids: map[string]time.Time{}}
-	ops := make(chan struct{}, max(setting.GitPods.MaxOperations, 1))
+	ops := newOpSlots(max(setting.GitPods.MaxOperations, 1))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := os.Stat(repostorage.SharePath(share)); err != nil {

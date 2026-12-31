@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,12 +26,14 @@ import (
 	"forgejo.org/models/unit"
 	"forgejo.org/models/unittest"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/gitpods"
 	org_service "forgejo.org/services/org"
 	repo_service "forgejo.org/services/repository"
@@ -225,6 +228,97 @@ func TestGitPodOps(t *testing.T) {
 			assert.Equal(t, []string{"bundle "}, takeOps())
 		})
 
+		t.Run("raw files", func(t *testing.T) {
+			// names git could take for an option or a pattern, and an LFS pointer without its object
+			names := []string{"dir/a b.txt", "--output=x", ":(glob)*", "[a].txt", "big.bin"}
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			for _, name := range names {
+				content := "content of " + name + "\n"
+				if name == "big.bin" {
+					content = strings.Repeat(content, 100000)
+				}
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+url.PathEscape(name), &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{NewBranchName: "", BranchName: "main", Message: name},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
+				}).AddTokenAuth(writeToken), http.StatusCreated)
+			}
+			type answer struct {
+				status                     int
+				body                       string
+				etag, modified, objectType string
+			}
+			get := func(link, etag string) answer {
+				req := NewRequest(t, "GET", link).AddTokenAuth(token)
+				if strings.HasPrefix(link, webRepo) {
+					req = NewRequest(t, "GET", link)
+				}
+				if etag != "" {
+					req.SetHeader("If-None-Match", etag)
+				}
+				var resp *httptest.ResponseRecorder
+				if strings.HasPrefix(link, webRepo) {
+					resp = session.MakeRequest(t, req, NoExpectedStatus)
+				} else {
+					resp = MakeRequest(t, req, NoExpectedStatus)
+				}
+				a := answer{resp.Code, resp.Body.String(), resp.Header().Get("Etag"), resp.Header().Get("Last-Modified"), resp.Header().Get("X-Gitea-Object-Type")}
+				if a.status == http.StatusNotFound {
+					a.body = "" // the page
+				}
+				return a
+			}
+			noCache := func() { require.NoError(t, cache.GetCache().Flush()) }
+			takeOps()
+
+			for _, name := range append(names, "none.txt", "dir") {
+				for _, prefix := range []string{webRepo + "/raw/branch/main/", webRepo + "/media/branch/main/", apiRepo + "/raw/", apiRepo + "/media/"} {
+					link := prefix + util.PathEscapeSegments(name)
+					noCache()
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link, "")
+					restore()
+					require.Empty(t, takeOps())
+					found := name != "none.txt" && name != "dir"
+					assert.Equal(t, found, want.status == http.StatusOK, "%s: %d", link, want.status)
+
+					assert.Equal(t, want, get(link, ""), link)
+					assert.Equal(t, []string{"file "}, takeOps(), "one call to the pod: %s", link)
+					if found {
+						assert.Equal(t, want, get(link, ""), "details from the cache: %s", link)
+						assert.Equal(t, []string{"blob "}, takeOps(), link)
+						assert.Equal(t, http.StatusNotModified, get(link, want.etag).status, link)
+						if ops := takeOps(); !strings.HasPrefix(link, apiRepo+"/media/") { // which first looks for an LFS pointer
+							assert.Empty(t, ops, "the client has it: %s", link)
+						}
+					}
+
+					// no pod that answers, with and without the cache, and one that breaks off: never a wrong file
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					assert.Equal(t, want, get(link, ""), "pod down: %s", link)
+					noCache()
+					assert.Equal(t, want, get(link, ""), "pod down, no cache: %s", link)
+					restore()
+				}
+			}
+
+			// a pod that dies in the middle of a file: the answer ends early, short of its Content-Length
+			dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: 100000}, r)
+			}))
+			defer dying.Close()
+			defer test.MockVariableValue(&gitpod.Address, func(string) string { return dying.URL })()
+			noCache()
+			req, err := http.NewRequest("GET", u.JoinPath(apiRepo, "raw", "big.bin").String(), nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "token "+token)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			assert.Equal(t, http.StatusOK, resp.StatusCode)
+			_, err = io.Copy(io.Discard, resp.Body)
+			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {
 			defer test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })()
 			want := local(func(b *bytes.Buffer) error { return git.GetRawDiff(gitRepo, sha, git.RawDiffPatch, b) })
@@ -239,3 +333,18 @@ func TestGitPodOps(t *testing.T) {
 		})
 	})
 }
+
+// dyingWriter breaks the connection after left bytes.
+type dyingWriter struct {
+	http.ResponseWriter
+	left int
+}
+
+func (w *dyingWriter) Write(p []byte) (int, error) {
+	if w.left -= len(p); w.left < 0 {
+		panic(http.ErrAbortHandler)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *dyingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

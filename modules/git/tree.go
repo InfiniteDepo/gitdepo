@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"os"
 	"strings"
 )
 
@@ -188,7 +189,7 @@ func (repo *Repository) LsTree(ref string, filenames ...string) ([]string, error
 func (repo *Repository) GetTreePathLatestCommit(refName, treePath string) (*Commit, error) {
 	stdout, _, err := NewCommand(repo.Ctx, "rev-list", "-1").
 		AddDynamicArguments(refName).AddDashesAndList(treePath).
-		RunStdString(&RunOpts{Dir: repo.Path})
+		RunStdString(&RunOpts{Dir: repo.Path, Env: append(os.Environ(), "GIT_LITERAL_PATHSPECS=1")}) // a path, never a pattern
 	if err != nil {
 		return nil, err
 	}
