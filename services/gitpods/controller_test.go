@@ -658,7 +658,9 @@ func TestLeaderHandover(t *testing.T) {
 	// the leader stops (shutdown): the other instance takes over
 	stopA()
 	<-doneA
-	assert.Eventually(t, func() bool { return b.applied() > 0 }, 5*time.Second, 10*time.Millisecond)
+	// a reconcile applies the share's Secret and claim before its Deployment: wait for the Deployment itself
+	assert.Eventually(t, func() bool { return slices.Equal([]string{"gitdepo-git-p-1"}, b.names(Deployments)) },
+		5*time.Second, 10*time.Millisecond, "the other instance takes over and applies the Deployment")
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, b.names(Deployments))
 	stopB()
 	<-doneB
