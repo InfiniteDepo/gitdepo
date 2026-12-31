@@ -136,8 +136,12 @@ func (v *View) Close() {
 	}
 }
 
-// maxCachedView is the size up to which the details of a view are kept in the cache.
-const maxCachedView = 256 << 10
+// A view is kept in the cache up to maxCachedView, for at most viewCacheTTL: any commit and folder a reader opens is a
+// view of its own, so what readers can make the cache hold is what they open in that time.
+const (
+	maxCachedView = 256 << 10
+	viewCacheTTL  = time.Hour
+)
 
 // OpenView returns the view of treePath ("" for the root) in the commit commitID (a full ID), git.ErrNotExist when
 // the commit has no such path; see git.Repository.GetView. The caller has checked permissions. For a repository on a
@@ -170,14 +174,14 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		return local()
 	}
 	readme := func(v *View, body io.ReadCloser) {
-		v.body = &resumedReader{ctx: ctx, r: body, name: fmt.Sprintf("the README of %-v", repo), local: func() (io.ReadCloser, error) { return readmeBlob(v) }}
+		v.body = &resumedReader{ctx: ctx, r: body, name: "the README of " + repo.FullName(), local: func() (io.ReadCloser, error) { return readmeBlob(v) }}
 	}
 
 	key := fmt.Sprintf("view:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
 	conn := cache.GetCache()
 	if conn != nil {
 		if cached, ok := conn.Get(key).(string); ok {
-			if view, err := git.ReadView(gitRepo, []byte(cached)); err == nil {
+			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil {
 				v := &View{View: view, Readme: view.Readme(lang)}
 				if v.Readme != nil {
 					v.open = func() (io.ReadCloser, error) {
@@ -191,11 +195,7 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	}
 
 	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full})
-	line, err := body.r.ReadBytes('\n')
-	var view *git.View
-	if err == nil {
-		view, err = git.ReadView(gitRepo, line)
-	}
+	view, encoded, err := git.ReadView(gitRepo, body.r)
 	if err != nil {
 		_ = body.Close()
 		if git.IsErrNotExist(err) || ctx.Err() != nil {
@@ -210,8 +210,8 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	} else {
 		_ = body.Close()
 	}
-	if conn != nil && view.Kind == git.ViewTree && view.Complete && len(line) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
-		if err := conn.Put(key, string(line), setting.LastCommitCacheTTLSeconds()); err != nil {
+	if conn != nil && view.Kind == git.ViewTree && view.Complete && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
+		if err := conn.Put(key, string(encoded), int64(min(viewCacheTTL, setting.CacheService.LastCommit.TTL).Seconds())); err != nil {
 			log.Error("Unable to cache the view of a folder of %-v: %v", repo, err)
 		}
 	}

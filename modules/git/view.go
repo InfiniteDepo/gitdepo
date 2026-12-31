@@ -7,12 +7,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/gob"
 	"fmt"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
-	"forgejo.org/modules/json"
 	"forgejo.org/modules/util"
 )
 
@@ -30,13 +32,14 @@ const viewCommitsTimeout = time.Second
 // and the files that can be its README. A complete one never changes for a commit ID and a path.
 type View struct {
 	Kind     string
-	Entries  []*ViewEntry  `json:",omitempty"` // of a folder, folders first, in natural order
-	Latest   string        `json:",omitempty"` // the ID of the last commit that changed the folder, "" when not found in time
-	Complete bool          `json:",omitempty"` // Latest and every entry's commit were found in time
-	Readmes  []*ViewReadme `json:",omitempty"` // what can be the README of a folder: see Readme
-	URL      string        `json:",omitempty"` // of a submodule
-	// Raw has the commits of Latest and of the entries, as git stores them, by ID: set by WriteView for ReadView.
-	Raw map[string][]byte `json:",omitempty"`
+	Entries  []*ViewEntry  // of a folder, folders first, in natural order
+	Latest   string        // the ID of the last commit that changed the folder, "" when not found in time
+	Complete bool          // Latest and every entry's commit were found in time
+	Readmes  []*ViewReadme // what can be the README of a folder: see Readme
+	URL      string        // of a submodule
+	// Raw has the commits by ID, as git stores them: the one of Latest whole, of those of the entries what a list
+	// shows (the committer with the date and the first line of the message). Set by WriteView for ReadView.
+	Raw map[string][]byte
 
 	commits map[string]*Commit
 }
@@ -46,22 +49,22 @@ type ViewEntry struct {
 	Name      string
 	Mode      EntryMode
 	ID        string
-	Commit    string `json:",omitempty"` // the ID of the last commit that changed it, "" when not found in time
-	Jump      string `json:",omitempty"` // of a folder: its path through the folders that hold nothing but one folder
-	LinkToDir bool   `json:",omitempty"` // a symbolic link to a folder
-	URL       string `json:",omitempty"` // of a submodule
+	Commit    string // the ID of the last commit that changed it, "" when not found in time
+	Jump      string // of a folder: its path through the folders that hold nothing but one folder
+	LinkToDir bool   // a symbolic link to a folder
+	URL       string // of a submodule
 }
 
 // ViewReadme is a file that can be the README of a folder, by its name. The file to show is the blob ID, which a
 // symbolic link points to.
 type ViewReadme struct {
-	Dir    string `json:",omitempty"` // the well-known folder it is in (docs, .forgejo, .gitea, .github), "" for the folder itself
+	Dir    string // the well-known folder it is in (docs, .forgejo, .gitea, .github), "" for the folder itself
 	Name   string
-	Link   bool   `json:",omitempty"` // Name is a symbolic link
-	Broken bool   `json:",omitempty"` // a symbolic link that doesn't lead to a file: never the README
-	Target string `json:",omitempty"` // the name of the file
-	ID     string `json:",omitempty"` // of its blob
-	Size   int64  `json:",omitempty"`
+	Link   bool   // Name is a symbolic link
+	Broken bool   // a symbolic link that doesn't lead to a file: never the README
+	Target string // the name of the file
+	ID     string // of its blob
+	Size   int64
 }
 
 // IsDir reports whether the entry is a folder.
@@ -186,8 +189,9 @@ func (v *View) Readme(lang string) *ViewReadme {
 	return pickReadme(v.Readmes, ReadmeExtensions(lang))
 }
 
-// WriteView writes the view of treePath in a commit to w: the View as one line of JSON, then the content of its
-// README for a reader of language lang, if it has one.
+// WriteView writes the view of treePath in a commit to w: the length of the encoded View on a line, the View (see
+// DecodeView), then the content of its README for a reader of language lang, if it has one. Names and messages are
+// kept as git has them, also those that aren't UTF-8.
 func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full bool, w io.Writer) error {
 	view, err := repo.GetView(ctx, commitID, treePath, full)
 	if err != nil {
@@ -214,6 +218,9 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 				if typ != "commit" {
 					return fmt.Errorf("unexpected type %s of commit %s", typ, id)
 				}
+				if id != view.Latest {
+					raw = listedCommit(raw)
+				}
 				view.Raw[id] = raw
 			}
 			return nil
@@ -221,11 +228,14 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 			return err
 		}
 	}
-	line, err := json.Marshal(view)
-	if err != nil {
+	var encoded bytes.Buffer
+	if err := gob.NewEncoder(&encoded).Encode(view); err != nil {
 		return err
 	}
-	if _, err := w.Write(append(line, '\n')); err != nil {
+	if _, err := fmt.Fprintf(w, "%d\n", encoded.Len()); err != nil {
+		return err
+	}
+	if _, err := w.Write(encoded.Bytes()); err != nil {
 		return err
 	}
 	if readme := view.Readme(lang); readme != nil {
@@ -234,10 +244,49 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 	return nil
 }
 
-// ReadView reads the View of the first line of WriteView's output. The commits belong to repo, which may be nil.
-func ReadView(repo *Repository, line []byte) (*View, error) {
+// listedCommit returns of a commit as git stores it what a list of files shows: its committer with the date, and the
+// first line of its message.
+func listedCommit(raw []byte) []byte {
+	headers, message, _ := bytes.Cut(raw, []byte("\n\n"))
+	var listed []byte
+	for line := range bytes.SplitSeq(headers, []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("committer ")) {
+			listed = append(append(listed, line...), '\n')
+		}
+	}
+	subject, _, _ := bytes.Cut(bytes.TrimLeft(message, " \t\r\n\v\f"), []byte("\n"))
+	return append(append(append(listed, '\n'), subject...), '\n')
+}
+
+// ReadView reads the View at the start of WriteView's output, and returns it with its encoded form for DecodeView.
+// The commits belong to repo, which may be nil.
+func ReadView(repo *Repository, r *bufio.Reader) (*View, []byte, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, nil, err
+	}
+	size, err := strconv.ParseUint(strings.TrimSuffix(line, "\n"), 10, 31)
+	if err != nil {
+		return nil, nil, err
+	}
+	encoded, err := io.ReadAll(io.LimitReader(r, int64(size)))
+	if err != nil {
+		return nil, nil, err
+	}
+	if uint64(len(encoded)) != size {
+		return nil, nil, io.ErrUnexpectedEOF
+	}
+	view, err := DecodeView(repo, encoded)
+	return view, encoded, err
+}
+
+// DecodeView returns the View of its encoded form. The commits belong to repo, which may be nil.
+func DecodeView(repo *Repository, encoded []byte) (*View, error) {
 	view := &View{}
-	if err := json.Unmarshal(line, view); err != nil {
+	if err := gob.NewDecoder(bytes.NewReader(encoded)).Decode(view); err != nil {
 		return nil, err
 	}
 	view.commits = make(map[string]*Commit, len(view.Raw))
@@ -366,6 +415,7 @@ func findReadmes(entries Entries, tryWellKnownDirs, root bool) ([]*readme, error
 	if !root {
 		return readmes, nil
 	}
+	own := slices.ContainsFunc(readmes, func(r *readme) bool { return r.target != nil })
 	for _, subTreeEntry := range docsEntries {
 		if subTreeEntry == nil {
 			continue
@@ -376,11 +426,14 @@ func findReadmes(entries Entries, tryWellKnownDirs, root bool) ([]*readme, error
 			continue
 		}
 		childEntries, err := subTree.ListEntries()
-		if err != nil {
-			return nil, err
+		var children []*readme
+		if err == nil {
+			children, err = findReadmes(childEntries, false, false)
 		}
-		children, err := findReadmes(childEntries, false, false)
 		if err != nil {
+			if own {
+				continue // the tree has a README of its own: a broken folder doesn't take it away
+			}
 			return nil, err
 		}
 		for _, child := range children {

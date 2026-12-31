@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -337,6 +340,22 @@ func TestGitPodOps(t *testing.T) {
 			head, err := gitRepo.GetBranchCommitID("main")
 			require.NoError(t, err)
 
+			// a commit with names that aren't UTF-8 (Latin-1), which git allows
+			plumb := func(stdin string, args ...string) string {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = gitRepo.Path
+				cmd.Stdin = strings.NewReader(stdin)
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
+					"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+				out, err := cmd.Output()
+				require.NoError(t, err, args)
+				return strings.TrimSpace(string(out))
+			}
+			blob := plumb("not UTF-8\n", "hash-object", "-w", "--stdin")
+			inner := plumb("100644 blob "+blob+"\tx.txt\n", "mktree")
+			tree := plumb("100644 blob "+blob+"\tcaf\xe9.txt\n040000 tree "+inner+"\td\xe9p\n", "mktree")
+			latin := plumb("Latin-1 names\n", "commit-tree", tree)
+
 			// what a page shows of the folder: its status, the list with the last commits, the README and the link to cite
 			get := func(link string) string {
 				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+link), NoExpectedStatus)
@@ -370,6 +389,7 @@ func TestGitPodOps(t *testing.T) {
 				"/src/branch/main/pages":         true,
 				"/src/commit/" + head + "/pages": true,
 				"/src/branch/main/pages/one":     false,
+				"/src/commit/" + latin:           false,
 				"/src/branch/main/pages/" + url.PathEscape(":(glob)*"): false,
 				"/lastcommit/" + head + "/pages":                       true,
 				"/lastcommit/" + head + "/":                            true,
@@ -423,6 +443,19 @@ func TestGitPodOps(t *testing.T) {
 				restore()
 				takeOps()
 			}
+
+			// the links of names that aren't UTF-8 lead to their pages, also from the pod's answer
+			for _, cached := range []bool{false, true} {
+				if !cached {
+					noCache()
+				}
+				page := get("/src/commit/" + latin)
+				assert.Contains(t, page, "/src/commit/"+latin+"/caf%E9.txt", "cached: %v", cached)
+				assert.Contains(t, page, "/src/commit/"+latin+"/d%E9p", "cached: %v", cached)
+			}
+			assert.Contains(t, get("/src/commit/"+latin+"/caf%E9.txt"), "file-view")
+			assert.Contains(t, get("/src/commit/"+latin+"/d%E9p"), "x.txt")
+			takeOps()
 
 			t.Run("permissions before the pod and the cache", func(t *testing.T) {
 				get("/src/branch/main/pages") // in the cache

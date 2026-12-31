@@ -5,7 +5,9 @@
 package git
 
 import (
+	"bufio"
 	"bytes"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,6 +96,9 @@ func newViewRepo(t *testing.T) (repo *Repository, head string) {
 	write("docs/README.pt-br.md", "leiame\n")
 	write("sub/README.txt", "txt\n")
 	write("sub/README", "plain\n")
+	write("latin/caf\xe9.txt", "not UTF-8\n") // Latin-1 names
+	write("latin/d\xe9p/only/x.txt", "x\n")
+	write("latin/README.\xe9.md", "readme\n")
 	require.NoError(t, os.Mkdir(filepath.Join(work, "linked"), 0o755))
 	require.NoError(t, os.Symlink("docs", filepath.Join(work, "to-dir")))
 	require.NoError(t, os.Symlink("file9.txt", filepath.Join(work, "to-file")))
@@ -122,9 +127,14 @@ func TestView(t *testing.T) {
 	read := func(t *testing.T, treePath, lang string) (*View, string) {
 		var out bytes.Buffer
 		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, &out))
-		line, content, _ := bytes.Cut(out.Bytes(), []byte("\n"))
-		view, err := ReadView(repo, line)
+		r := bufio.NewReader(&out)
+		view, encoded, err := ReadView(repo, r)
 		require.NoError(t, err)
+		content, err := io.ReadAll(r)
+		require.NoError(t, err)
+		again, err := DecodeView(repo, encoded)
+		require.NoError(t, err)
+		assert.Equal(t, view.Entries, again.Entries)
 
 		// the same view without the trip through its text
 		direct, err := repo.GetView(t.Context(), head, treePath, true)
@@ -133,7 +143,11 @@ func TestView(t *testing.T) {
 		assert.Equal(t, direct.Readmes, view.Readmes)
 		assert.Equal(t, direct.Latest, view.Latest)
 		for id, commit := range direct.commits {
-			assert.Equal(t, commit.CommitMessage, view.Commit(id).CommitMessage)
+			if id == direct.Latest {
+				assert.Equal(t, commit.CommitMessage, view.Commit(id).CommitMessage)
+			}
+			assert.Equal(t, commit.Summary(), view.Commit(id).Summary())
+			assert.Equal(t, commit.Committer.String(), view.Commit(id).Committer.String())
 			assert.Equal(t, commit.Committer.When.Unix(), view.Commit(id).Committer.When.Unix())
 		}
 		return view, string(content)
@@ -154,9 +168,9 @@ func TestView(t *testing.T) {
 			entries[e.Name] = e
 			require.NotNil(t, view.Commit(e.Commit), e.Name)
 		}
-		assert.Equal(t, []string{"docs", "linked", "module", "only", "sub", "--output=x", ".gitmodules", "CITATION.cff", "file9.txt", "file10.txt", "to-dir", "to-file"}, names)
+		assert.Equal(t, []string{"docs", "latin", "linked", "module", "only", "sub", "--output=x", ".gitmodules", "CITATION.cff", "file9.txt", "file10.txt", "to-dir", "to-file"}, names)
 		assert.Equal(t, []string{
-			"file-directory-fill", "file-directory-fill", "file-submodule", "file-directory-fill", "file-directory-fill", "file", "file", "cross-reference", "file", "file",
+			"file-directory-fill", "file-directory-fill", "file-directory-fill", "file-submodule", "file-directory-fill", "file-directory-fill", "file", "file", "cross-reference", "file", "file",
 			"file-directory-symlink", "file-symlink-file",
 		}, icons)
 		assert.Equal(t, "only/one/folder", entries["only"].Jump)
@@ -195,6 +209,18 @@ func TestView(t *testing.T) {
 		assert.Empty(t, content)
 		require.Len(t, view.Entries, 1)
 		assert.Equal(t, "folder", view.Entries[0].Jump)
+	})
+
+	t.Run("names that aren't UTF-8", func(t *testing.T) {
+		view, content := read(t, "latin", "")
+		require.Len(t, view.Entries, 3)
+		assert.Equal(t, "d\xe9p", view.Entries[0].Name)
+		assert.Equal(t, "d\xe9p/only", view.Entries[0].Jump)
+		assert.Equal(t, "caf\xe9.txt", view.Entries[1].Name)
+		assert.Equal(t, "README.\xe9.md", view.Readme("\xe9").Name)
+		assert.Equal(t, "readme\n", content)
+		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true)
+		require.NoError(t, err)
 	})
 
 	t.Run("not a folder", func(t *testing.T) {

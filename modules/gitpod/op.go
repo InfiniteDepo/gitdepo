@@ -286,7 +286,8 @@ func (l *lazyWriter) Write(p []byte) (int, error) {
 }
 
 // opSlots limit how many operations run at once; the main instance runs any more itself. File reads are light and as
-// slow as their client, so they don't take the slots of archives and diffs.
+// slow as their client, so they don't take the slots of archives and diffs; a full view walks the history for as long
+// as it takes, so it does.
 type opSlots struct{ heavy, files chan struct{} }
 
 // filesPerOperation is how many file reads run at once for each of [git_pods] MAX_OPERATIONS.
@@ -305,7 +306,7 @@ func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTok
 		return
 	}
 	slots := limits.heavy
-	if op.Name == OpFile || op.Name == OpBlob || op.Name == OpView {
+	if op.Name == OpFile || op.Name == OpBlob || op.Name == OpView && !op.Full {
 		slots = limits.files
 	}
 	select {

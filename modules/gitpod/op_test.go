@@ -303,6 +303,8 @@ func TestServeOpBusy(t *testing.T) {
 	_, err = io.ReadAll(file)
 	file.Close()
 	require.NoError(t, err)
+	_, err = Open(t.Context(), "p-1", "10.git", Op{Name: OpView, Commit: second, Full: true})
+	require.ErrorIs(t, err, ErrUnavailable, "a view that walks the whole history is no light read")
 	clear(used.ids)
 	<-slots.heavy
 	rc, err := Open(t.Context(), "p-1", "10.git", op)
