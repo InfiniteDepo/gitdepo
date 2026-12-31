@@ -23,7 +23,16 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+// testAppEnv makes the test binary the real program: git runs it as the hook binary, and tests as a process of its own.
+const testAppEnv = "GITDEPO_TEST_APP"
+
 func TestMain(m *testing.M) {
+	if os.Getenv(testAppEnv) != "" {
+		if err := RunMainApp(NewMainApp("dev", ""), os.Args...); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	unittest.MainTest(m)
 }
 

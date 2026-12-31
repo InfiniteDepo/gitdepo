@@ -5,6 +5,7 @@ package gitpod
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitblob"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/repostorage"
@@ -43,8 +45,9 @@ var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z
 // Handler serves git for the repositories of one share, the only one this Git pod mounts: POST /git runs git on a
 // folder of share for a request with a valid token not used before (see Run), POST /op runs one typed
 // operation (see Open) the same way, GET /healthz answers once the share is
-// mounted.
-func Handler(share string) http.Handler {
+// mounted. With blobs, the repositories are in blob storage instead of on a mounted share: the request names the
+// container, and POST /op isn't served.
+func Handler(share string, blobs *gitblob.Store) http.Handler {
 	used := &usedTokens{ids: map[string]time.Time{}}
 	ops := newOpSlots(max(setting.GitPods.MaxOperations, 1))
 	mux := http.NewServeMux()
@@ -55,9 +58,15 @@ func Handler(share string) http.Handler {
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share, used) })
-	mux.HandleFunc("POST /op", func(w http.ResponseWriter, r *http.Request) { serveOp(w, r, share, used, ops) })
-	mux.HandleFunc("POST /ssh", func(w http.ResponseWriter, r *http.Request) { serveSSH(w, r, share, used) })
+	mux.HandleFunc("POST /git", func(w http.ResponseWriter, r *http.Request) { serveGit(w, r, share, used, blobs) })
+	mux.HandleFunc("POST /op", func(w http.ResponseWriter, r *http.Request) {
+		if blobs != nil {
+			http.Error(w, "not served from blob storage", http.StatusServiceUnavailable)
+			return
+		}
+		serveOp(w, r, share, used, ops)
+	})
+	mux.HandleFunc("POST /ssh", func(w http.ResponseWriter, r *http.Request) { serveSSH(w, r, share, used, blobs) })
 	return mux
 }
 
@@ -69,21 +78,31 @@ func gitEnv() []string {
 	})
 }
 
-func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
+// pushContext is the context receive-pack runs in. With blobs it isn't the request's: killing git in the middle of a
+// ref update would leave its lock files in the pod's copy. A client that goes away ends git's input instead.
+func pushContext(r *http.Request, blobs *gitblob.Store) context.Context {
+	if blobs != nil {
+		return context.WithoutCancel(r.Context())
+	}
+	return r.Context()
+}
+
+func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, blobs *gitblob.Store) {
 	q := r.URL.Query()
 	folder, service := q.Get("folder"), q.Get("service")
 	if service != "upload-pack" && service != "receive-pack" {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	dir, env, ok := authorize(w, r, share, used, service)
+	dir, env, done, ok := authorize(w, r, share, used, service, blobs)
 	if !ok {
 		return
 	}
+	defer done()
 
 	var cmd *git.Command
 	if service == "receive-pack" {
-		cmd = git.NewCommand(r.Context(), "receive-pack")
+		cmd = git.NewCommand(pushContext(r, blobs), "receive-pack")
 	} else {
 		cmd = git.NewCommand(r.Context(), "upload-pack")
 	}
@@ -107,11 +126,11 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 
 // authorize checks the request's folder and its token for tokenService (valid for this share and the forwarded
 // variables, not used before) and returns the repository's directory and git's environment, or answers the refusal.
-func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, tokenService string) (dir string, env []string, ok bool) {
+func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, tokenService string, blobs *gitblob.Store) (dir string, env []string, done func(), ok bool) {
 	folder := r.URL.Query().Get("folder")
 	if !repostorage.ValidFolder(folder) {
 		http.Error(w, "bad request", http.StatusBadRequest)
-		return "", nil, false
+		return "", nil, nil, false
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	encoded := r.Header.Get(envHeader)
@@ -123,31 +142,47 @@ func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedT
 	if err != nil {
 		log.Warn("Git pod %s: refused a request for %s %s: %v", share, tokenService, folder, err)
 		http.Error(w, "invalid token", http.StatusUnauthorized)
-		return "", nil, false
-	}
-	dir = repostorage.Path(share, folder)
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
-		http.Error(w, "repository not found", http.StatusNotFound)
-		return "", nil, false
+		return "", nil, nil, false
 	}
 	vars, err := url.ParseQuery(encoded)
 	if err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
-		return "", nil, false
+		return "", nil, nil, false
 	}
-	env = gitEnv()
+	dir, env, done = repostorage.Path(share, folder), gitEnv(), func() {}
+	containerURL := vars.Get(blobContainerVar)
+	if (containerURL != "") != (blobs != nil) {
+		http.Error(w, "this Git pod keeps repositories elsewhere", http.StatusBadRequest)
+		return "", nil, nil, false
+	}
+	if blobs != nil {
+		pushEnv, closeCopy, err := blobs.Open(r.Context(), dir, containerURL)
+		if err != nil {
+			log.Error("Git pod %s: read %s from blob storage: %v", share, folder, err)
+			w.Header().Set("Retry-After", "10")
+			http.Error(w, "repository storage unavailable", http.StatusServiceUnavailable)
+			return "", nil, nil, false
+		}
+		done = closeCopy
+		env = append(env, pushEnv)
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		done()
+		http.Error(w, "repository not found", http.StatusNotFound)
+		return "", nil, nil, false
+	}
 	for k, v := range vars {
 		if forwardedEnv[k] && len(v) == 1 && (k != "GIT_PROTOCOL" || safeGitProtocol.MatchString(v[0])) {
 			env = append(env, k+"="+v[0])
 		}
 	}
-	return dir, env, true
+	return dir, env, done, true
 }
 
 // serveSSH runs git as over SSH (StartSSH): git reads the request body while its output streams back, and the answer
 // ends with git's exit code and the end of its stderr as trailers. The request's end (the main instance's SSH
 // session ended) kills git.
-func serveSSH(w http.ResponseWriter, r *http.Request, share string, used *usedTokens) {
+func serveSSH(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, blobs *gitblob.Store) {
 	// first: else a refusal would wait for the body, which the main instance sends only after the answer
 	rc := http.NewResponseController(w)
 	if err := rc.EnableFullDuplex(); err != nil {
@@ -160,16 +195,17 @@ func serveSSH(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	dir, env, ok := authorize(w, r, share, used, sshTokenService(service))
+	dir, env, done, ok := authorize(w, r, share, used, sshTokenService(service), blobs)
 	if !ok {
 		return
 	}
+	defer done()
 	var cmd *git.Command
 	switch service {
 	case "upload-pack":
 		cmd = git.NewCommand(r.Context(), "upload-pack") // no --timeout: local serv passes none either
 	case "receive-pack":
-		cmd = git.NewCommand(r.Context(), "receive-pack")
+		cmd = git.NewCommand(pushContext(r, blobs), "receive-pack")
 	default:
 		cmd = git.NewCommand(r.Context(), "upload-archive")
 	}

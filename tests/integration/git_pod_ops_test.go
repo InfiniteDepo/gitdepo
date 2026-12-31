@@ -71,7 +71,7 @@ func TestGitPodOps(t *testing.T) {
 		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
 		var mu sync.Mutex
 		var ops []string
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/op" {
 				v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))

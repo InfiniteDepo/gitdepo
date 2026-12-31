@@ -47,6 +47,7 @@ func Command() *cli.Command {
 			subcmdHookPostReceive(),
 			subcmdHookProcReceive(),
 			subcmdHookPackObjects(),
+			subcmdHookReferenceTransaction(),
 		},
 	}
 }
@@ -61,6 +62,31 @@ func subcmdHookPreReceive() *cli.Command {
 			&cli.BoolFlag{
 				Name: "debug",
 			},
+		},
+	}
+}
+
+// subcmdHookReferenceTransaction runs for a push in a Git pod with blob storage (git.InstallBlobHook), when git is
+// about to update its refs: it stores the push, and git gives it up when that fails.
+func subcmdHookReferenceTransaction() *cli.Command {
+	return &cli.Command{
+		Name:        "reference-transaction",
+		Usage:       "Store a push in blob storage",
+		Description: "This command should only be called by Git",
+		Action: func(ctx context.Context, _ *cli.Command) error {
+			Setup(ctx, false, false)
+			var updates []string
+			scanner := bufio.NewScanner(os.Stdin)
+			for scanner.Scan() {
+				updates = append(updates, scanner.Text())
+			}
+			if err := scanner.Err(); err != nil {
+				return Fail(ctx, "The push could not be stored", "read the ref updates: %v", err)
+			}
+			if extra := private.HookBlobCommit(ctx, os.Getenv(private.EnvBlobPush), updates); extra.HasError() {
+				return Fail(ctx, extra.UserMsg, "HookBlobCommit: %v", extra.Error)
+			}
+			return nil
 		},
 	}
 }

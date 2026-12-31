@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -14,10 +15,14 @@ import (
 	"time"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitblob"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
+	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
 
+	"github.com/dustin/go-humanize"
 	"github.com/urfave/cli/v3"
 )
 
@@ -29,6 +34,8 @@ func cmdGitPod() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.StringFlag{Name: "share", Usage: "The share (p-<project id>..., o-<org id>-direct or u-<user id>)", Required: true},
 			&cli.StringFlag{Name: "listen", Usage: "HTTP address for the main instances", Value: ":3000"},
+			&cli.BoolFlag{Name: "blob", Usage: "Experimental: the repositories are in blob storage, and the share's directory is a cache on the pod's own disk, emptied at start (docs/git-blob-storage.md)"},
+			&cli.StringFlag{Name: "blob-cache-size", Usage: "With --blob: how much of the pod's disk the copies may take; the least recently used are removed first. Leave room for running pushes", Value: "50GiB"},
 		},
 		Action: runGitPod,
 	}
@@ -69,6 +76,21 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 	if err != nil {
 		return err
 	}
+	var blobs *gitblob.Store
+	if c.Bool("blob") {
+		if err := prepareBlobShare(share); err != nil {
+			return err
+		}
+		size, err := humanize.ParseBytes(c.String("blob-cache-size"))
+		if err != nil || size == 0 || size > math.MaxInt64 {
+			return fmt.Errorf("--blob-cache-size: invalid size %q", c.String("blob-cache-size"))
+		}
+		blobs = gitblob.NewStore(int64(size))
+		mux := http.NewServeMux()
+		mux.Handle("/", relay)
+		mux.HandleFunc(private.HookBlobCommitRoute, blobs.ServeHook)
+		relay = mux
+	}
 	// the hooks refuse to run without the repository root, which a pod has only when its share is mounted inside it
 	if err := os.MkdirAll(setting.RepoRootPath, 0o700); err != nil {
 		return err
@@ -88,7 +110,7 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 	log.Info("Git pod for %s on %s, hooks relayed to %s", share, listener.Addr(), setting.GitPods.MainURL)
 
 	servers := []*http.Server{
-		{Handler: gitpod.Handler(share), ReadHeaderTimeout: time.Minute},
+		{Handler: gitpod.Handler(share, blobs), ReadHeaderTimeout: time.Minute},
 		{Handler: relay, ReadHeaderTimeout: time.Minute},
 	}
 	errs := make(chan error, 2)
@@ -105,6 +127,34 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 		_ = s.Shutdown(context.Background())
 	}
 	return nil
+}
+
+// prepareBlobShare empties the share's directory (a git killed with an earlier run of the pod leaves lock files) and
+// installs the hook that stores pushes. A mounted share is refused: it would be emptied.
+func prepareBlobShare(share string) error {
+	dir := repostorage.SharePath(share)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	marker := filepath.Join(dir, ".blob-cache")
+	if _, err := os.Stat(marker); err != nil && len(entries) > 0 {
+		return fmt.Errorf("--blob: %s holds files that aren't a cache", dir)
+	}
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != filepath.Base(marker) {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return git.InstallBlobHook()
 }
 
 // writeGitPodConfig writes a Git pod's config file afresh from the GITEA__ variables, as the image's entrypoint
