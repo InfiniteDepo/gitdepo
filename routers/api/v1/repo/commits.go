@@ -118,6 +118,10 @@ func GetAllCommits(ctx *context.APIContext) {
 	//   in: query
 	//   description: filepath of a file/dir
 	//   type: string
+	// - name: follow
+	//   in: query
+	//   description: with path, follow the file across renames (git log --follow). The answer then has X-HasMore but no X-Total or Link header, `not` can't be used, and a page may skip at most 5000 commits (422 past that)
+	//   type: boolean
 	// - name: stat
 	//   in: query
 	//   description: include diff stats for every commit (disable for speedup, default 'true')
@@ -176,6 +180,11 @@ func GetAllCommits(ctx *context.APIContext) {
 		commits           []*git.Commit
 		err               error
 	)
+
+	if path != "" && ctx.FormBool("follow") {
+		getFollowedCommits(ctx, sha, path, not, listOptions.Page, listOptions.PageSize)
+		return
+	}
 
 	if len(path) == 0 {
 		var baseCommit *git.Commit
