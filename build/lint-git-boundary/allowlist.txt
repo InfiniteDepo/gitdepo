@@ -112,7 +112,7 @@ routers/api/v1/misc.SigningKey	1	#801
 routers/api/v1/repo.ApplyPullEdit	1	#801
 routers/api/v1/repo.CreateBranch	6	#816
 routers/api/v1/repo.CreateBranchProtection	2	#816
-routers/api/v1/repo.CreatePullReview	2	#814
+routers/api/v1/repo.CreatePullReview	1	#814
 routers/api/v1/repo.CreateTag	2	#816
 routers/api/v1/repo.DeleteGitHook	1	#816
 routers/api/v1/repo.DownloadArchive	1	#798
@@ -274,11 +274,11 @@ routers/web/user.prepareUserProfileTabData	1	#798
 routers/web/user/setting.AdoptOrDeleteRepository	1	#819
 routers/web/user/setting.Repos	1	#803
 services/actions.(package level)	3	#815
-services/actions.DetectAndHandleSchedules	2	#815
 services/actions.GetWorkflowFromCommit	1	#815
 services/actions.ListTickJobs	2	#815
 services/actions.actionsNotifier.PushCommits	1	#815
 services/actions.actionsNotifier.SyncPushCommits	1	#815
+services/actions.detectAndHandleSchedules	2	#815
 services/actions.detectWorkflows	4	#815
 services/actions.fetchInstanceWorkflow	3	#815
 services/actions.getGitRepoAndCommit	3	#815
@@ -436,6 +436,7 @@ services/pull.PushToBaseRepo	6	#801
 services/pull.Restack	4	#801
 services/pull.RestackStack	3	#801
 services/pull.RevertInstructions	1	#801
+services/pull.ReviewCommit	1	#814
 services/pull.StackStatuses	1	#814
 services/pull.SubmitReview	6	#814
 services/pull.TestPullRequest	2	#801
@@ -485,6 +486,7 @@ services/pull.recordTargetRescope	6	#814
 services/pull.refreshReviewStaleness	1	#814
 services/pull.restackStackPull	3	#801
 services/pull.restackTracking	6	#801
+services/pull.reviewCommit	6	#814
 services/pull.runMergeCommand	1	#801
 services/pull.sameTree	2	#814
 services/pull.staleReviewsOnMergeBaseChange	7	#814
@@ -495,13 +497,15 @@ services/pullexport.Import	3	#803
 services/pullexport.exportRefs	6	#803
 services/pullexport.importer.setHeads	6	#803
 services/pullexport.importer.unbundle	5	#803
-services/release.CreateNewTag	2	#816
+services/release.(package level)	2	#816
+services/release.CreateNewTag	3	#816
 services/release.DeleteReleaseByID	3	#816
 services/release.GenerateReleaseNotes	5	#812
-services/release.createTag	6	#816
+services/release.createTag	5	#816
 services/release.findPreviousTag	3	#812
 services/release.firstParentCommits	3	#812
 services/release.loadNotesConfig	1	#812
+services/release.tagTarget	5	#816
 services/repobundle.Export	1	#803
 services/repobundle.Fill	5	#803
 services/repobundle.createBundle	2	#803
