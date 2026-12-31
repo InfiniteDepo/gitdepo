@@ -56,6 +56,9 @@ var GitPods = struct {
 	// MaxOperations is how many of the main instances' operations (archives, diffs) a Git pod runs at once; more
 	// are answered 503 and run in the main instance, so they never queue up behind each other or slow pushes down
 	MaxOperations int
+	// PushFacts makes the main instances check a push from facts its hook sends (git.PushFact) instead of reading the
+	// pushed commits from the repository's disk
+	PushFacts bool
 	// Resources of a Git pod's container, as Kubernetes takes them: {"requests": {"cpu": "100m"}, "limits": {...}}
 	Resources map[string]map[string]string
 }{
@@ -109,6 +112,7 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	GitPods.AutoscaleMaxReplicas = sec.Key("AUTOSCALE_MAX_REPLICAS").MustInt(0)
 	GitPods.AutoscaleCPUPercent = sec.Key("AUTOSCALE_CPU_PERCENT").MustInt(80)
 	GitPods.MaxOperations = sec.Key("MAX_OPERATIONS").MustInt(4)
+	GitPods.PushFacts = sec.Key("PUSH_FACTS").MustBool(false)
 	GitPods.Resources = map[string]map[string]string{"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
 	if raw := sec.Key("RESOURCES").String(); raw != "" {
 		GitPods.Resources = nil

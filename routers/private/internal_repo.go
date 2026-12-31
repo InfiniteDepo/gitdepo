@@ -24,6 +24,13 @@ func pushHoldsWriteLock(ctx *app_context.PrivateContext) {
 	ctx.AppendContextValue(repo_module.WriteHeldKey(ctx.ParamsInt64(":repoid")), true)
 }
 
+// RepoAssignmentWithoutGit assigns the repository to the private context without opening it on disk
+func RepoAssignmentWithoutGit(ctx *app_context.PrivateContext) {
+	if repo := loadRepository(ctx); repo != nil {
+		ctx.Repo = &app_context.Repository{Repository: repo}
+	}
+}
+
 // RepoAssignment assigns the repository and gitrepository to the private context
 func RepoAssignment(ctx *app_context.PrivateContext) context.CancelFunc {
 	repo := loadRepository(ctx)

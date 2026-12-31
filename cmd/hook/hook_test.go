@@ -140,6 +140,7 @@ func TestDelayWriter(t *testing.T) {
 	defer test.MockVariableValue(&setting.InternalListenerPath, "random")()
 	internaltest.NewInternalTestServer(t, optional.Some(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(time.Millisecond * 600)
+		_, _ = w.Write([]byte("ok"))
 	})))
 
 	app := cli.Command{}
@@ -235,6 +236,10 @@ func TestRunHookPrePostReceive(t *testing.T) {
 					}
 
 					w.WriteHeader(200)
+					if strings.Contains(r.URL.Path, "/pre-receive/") {
+						_, serverError = w.Write([]byte("ok"))
+						return
+					}
 
 					resp := &private.HookPostReceiveResult{}
 					bytes, err := json.Marshal(resp)

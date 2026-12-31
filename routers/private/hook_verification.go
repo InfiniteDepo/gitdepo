@@ -6,106 +6,52 @@ package private
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	asymkey_model "forgejo.org/models/asymkey"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/log"
 )
 
 // This file contains commit verification functions for refs passed across in hooks
 
-func verifyCommits(oldCommitID, newCommitID string, repo *git.Repository, env []string) error {
-	stdoutReader, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		log.Error("Unable to create os.Pipe for %s", repo.Path)
-		return err
-	}
-	defer func() {
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
-	}()
-
-	var command *git.Command
-	objectFormat, _ := repo.GetObjectFormat()
-	if oldCommitID == objectFormat.EmptyObjectID().String() {
-		// When creating a new branch, the oldCommitID is empty, by using "newCommitID --not --all":
-		// List commits that are reachable by following the newCommitID, exclude "all" existing heads/tags commits
-		// So, it only lists the new commits received, doesn't list the commits already present in the receiving repository
-		command = git.NewCommand(repo.Ctx, "rev-list").AddDynamicArguments(newCommitID).AddArguments("--not", "--all")
-	} else {
-		command = git.NewCommand(repo.Ctx, "rev-list").AddDynamicArguments(oldCommitID + "..." + newCommitID)
-	}
-	// This is safe as force pushes are already forbidden
-	err = command.Run(&git.RunOpts{
-		Env:    env,
-		Dir:    repo.Path,
-		Stdout: stdoutWriter,
-		PipelineFunc: func(ctx context.Context, cancel context.CancelFunc) error {
-			_ = stdoutWriter.Close()
-			err := readAndVerifyCommitsFromShaReader(stdoutReader, repo, env)
-			if err != nil {
-				log.Error("readAndVerifyCommitsFromShaReader failed: %v", err)
-				cancel()
-			}
-			_ = stdoutReader.Close()
-			return err
-		},
-	})
-	if err != nil && !isErrUnverifiedCommit(err) {
-		log.Error("Unable to check commits from %s to %s in %s: %v", oldCommitID, newCommitID, repo.Path, err)
-	}
-	return err
-}
-
-func readAndVerifyCommitsFromShaReader(input io.ReadCloser, repo *git.Repository, env []string) error {
-	scanner := bufio.NewScanner(input)
-	for scanner.Scan() {
-		line := scanner.Text()
-		err := readAndVerifyCommit(line, repo, env)
-		if err != nil {
-			return err
+// verifyCommits returns errUnverifiedCommit for the first commit of fact (git.PushFactRaw) without a verified signature.
+// Force pushes are refused before, unless the pusher may make them.
+func verifyCommits(ctx context.Context, fact git.PushFact, readFact func(git.PushFact, func(io.Reader) error) error) error {
+	return readFact(fact, func(r io.Reader) error {
+		rd := bufio.NewReader(r)
+		if _, err := rd.Peek(1); errors.Is(err, io.EOF) && (fact.Old == "" || fact.Old == fact.New) {
+			return nil // no commit is new
 		}
-	}
-	return scanner.Err()
-}
-
-func readAndVerifyCommit(sha string, repo *git.Repository, env []string) error {
-	stdoutReader, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		log.Error("Unable to create pipe for %s: %v", repo.Path, err)
-		return err
-	}
-	defer func() {
-		_ = stdoutReader.Close()
-		_ = stdoutWriter.Close()
-	}()
-
-	commitID := git.MustIDFromString(sha)
-
-	return git.NewCommand(repo.Ctx, "cat-file", "commit").AddDynamicArguments(sha).
-		Run(&git.RunOpts{
-			Env:    env,
-			Dir:    repo.Path,
-			Stdout: stdoutWriter,
-			PipelineFunc: func(ctx context.Context, cancel context.CancelFunc) error {
-				_ = stdoutWriter.Close()
-				commit, err := git.CommitFromReader(repo, commitID, stdoutReader)
-				if err != nil {
-					return err
-				}
-				verification := asymkey_model.ParseCommitWithSignature(ctx, commit)
-				if !verification.Verified {
-					cancel()
-					return &errUnverifiedCommit{
-						commit.ID.String(),
-					}
-				}
+		for {
+			sha, typ, size, err := git.ReadBatchLine(rd)
+			if err != nil {
+				return fmt.Errorf("unexpected git cat-file output: %w", err)
+			}
+			id, err := git.NewIDFromString(string(sha))
+			if err != nil || typ != "commit" {
+				return fmt.Errorf("unexpected git cat-file output for %q (%s)", sha, typ)
+			}
+			content := io.LimitReader(rd, size)
+			commit, err := git.CommitFromReader(nil, id, content)
+			if err != nil {
+				return err
+			}
+			if !asymkey_model.ParseCommitWithSignature(ctx, commit).Verified {
+				return &errUnverifiedCommit{commit.ID.String()}
+			}
+			if _, err := io.Copy(io.Discard, content); err != nil {
+				return err
+			}
+			if _, err := rd.Discard(1); err != nil {
+				return fmt.Errorf("unexpected git cat-file output: %w", err)
+			}
+			if _, err := rd.Peek(1); errors.Is(err, io.EOF) {
 				return nil
-			},
-		})
+			}
+		}
+	})
 }
 
 type errUnverifiedCommit struct {

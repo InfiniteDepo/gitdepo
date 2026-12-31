@@ -4,6 +4,7 @@
 package private
 
 import (
+	"io"
 	"testing"
 
 	"forgejo.org/models/unittest"
@@ -35,11 +36,17 @@ func TestVerifyCommits(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		err = verifyCommits(tc.base, tc.head, gitRepo, nil)
+		fact := git.PushFact{Kind: git.PushFactRaw, Old: tc.base, New: tc.head}
+		if tc.base == objectFormat.EmptyObjectID().String() {
+			fact.Old = ""
+		}
+		err = verifyCommits(t.Context(), fact, func(fact git.PushFact, read func(io.Reader) error) error {
+			return fact.Read(t.Context(), gitRepo.Path, nil, read)
+		})
 		if tc.verified {
 			require.NoError(t, err)
 		} else {
-			require.Error(t, err)
+			require.True(t, isErrUnverifiedCommit(err), "%v", err)
 		}
 	}
 }

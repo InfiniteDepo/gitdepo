@@ -343,7 +343,7 @@ Forgejo or set your environment appropriately.`, "")
 			hookOptions.OldCommitIDs = oldCommitIDs
 			hookOptions.NewCommitIDs = newCommitIDs
 			hookOptions.RefFullNames = refFullNames
-			extra := private.HookPreReceive(ctx, repoID, hookOptions)
+			extra := private.HookPreReceiveWithFacts(ctx, repoID, hookOptions, "")
 			if extra.HasError() {
 				return Fail(ctx, extra.UserMsg, "HookPreReceive(batch) failed: %v", extra.Error)
 			}
@@ -363,7 +363,7 @@ Forgejo or set your environment appropriately.`, "")
 
 		fmt.Fprintf(out, " Checking %d references\n", count)
 
-		extra := private.HookPreReceive(ctx, repoID, hookOptions)
+		extra := private.HookPreReceiveWithFacts(ctx, repoID, hookOptions, "")
 		if extra.HasError() {
 			return Fail(ctx, extra.UserMsg, "HookPreReceive(last) failed: %v", extra.Error)
 		}

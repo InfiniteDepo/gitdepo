@@ -5,12 +5,15 @@ package private
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"time"
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/pushoptions"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 )
 
@@ -41,6 +44,9 @@ type HookOptions struct {
 	// who pushes, for the audit log: set by the server (serv, git HTTP, web pushes) and checked again by the hook
 	AuditCredential, AuditIP, AuditRequestID string
 	AuditSudoByID                            int64 // the admin who pushes with API sudo (0: none)
+	// SendsFacts: the hook answers a request for facts about the pushed commits (HookPreReceiveResult.NeedFacts)
+	SendsFacts bool           `json:",omitempty"`
+	Facts      []PushFactData `json:",omitempty"`
 }
 
 func (o *HookOptions) GetGitPushOptions() pushoptions.Interface {
@@ -88,14 +94,76 @@ type HookProcReceiveRefResult struct {
 	Err          string
 }
 
+// PushFactData is the answer to one git.PushFact.
+type PushFactData struct {
+	git.PushFact
+	Data     []byte
+	TooLarge bool `json:",omitempty"` // the answer doesn't fit in MaxPushFactData, Data is empty
+}
+
+// MaxPushFactData is how much one call sends of all facts together, so a huge push can't fill the memory of the hook
+// or of the main instance.
+const MaxPushFactData = 32 << 20
+
+// HookPreReceiveResult is what the main instance answers a hook with SendsFacts before it has decided: the facts it
+// needs to decide. A decision is a plain 200 (allowed) or an error.
+type HookPreReceiveResult struct {
+	NeedFacts []git.PushFact
+}
+
 // HookPreReceive check whether the provided commits are allowed
 func HookPreReceive(ctx context.Context, repoID int64, opts HookOptions) ResponseExtra {
+	_, extra := hookPreReceive(ctx, repoID, opts)
+	return extra
+}
+
+func hookPreReceive(ctx context.Context, repoID int64, opts HookOptions) (*ResponseText, ResponseExtra) {
 	reqURL := fmt.Sprintf("/api/internal/hook/pre-receive/%d", repoID)
 	req := newInternalRequest(ctx, reqURL, "POST", opts)
 	req.SetReadWriteTimeout(time.Duration(60+len(opts.OldCommitIDs)) * time.Second)
-	_, extra := requestJSONResp(req, &ResponseText{})
+	return requestJSONResp(req, &ResponseText{})
+}
+
+// HookPreReceiveWithFacts is HookPreReceive for the hook, which runs where the pushed commits are: when the main
+// instance asks for facts about them, it reads them in the repository dir (empty: the working directory, where git
+// runs hooks) and calls again. Anything but a plain "ok" to the last call refuses the push.
+func HookPreReceiveWithFacts(ctx context.Context, repoID int64, opts HookOptions, dir string) ResponseExtra {
+	opts.SendsFacts = true
+	refused := func(err error) ResponseExtra {
+		return ResponseExtra{UserMsg: "Internal Server Error (unable to check the push)", Error: err}
+	}
+	text, extra := hookPreReceive(ctx, repoID, opts)
+	if extra.HasError() || text.Text == "ok" {
+		return extra
+	}
+	var result HookPreReceiveResult
+	if err := json.Unmarshal([]byte(text.Text), &result); err != nil || len(result.NeedFacts) == 0 {
+		return refused(fmt.Errorf("unexpected pre-receive answer %q: %v", text.Text, err))
+	}
+	left := MaxPushFactData
+	for _, fact := range result.NeedFacts {
+		data := PushFactData{PushFact: fact}
+		err := fact.Read(ctx, dir, nil, func(r io.Reader) (err error) {
+			if data.Data, err = io.ReadAll(io.LimitReader(r, int64(left)+1)); err == nil && len(data.Data) > left {
+				return errPushFactTooLarge
+			}
+			return err
+		})
+		if errors.Is(err, errPushFactTooLarge) {
+			data.Data, data.TooLarge = nil, true
+		} else if err != nil {
+			return refused(fmt.Errorf("unable to read %s of the push: %w", fact.Kind, err))
+		}
+		left -= len(data.Data)
+		opts.Facts = append(opts.Facts, data)
+	}
+	if text, extra = hookPreReceive(ctx, repoID, opts); !extra.HasError() && text.Text != "ok" {
+		return refused(fmt.Errorf("unexpected pre-receive answer to the facts: %q", text.Text))
+	}
 	return extra
 }
+
+var errPushFactTooLarge = errors.New("push too large")
 
 // HookPostReceive updates services and users
 func HookPostReceive(ctx context.Context, repoID int64, opts HookOptions) (*HookPostReceiveResult, ResponseExtra) {
