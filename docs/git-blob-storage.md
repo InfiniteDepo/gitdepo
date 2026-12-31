@@ -29,9 +29,9 @@ Microsoft publishes no bandwidth limit per container.
 ([Microsoft's limits](https://learn.microsoft.com/en-us/azure/storage/common/scalability-targets-standard-account)).
 With an account per organization, that is the most organizations one subscription can hold in a region:
 
-- every storage account in the subscription and region counts, also those of other applications, and an organization
-  counts even while it is empty;
-- ask for a higher quota before the limit is near: at the limit, no account can be created for a new organization;
+- every storage account in the subscription and region counts, also those of other applications; an organization
+  counts from its first repository on;
+- ask for a higher quota before the limit is near: at the limit, no account can be created for another organization's first repository;
 - beyond it, organizations have to share accounts, or go to another subscription or region.
 
 For Azure Files, gitdepo handles this with `[repository.azure] ACCOUNT_LIMIT` (default 250) and `POOL_ACCOUNTS`: at the
@@ -43,9 +43,9 @@ limit. Containers aren't limited in number, so repositories don't add to it.
 
 Not built yet; the rules the provisioning is to follow:
 
-- **An organization is created** (web, API, CLI): its storage account is created in the background, as
-  `services/azurestorage` does for Azure Files. The organization works at once; a repository created before the account
-  is ready waits for it, as for a new share today.
+- **An organization is created:** nothing happens in Azure, so an empty organization uses no storage account.
+- **An organization's first repository is created:** its storage account is created in the background, as
+  `services/azurestorage` does for Azure Files. The repository waits for it, as for a new share today.
 - **A repository is created:** its container is created before the repository can be used, and its wiki's with the wiki.
 - **A repository moves to another project** of its organization: nothing happens in Azure.
 - **A repository, or a project with its repositories, moves to another organization:** the data is copied to a new
