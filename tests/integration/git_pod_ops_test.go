@@ -340,12 +340,14 @@ func TestGitPodOps(t *testing.T) {
 			head, err := gitRepo.GetBranchCommitID("main")
 			require.NoError(t, err)
 
-			// a commit with names that aren't UTF-8 (Latin-1), which git allows
+			// a commit with names that aren't UTF-8 (Latin-1), which git allows, and one with files of every kind a
+			// file's page knows
+			index := filepath.Join(t.TempDir(), "index")
 			plumb := func(stdin string, args ...string) string {
 				cmd := exec.Command("git", args...)
 				cmd.Dir = gitRepo.Path
 				cmd.Stdin = strings.NewReader(stdin)
-				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
 					"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
 				out, err := cmd.Output()
 				require.NoError(t, err, args)
@@ -356,6 +358,25 @@ func TestGitPodOps(t *testing.T) {
 			tree := plumb("100644 blob "+blob+"\tcaf\xe9.txt\n040000 tree "+inner+"\td\xe9p\n", "mktree")
 			latin := plumb("Latin-1 names\n", "commit-tree", tree)
 
+			plumb("", "read-tree", head)
+			for _, f := range []struct{ mode, name, content string }{
+				{"100644", "CODEOWNERS", "*.go @nobody-there\nno owner here\n"},
+				{"100644", ".editorconfig", "root = true\n[*]\nindent_style = tabs-and-spaces\n"},
+				{"100644", ".forgejo/workflows/bad.yaml", "on: push\njobs:\n  one:\n    steps: 1\n"},
+				{"100644", ".forgejo/FUNDING.yaml", "nobody_knows_this: x\n"},
+				{"100644", ".forgejo/issue_template/config.yaml", "contact_links:\n  - name: no url\n"},
+				{"100644", ".gitattributes", "big.txt linguist-generated linguist-language=go\n"},
+				{"100644", "big.txt", "package big\n" + strings.Repeat("// a line of a big file\n", 8000)},
+				{"100644", "big.md", "# Big\n\n" + strings.Repeat("A line of a big page.\n\n", 8000)},
+				{"100755", "run.sh", "#!/bin/sh\necho run\n"},
+				{"100644", "image.png", "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", 2000)},
+				{"120000", "link", "pages/one"},
+				{"120000", "nowhere", "gone"},
+			} {
+				plumb("", "update-index", "--add", "--cacheinfo", f.mode+","+plumb(f.content, "hash-object", "-w", "--stdin")+","+f.name)
+			}
+			files := plumb("files\n", "commit-tree", plumb("", "write-tree"), "-p", head)
+
 			// what a page shows of the folder: its status, the list with the last commits, the README and the link to cite
 			get := func(link string) string {
 				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+link), NoExpectedStatus)
@@ -364,7 +385,7 @@ func TestGitPodOps(t *testing.T) {
 				}
 				doc := NewHTMLParser(t, resp.Body)
 				var page strings.Builder
-				for _, part := range []string{"#repo-files-table", "#readme", ".citation-link", ".file-view"} {
+				for _, part := range []string{"#repo-files-table", ".non-diff-file-content", ".citation-link"} {
 					doc.Find(part).Each(func(_ int, s *goquery.Selection) {
 						html, err := goquery.OuterHtml(s)
 						require.NoError(t, err)
@@ -384,7 +405,22 @@ func TestGitPodOps(t *testing.T) {
 			}
 			takeOps()
 
-			for link, readme := range map[string]bool{
+			filePages := map[string]string{ // what the page of each file must show
+				"CODEOWNERS":                          "no owner here",
+				".editorconfig":                       "tabs-and-spaces",
+				".forgejo/workflows/bad.yaml":         "steps",
+				".forgejo/FUNDING.yaml":               "nobody_knows_this",
+				".forgejo/issue_template/config.yaml": "is missing url key",
+				"big.txt":                             "a line of a big file",
+				"big.txt?display=source":              `<span class="c1">// a line of a big file</span>`, // highlighted as Go, by its attribute
+				"big.md":                              "A line of a big page.",
+				"big.md?display=source":               "A line of a big page.",
+				"run.sh":                              "echo",
+				"image.png":                           "image.png",
+				"link":                                "/src/commit/" + files + "/pages/one",
+				"nowhere":                             "gone",
+			}
+			links := map[string]bool{ // whether the page has content after its view: a README, or a file
 				"":                               true, // the home page
 				"/src/branch/main/pages":         true,
 				"/src/commit/" + head + "/pages": true,
@@ -393,32 +429,46 @@ func TestGitPodOps(t *testing.T) {
 				"/src/branch/main/pages/" + url.PathEscape(":(glob)*"): false,
 				"/lastcommit/" + head + "/pages":                       true,
 				"/lastcommit/" + head + "/":                            true,
-				"/src/branch/main/pages/--output=x":                    false, // a file: its page
+				"/src/branch/main/pages/--output=x":                    true, // a file: its page
+				"/src/commit/" + latin + "/caf%E9.txt":                 true,
 				"/src/branch/main/pages/none":                          false,
 				"/lastcommit/" + head + "/pages/none":                  false,
 				"/lastcommit/" + head + "/pages/--output=x":            false,
-			} {
+			}
+			for name := range filePages {
+				links["/src/commit/"+files+"/"+name] = true
+			}
+			for link, content := range links {
 				noCache()
 				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
 				want := get(link)
 				restore()
 				require.Empty(t, takeOps())
-				folder := !strings.Contains(link, "none") && !strings.Contains(link, "output")
-				if folder {
+				lastCommit := strings.HasPrefix(link, "/lastcommit/")
+				missing := strings.Contains(link, "none") || lastCommit && strings.Contains(link, "output")
+				file := !missing && !lastCommit && content && link != "" && !strings.HasSuffix(link, "/pages")
+				switch {
+				case file:
+					assert.Contains(t, want, "file-view", link)
+					assert.Contains(t, want, "latest-commit", link)
+					if _, name, ok := strings.Cut(link, files+"/"); ok {
+						assert.Contains(t, want, filePages[name], link)
+					}
+				case !missing:
 					assert.Contains(t, want, "repo-files-table", link)
 					assert.NotContains(t, want, "notready", "every last commit found in time: %s", link)
-				}
-				if readme && !strings.HasPrefix(link, "/lastcommit/") {
-					assert.Contains(t, want, `id="readme"`, link)
+					if content && !lastCommit {
+						assert.Contains(t, want, `id="readme"`, link)
+					}
 				}
 
 				assert.Equal(t, want, get(link), link)
 				assert.Equal(t, []string{"view "}, takeOps(), "one call to the pod: %s", link)
-				if folder {
-					assert.Equal(t, want, get(link), "the list from the cache: %s", link)
+				if !missing {
+					assert.Equal(t, want, get(link), "the view from the cache: %s", link)
 					var ops []string
-					if readme && !strings.HasPrefix(link, "/lastcommit/") {
-						ops = []string{"blob "} // the content of the README is never cached
+					if content && !lastCommit {
+						ops = []string{"blob "} // the content of a file or a README is never cached
 					}
 					assert.Equal(t, ops, takeOps(), link)
 				}
@@ -431,7 +481,7 @@ func TestGitPodOps(t *testing.T) {
 				restore()
 
 				// a pod that dies in the middle of the list, in the middle of the README, and in the README of a cached list
-				for _, after := range []int{20, 100000} {
+				for _, after := range []int{20, 600, 100000} {
 					noCache()
 					restore = dying(after)
 					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
@@ -453,7 +503,7 @@ func TestGitPodOps(t *testing.T) {
 				assert.Contains(t, page, "/src/commit/"+latin+"/caf%E9.txt", "cached: %v", cached)
 				assert.Contains(t, page, "/src/commit/"+latin+"/d%E9p", "cached: %v", cached)
 			}
-			assert.Contains(t, get("/src/commit/"+latin+"/caf%E9.txt"), "file-view")
+			assert.Contains(t, get("/src/commit/"+latin+"/caf%E9.txt"), "not UTF-8")
 			assert.Contains(t, get("/src/commit/"+latin+"/d%E9p"), "x.txt")
 			takeOps()
 

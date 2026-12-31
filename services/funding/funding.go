@@ -166,6 +166,12 @@ func GetFundingFromPath(r *repo_model.Repository, path string, commit *git.Commi
 	return funding, nil
 }
 
+// ConfigErrors returns what is wrong in the content of a funding config.
+func ConfigErrors(content []byte) []error {
+	_, errs := getFundingFromBlob(content)
+	return errs
+}
+
 func GetFundingFromCommit(r *repo_model.Repository, commit *git.Commit) (*RepoFunding, error) {
 	for _, configName := range fundingCandidates {
 		if _, err := commit.GetTreeEntryByFoldedPath(configName); err == nil {

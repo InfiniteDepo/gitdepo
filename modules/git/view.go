@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"forgejo.org/modules/log"
 	"forgejo.org/modules/util"
 )
 
@@ -37,6 +38,7 @@ type View struct {
 	Complete bool          // Latest and every entry's commit were found in time
 	Readmes  []*ViewReadme // what can be the README of a folder: see Readme
 	URL      string        // of a submodule
+	File     *ViewFileInfo // of a file
 	// Raw has the commits by ID, as git stores them: the one of Latest whole, of those of the entries what a list
 	// shows (the committer with the date and the first line of the message). Set by WriteView for ReadView.
 	Raw map[string][]byte
@@ -66,6 +68,23 @@ type ViewReadme struct {
 	ID     string // of its blob
 	Size   int64
 }
+
+// ViewFileInfo is what the page of a file shows of it, apart from its content.
+type ViewFileInfo struct {
+	Mode      EntryMode
+	ID        string // of its blob
+	Size      int64
+	Target    string // of a symbolic link that leads to something: the path of that
+	Vendored  bool   // the attribute linguist-vendored
+	Generated bool   // the attribute linguist-generated
+	Language  string // the attribute linguist-language or gitlab-language, without its options
+}
+
+// IsLink reports whether the file is a symbolic link.
+func (f *ViewFileInfo) IsLink() bool { return f.Mode == EntryModeSymlink }
+
+// IsExecutable reports whether the file can be run.
+func (f *ViewFileInfo) IsExecutable() bool { return f.Mode == EntryModeExec }
 
 // IsDir reports whether the entry is a folder.
 func (e *ViewEntry) IsDir() bool { return e.Mode == EntryModeTree }
@@ -123,7 +142,7 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 		return &View{Kind: ViewSubmodule, URL: submodule.URL}, nil
 	}
 	if !entry.IsDir() {
-		return &View{Kind: ViewFile}, nil
+		return repo.fileView(commit, treePath, entry)
 	}
 	tree, err := commit.SubTree(treePath)
 	if err != nil {
@@ -184,13 +203,53 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 	return view, nil
 }
 
+// fileView returns the view of the file entry at treePath in commit.
+func (repo *Repository) fileView(commit *Commit, treePath string, entry *TreeEntry) (*View, error) {
+	latest, err := commit.GetCommitByPath(treePath)
+	if err != nil {
+		return nil, err
+	}
+	blob := entry.Blob()
+	file := &ViewFileInfo{Mode: entry.Mode(), ID: blob.ID.String(), Size: blob.Size()}
+	if entry.IsLink() {
+		// a link that leads nowhere is still a file to show
+		if target, err := entry.FollowLinks(); err == nil {
+			file.Target, _ = target.Path()
+		}
+	}
+	attrs, err := repo.GitAttributes(commit.ID.String(), treePath, "linguist-vendored", "linguist-generated", "linguist-language", "gitlab-language")
+	if err != nil {
+		log.Error("GitAttributes(%s, %s) failed: %v", commit.ID, treePath, err)
+	} else {
+		file.Vendored = attrs["linguist-vendored"].Bool().ValueOrZeroValue()
+		file.Generated = attrs["linguist-generated"].Bool().ValueOrZeroValue()
+		if file.Language = attrs["linguist-language"].Prefix(); !attrs["linguist-language"].IsSpecified() {
+			file.Language = attrs["gitlab-language"].Prefix()
+		}
+	}
+	id := latest.ID.String()
+	return &View{Kind: ViewFile, File: file, Latest: id, Complete: true, commits: map[string]*Commit{id: latest}}, nil
+}
+
+// ContentID returns the ID of the blob that follows the view in WriteView's output for a reader of language lang:
+// the file, or the README of a folder. It is "" when nothing follows.
+func (v *View) ContentID(lang string) string {
+	if v.File != nil {
+		return v.File.ID
+	}
+	if readme := v.Readme(lang); readme != nil {
+		return readme.ID
+	}
+	return ""
+}
+
 // Readme returns the README of a folder for a reader of language lang, nil when it has none.
 func (v *View) Readme(lang string) *ViewReadme {
 	return pickReadme(v.Readmes, ReadmeExtensions(lang))
 }
 
 // WriteView writes the view of treePath in a commit to w: the length of the encoded View on a line, the View (see
-// DecodeView), then the content of its README for a reader of language lang, if it has one. Names and messages are
+// DecodeView), then the content of the file, or of a folder's README for a reader of language lang if it has one. Names and messages are
 // kept as git has them, also those that aren't UTF-8.
 func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full bool, w io.Writer) error {
 	view, err := repo.GetView(ctx, commitID, treePath, full)
@@ -238,8 +297,8 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 	if _, err := w.Write(encoded.Bytes()); err != nil {
 		return err
 	}
-	if readme := view.Readme(lang); readme != nil {
-		return repo.WriteBlob(readme.ID, w)
+	if id := view.ContentID(lang); id != "" {
+		return repo.WriteBlob(id, w)
 	}
 	return nil
 }

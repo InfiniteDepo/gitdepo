@@ -233,8 +233,7 @@ routers/web/repo.readBlobPrefix	1	#798
 routers/web/repo.recordSnippetPush	3	#818
 routers/web/repo.removeCommitNotes	1	#817
 routers/web/repo.renderConversation	1	#814
-routers/web/repo.renderFile	5	#798
-routers/web/repo.renderHomeCode	8	#798
+routers/web/repo.renderHomeCode	7	#798
 routers/web/repo.renderRevisionPage	2	#818
 routers/web/repo.renderViewPage	2	#798
 routers/web/repo.renderWikiFolderFile	1	#818
