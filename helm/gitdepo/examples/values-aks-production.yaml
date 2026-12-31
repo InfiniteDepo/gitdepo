@@ -87,6 +87,9 @@ gitPods:
   # Pin busy projects warm (Site administration > Storage) instead of raising this for everyone.
   idleTimeout: 2h
   wakeTimeout: 60s
+  # two pods per project in different zones: a drain or a killed pod doesn't
+  # interrupt its git; after the loss of a node or zone, requests can hang for about a minute, until Kubernetes notices
+  minReplicas: 2
   autoscale:
     maxReplicas: 4
     cpuPercent: 80

@@ -47,7 +47,10 @@ var GitPods = struct {
 	PersonalIdleTimeout time.Duration
 	// WakeTimeout is how long a git request waits for a share's Git pods scaled to zero to be ready
 	WakeTimeout time.Duration
-	// AutoscaleMaxReplicas > 1 adds a HorizontalPodAutoscaler per share, from 1 to this many pods on CPU (0: none)
+	// MinReplicas is how many Git pods a share runs while it isn't scaled to zero: 2 or more keep git up through the
+	// loss of a pod, a node or a zone (each pod serves every repository of the share)
+	MinReplicas int
+	// AutoscaleMaxReplicas > 1 adds a HorizontalPodAutoscaler per share, from MinReplicas to this many pods on CPU (0: none)
 	AutoscaleMaxReplicas int
 	AutoscaleCPUPercent  int
 	// MaxOperations is how many of the main instances' operations (archives, diffs) a Git pod runs at once; more
@@ -102,6 +105,7 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 	if GitPods.WakeTimeout, err = sec.Key("WAKE_TIMEOUT").MustDuration(time.Minute); err != nil {
 		return fmt.Errorf("[git_pods] WAKE_TIMEOUT: %w", err)
 	}
+	GitPods.MinReplicas = sec.Key("MIN_REPLICAS").MustInt(1)
 	GitPods.AutoscaleMaxReplicas = sec.Key("AUTOSCALE_MAX_REPLICAS").MustInt(0)
 	GitPods.AutoscaleCPUPercent = sec.Key("AUTOSCALE_CPU_PERCENT").MustInt(80)
 	GitPods.MaxOperations = sec.Key("MAX_OPERATIONS").MustInt(4)
@@ -143,6 +147,10 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[git_pods] IDLE_TIMEOUT and PERSONAL_IDLE_TIMEOUT must be 0 (never) or at least 10m")
 	case GitPods.WakeTimeout < time.Second || GitPods.WakeTimeout > 10*time.Minute:
 		return errors.New("[git_pods] WAKE_TIMEOUT must be between 1s and 10m")
+	case GitPods.MinReplicas < 1 || GitPods.MinReplicas > 100:
+		return errors.New("[git_pods] MIN_REPLICAS must be 1 to 100")
+	case GitPods.AutoscaleMaxReplicas != 0 && GitPods.AutoscaleMaxReplicas < GitPods.MinReplicas:
+		return errors.New("[git_pods] AUTOSCALE_MAX_REPLICAS must be 0 (off) or at least MIN_REPLICAS")
 	case GitPods.AutoscaleMaxReplicas < 0 || GitPods.AutoscaleMaxReplicas == 1 || GitPods.AutoscaleMaxReplicas > 100,
 		GitPods.AutoscaleCPUPercent < 1 || GitPods.AutoscaleCPUPercent > 100:
 		return errors.New("[git_pods] AUTOSCALE_MAX_REPLICAS must be 0 (off) or 2 to 100, AUTOSCALE_CPU_PERCENT 1 to 100")

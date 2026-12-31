@@ -194,10 +194,12 @@ func GetContents(ctx context.Context, repo *repo_model.Repository, treePath, ref
 	// Now populate the rest of the ContentsResponse based on entry type
 	if entry.IsRegular() || entry.IsExecutable() {
 		contentsResponse.Type = string(ContentTypeRegular)
-		if blobResponse, err := GetBlobBySHA(ctx, repo, gitRepo, entry.ID.String()); err != nil {
-			return nil, err
-		} else if !forList {
-			// We don't show the content if we are getting a list of FileContentResponses
+		// We don't show the content if we are getting a list of FileContentResponses
+		if !forList {
+			blobResponse, err := GetBlobBySHA(ctx, repo, gitRepo, entry.ID.String())
+			if err != nil {
+				return nil, err
+			}
 			contentsResponse.Encoding = &blobResponse.Encoding
 			contentsResponse.Content = &blobResponse.Content
 		}
