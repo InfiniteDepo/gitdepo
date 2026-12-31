@@ -46,6 +46,7 @@ type HookOptions struct {
 	AuditSudoByID                            int64 // the admin who pushes with API sudo (0: none)
 	// SendsFacts: the hook answers a request for facts about the pushed commits (HookPreReceiveResult.NeedFacts)
 	SendsFacts bool           `json:",omitempty"`
+	FactsDir   string         `json:"-"` // the repository with the pushed commits; empty: the working directory, where git runs hooks
 	Facts      []PushFactData `json:",omitempty"`
 }
 
@@ -111,12 +112,6 @@ type HookPreReceiveResult struct {
 	NeedFacts []git.PushFact
 }
 
-// HookPreReceive check whether the provided commits are allowed
-func HookPreReceive(ctx context.Context, repoID int64, opts HookOptions) ResponseExtra {
-	_, extra := hookPreReceive(ctx, repoID, opts)
-	return extra
-}
-
 func hookPreReceive(ctx context.Context, repoID int64, opts HookOptions) (*ResponseText, ResponseExtra) {
 	reqURL := fmt.Sprintf("/api/internal/hook/pre-receive/%d", repoID)
 	req := newInternalRequest(ctx, reqURL, "POST", opts)
@@ -124,11 +119,10 @@ func hookPreReceive(ctx context.Context, repoID int64, opts HookOptions) (*Respo
 	return requestJSONResp(req, &ResponseText{})
 }
 
-// HookPreReceiveWithFacts is HookPreReceive for the hook, which runs where the pushed commits are: when the main
-// instance asks for facts about them, it reads them in the repository dir (empty: the working directory, where git
-// runs hooks) and calls again. Anything but a plain "ok" to the last call refuses the push.
-func HookPreReceiveWithFacts(ctx context.Context, repoID int64, opts HookOptions, dir string) ResponseExtra {
-	opts.SendsFacts = true
+// HookPreReceive checks whether the provided commits are allowed. With opts.SendsFacts, the main instance may ask for
+// facts about them: they are read in opts.FactsDir and sent with a second call. Anything but a plain "ok" to the last
+// call refuses the push.
+func HookPreReceive(ctx context.Context, repoID int64, opts HookOptions) ResponseExtra {
 	refused := func(err error) ResponseExtra {
 		return ResponseExtra{UserMsg: "Internal Server Error (unable to check the push)", Error: err}
 	}
@@ -143,7 +137,7 @@ func HookPreReceiveWithFacts(ctx context.Context, repoID int64, opts HookOptions
 	left := MaxPushFactData
 	for _, fact := range result.NeedFacts {
 		data := PushFactData{PushFact: fact}
-		err := fact.Read(ctx, dir, nil, func(r io.Reader) (err error) {
+		err := fact.Read(ctx, opts.FactsDir, nil, func(r io.Reader) (err error) {
 			if data.Data, err = io.ReadAll(io.LimitReader(r, int64(left)+1)); err == nil && len(data.Data) > left {
 				return errPushFactTooLarge
 			}

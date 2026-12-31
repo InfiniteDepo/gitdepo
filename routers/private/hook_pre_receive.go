@@ -520,7 +520,7 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 
 	// 3. Enforce require signed commits
 	if protectBranch.RequireSignedCommits {
-		err := verifyCommits(ctx, facts.raw, ctx.readFact)
+		err := verifyCommits(ctx, facts.raw, ctx.signingConfigDir(), ctx.readFact)
 		if err != nil {
 			if ctx.refusedTooLarge(err, branchName) {
 				return false

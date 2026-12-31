@@ -289,6 +289,7 @@ Forgejo or set your environment appropriately.`, "")
 		DeployKeyKeyID:                  deployKeyKeyID,
 		ActionTaskID:                    actionTaskID,
 		PushTrigger:                     private.PushTrigger(os.Getenv(private.EnvPushTrigger)),
+		SendsFacts:                      true,
 	}
 	setHookAudit(&hookOptions)
 
@@ -343,7 +344,7 @@ Forgejo or set your environment appropriately.`, "")
 			hookOptions.OldCommitIDs = oldCommitIDs
 			hookOptions.NewCommitIDs = newCommitIDs
 			hookOptions.RefFullNames = refFullNames
-			extra := private.HookPreReceiveWithFacts(ctx, repoID, hookOptions, "")
+			extra := private.HookPreReceive(ctx, repoID, hookOptions)
 			if extra.HasError() {
 				return Fail(ctx, extra.UserMsg, "HookPreReceive(batch) failed: %v", extra.Error)
 			}
@@ -363,7 +364,7 @@ Forgejo or set your environment appropriately.`, "")
 
 		fmt.Fprintf(out, " Checking %d references\n", count)
 
-		extra := private.HookPreReceiveWithFacts(ctx, repoID, hookOptions, "")
+		extra := private.HookPreReceive(ctx, repoID, hookOptions)
 		if extra.HasError() {
 			return Fail(ctx, extra.UserMsg, "HookPreReceive(last) failed: %v", extra.Error)
 		}

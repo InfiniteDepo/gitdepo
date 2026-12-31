@@ -99,7 +99,9 @@ func TestPushFactsWithoutDisk(t *testing.T) {
 			}
 		}
 		check := func(from, to, branch string) private.ResponseExtra {
-			return private.HookPreReceiveWithFacts(t.Context(), 1, opts(from, to, branch), work)
+			o := opts(from, to, branch)
+			o.SendsFacts, o.FactsDir = true, work
+			return private.HookPreReceive(t.Context(), 1, o)
 		}
 		refused := func(t *testing.T, extra private.ResponseExtra, message string) {
 			t.Helper()

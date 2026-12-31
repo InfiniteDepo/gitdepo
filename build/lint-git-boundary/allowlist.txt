@@ -68,7 +68,7 @@ modules/lfs.SearchPointerBlobs	3	#803
 modules/markup.hashCurrentPatternProcessor	2	#798
 modules/markup.newFilePreview	1	#798
 modules/metrics.GitCacheCollector.Collect	1	keep	the pack cache of this machine, not a repository
-modules/private.HookPreReceiveWithFacts	1	keep	runs in the hook, next to the pushed commits
+modules/private.HookPreReceive	1	keep	runs in the hook, next to the pushed commits
 modules/repository.CheckInitRepository	2	#819
 modules/repository.CreateRepositoryByExample	1	#819
 modules/repository.LockWriteGitRepo	4	#804	reopens the caller's repository once it holds the write lock
@@ -165,7 +165,9 @@ routers/private.ServGitPod	1	keep	the folder name sent to the pod
 routers/private.SetDefaultBranch	1	#816
 routers/private.checkForced	2	#800
 routers/private.preReceiveContext.readFact	2	#804
+routers/private.preReceiveContext.signingConfigDir	1	#804
 routers/private.preReceiveFor	3	#800
+routers/private.verifyCommits	1	#804
 routers/web/admin.AdoptOrDeleteRepository	1	#819
 routers/web/admin.Config	1	keep	shows the setting
 routers/web/feed.ShowBranchFeed	1	#812

@@ -37,6 +37,15 @@ func (ctx *preReceiveContext) readFact(fact git.PushFact, read func(io.Reader) e
 	return fmt.Errorf("the hook sent no fact %q for the push of %s", fact.Kind, fact.New)
 }
 
+// signingConfigDir returns where git's config names the key the server signs with: the repository, whose own config may
+// set another key than the server's, or with facts the git home, since the repository isn't read then.
+func (ctx *preReceiveContext) signingConfigDir() string {
+	if ctx.useFacts {
+		return git.HomeDir()
+	}
+	return ctx.Repo.Repository.RepoPath()
+}
+
 type branchFacts struct{ forced, raw, changed git.PushFact }
 
 // branchFacts returns what the rules of a protected branch may need to know about an update of it.
