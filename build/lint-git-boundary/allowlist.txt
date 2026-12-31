@@ -49,7 +49,6 @@ modules/actions.GetContentFromEntry	1	#815
 modules/actions.ListWorkflows	2	#815
 modules/actions.matchPullRequestEvent	3	#815
 modules/actions.matchPushEvent	2	#815
-modules/base.EntryIcon	1	#798
 modules/indexer/code.genesisChanges	3	#815
 modules/indexer/code.getRepoChanges	3	#815
 modules/indexer/code.localDefaultBranchSha	3	#815
@@ -185,7 +184,7 @@ routers/web/repo.Diff	4	#813
 routers/web/repo.DiffPreviewPost	1	#813
 routers/web/repo.ExcerptBlob	2	#813
 routers/web/repo.FileHistory	4	#812
-routers/web/repo.FindReadmeFileInEntries	3	#798
+routers/web/repo.FindReadmeFileInEntries	1	#798
 routers/web/repo.GetClosestParentWithFiles	2	#817
 routers/web/repo.GetInfoRefs	1	#804	git over HTTP of a repository without a ready pod
 routers/web/repo.GetMergedBaseCommitID	8	#814
@@ -216,7 +215,6 @@ routers/web/repo.Wiki	1	#818
 routers/web/repo.WikiPages	3	#818
 routers/web/repo.WikiRevision	1	#818
 routers/web/repo.calReleaseNumCommitsBehind	3	#812
-routers/web/repo.checkCitationFile	2	#798
 routers/web/repo.checkOutdatedBranch	1	#812
 routers/web/repo.dummyInfoRefs	3	keep	an empty repository in a temporary directory
 routers/web/repo.editFile	4	#817
@@ -225,7 +223,7 @@ routers/web/repo.findEntryForFile	2	#798
 routers/web/repo.findWikiRepoCommit	2	#818
 routers/web/repo.getBranchesAndTagsForRepo	2	#812
 routers/web/repo.getExcerptLines	2	#813
-routers/web/repo.getFileReader	4	#798
+routers/web/repo.getFileReader	2	#798
 routers/web/repo.listWikiFolderPages	2	#818
 routers/web/repo.openWikiFolder	3	#818
 routers/web/repo.performBlame	3	#813
@@ -235,10 +233,8 @@ routers/web/repo.readBlobPrefix	1	#798
 routers/web/repo.recordSnippetPush	3	#818
 routers/web/repo.removeCommitNotes	1	#817
 routers/web/repo.renderConversation	1	#814
-routers/web/repo.renderDirectoryFiles	4	#798
 routers/web/repo.renderFile	5	#798
-routers/web/repo.renderHomeCode	9	#798
-routers/web/repo.renderReadmeFile	1	#798
+routers/web/repo.renderHomeCode	8	#798
 routers/web/repo.renderRevisionPage	2	#818
 routers/web/repo.renderViewPage	2	#798
 routers/web/repo.renderWikiFolderFile	1	#818
@@ -611,6 +607,7 @@ services/repository/files.GetContentsOrList	5	#798
 services/repository/files.GetFileCommitResponse	1	#798
 services/repository/files.GetTreeBySHA	4	#798
 services/repository/files.OpenFile	2	#804
+services/repository/files.OpenView	2	#804	a folder page of a repository without a ready pod, or whose pod failed midway
 services/repository/files.RevertPullRequest	1	#801
 services/repository/files.TemporaryUploadRepository.AddObjectToIndex	2	#817
 services/repository/files.TemporaryUploadRepository.Clone	4	#817
@@ -630,7 +627,7 @@ services/repository/files.TryGetContentLanguage	1	#798
 services/repository/files.VerifyBranchProtection	2	#817
 services/repository/files.copyUploadedLFSFilesIntoRepository	1	#817
 services/repository/files.handleCheckErrors	3	#817
-services/repository/files.runFileOp[fallback]	2	#804
+services/repository/files.runFileOp[fallback]	3	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
 services/repository/gitgraph.Graph.LoadAndProcessCommits	1	#812
 services/secretpurge.Purge	1	#803

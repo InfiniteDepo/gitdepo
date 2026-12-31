@@ -1,0 +1,241 @@
+// Copyright 2017 The Gitea Authors. All rights reserved.
+// Copyright 2014 The Gogs Authors. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package git
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func Test_localizedExtensions(t *testing.T) {
+	tests := []struct {
+		name              string
+		ext               string
+		languageCode      string
+		wantLocalizedExts []string
+	}{
+		{
+			name:              "empty language",
+			ext:               ".md",
+			wantLocalizedExts: []string{".md"},
+		},
+		{
+			name:              "No region - lowercase",
+			languageCode:      "en",
+			ext:               ".csv",
+			wantLocalizedExts: []string{".en.csv", ".csv"},
+		},
+		{
+			name:              "No region - uppercase",
+			languageCode:      "FR",
+			ext:               ".txt",
+			wantLocalizedExts: []string{".fr.txt", ".txt"},
+		},
+		{
+			name:              "With region - lowercase",
+			languageCode:      "en-us",
+			ext:               ".md",
+			wantLocalizedExts: []string{".en-us.md", ".en_us.md", ".en.md", "_en.md", ".md"},
+		},
+		{
+			name:              "With region - uppercase",
+			languageCode:      "en-CA",
+			ext:               ".MD",
+			wantLocalizedExts: []string{".en-ca.MD", ".en_ca.MD", ".en.MD", "_en.MD", ".MD"},
+		},
+		{
+			name:              "With region - all uppercase",
+			languageCode:      "ZH-TW",
+			ext:               ".md",
+			wantLocalizedExts: []string{".zh-tw.md", ".zh_tw.md", ".zh.md", "_zh.md", ".md"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if gotLocalizedExts := localizedExtensions(tt.ext, tt.languageCode); !reflect.DeepEqual(gotLocalizedExts, tt.wantLocalizedExts) {
+				t.Errorf("localizedExtensions() = %v, want %v", gotLocalizedExts, tt.wantLocalizedExts)
+			}
+		})
+	}
+}
+
+func newViewRepo(t *testing.T) (repo *Repository, head string) {
+	work := t.TempDir()
+	run := func(args ...string) string {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = work
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com", "GIT_COMMITTER_NAME=a",
+			"GIT_COMMITTER_EMAIL=a@example.com", "GIT_AUTHOR_DATE=2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2026-01-01T00:00:00Z")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		return strings.TrimSpace(string(out))
+	}
+	write := func(name, content string) {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(work, name)), 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(work, name), []byte(content), 0o644))
+	}
+	run("init", "-b", "main")
+	write("file10.txt", "ten\n")
+	write("file9.txt", "nine\n")
+	write("CITATION.cff", "cff\n")
+	write("--output=x", "an option\n")
+	write("only/one/folder/deep.txt", "deep\n")
+	write("docs/README.md", "docs readme\n")
+	write("docs/README.pt-br.md", "leiame\n")
+	write("sub/README.txt", "txt\n")
+	write("sub/README", "plain\n")
+	write("latin/caf\xe9.txt", "not UTF-8\n") // Latin-1 names
+	write("latin/d\xe9p/only/x.txt", "x\n")
+	write("latin/README.\xe9.md", "readme\n")
+	require.NoError(t, os.Mkdir(filepath.Join(work, "linked"), 0o755))
+	require.NoError(t, os.Symlink("docs", filepath.Join(work, "to-dir")))
+	require.NoError(t, os.Symlink("file9.txt", filepath.Join(work, "to-file")))
+	require.NoError(t, os.Symlink("../file9.txt", filepath.Join(work, "linked", "README.md")))
+	require.NoError(t, os.Symlink("../none", filepath.Join(work, "linked", "readme.org")))
+	run("add", ".")
+	run("commit", "-m", "first")
+	first := run("rev-parse", "HEAD")
+	write(".gitmodules", "[submodule \"module\"]\n\tpath = module\n\turl = https://example.com/org/module.git\n")
+	run("add", ".")
+	run("update-index", "--add", "--cacheinfo", "160000,"+first+",module")
+	write("file9.txt", "nine again\n")
+	run("add", "file9.txt")
+	run("commit", "-m", "second\n\nwith a body")
+	head = run("rev-parse", "HEAD")
+	dir := filepath.Join(t.TempDir(), "view.git")
+	run("clone", "--bare", work, dir)
+	repo, err := OpenRepository(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { repo.Close() })
+	return repo, head
+}
+
+func TestView(t *testing.T) {
+	repo, head := newViewRepo(t)
+	read := func(t *testing.T, treePath, lang string) (*View, string) {
+		var out bytes.Buffer
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, &out))
+		r := bufio.NewReader(&out)
+		view, encoded, err := ReadView(repo, r)
+		require.NoError(t, err)
+		content, err := io.ReadAll(r)
+		require.NoError(t, err)
+		again, err := DecodeView(repo, encoded)
+		require.NoError(t, err)
+		assert.Equal(t, view.Entries, again.Entries)
+
+		// the same view without the trip through its text
+		direct, err := repo.GetView(t.Context(), head, treePath, true)
+		require.NoError(t, err)
+		assert.Equal(t, direct.Entries, view.Entries)
+		assert.Equal(t, direct.Readmes, view.Readmes)
+		assert.Equal(t, direct.Latest, view.Latest)
+		for id, commit := range direct.commits {
+			if id == direct.Latest {
+				assert.Equal(t, commit.CommitMessage, view.Commit(id).CommitMessage)
+			}
+			assert.Equal(t, commit.Summary(), view.Commit(id).Summary())
+			assert.Equal(t, commit.Committer.String(), view.Commit(id).Committer.String())
+			assert.Equal(t, commit.Committer.When.Unix(), view.Commit(id).Committer.When.Unix())
+		}
+		return view, string(content)
+	}
+
+	t.Run("root", func(t *testing.T) {
+		view, content := read(t, "", "pt-BR")
+		assert.Equal(t, ViewTree, view.Kind)
+		assert.True(t, view.Complete)
+		assert.Equal(t, head, view.Latest)
+		assert.Equal(t, "second\n\nwith a body\n", view.Commit(view.Latest).CommitMessage)
+
+		var names, icons []string
+		entries := map[string]*ViewEntry{}
+		for _, e := range view.Entries {
+			names = append(names, e.Name)
+			icons = append(icons, e.Icon())
+			entries[e.Name] = e
+			require.NotNil(t, view.Commit(e.Commit), e.Name)
+		}
+		assert.Equal(t, []string{"docs", "latin", "linked", "module", "only", "sub", "--output=x", ".gitmodules", "CITATION.cff", "file9.txt", "file10.txt", "to-dir", "to-file"}, names)
+		assert.Equal(t, []string{
+			"file-directory-fill", "file-directory-fill", "file-directory-fill", "file-submodule", "file-directory-fill", "file-directory-fill", "file", "file", "cross-reference", "file", "file",
+			"file-directory-symlink", "file-symlink-file",
+		}, icons)
+		assert.Equal(t, "only/one/folder", entries["only"].Jump)
+		assert.Equal(t, "docs", entries["docs"].Jump)
+		assert.Equal(t, "https://example.com/org/module.git", entries["module"].URL)
+		assert.Equal(t, "https://example.com/org/module", entries["module"].RefURL("https://gitdepo.example/org/repo"))
+		assert.Equal(t, "first\n", view.Commit(entries["file10.txt"].Commit).CommitMessage)
+		assert.Equal(t, head, entries["file9.txt"].Commit)
+
+		// no README in the root: the one of docs/, in the reader's language
+		readme := view.Readme("pt-BR")
+		assert.Equal(t, &ViewReadme{Dir: "docs", Name: "README.pt-br.md", Target: "README.pt-br.md", ID: readme.ID, Size: 7}, readme)
+		assert.Equal(t, "leiame\n", content)
+		_, content = read(t, "", "")
+		assert.Equal(t, "README.md", view.Readme("").Name, "the same view serves readers of every language")
+		assert.Equal(t, "docs readme\n", content)
+	})
+
+	t.Run("folders", func(t *testing.T) {
+		view, content := read(t, "sub", "en-US")
+		assert.Equal(t, "README.txt", view.Readme("en-US").Name, "before the one without an extension")
+		assert.Empty(t, view.Readme("en-US").Dir)
+		assert.Equal(t, "txt\n", content)
+		assert.Equal(t, "first\n", view.Commit(view.Latest).CommitMessage)
+
+		view, content = read(t, "linked", "")
+		assert.Equal(t, []*ViewReadme{
+			{Name: "README.md", Link: true, Target: "file9.txt", ID: view.Readmes[0].ID, Size: 11},
+			{Name: "readme.org", Link: true, Broken: true},
+		}, view.Readmes)
+		assert.Equal(t, view.Readmes[0], view.Readme(""))
+		assert.Equal(t, "nine again\n", content)
+
+		view, content = read(t, "only/one", "")
+		assert.Nil(t, view.Readme(""))
+		assert.Empty(t, content)
+		require.Len(t, view.Entries, 1)
+		assert.Equal(t, "folder", view.Entries[0].Jump)
+	})
+
+	t.Run("names that aren't UTF-8", func(t *testing.T) {
+		view, content := read(t, "latin", "")
+		require.Len(t, view.Entries, 3)
+		assert.Equal(t, "d\xe9p", view.Entries[0].Name)
+		assert.Equal(t, "d\xe9p/only", view.Entries[0].Jump)
+		assert.Equal(t, "caf\xe9.txt", view.Entries[1].Name)
+		assert.Equal(t, "README.\xe9.md", view.Readme("\xe9").Name)
+		assert.Equal(t, "readme\n", content)
+		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true)
+		require.NoError(t, err)
+	})
+
+	t.Run("not a folder", func(t *testing.T) {
+		view, content := read(t, "--output=x", "")
+		assert.Equal(t, &View{Kind: ViewFile, commits: map[string]*Commit{}}, view)
+		assert.Empty(t, content)
+		view, _ = read(t, "module", "")
+		assert.Equal(t, ViewSubmodule, view.Kind)
+		assert.Equal(t, "https://example.com/org/module.git", view.URL)
+
+		for _, missing := range []string{"none", "file9.txt/x", "docs/none"} {
+			_, err := repo.GetView(t.Context(), head, missing, true)
+			assert.True(t, IsErrNotExist(err), "%s: %v", missing, err)
+		}
+		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true)
+		assert.True(t, IsErrNotExist(err), "%v", err)
+	})
+}

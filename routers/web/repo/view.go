@@ -19,7 +19,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	_ "image/gif"  // for processing gif images
 	_ "image/jpeg" // for processing jpeg images
@@ -72,105 +71,13 @@ const (
 	tplMigrating    base.TplName = "repo/migrate/migrating"
 )
 
-// locate a README for a tree in one of the supported paths.
-//
-// entries is passed to reduce calls to ListEntries(), so
-// this has precondition:
-//
-//	entries == ctx.Repo.Commit.SubTree(ctx.Repo.TreePath).ListEntries()
-//
-// FIXME: There has to be a more efficient way of doing this
+// FindReadmeFileInEntries locates a README for a tree in one of the supported paths, see git.FindReadme.
 func FindReadmeFileInEntries(ctx *context.Context, entries []*git.TreeEntry, tryWellKnownDirs bool) (string, *git.TreeEntry, error) {
-	// Create a list of extensions in priority order
-	// 1. Markdown files - with and without localisation - e.g. README.en-us.md or README.md
-	// 2. Org-Mode files - with and without localisation - e.g. README.en-us.org or README.org
-	// 3. Txt files - e.g. README.txt
-	// 4. No extension - e.g. README
-	exts := append(append(localizedExtensions(".md", ctx.Locale.Language()), localizedExtensions(".org", ctx.Locale.Language())...), ".txt", "") // sorted by priority
-	extCount := len(exts)
-	readmeFiles := make([]*git.TreeEntry, extCount+1)
-
-	docsEntries := make([]*git.TreeEntry, 3) // (one of docs/, .gitea/ or .github/)
-	for _, entry := range entries {
-		if tryWellKnownDirs && entry.IsDir() {
-			// as a special case for the top-level repo introduction README,
-			// fall back to subfolders, looking for e.g. docs/README.md, .gitea/README.zh-CN.txt, .github/README.txt, ...
-			// (note that docsEntries is ignored unless we are at the root)
-			lowerName := strings.ToLower(entry.Name())
-			switch lowerName {
-			case "docs":
-				if entry.Name() == "docs" || docsEntries[0] == nil {
-					docsEntries[0] = entry
-				}
-			case ".forgejo":
-				if entry.Name() == ".forgejo" || docsEntries[1] == nil {
-					docsEntries[1] = entry
-				}
-			case ".gitea":
-				if entry.Name() == ".gitea" || docsEntries[1] == nil {
-					docsEntries[1] = entry
-				}
-			case ".github":
-				if entry.Name() == ".github" || docsEntries[2] == nil {
-					docsEntries[2] = entry
-				}
-			}
-			continue
-		}
-		if i, ok := util.IsReadmeFileExtension(entry.Name(), exts...); ok {
-			log.Debug("Potential readme file: %s", entry.Name())
-			if readmeFiles[i] == nil || base.NaturalSortLess(readmeFiles[i].Name(), entry.Blob().Name()) {
-				if entry.IsLink() {
-					target, err := entry.FollowLinks()
-					if err != nil && !git.IsErrBadLink(err) {
-						return "", nil, err
-					} else if target != nil && (target.IsExecutable() || target.IsRegular()) {
-						readmeFiles[i] = entry
-					}
-				} else {
-					readmeFiles[i] = entry
-				}
-			}
-		}
-	}
-	var readmeFile *git.TreeEntry
-	for _, f := range readmeFiles {
-		if f != nil {
-			readmeFile = f
-			break
-		}
-	}
-
-	if ctx.Repo.TreePath == "" && readmeFile == nil {
-		for _, subTreeEntry := range docsEntries {
-			if subTreeEntry == nil {
-				continue
-			}
-			subTree := subTreeEntry.Tree()
-			if subTree == nil {
-				// this should be impossible; if subTreeEntry exists so should this.
-				continue
-			}
-			childEntries, err := subTree.ListEntries()
-			if err != nil {
-				return "", nil, err
-			}
-
-			subfolder, readmeFile, err := FindReadmeFileInEntries(ctx, childEntries, false)
-			if err != nil && !git.IsErrNotExist(err) {
-				return "", nil, err
-			}
-			if readmeFile != nil {
-				return path.Join(subTreeEntry.Name(), subfolder), readmeFile, nil
-			}
-		}
-	}
-
-	return "", readmeFile, nil
+	return git.FindReadme(entries, git.ReadmeExtensions(ctx.Locale.Language()), tryWellKnownDirs, ctx.Repo.TreePath == "")
 }
 
-func renderDirectory(ctx *context.Context) {
-	entries := renderDirectoryFiles(ctx, 1*time.Second)
+func renderDirectory(ctx *context.Context, view *files_service.View) {
+	renderDirectoryFiles(ctx, view)
 	if ctx.Written() {
 		return
 	}
@@ -180,35 +87,7 @@ func renderDirectory(ctx *context.Context) {
 		ctx.Data["Title"] = ctx.Tr("repo.file.title", ctx.Repo.Repository.Name+"/"+ctx.Repo.TreePath, ctx.Repo.RefName)
 	}
 
-	subfolder, readmeFile, err := FindReadmeFileInEntries(ctx, entries, true)
-	if err != nil {
-		ctx.ServerError("findReadmeFileInEntries", err)
-		return
-	}
-
-	renderReadmeFile(ctx, subfolder, readmeFile)
-}
-
-// localizedExtensions prepends the provided language code with and without a
-// regional identifier to the provided extension.
-// Note: the language code will always be lower-cased, if a region is present it must be separated with a `-`
-// Note: ext should be prefixed with a `.`
-func localizedExtensions(ext, languageCode string) (localizedExts []string) {
-	if len(languageCode) < 1 {
-		return []string{ext}
-	}
-
-	lowerLangCode := "." + strings.ToLower(languageCode)
-
-	if strings.Contains(lowerLangCode, "-") {
-		underscoreLangCode := strings.ReplaceAll(lowerLangCode, "-", "_")
-		indexOfDash := strings.Index(lowerLangCode, "-")
-		// e.g. [.zh-cn.md, .zh_cn.md, .zh.md, _zh.md, .md]
-		return []string{lowerLangCode + ext, underscoreLangCode + ext, lowerLangCode[:indexOfDash] + ext, "_" + lowerLangCode[1:indexOfDash] + ext, ext}
-	}
-
-	// e.g. [.en.md, .md]
-	return []string{lowerLangCode + ext, ext}
+	renderReadmeFile(ctx, view)
 }
 
 type fileInfo struct {
@@ -224,7 +103,12 @@ func getFileReader(ctx gocontext.Context, repoID int64, blob *git.Blob) ([]byte,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return sniffFile(ctx, repoID, dataRc, blob.Name(), blob.Size())
+}
 
+// sniffFile reads the start of a file to find what it is; an LFS pointer is replaced by its object. It returns what
+// it read and the reader of the rest, which the caller closes.
+func sniffFile(ctx gocontext.Context, repoID int64, dataRc io.ReadCloser, name string, size int64) ([]byte, io.ReadCloser, *fileInfo, error) {
 	buf := make([]byte, 1024)
 	n, _ := util.ReadAtMost(dataRc, buf)
 	buf = buf[:n]
@@ -234,23 +118,23 @@ func getFileReader(ctx gocontext.Context, repoID int64, blob *git.Blob) ([]byte,
 	// showing the pointer), otherwise the rendering is different depending on
 	// e.g. whether the LFS pointer file has the file extension of an image or a
 	// Markdown file.
-	st := typesniffer.DetectContentType(buf, blob.Name())
+	st := typesniffer.DetectContentType(buf, name)
 	isTextFile := st.IsText()
 
 	// FIXME: what happens when README file is an image?
 	if !isTextFile || !setting.LFS.StartServer {
-		return buf, dataRc, &fileInfo{isTextFile, false, blob.Size(), nil, st}, nil
+		return buf, dataRc, &fileInfo{isTextFile, false, size, nil, st}, nil
 	}
 
 	pointer, _ := lfs.ReadPointerFromBuffer(buf)
 	if !pointer.IsValid() { // fallback to plain file
-		return buf, dataRc, &fileInfo{isTextFile, false, blob.Size(), nil, st}, nil
+		return buf, dataRc, &fileInfo{isTextFile, false, size, nil, st}, nil
 	}
 
 	meta, err := git_model.GetLFSMetaObjectByOid(ctx, repoID, pointer.Oid)
 	if err != nil { // fallback to plain file
 		log.Warn("Unable to access LFS pointer %s in repo %d: %v", pointer.Oid, repoID, err)
-		return buf, dataRc, &fileInfo{isTextFile, false, blob.Size(), nil, st}, nil
+		return buf, dataRc, &fileInfo{isTextFile, false, size, nil, st}, nil
 	}
 
 	dataRc.Close()
@@ -268,28 +152,30 @@ func getFileReader(ctx gocontext.Context, repoID int64, blob *git.Blob) ([]byte,
 	}
 	buf = buf[:n]
 
-	st = typesniffer.DetectContentType(buf, blob.Name())
+	st = typesniffer.DetectContentType(buf, name)
 
 	return buf, dataRc, &fileInfo{st.IsText(), true, meta.Size, &meta.Pointer, st}, nil
 }
 
-func renderReadmeFile(ctx *context.Context, subfolder string, readmeFile *git.TreeEntry) {
-	target := readmeFile
-	if readmeFile != nil && readmeFile.IsLink() {
-		target, _ = readmeFile.FollowLinks()
-	}
-	if target == nil {
-		// if findReadmeFile() failed and/or gave us a broken symlink (which it shouldn't)
-		// simply skip rendering the README
+func renderReadmeFile(ctx *context.Context, view *files_service.View) {
+	readmeFile := view.Readme
+	if readmeFile == nil { // none, or only a broken symbolic link
 		return
 	}
+	subfolder := readmeFile.Dir
 
 	ctx.Data["RawFileLink"] = ""
 	ctx.Data["ReadmeInList"] = true
 	ctx.Data["ReadmeExist"] = true
-	ctx.Data["FileIsSymlink"] = readmeFile.IsLink()
+	ctx.Data["FileIsSymlink"] = readmeFile.Link
 
-	buf, dataRc, fInfo, err := getFileReader(ctx, ctx.Repo.Repository.ID, target.Blob())
+	content, err := view.ReadmeContent()
+	if err != nil {
+		ctx.ServerError("ReadmeContent", err)
+		return
+	}
+	// the view closes its content; sniffFile closes what it is given when it puts an LFS object in its place
+	buf, dataRc, fInfo, err := sniffFile(ctx, ctx.Repo.Repository.ID, io.NopCloser(content), readmeFile.Target, readmeFile.Size)
 	if err != nil {
 		ctx.ServerError("getFileReader", err)
 		return
@@ -297,11 +183,11 @@ func renderReadmeFile(ctx *context.Context, subfolder string, readmeFile *git.Tr
 	defer dataRc.Close()
 
 	ctx.Data["FileIsText"] = fInfo.isTextFile
-	ctx.Data["FileName"] = path.Join(subfolder, readmeFile.Name())
+	ctx.Data["FileName"] = path.Join(subfolder, readmeFile.Name)
 	ctx.Data["IsLFSFile"] = fInfo.isLFSFile
 
 	if fInfo.isLFSFile {
-		filenameBase64 := base64.RawURLEncoding.EncodeToString([]byte(readmeFile.Name()))
+		filenameBase64 := base64.RawURLEncoding.EncodeToString([]byte(readmeFile.Name))
 		ctx.Data["RawFileLink"] = fmt.Sprintf("%s.git/info/lfs/objects/%s/%s", ctx.Repo.Repository.Link(), url.PathEscape(fInfo.lfsMeta.Oid), url.PathEscape(filenameBase64))
 	}
 
@@ -319,13 +205,13 @@ func renderReadmeFile(ctx *context.Context, subfolder string, readmeFile *git.Tr
 
 	rd := charset.ToUTF8WithFallbackReader(io.MultiReader(bytes.NewReader(buf), dataRc), charset.ConvertOpts{})
 
-	if markupType := markup.Type(readmeFile.Name()); markupType != "" {
+	if markupType := markup.Type(readmeFile.Name); markupType != "" {
 		ctx.Data["IsMarkup"] = true
 		ctx.Data["MarkupType"] = markupType
 
 		ctx.Data["EscapeStatus"], ctx.Data["FileContent"], err = markupRender(ctx, &markup.RenderContext{
 			Ctx:          ctx,
-			RelativePath: path.Join(ctx.Repo.TreePath, readmeFile.Name()), // ctx.Repo.TreePath is the directory not the Readme so we must append the Readme filename (and path).
+			RelativePath: path.Join(ctx.Repo.TreePath, readmeFile.Name), // ctx.Repo.TreePath is the directory not the Readme so we must append the Readme filename (and path).
 			Links: markup.Links{
 				Base:       ctx.Repo.RepoLink,
 				BranchPath: ctx.Repo.BranchNameSubURL(),
@@ -335,7 +221,7 @@ func renderReadmeFile(ctx *context.Context, subfolder string, readmeFile *git.Tr
 			GitRepo: ctx.Repo.GitRepo,
 		}, rd)
 		if err != nil {
-			log.Error("Render failed for %s in %-v: %v Falling back to rendering source", readmeFile.Name(), ctx.Repo.Repository, err)
+			log.Error("Render failed for %s in %-v: %v Falling back to rendering source", readmeFile.Name, ctx.Repo.Repository, err)
 			delete(ctx.Data, "IsMarkup")
 		}
 	}
@@ -631,7 +517,7 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 			ctx.Data["EscapeStatus"] = status
 			ctx.Data["FileContent"] = fileContent
 			ctx.Data["LineEscapeStatus"] = statuses
-			ctx.Data["IsCitationFile"] = base.IsCitationFile(entry)
+			ctx.Data["IsCitationFile"] = git.IsCitationFile(entry.Name())
 		}
 		if !fInfo.isLFSFile {
 			if ctx.Repo.CanEnableEditor(ctx, ctx.Doer) {
@@ -850,28 +736,6 @@ func checkHomeCodeViewable(ctx *context.Context) {
 	ctx.NotFound("Home", errors.New(ctx.Locale.TrString("units.error.no_unit_allowed_repo")))
 }
 
-func checkCitationFile(ctx *context.Context, entry *git.TreeEntry) {
-	if entry.Name() != "" {
-		return
-	}
-	tree, err := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-	if err != nil {
-		HandleGitError(ctx, "Repo.Commit.SubTree", err)
-		return
-	}
-	allEntries, err := tree.ListEntries()
-	if err != nil {
-		ctx.ServerError("ListEntries", err)
-		return
-	}
-	for _, entry := range allEntries {
-		if base.IsCitationFile(entry) {
-			ctx.Data["CitationFile"] = entry.Name()
-			break
-		}
-	}
-}
-
 // Home render repository home page
 func Home(ctx *context.Context) {
 	if setting.Other.EnableFeed {
@@ -920,7 +784,17 @@ func LastCommit(ctx *context.Context) {
 		return
 	}
 
-	renderDirectoryFiles(ctx, 0)
+	view, err := files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), true)
+	if err != nil {
+		HandleGitError(ctx, "OpenView", err)
+		return
+	}
+	defer view.Close()
+	if view.Kind != git.ViewTree {
+		ctx.NotFound("LastCommit", nil)
+		return
+	}
+	renderDirectoryFiles(ctx, view)
 	if ctx.Written() {
 		return
 	}
@@ -944,56 +818,27 @@ func LastCommit(ctx *context.Context) {
 	ctx.HTML(http.StatusOK, tplRepoViewList)
 }
 
-func renderDirectoryFiles(ctx *context.Context, timeout time.Duration) git.Entries {
-	tree, err := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-	if err != nil {
-		HandleGitError(ctx, "Repo.Commit.SubTree", err)
-		return nil
-	}
+// viewFile is an entry of a folder with the last commit that changed it, nil when it wasn't found in time.
+type viewFile struct {
+	Entry  *git.ViewEntry
+	Commit *git.Commit
+}
 
+func renderDirectoryFiles(ctx *context.Context, view *files_service.View) {
 	ctx.Data["LastCommitLoaderURL"] = ctx.Repo.RepoLink + "/lastcommit/" + url.PathEscape(ctx.Repo.CommitID) + "/" + util.PathEscapeSegments(ctx.Repo.TreePath)
 
-	// Get current entry user currently looking at.
-	entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
-	if err != nil {
-		HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
-		return nil
-	}
-
-	if !entry.IsDir() {
-		HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
-		return nil
-	}
-
-	allEntries, err := tree.ListEntries()
-	if err != nil {
-		ctx.ServerError("ListEntries", err)
-		return nil
-	}
-	allEntries.CustomSort(base.NaturalSortLess)
-
-	commitInfoCtx := gocontext.Context(ctx)
-	if timeout > 0 {
-		var cancel gocontext.CancelFunc
-		commitInfoCtx, cancel = gocontext.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-
-	files, latestCommit, err := allEntries.GetCommitsInfo(commitInfoCtx, ctx.Repo.Commit, ctx.Repo.TreePath)
-	if err != nil {
-		ctx.ServerError("GetCommitsInfo", err)
-		return nil
-	}
-	ctx.Data["Files"] = files
-	for _, f := range files {
-		if f.Commit == nil {
+	files := make([]viewFile, len(view.Entries))
+	for i, entry := range view.Entries {
+		files[i] = viewFile{Entry: entry, Commit: view.Commit(entry.Commit)}
+		if files[i].Commit == nil {
 			ctx.Data["HasFilesWithoutLatestCommit"] = true
-			break
 		}
 	}
+	ctx.Data["Files"] = files
 
+	latestCommit := view.Commit(view.Latest)
 	if !loadLatestCommitData(ctx, latestCommit) {
-		return nil
+		return
 	}
 
 	branchLink := ctx.Repo.RepoLink + "/src/" + ctx.Repo.BranchNameSubURL()
@@ -1005,8 +850,6 @@ func renderDirectoryFiles(ctx *context.Context, timeout time.Duration) git.Entri
 
 	ctx.Data["TreeLink"] = treeLink
 	ctx.Data["SSHDomain"] = setting.SSH.Domain
-
-	return allEntries
 }
 
 func renderLanguageStats(ctx *context.Context) {
@@ -1121,18 +964,23 @@ func renderHomeCode(ctx *context.Context) {
 		return
 	}
 
-	// Get current entry user currently looking at.
-	entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
+	// What the page shows of the path the user is looking at.
+	view, err := files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), false)
 	if err != nil {
-		HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
+		HandleGitError(ctx, "OpenView", err)
 		return
 	}
+	defer view.Close()
 
 	checkOutdatedBranch(ctx)
 
-	checkCitationFile(ctx, entry)
-	if ctx.Written() {
-		return
+	if ctx.Repo.TreePath == "" {
+		for _, entry := range view.Entries {
+			if git.IsCitationFile(entry.Name) {
+				ctx.Data["CitationFile"] = entry.Name
+				break
+			}
+		}
 	}
 
 	renderLanguageStats(ctx)
@@ -1140,17 +988,18 @@ func renderHomeCode(ctx *context.Context) {
 		return
 	}
 
-	if entry.IsSubmodule() {
-		submodule, err := ctx.Repo.Commit.GetSubmodule(ctx.Repo.TreePath, entry)
+	switch view.Kind {
+	case git.ViewSubmodule:
+		ctx.Redirect(git.Submodule{URL: view.URL}.ResolveUpstreamURL(ctx.Repo.Repository.HTMLURL()))
+		return // technically ctx.Written() check below is fine, but this passes lint-single-response
+	case git.ViewTree:
+		renderDirectory(ctx, view)
+	default:
+		entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
 		if err != nil {
-			HandleGitError(ctx, "Repo.Commit.GetSubmodule", err)
+			HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
 			return
 		}
-		ctx.Redirect(submodule.ResolveUpstreamURL(ctx.Repo.Repository.HTMLURL()))
-		return // technically ctx.Written() check below is fine, but this passes lint-single-response
-	} else if entry.IsDir() {
-		renderDirectory(ctx)
-	} else {
 		renderFile(ctx, entry)
 	}
 	if ctx.Written() {

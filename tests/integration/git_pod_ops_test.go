@@ -11,6 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -38,6 +41,7 @@ import (
 	org_service "forgejo.org/services/org"
 	repo_service "forgejo.org/services/repository"
 
+	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -317,6 +321,182 @@ func TestGitPodOps(t *testing.T) {
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
 			_, err = io.Copy(io.Discard, resp.Body)
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+		})
+
+		t.Run("folder pages", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			for name, content := range map[string]string{
+				"CITATION.cff":         "cff-version: 1.2.0\n",
+				"pages/README.md":      "# Pages\n\n" + strings.Repeat("A line of the README of this folder.\n\n", 8000),
+				"pages/one/two/x.txt":  "x\n",
+				"pages/--output=x":     "not an option\n",
+				"pages/:(glob)*/y.txt": "y\n",
+			} {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+util.PathEscapeSegments(name), &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", Message: name},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
+				}).AddTokenAuth(writeToken), http.StatusCreated)
+			}
+			head, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+
+			// a commit with names that aren't UTF-8 (Latin-1), which git allows
+			plumb := func(stdin string, args ...string) string {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = gitRepo.Path
+				cmd.Stdin = strings.NewReader(stdin)
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(t.TempDir(), "index"), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
+					"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+				out, err := cmd.Output()
+				require.NoError(t, err, args)
+				return strings.TrimSpace(string(out))
+			}
+			blob := plumb("not UTF-8\n", "hash-object", "-w", "--stdin")
+			inner := plumb("100644 blob "+blob+"\tx.txt\n", "mktree")
+			tree := plumb("100644 blob "+blob+"\tcaf\xe9.txt\n040000 tree "+inner+"\td\xe9p\n", "mktree")
+			latin := plumb("Latin-1 names\n", "commit-tree", tree)
+
+			// what a page shows of the folder: its status, the list with the last commits, the README and the link to cite
+			get := func(link string) string {
+				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+link), NoExpectedStatus)
+				if resp.Code != http.StatusOK {
+					return fmt.Sprint(resp.Code, resp.Header().Get("Location"))
+				}
+				doc := NewHTMLParser(t, resp.Body)
+				var page strings.Builder
+				for _, part := range []string{"#repo-files-table", "#readme", ".citation-link", ".file-view"} {
+					doc.Find(part).Each(func(_ int, s *goquery.Selection) {
+						html, err := goquery.OuterHtml(s)
+						require.NoError(t, err)
+						page.WriteString(html)
+					})
+				}
+				require.NotZero(t, page.Len(), link)
+				return page.String()
+			}
+			noCache := func() { require.NoError(t, cache.GetCache().Flush()) }
+			dying := func(after int) func() {
+				pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: after}, r)
+				}))
+				restore := test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })
+				return func() { restore(); pod.Close() }
+			}
+			takeOps()
+
+			for link, readme := range map[string]bool{
+				"":                               true, // the home page
+				"/src/branch/main/pages":         true,
+				"/src/commit/" + head + "/pages": true,
+				"/src/branch/main/pages/one":     false,
+				"/src/commit/" + latin:           false,
+				"/src/branch/main/pages/" + url.PathEscape(":(glob)*"): false,
+				"/lastcommit/" + head + "/pages":                       true,
+				"/lastcommit/" + head + "/":                            true,
+				"/src/branch/main/pages/--output=x":                    false, // a file: its page
+				"/src/branch/main/pages/none":                          false,
+				"/lastcommit/" + head + "/pages/none":                  false,
+				"/lastcommit/" + head + "/pages/--output=x":            false,
+			} {
+				noCache()
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps())
+				folder := !strings.Contains(link, "none") && !strings.Contains(link, "output")
+				if folder {
+					assert.Contains(t, want, "repo-files-table", link)
+					assert.NotContains(t, want, "notready", "every last commit found in time: %s", link)
+				}
+				if readme && !strings.HasPrefix(link, "/lastcommit/") {
+					assert.Contains(t, want, `id="readme"`, link)
+				}
+
+				assert.Equal(t, want, get(link), link)
+				assert.Equal(t, []string{"view "}, takeOps(), "one call to the pod: %s", link)
+				if folder {
+					assert.Equal(t, want, get(link), "the list from the cache: %s", link)
+					var ops []string
+					if readme && !strings.HasPrefix(link, "/lastcommit/") {
+						ops = []string{"blob "} // the content of the README is never cached
+					}
+					assert.Equal(t, ops, takeOps(), link)
+				}
+
+				// no pod that answers, with and without the cache
+				restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				noCache()
+				assert.Equal(t, want, get(link), "pod down, no cache: %s", link)
+				restore()
+
+				// a pod that dies in the middle of the list, in the middle of the README, and in the README of a cached list
+				for _, after := range []int{20, 100000} {
+					noCache()
+					restore = dying(after)
+					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
+					restore()
+				}
+				get(link)
+				restore = dying(100000)
+				assert.Equal(t, want, get(link), "pod dies in the README of a cached list: %s", link)
+				restore()
+				takeOps()
+			}
+
+			// the links of names that aren't UTF-8 lead to their pages, also from the pod's answer
+			for _, cached := range []bool{false, true} {
+				if !cached {
+					noCache()
+				}
+				page := get("/src/commit/" + latin)
+				assert.Contains(t, page, "/src/commit/"+latin+"/caf%E9.txt", "cached: %v", cached)
+				assert.Contains(t, page, "/src/commit/"+latin+"/d%E9p", "cached: %v", cached)
+			}
+			assert.Contains(t, get("/src/commit/"+latin+"/caf%E9.txt"), "file-view")
+			assert.Contains(t, get("/src/commit/"+latin+"/d%E9p"), "x.txt")
+			takeOps()
+
+			t.Run("permissions before the pod and the cache", func(t *testing.T) {
+				get("/src/branch/main/pages") // in the cache
+				takeOps()
+				reader := loginUser(t, "user5")
+				for _, link := range []string{"", "/src/branch/main/pages", "/lastcommit/" + head + "/pages"} {
+					MakeRequest(t, NewRequest(t, "GET", webRepo+link), http.StatusNotFound)
+					// a member who reads only the issues is sent there, or refused
+					resp := reader.MakeRequest(t, NewRequest(t, "GET", webRepo+link), NoExpectedStatus)
+					assert.Contains(t, []int{http.StatusSeeOther, http.StatusNotFound}, resp.Code, link)
+				}
+				assert.Empty(t, takeOps())
+			})
+
+			t.Run("a push keeps the view of the root of a big repository", func(t *testing.T) {
+				defer test.MockVariableValue(&setting.CacheService.LastCommit.CommitsCount, 1)()
+				noCache()
+				takeOps()
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/pushed.txt", &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", Message: "pushed"},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte("pushed\n")),
+				}).AddTokenAuth(writeToken), http.StatusCreated)
+				assert.Contains(t, takeOps(), "view ")
+				assert.Contains(t, get(""), "pushed.txt")
+				assert.Equal(t, []string{"blob "}, takeOps(), "the list was kept at the push, in any language")
+			})
+
+			t.Run("a view never wakes the pods", func(t *testing.T) {
+				kube := &scaleKube{}
+				defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+				require.NoError(t, err)
+				defer func() {
+					_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+					require.NoError(t, err)
+				}()
+				noCache()
+				assert.Contains(t, get("/src/branch/main/pages"), "A line of the README")
+				assert.Empty(t, kube.scaled(), "not woken")
+				assert.Empty(t, takeOps(), "read in the main instance")
+			})
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

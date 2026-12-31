@@ -6,8 +6,8 @@ package repo
 import (
 	"net/http"
 
-	"forgejo.org/modules/base"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
 
 	"github.com/go-enry/go-enry/v2"
@@ -26,7 +26,7 @@ func TreeList(ctx *context.Context) {
 		ctx.ServerError("ListEntriesRecursiveFast", err)
 		return
 	}
-	entries.CustomSort(base.NaturalSortLess)
+	entries.CustomSort(util.NaturalSortLess)
 
 	files := make([]string, 0, len(entries))
 	for _, entry := range entries {
