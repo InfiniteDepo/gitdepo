@@ -135,7 +135,8 @@ gitPods:
   personalIdleTimeout: 15m
   wakeTimeout: 60s
   # Git pods a share runs while it isn't scaled to zero. 2 or more, spread over zones and nodes where possible, keep
-  # git up when a pod, a node or a zone goes; they come with a PodDisruptionBudget (maxUnavailable 1).
+  # git up when a pod, a node or a zone goes (requests to a lost node can hang for about a minute, until Kubernetes
+  # notices); they come with a PodDisruptionBudget (maxUnavailable 1).
   minReplicas: 1
   # maxReplicas >= 2 adds a HorizontalPodAutoscaler per share (minReplicas to maxReplicas pods at cpuPercent of the CPU
   # request) and, while it runs more than one pod, a PodDisruptionBudget (maxUnavailable 1). Needs the metrics API.

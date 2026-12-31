@@ -181,6 +181,7 @@ The Git pods meet the Restricted Pod Security Standard: non-root (UID 1000), `Ru
 
 - Most of the main instances' own git work (rendered diffs, compare, history, blame, merges, web edits, moves) still runs in the main instances on their mount of the shares; only git over HTTP and SSH, archive builds and raw diffs and patches are routed (see [the main instances' git work](#the-main-instances-git-work)).
 - Over SSH, git's own stderr (not the hooks' output, which is on the side band) reaches the client only when git ends, cut to its last 16 KiB.
+- A node or zone that disappears without notice keeps its Git pods in the Service until Kubernetes marks the node not ready (about 40 seconds by default), so requests sent to them hang meanwhile, also with `MIN_REPLICAS` of 2 or more. The other pods keep serving, and nothing a push confirmed is lost.
 - No drain hand-over for a share with one Git pod, `MIN_REPLICAS = 1` (a drain stops it; git answers 503 until the new pod is ready).
 - Per-workload idle timeouts (one `IDLE_TIMEOUT` for every project and organization share and one `PERSONAL_IDLE_TIMEOUT` for every personal share; pin a busy project warm instead). Sizing, alerts and the drain procedure for AKS are in the [production runbook](runbooks/aks-production.md).
 - Git pods take no node selector or tolerations from the chart, so they schedule on any node that fits.

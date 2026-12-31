@@ -993,7 +993,7 @@ spec:
       expression: object.spec.template.spec
     # a Scale object has the Deployment's name but none of its labels (and no replicas when it scales to zero)
     - name: scale
-      expression: "request.subResource == 'scale'"
+      expression: "has(request.subResource) && request.subResource == 'scale'"
   validations:
     - expression: >-
         variables.scale ? (object.metadata.name.matches(r'^gitdepo-git-(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') &&
@@ -1048,7 +1048,7 @@ spec:
         !has(object.spec.minAvailable) && has(object.spec.maxUnavailable) &&
         type(object.spec.maxUnavailable) == int && object.spec.maxUnavailable == 1 &&
         !has(object.spec.selector.matchExpressions) &&
-        object.spec.selector.matchLabels == {'app.kubernetes.io/name': 'gitdepo-git-pod', 'app.kubernetes.io/instance': "gitdepo", 'gitdepo.io/share': variables.share})
+        object.spec.selector.matchLabels == {'app.kubernetes.io/name': 'gitdepo-git-pod', 'app.kubernetes.io/instance': "gitdepo", 'gitdepo.io/share': string(variables.share)})
       message: budgets only of their own share's Git pods, with maxUnavailable 1 (never one that blocks a drain)
 ---
 # Source: gitdepo/templates/git-pods.yaml
