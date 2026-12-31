@@ -68,6 +68,7 @@ modules/lfs.SearchPointerBlobs	3	#803
 modules/markup.hashCurrentPatternProcessor	2	#798
 modules/markup.newFilePreview	1	#798
 modules/metrics.GitCacheCollector.Collect	1	keep	the pack cache of this machine, not a repository
+modules/private.HookPreReceive	1	keep	runs in the hook, next to the pushed commits
 modules/repository.CheckInitRepository	2	#819
 modules/repository.CreateRepositoryByExample	1	#819
 modules/repository.LockWriteGitRepo	4	#804	reopens the caller's repository once it holds the write lock
@@ -111,7 +112,7 @@ routers/api/v1/misc.SigningKey	1	#801
 routers/api/v1/repo.ApplyPullEdit	1	#801
 routers/api/v1/repo.CreateBranch	6	#816
 routers/api/v1/repo.CreateBranchProtection	2	#816
-routers/api/v1/repo.CreatePullReview	2	#814
+routers/api/v1/repo.CreatePullReview	1	#814
 routers/api/v1/repo.CreateTag	2	#816
 routers/api/v1/repo.DeleteGitHook	1	#816
 routers/api/v1/repo.DownloadArchive	1	#798
@@ -129,7 +130,6 @@ routers/api/v1/repo.GetGitHook	1	#816
 routers/api/v1/repo.GetMergeBase	1	#814
 routers/api/v1/repo.GetPullRequestCommits	5	#814
 routers/api/v1/repo.GetPullRequestFiles	2	#813
-routers/api/v1/repo.GetRawFileOrLFS	4	#798
 routers/api/v1/repo.GetTag	1	#812
 routers/api/v1/repo.ListBranches	1	#812
 routers/api/v1/repo.ListGitHooks	1	#816
@@ -143,7 +143,6 @@ routers/api/v1/repo.SubmitPullReview	1	#814
 routers/api/v1/repo.countLines	1	#812
 routers/api/v1/repo.findEntryForFile	2	#798
 routers/api/v1/repo.findWikiRepoCommit	2	#818
-routers/api/v1/repo.getBlobForEntry	2	#798
 routers/api/v1/repo.getCommit	1	#812
 routers/api/v1/repo.getFollowedCommits	1	#812
 routers/api/v1/repo.getNote	2	#812
@@ -165,13 +164,10 @@ routers/private.RepoAssignment	1	#800
 routers/private.ServGitPod	1	keep	the folder name sent to the pod
 routers/private.SetDefaultBranch	1	#816
 routers/private.checkForced	2	#800
-routers/private.preReceiveBranchRule	3	#800
-routers/private.preReceiveContext.checkPushRule	1	#800
-routers/private.preReceiveContext.checkPushRuleFiles	4	#800
-routers/private.preReceiveContext.runCapped	2	#800
-routers/private.preReceiveFor	2	#800
-routers/private.readAndVerifyCommit	4	#800
-routers/private.verifyCommits	7	#800
+routers/private.preReceiveContext.readFact	2	#804
+routers/private.preReceiveContext.signingConfigDir	1	#804
+routers/private.preReceiveFor	3	#800
+routers/private.verifyCommits	1	#804
 routers/web/admin.AdoptOrDeleteRepository	1	#819
 routers/web/admin.Config	1	keep	shows the setting
 routers/web/feed.ShowBranchFeed	1	#812
@@ -211,7 +207,6 @@ routers/web/repo.RenderFile	1	#798
 routers/web/repo.RenderNewCodeCommentForm	1	#814
 routers/web/repo.Search	1	#815
 routers/web/repo.SearchCommits	1	#812
-routers/web/repo.ServeBlobOrLFS	1	#798
 routers/web/repo.SnippetInfoRefs	2	#818
 routers/web/repo.TreeList	2	#798
 routers/web/repo.UploadFilePost	3	#817
@@ -228,7 +223,6 @@ routers/web/repo.editFile	4	#817
 routers/web/repo.editFilePost	1	#817
 routers/web/repo.findEntryForFile	2	#798
 routers/web/repo.findWikiRepoCommit	2	#818
-routers/web/repo.getBlobForEntry	2	#798
 routers/web/repo.getBranchesAndTagsForRepo	2	#812
 routers/web/repo.getExcerptLines	2	#813
 routers/web/repo.getFileReader	4	#798
@@ -282,11 +276,11 @@ routers/web/user.prepareUserProfileTabData	1	#798
 routers/web/user/setting.AdoptOrDeleteRepository	1	#819
 routers/web/user/setting.Repos	1	#803
 services/actions.(package level)	3	#815
-services/actions.DetectAndHandleSchedules	2	#815
 services/actions.GetWorkflowFromCommit	1	#815
 services/actions.ListTickJobs	2	#815
 services/actions.actionsNotifier.PushCommits	1	#815
 services/actions.actionsNotifier.SyncPushCommits	1	#815
+services/actions.detectAndHandleSchedules	2	#815
 services/actions.detectWorkflows	4	#815
 services/actions.fetchInstanceWorkflow	3	#815
 services/actions.getGitRepoAndCommit	3	#815
@@ -424,7 +418,6 @@ services/pull.AttemptThreeWayMerge	7	#801
 services/pull.BuildMergeQueueCommit	5	#801
 services/pull.CheckFileProtection	1	#800
 services/pull.CheckStackPulls	1	#814
-services/pull.CheckUnprotectedFiles	1	#800
 services/pull.CloseRepoBranchesPulls	1	#803	when the repository is deleted
 services/pull.CreateCodeCommentKnownReviewID	10	#814
 services/pull.DownloadDiffOrPatch	1	#813
@@ -445,6 +438,7 @@ services/pull.PushToBaseRepo	6	#801
 services/pull.Restack	4	#801
 services/pull.RestackStack	3	#801
 services/pull.RevertInstructions	1	#801
+services/pull.ReviewCommit	1	#814
 services/pull.StackStatuses	1	#814
 services/pull.SubmitReview	6	#814
 services/pull.TestPullRequest	2	#801
@@ -494,6 +488,7 @@ services/pull.recordTargetRescope	6	#814
 services/pull.refreshReviewStaleness	1	#814
 services/pull.restackStackPull	3	#801
 services/pull.restackTracking	6	#801
+services/pull.reviewCommit	6	#814
 services/pull.runMergeCommand	1	#801
 services/pull.sameTree	2	#814
 services/pull.staleReviewsOnMergeBaseChange	7	#814
@@ -504,13 +499,15 @@ services/pullexport.Import	3	#803
 services/pullexport.exportRefs	6	#803
 services/pullexport.importer.setHeads	6	#803
 services/pullexport.importer.unbundle	5	#803
-services/release.CreateNewTag	2	#816
+services/release.(package level)	2	#816
+services/release.CreateNewTag	3	#816
 services/release.DeleteReleaseByID	3	#816
 services/release.GenerateReleaseNotes	5	#812
-services/release.createTag	6	#816
+services/release.createTag	5	#816
 services/release.findPreviousTag	3	#812
 services/release.firstParentCommits	3	#812
 services/release.loadNotesConfig	1	#812
+services/release.tagTarget	5	#816
 services/repobundle.Export	1	#803
 services/repobundle.Fill	5	#803
 services/repobundle.createBundle	2	#803
@@ -603,6 +600,7 @@ services/repository/commitstatus.CreateCommitStatus	4	#814
 services/repository/files.ApplyDiffPatch	3	#817
 services/repository/files.ApplyDiffPatchOptions.Validate	5	#817
 services/repository/files.ApplySuggestions	7	#817
+services/repository/files.BlobFile	2	#798
 services/repository/files.ChangeRepoFiles	5	#817
 services/repository/files.CherryPick	1	#817
 services/repository/files.CountDivergingCommits	2	#812
@@ -612,6 +610,7 @@ services/repository/files.GetContents	9	#798
 services/repository/files.GetContentsOrList	5	#798
 services/repository/files.GetFileCommitResponse	1	#798
 services/repository/files.GetTreeBySHA	4	#798
+services/repository/files.OpenFile	2	#804
 services/repository/files.RevertPullRequest	1	#801
 services/repository/files.TemporaryUploadRepository.AddObjectToIndex	2	#817
 services/repository/files.TemporaryUploadRepository.Clone	4	#817
@@ -631,6 +630,7 @@ services/repository/files.TryGetContentLanguage	1	#798
 services/repository/files.VerifyBranchProtection	2	#817
 services/repository/files.copyUploadedLFSFilesIntoRepository	1	#817
 services/repository/files.handleCheckErrors	3	#817
+services/repository/files.runFileOp[fallback]	2	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
 services/repository/gitgraph.Graph.LoadAndProcessCommits	1	#812
 services/secretpurge.Purge	1	#803

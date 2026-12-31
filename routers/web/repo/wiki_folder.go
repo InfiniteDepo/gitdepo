@@ -21,6 +21,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 )
 
 const (
@@ -364,7 +365,9 @@ func wikiFolderRaw(ctx *context.Context, cfg *repo_model.WikiConfig) {
 		return
 	}
 	ctx.Repo.TreePath = full
-	if err := ServeBlobOrLFS(ctx, entry.Blob(), nil); err != nil {
-		ctx.ServerError("ServeBlobOrLFS", err)
+	file := files_service.BlobFile(entry.Blob(), nil)
+	defer file.Close()
+	if err := serveFileOrLFS(ctx, file); err != nil {
+		ctx.ServerError("serveFileOrLFS", err)
 	}
 }

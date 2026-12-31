@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -27,6 +28,7 @@ import (
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/pushoptions"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/private"
 	repo_module "forgejo.org/modules/repository"
@@ -62,6 +64,8 @@ type preReceiveContext struct {
 	pushRulePaths       int      // changed paths read for the push rule in this request
 
 	env []string
+
+	useFacts bool // the checks read the pushed commits from the facts of the hook (opts.Facts), never from disk
 
 	opts *private.HookOptions
 
@@ -278,6 +282,7 @@ func HookPreReceive(ctx *app_context.PrivateContext) {
 		PrivateContext: ctx,
 		env:            generateGitEnv(opts), // Generate git environment for checking commits
 		opts:           opts,
+		useFacts:       setting.GitPods.Enabled && setting.GitPods.PushFacts && opts.SendsFacts,
 	}
 
 	// a deploy key that no longer applies is refused before anything else looks at the push
@@ -290,6 +295,15 @@ func HookPreReceive(ctx *app_context.PrivateContext) {
 		return
 	}
 	log.Trace("Git push options validation succeeded")
+
+	if ourCtx.useFacts && len(opts.Facts) == 0 {
+		if need, ok := ourCtx.neededFacts(); !ok {
+			return
+		} else if len(need) > 0 {
+			ctx.JSON(http.StatusOK, private.HookPreReceiveResult{NeedFacts: need})
+			return
+		}
+	}
 
 	if err := ourCtx.checkQuota(); err != nil {
 		return
@@ -457,9 +471,9 @@ func (ctx *preReceiveContext) recordPusher(branchName string) bool {
 // writing the response if the rule refuses the push.
 func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.ProtectedBranch, oldCommitID, newCommitID, branchName string) bool {
 	repo := ctx.Repo.Repository
-	gitRepo := ctx.Repo.GitRepo
 	objectFormat := ctx.Repo.GetObjectFormat()
 	protectBranch.Repo = repo
+	facts := ctx.branchFacts(oldCommitID, newCommitID)
 
 	// The first push to an empty repository creates its default branch: the default branch protection applies from
 	// then on, as GitLab's "fully protected after initial push".
@@ -485,7 +499,11 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 	// 2. Disallow force pushes to protected branches, unless the pusher is in the force push allow-list.
 	// An allowed force push still goes through the checks below.
 	if oldCommitID != objectFormat.EmptyObjectID().String() {
-		output, _, err := git.NewCommand(ctx, "rev-list", "--max-count=1").AddDynamicArguments(oldCommitID, "^"+newCommitID).RunStdString(&git.RunOpts{Dir: repo.RepoPath(), Env: ctx.env})
+		var output []byte
+		err := ctx.readFact(facts.forced, func(r io.Reader) (err error) {
+			output, err = io.ReadAll(r)
+			return err
+		})
 		if err != nil {
 			log.Error("Unable to detect force push between: %s and %s in %-v Error: %v", oldCommitID, newCommitID, repo, err)
 			ctx.JSON(http.StatusInternalServerError, private.Response{
@@ -502,8 +520,11 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 
 	// 3. Enforce require signed commits
 	if protectBranch.RequireSignedCommits {
-		err := verifyCommits(oldCommitID, newCommitID, gitRepo, ctx.env)
+		err := verifyCommits(ctx, facts.raw, ctx.signingConfigDir(), ctx.readFact)
 		if err != nil {
+			if ctx.refusedTooLarge(err, branchName) {
+				return false
+			}
 			if !isErrUnverifiedCommit(err) {
 				log.Error("Unable to check commits from %s to %s in %-v: %v", oldCommitID, newCommitID, repo, err)
 				ctx.JSON(http.StatusInternalServerError, private.Response{
@@ -534,8 +555,14 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 
 	globs := protectBranch.GetProtectedFilePatterns()
 	if len(globs) > 0 {
-		_, err := pull_service.CheckFileProtection(gitRepo, oldCommitID, newCommitID, globs, 1, ctx.env)
+		changed, err := ctx.changedFiles(facts.changed)
+		if err == nil {
+			_, err = pull_service.ProtectedFiles(changed, globs, 1)
+		}
 		if err != nil {
+			if ctx.refusedTooLarge(err, branchName) {
+				return false
+			}
 			if !models.IsErrFilePathProtected(err) {
 				log.Error("Unable to check file protection for commits from %s to %s in %-v: %v", oldCommitID, newCommitID, repo, err)
 				ctx.JSON(http.StatusInternalServerError, private.Response{
@@ -597,15 +624,18 @@ func preReceiveBranchRule(ctx *preReceiveContext, protectBranch *git_model.Prote
 			// Allow commits that only touch unprotected files
 			globs := protectBranch.GetUnprotectedFilePatterns()
 			if len(globs) > 0 {
-				unprotectedFilesOnly, err := pull_service.CheckUnprotectedFiles(gitRepo, oldCommitID, newCommitID, globs, ctx.env)
+				changed, err := ctx.changedFiles(facts.changed)
 				if err != nil {
+					if ctx.refusedTooLarge(err, branchName) {
+						return false
+					}
 					log.Error("Unable to check file protection for commits from %s to %s in %-v: %v", oldCommitID, newCommitID, repo, err)
 					ctx.JSON(http.StatusInternalServerError, private.Response{
 						Err: fmt.Sprintf("Unable to check file protection for commits from %s to %s: %v", oldCommitID, newCommitID, err),
 					})
 					return false
 				}
-				if unprotectedFilesOnly {
+				if pull_service.OnlyUnprotectedFiles(changed, globs) {
 					// Commit only touches unprotected files, this is allowed
 					return true
 				}
@@ -801,11 +831,18 @@ func preReceiveFor(ctx *preReceiveContext, oldCommitID, newCommitID string, refF
 
 	baseBranchName := refFullName.ForBranchName()
 
-	baseBranchExist := ctx.Repo.GitRepo.IsBranchExist(baseBranchName)
+	gitRepo, err := gitrepo.OpenRepository(ctx, ctx.Repo.Repository)
+	if err != nil {
+		log.Error("Failed to open repository: %-v Error: %v", ctx.Repo.Repository, err)
+		ctx.JSON(http.StatusInternalServerError, private.Response{Err: fmt.Sprintf("Failed to open repository: %v", err)})
+		return
+	}
+	defer gitRepo.Close()
+	baseBranchExist := gitRepo.IsBranchExist(baseBranchName)
 
 	if !baseBranchExist {
 		for p, v := range baseBranchName {
-			if v == '/' && ctx.Repo.GitRepo.IsBranchExist(baseBranchName[:p]) && p != len(baseBranchName)-1 {
+			if v == '/' && gitRepo.IsBranchExist(baseBranchName[:p]) && p != len(baseBranchName)-1 {
 				baseBranchExist = true
 				break
 			}

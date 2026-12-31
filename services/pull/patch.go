@@ -521,6 +521,13 @@ func CheckFileProtection(repo *git.Repository, oldCommitID, newCommitID string, 
 	if err != nil {
 		return nil, err
 	}
+	return ProtectedFiles(affectedFiles, patterns, limit)
+}
+
+// ProtectedFiles returns the first limit files that a protected file pattern matches, with models.ErrFilePathProtected
+// if there are any.
+func ProtectedFiles(affectedFiles []string, patterns []*regexp.Regexp, limit int) ([]string, error) {
+	var err error
 	changedProtectedFiles := make([]string, 0, limit)
 	for _, affectedFile := range affectedFiles {
 		lpath := strings.ToLower(affectedFile)
@@ -542,15 +549,8 @@ func CheckFileProtection(repo *git.Repository, oldCommitID, newCommitID string, 
 	return changedProtectedFiles, err
 }
 
-// CheckUnprotectedFiles check if the commit only touches unprotected files
-func CheckUnprotectedFiles(repo *git.Repository, oldCommitID, newCommitID string, patterns []*regexp.Regexp, env []string) (bool, error) {
-	if len(patterns) == 0 {
-		return false, nil
-	}
-	affectedFiles, err := git.GetAffectedFiles(repo, oldCommitID, newCommitID, env)
-	if err != nil {
-		return false, err
-	}
+// OnlyUnprotectedFiles reports whether an unprotected file pattern matches every file
+func OnlyUnprotectedFiles(affectedFiles []string, patterns []*regexp.Regexp) bool {
 	for _, affectedFile := range affectedFiles {
 		lpath := strings.ToLower(affectedFile)
 		unprotected := false
@@ -561,10 +561,10 @@ func CheckUnprotectedFiles(repo *git.Repository, oldCommitID, newCommitID string
 			}
 		}
 		if !unprotected {
-			return false, nil
+			return false
 		}
 	}
-	return true, nil
+	return true
 }
 
 // checkPullFilesProtection check if pr changed protected files and save results

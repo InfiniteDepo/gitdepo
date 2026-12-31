@@ -289,6 +289,7 @@ Forgejo or set your environment appropriately.`, "")
 		DeployKeyKeyID:                  deployKeyKeyID,
 		ActionTaskID:                    actionTaskID,
 		PushTrigger:                     private.PushTrigger(os.Getenv(private.EnvPushTrigger)),
+		SendsFacts:                      true,
 	}
 	setHookAudit(&hookOptions)
 

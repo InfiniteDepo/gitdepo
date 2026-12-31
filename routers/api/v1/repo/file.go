@@ -22,7 +22,6 @@ import (
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/lfs"
-	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/storage"
 	api "forgejo.org/modules/structs"
@@ -74,17 +73,17 @@ func GetRawFile(ctx *context.APIContext) {
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 
-	blob, entry, lastModified := getBlobForEntry(ctx)
-	if ctx.Written() {
+	file := openFile(ctx)
+	if file == nil {
 		return
 	}
+	defer file.Close()
 	defer common.RecordDownload(ctx.Base, ctx.Repo().Repository, "raw", ctx.Repo().TreePath)
 
-	ctx.RespHeader().Set(giteaObjectTypeHeader, string(files_service.GetObjectTypeFromTreeEntry(entry)))
-	ctx.RespHeader().Set(forgejoObjectTypeHeader, string(files_service.GetObjectTypeFromTreeEntry(entry)))
+	setObjectTypeHeaders(ctx, file)
 
-	if err := common.ServeBlob(ctx.Base, ctx.Repo().TreePath, blob, lastModified); err != nil {
-		ctx.Error(http.StatusInternalServerError, "ServeBlob", err)
+	if err := common.ServeFile(ctx.Base, ctx.Repo().TreePath, file); err != nil {
+		ctx.Error(http.StatusInternalServerError, "ServeFile", err)
 	}
 }
 
@@ -124,47 +123,34 @@ func GetRawFileOrLFS(ctx *context.APIContext) {
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 
-	blob, entry, lastModified := getBlobForEntry(ctx)
-	if ctx.Written() {
+	file := openFile(ctx)
+	if file == nil {
 		return
 	}
+	defer file.Close()
 	defer common.RecordDownload(ctx.Base, ctx.Repo().Repository, "raw", ctx.Repo().TreePath)
 
-	ctx.RespHeader().Set(giteaObjectTypeHeader, string(files_service.GetObjectTypeFromTreeEntry(entry)))
-	ctx.RespHeader().Set(forgejoObjectTypeHeader, string(files_service.GetObjectTypeFromTreeEntry(entry)))
+	setObjectTypeHeaders(ctx, file)
 
 	// Any blob equal or greater than 1024 bytes cannot be an LFS file pointer
 	// See: https://github.com/git-lfs/git-lfs/blob/f0bffc4fe998fe5cb004dbca9e8951ea662ff66b/docs/spec.md?plain=1#L22-L23
-	if blob.Size() >= lfs.BlobSizeCutoff {
-		// First handle caching for the blob
-		if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+blob.ID.String()+`"`, lastModified) {
-			return
-		}
-
-		// OK not cached - serve!
-		if err := common.ServeBlob(ctx.Base, ctx.Repo().TreePath, blob, lastModified); err != nil {
-			ctx.ServerError("ServeBlob", err)
+	if file.Size >= lfs.BlobSizeCutoff {
+		if err := common.ServeFile(ctx.Base, ctx.Repo().TreePath, file); err != nil {
+			ctx.ServerError("ServeFile", err)
 		}
 		return
 	}
 
 	// OK, now the blob is known to have at most 1024 bytes we can simply read this in one go (This saves reading it twice)
-	dataRc, err := blob.DataAsync()
+	content, err := file.Open()
 	if err != nil {
-		ctx.ServerError("DataAsync", err)
+		ctx.ServerError("Open", err)
 		return
 	}
-
-	// FIXME: code from #19689, what if the file is large ... OOM ...
-	buf, err := io.ReadAll(dataRc)
+	buf, err := io.ReadAll(content)
 	if err != nil {
-		_ = dataRc.Close()
-		ctx.ServerError("DataAsync", err)
+		ctx.ServerError("ReadAll", err)
 		return
-	}
-
-	if err := dataRc.Close(); err != nil {
-		log.Error("Error whilst closing blob %s reader in %-v. Error: %v", blob.ID, ctx.Repo().Repository, err)
 	}
 
 	// Check if the blob represents a pointer
@@ -173,12 +159,12 @@ func GetRawFileOrLFS(ctx *context.APIContext) {
 	// if it's not a pointer, just serve the data directly
 	if !pointer.IsValid() {
 		// First handle caching for the blob
-		if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+blob.ID.String()+`"`, lastModified) {
+		if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+file.ID+`"`, &file.LastModified) {
 			return
 		}
 
 		// OK not cached - serve!
-		common.ServeContentByReader(ctx.Base, ctx.Repo().TreePath, blob.Size(), bytes.NewReader(buf))
+		common.ServeContentByReader(ctx.Base, ctx.Repo().TreePath, file.Size, bytes.NewReader(buf))
 		return
 	}
 
@@ -188,11 +174,11 @@ func GetRawFileOrLFS(ctx *context.APIContext) {
 	// If there isn't one, just serve the data directly
 	if err == git_model.ErrLFSObjectNotExist {
 		// Handle caching for the blob SHA (not the LFS object OID)
-		if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+blob.ID.String()+`"`, lastModified) {
+		if httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+file.ID+`"`, &file.LastModified) {
 			return
 		}
 
-		common.ServeContentByReader(ctx.Base, ctx.Repo().TreePath, blob.Size(), bytes.NewReader(buf))
+		common.ServeContentByReader(ctx.Base, ctx.Repo().TreePath, file.Size, bytes.NewReader(buf))
 		return
 	} else if err != nil {
 		ctx.ServerError("GetLFSMetaObjectByOid", err)
@@ -206,7 +192,7 @@ func GetRawFileOrLFS(ctx *context.APIContext) {
 
 	if setting.LFS.Storage.ServeDirect() {
 		// If we have a signed url (S3, object storage), redirect to this directly.
-		u, err := storage.LFS.URL(pointer.RelativePath(), blob.Name(), nil)
+		u, err := storage.LFS.URL(pointer.RelativePath(), file.Name, nil)
 		if u != nil && err == nil {
 			ctx.Redirect(u.String())
 			return
@@ -220,33 +206,29 @@ func GetRawFileOrLFS(ctx *context.APIContext) {
 	}
 	defer lfsDataRc.Close()
 
-	common.ServeContentByReadSeeker(ctx.Base, ctx.Repo().TreePath, lastModified, lfsDataRc)
+	common.ServeContentByReadSeeker(ctx.Base, ctx.Repo().TreePath, &file.LastModified, lfsDataRc)
 }
 
-func getBlobForEntry(ctx *context.APIContext) (blob *git.Blob, entry *git.TreeEntry, lastModified *time.Time) {
-	entry, err := ctx.Repo().Commit.GetTreeEntryByPath(ctx.Repo().TreePath)
-	if err != nil {
-		if git.IsErrNotExist(err) {
-			ctx.NotFound()
-		} else {
-			ctx.Error(http.StatusInternalServerError, "GetTreeEntryByPath", err)
-		}
-		return nil, nil, nil
+// openFile returns the file the request names, or nil once it has answered that there is none. The caller closes it.
+func openFile(ctx *context.APIContext) *files_service.File {
+	file, err := files_service.OpenFile(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, ctx.Repo().Commit.ID.String(), ctx.Repo().TreePath)
+	if git.IsErrNotExist(err) {
+		ctx.NotFound()
+		return nil
+	} else if err != nil {
+		ctx.Error(http.StatusInternalServerError, "OpenFile", err)
+		return nil
 	}
+	return file
+}
 
-	if entry.IsDir() || entry.IsSubmodule() {
-		ctx.NotFound("getBlobForEntry", nil)
-		return nil, nil, nil
+func setObjectTypeHeaders(ctx *context.APIContext, file *files_service.File) {
+	objectType := files_service.ContentTypeRegular
+	if file.Symlink {
+		objectType = files_service.ContentTypeLink
 	}
-
-	latestCommit, err := ctx.Repo().GitRepo.GetTreePathLatestCommit(ctx.Repo().Commit.ID.String(), ctx.Repo().TreePath)
-	if err != nil {
-		ctx.Error(http.StatusInternalServerError, "GetTreePathLatestCommit", err)
-		return nil, nil, nil
-	}
-	when := &latestCommit.Committer.When
-
-	return entry.Blob(), entry, when
+	ctx.RespHeader().Set(giteaObjectTypeHeader, string(objectType))
+	ctx.RespHeader().Set(forgejoObjectTypeHeader, string(objectType))
 }
 
 // GetArchive get archive of a repository

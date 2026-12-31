@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ const (
 	OpArchive  = "archive"   // git archive of Commit in Format (zip, tar.gz), with the prefix when Prefix
 	OpBundle   = "bundle"    // a bundle of the history of Commit (git.Repository.CreateBundle)
 	OpRawDiff  = "raw-diff"  // git.GetRawDiff of Commit, Type diff or patch
+	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details, then its content
+	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit
 	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 )
 
@@ -39,11 +42,19 @@ type Op struct {
 	Pull   int64  // a pull request index (OpPullDiff)
 	Format string // zip or tar.gz (OpArchive)
 	Type   string // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
+	Path   string // a path in the tree of Commit (OpFile)
 	Prefix bool   // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
 }
 
 // commitID is what an operation takes as a commit: hex only, so it can never be read as an option or a ref.
 var commitID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
+
+// validPath reports whether p is a path git can have in a tree. It is only looked up in trees and given to git as a
+// literal path after "--", so it is never an option, a ref or a pattern.
+func validPath(p string) bool {
+	return p != "" && len(p) <= 4096 && !strings.Contains(p, "\x00") && p != "." && p == path.Clean(p) &&
+		!strings.HasPrefix(p, "/") && p != ".." && !strings.HasPrefix(p, "../")
+}
 
 func (op Op) encode() string {
 	v := url.Values{"op": {op.Name}}
@@ -56,6 +67,7 @@ func (op Op) encode() string {
 	set("base", op.Base)
 	set("format", op.Format)
 	set("type", op.Type)
+	set("path", op.Path)
 	if op.Pull != 0 {
 		v.Set("pull", strconv.FormatInt(op.Pull, 10))
 	}
@@ -67,7 +79,14 @@ func (op Op) encode() string {
 
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
+	if op.Path != "" && op.Name != OpFile {
+		return false
+	}
 	switch op.Name {
+	case OpFile:
+		return commitID.MatchString(op.Commit) && validPath(op.Path) && op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
+	case OpBlob:
+		return commitID.MatchString(op.Commit) && op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpArchive:
 		return commitID.MatchString(op.Commit) && (op.Format == "zip" || op.Format == "tar.gz") &&
 			op.Base == "" && op.Pull == 0 && op.Type == ""
@@ -93,7 +112,7 @@ func decodeOp(encoded string) (Op, error) {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Prefix: v.Get("prefix") == "1"}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Prefix: v.Get("prefix") == "1"}
 	if p := v.Get("pull"); p != "" {
 		if op.Pull, err = strconv.ParseInt(p, 10, 64); err != nil {
 			return Op{}, err
@@ -200,7 +219,7 @@ func Open(ctx context.Context, share, folder string, op Op) (io.ReadCloser, erro
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	switch {
 	case resp.StatusCode == http.StatusNotFound: // only for a commit (or pull request ref) the repository lacks
-		return nil, git.ErrNotExist{ID: op.Commit + op.Base}
+		return nil, git.ErrNotExist{ID: op.Commit + op.Base, RelPath: op.Path}
 	case resp.StatusCode == http.StatusServiceUnavailable: // busy or starting
 		return nil, fmt.Errorf("%w: %s", ErrUnavailable, msg)
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusMisdirectedRequest, resp.StatusCode >= 500:
@@ -247,19 +266,34 @@ func (l *lazyWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, slots chan struct{}) {
-	select {
-	case slots <- struct{}{}: // [git_pods] MAX_OPERATIONS at once; the main instance runs any more itself
-		defer func() { <-slots }()
-	default:
-		http.Error(w, "busy", http.StatusServiceUnavailable)
-		return
-	}
+// opSlots limit how many operations run at once; the main instance runs any more itself. File reads are light and as
+// slow as their client, so they don't take the slots of archives and diffs.
+type opSlots struct{ heavy, files chan struct{} }
+
+// filesPerOperation is how many file reads run at once for each of [git_pods] MAX_OPERATIONS.
+const filesPerOperation = 8
+
+func newOpSlots(operations int) opSlots {
+	return opSlots{heavy: make(chan struct{}, operations), files: make(chan struct{}, operations*filesPerOperation)}
+}
+
+func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, limits opSlots) {
 	folder := r.URL.Query().Get("folder")
 	encoded := r.Header.Get(opHeader)
 	op, err := decodeOp(encoded)
 	if err != nil || !repostorage.ValidFolder(folder) {
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	slots := limits.heavy
+	if op.Name == OpFile || op.Name == OpBlob {
+		slots = limits.files
+	}
+	select {
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
+	default:
+		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -310,6 +344,10 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.CreateBundle(ctx, op.Commit, w)
 	case OpRawDiff:
 		return git.GetRawDiff(repo, op.Commit, git.RawDiffType(op.Type), w)
+	case OpFile:
+		return repo.WriteFile(op.Commit, op.Path, w)
+	case OpBlob:
+		return repo.WriteBlob(op.Commit, w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}

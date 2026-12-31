@@ -13,12 +13,16 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/web"
 )
 
 // gitPodHookPath is what a Git pod's hooks may call: the hook routes of one repository (the ID in group 1 or 2).
 var gitPodHookPath = regexp.MustCompile(`^/hook/(?:(?:pre-receive|post-receive|push-audit|proc-receive)/([0-9]+)|set-default-branch/([0-9]+)/[^/]+)$`)
+
+// maxGitPodHookBody is the largest call a Git pod's hook makes: the facts about a push (base64 in JSON) and its options.
+const maxGitPodHookBody = 2 * private.MaxPushFactData
 
 // GitPodRelayRoutes serves the internal API calls a project Git pod relays for its hooks (gitpod.HookRelay), at
 // gitpod.RelayPrefix with [git_pods] ENABLED: only hook routes, only with a valid relay token, and only for a repository on the token's share.
@@ -52,6 +56,7 @@ func GitPodRelayRoutes() *web.Route {
 				return
 			}
 			req.Header.Del("Authorization")
+			req.Body = http.MaxBytesReader(w, req.Body, maxGitPodHookBody)
 			next.ServeHTTP(w, req)
 		})
 	})

@@ -1,6 +1,6 @@
 # Git pods (Kubernetes)
 
-With Git pods, git over HTTP and SSH of a repository, and the heaviest git work of the main instances for it (archive builds, raw diffs and patches), run in a pod of its own for the repository's share (a project's share by default, and with `[git_pods] SHARE_KINDS` also an organization's direct share and personal shares, see [share kinds](#share-kinds)), instead of in the main instances ([#651](https://github.com/InfiniteDepo/gitdepo/issues/651)). The first slice made the pods, how the main instances route to them, and the controller that keeps them; the second scales idle pods to zero, wakes them on demand and adds an optional autoscaler; the third routes git over SSH; the fourth adds the other kinds of shares; the fifth moves the first of the main instances' own git operations. Everything is off by default; with it off, git runs in the main instances as before.
+With Git pods, git over HTTP and SSH of a repository, and the heaviest git work of the main instances for it (archive builds, raw diffs and patches, raw files), run in a pod of its own for the repository's share (a project's share by default, and with `[git_pods] SHARE_KINDS` also an organization's direct share and personal shares, see [share kinds](#share-kinds)), instead of in the main instances ([#651](https://github.com/InfiniteDepo/gitdepo/issues/651)). The first slice made the pods, how the main instances route to them, and the controller that keeps them; the second scales idle pods to zero, wakes them on demand and adds an optional autoscaler; the third routes git over SSH; the fourth adds the other kinds of shares; the fifth moves the first of the main instances' own git operations. Everything is off by default; with it off, git runs in the main instances as before.
 
 ## What runs where
 
@@ -71,12 +71,14 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | --- | --- | --- | --- |
 | Archive builds (zip, tar.gz, bundle) | very high: compresses a whole tree, a bundle packs the whole history | no (only the archive storage) | **Git pod** |
 | Raw `.diff`/`.patch` of a commit (web and API) and of a pull request (web and API) | high on large commits and pull requests, unbounded output | no | **Git pod** |
-| File, tree and README views, raw files, last-commit info, file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| Raw and media files by branch, tag or commit (web and API, so also the MCP tool that reads files) | low per request, many requests | no | **Git pod**, one operation per file (finding the commit a branch or tag names is still the main instance's) |
+| File, tree and README views, blobs by ID, last-commit info, file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
 | Language stats, code search and its indexing, secret, dependency and code scans, Actions workflow files | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#815](https://github.com/InfiniteDepo/gitdepo/issues/815) |
-| Checks of a push (pre-receive, proc-receive) and what follows it (post-receive, webhook payloads) | low to high, by the size of the push | no | main instance until [#800](https://github.com/InfiniteDepo/gitdepo/issues/800) |
+| Branch checks of a push (pre-receive: push rules, protected branches) | low to high, by the size of the push | no | main instance, or with `[git_pods] PUSH_FACTS` the hook in the **Git pod** ([below](#checks-of-a-push)) |
+| `refs/for/` pushes (proc-receive), the merge forward step of the main instance's own pushes, and what follows a push (post-receive, webhook payloads) | low to high, by the size of the push | no | main instance until [#800](https://github.com/InfiniteDepo/gitdepo/issues/800) |
 | Merges, rebases, squashes, conflict checks (`TestPullRequest`), merge queue, merge forward, commit signing | high: temporary clones, `merge-tree` | yes | main instance until [#801](https://github.com/InfiniteDepo/gitdepo/issues/801) |
 | Branch, tag and default branch changes, git hooks | low to medium | yes | main instance until [#816](https://github.com/InfiniteDepo/gitdepo/issues/816) |
 | Web and API edits, uploads, cherry-picks, patches, commit notes | low to medium | yes | main instance until [#817](https://github.com/InfiniteDepo/gitdepo/issues/817) |
@@ -102,11 +104,37 @@ Two kinds of repositories have no share a pod could serve: those on the legacy s
 
 ### The RPC
 
-Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
+Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). The path of a file (`file`) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
 
 The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-pod-op`), so a git token is no operation token and the other way round: signed with the share's key, naming the share, the repository folder, the operation and a hash of its arguments (the canonical encoding in the `Gitdepo-Op` header, which the pod decodes and re-encodes before it compares), valid once for a minute. As for `/git`, "once" is per pod: a token taken by one pod could be replayed, within its minute, to another replica of the share (`MIN_REPLICAS`, autoscaled, or during a rollout), where it runs the same read once more; nothing it returns goes anywhere but to the caller.
 
 The main instance checks permissions before it calls anything: the operations are called from the same handlers and the same archive queue as before, after their permission checks, so a refused request never reaches a pod.
+
+### Files
+
+A raw or media file is one `file` operation: the pod answers what the file is (blob ID, size, symbolic link, time of the last commit that changed it) and then its content. The main instance keeps what the file is in its cache (`[cache.last_commit] ITEM_TTL`), by repository, commit and path, so it can't go stale; the content is never cached. The next request for the same file is a `blob` operation, which doesn't search the history again, and a request of a client that already has the file (`If-None-Match`) needs no operation. Permissions are checked before the cache is read. These reads don't take a slot of `MAX_OPERATIONS`: a pod runs 8 of them at once for each, since they are light but last as long as their client reads. A pod that dies in the middle of a file ends the download short of its `Content-Length`, which clients report as an error.
+
+A view never wakes a share that is scaled to zero (see [below](#wake)): the main instance reads the file from its own mount, as before.
+
+Measured on one machine (4 cores, the pod in the same process, 2 ms of delay added to each call; whole web requests, p50/p95 in ms, the three ways taken in turn):
+
+| File | Main instance's disk | Pod, nothing cached | Pod, details cached |
+| --- | --- | --- | --- |
+| README of a repository with one commit (100 requests) | 35 / 42 | 47 / 55 | 40 / 45 |
+| 60,000 commits, 10,000 files: a file changed lately (100 requests) | 95 / 123 | 109 / 132 | 96 / 120 |
+| The same repository: a file no commit changed since the first (40 requests) | 672 / 930 | 667 / 949 | 102 / 133 |
+
+### Checks of a push
+
+The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:
+
+1. The hook sends the updated refs, as always. The main instance looks up the rules and answers with the facts it needs (`git.PushFact`), or decides at once if no rule looks into the commits (one call, as before).
+2. The hook asks git for these facts and sends the output, unread, with a second call. The kinds are fixed: whether the update drops commits, the raw new commits (for their signatures), the changed paths, the ID, author email and message of the new commits, and their files with sizes. There is no way to ask for another git command.
+3. The main instance works out again what it needs, checks it against what came and decides. It never asks a third time.
+
+The push is refused if a fact is missing, is about other commits than the push, starts at another commit or lacks the size of a file, or if git failed in the hook. All facts of a call together are at most 32 MiB, in the hook as in the main instance; a push above that is refused with a message to push in smaller batches, and the limits of a push rule (1000 new commits, 16 MiB of messages) stay. Without the setting, or for a hook of an older version, the main instance reads its own mount as before. The setting also applies to hooks that run in the main instances.
+
+What a Git pod is trusted with: the facts are what git says in the pod, so whoever controls a pod can lie about a push to its own share. That gives them nothing new: the same pod has the share's repositories mounted for writing and runs `receive-pack` itself, so it could already skip the hook or write a branch directly, and the relay token reaches no repository of another share. What a pod can't do is decide for the main instance: who pushes and what they may do, which rules apply and whether a signature belongs to a verified key are read from the database, and signatures are checked there on the raw commits. The key the server itself signs with (`[repository.signing] SIGNING_KEY = default`) then comes from the git config of the main instance; one set by hand in a repository's own `config` file counts only with `PUSH_FACTS` off. The main instance doesn't compute the hash of these commits again, for the same reason. A user who pushes gains nothing: they control the commits, not what git says about them, and the facts travel in the hook's own call, never through push options or the environment.
 
 ### Wake
 
@@ -161,9 +189,12 @@ MIN_REPLICAS = 1
 ; than one runs (0: off)
 AUTOSCALE_MAX_REPLICAS = 0
 AUTOSCALE_CPU_PERCENT = 80
-; how many of the main instances' operations (archives, raw diffs) one Git pod runs at once (1 to 256); the main
+; how many of the main instances' heavy operations (archives, raw diffs) one Git pod runs at once (1 to 256); the main
 ; instances run any more themselves
 MAX_OPERATIONS = 4
+; the hooks send what the push rules and branch rules need to know about a push, so the main instances check it without
+; reading the repository (true or false); refused pushes and their messages are the same
+PUSH_FACTS = false
 ; requests and limits of each Git pod's container (JSON); this is the default
 RESOURCES = {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}}
 ```
@@ -199,7 +230,7 @@ The Git pods meet the Restricted Pod Security Standard: non-root (UID 1000), `Ru
 
 ## Not yet
 
-- Most of the main instances' own git work (rendered diffs, compare, history, blame, merges, web edits, moves) still runs in the main instances on their mount of the shares; only git over HTTP and SSH, archive builds and raw diffs and patches are routed (see [the main instances' git work](#the-main-instances-git-work)).
+- Most of the main instances' own git work (rendered diffs, compare, history, blame, merges, web edits, moves) still runs in the main instances on their mount of the shares; only git over HTTP and SSH, archive builds, raw diffs and patches and raw files are routed, and with `PUSH_FACTS` the branch checks of a push (see [the main instances' git work](#the-main-instances-git-work)).
 - Over SSH, git's own stderr (not the hooks' output, which is on the side band) reaches the client only when git ends, cut to its last 16 KiB.
 - A node or zone that disappears without notice keeps its Git pods in the Service until Kubernetes marks the node not ready (about 40 seconds by default), so requests sent to them hang meanwhile, also with `MIN_REPLICAS` of 2 or more. The other pods keep serving, and nothing a push confirmed is lost.
 - No drain hand-over for a share with one Git pod, `MIN_REPLICAS = 1` (a drain stops it; git answers 503 until the new pod is ready).

@@ -425,7 +425,7 @@ func GetAffectedFiles(repo *Repository, oldCommitID, newCommitID string, env []s
 		_ = stdoutWriter.Close()
 	}()
 
-	affectedFiles := make([]string, 0, 32)
+	var affectedFiles []string
 
 	// Run `git diff --name-only` to get the names of the changed files
 	err = NewCommand(repo.Ctx, "diff", "--name-only").AddDynamicArguments(oldCommitID, newCommitID).
@@ -441,15 +441,8 @@ func GetAffectedFiles(repo *Repository, oldCommitID, newCommitID string, env []s
 					_ = stdoutReader.Close()
 				}()
 				// Now scan the output from the command
-				scanner := bufio.NewScanner(stdoutReader)
-				for scanner.Scan() {
-					path := strings.TrimSpace(scanner.Text())
-					if len(path) == 0 {
-						continue
-					}
-					affectedFiles = append(affectedFiles, path)
-				}
-				return scanner.Err()
+				affectedFiles, err = ReadPathLines(stdoutReader)
+				return err
 			},
 		})
 	if err != nil {

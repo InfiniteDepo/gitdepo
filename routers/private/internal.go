@@ -35,7 +35,7 @@ func Routes() *web.Route {
 	r.Post("/ssh/authorized_keys", AuthorizedPublicKeyByFingerprint)
 	r.Post("/ssh/{id}/update/{repoid}", UpdatePublicKeyInRepo)
 	r.Post("/ssh/log", bind(private.SSHLogOption{}), SSHLog)
-	r.Post("/hook/pre-receive/{repoid}", pushHoldsWriteLock, RepoAssignment, bind(private.HookOptions{}), HookPreReceive)
+	r.Post("/hook/pre-receive/{repoid}", pushHoldsWriteLock, RepoAssignmentWithoutGit, bind(private.HookOptions{}), HookPreReceive)
 	r.Post("/hook/post-receive/{repoid}", context.OverrideContext, pushHoldsWriteLock, bind(private.HookOptions{}), HookPostReceive)
 	r.Post("/hook/push-audit/{repoid}", pushHoldsWriteLock, bind(private.HookOptions{}), HookPushAudit)
 	r.Post("/hook/proc-receive/{repoid}", context.OverrideContext, pushHoldsWriteLock, RepoAssignment, bind(private.HookOptions{}), HookProcReceive)
