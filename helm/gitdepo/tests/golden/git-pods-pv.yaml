@@ -227,6 +227,7 @@ spec:
             - {name: GITEA__GIT_PODS__IDLE_TIMEOUT, value: "2h"}
             - {name: GITEA__GIT_PODS__PERSONAL_IDLE_TIMEOUT, value: "15m"}
             - {name: GITEA__GIT_PODS__WAKE_TIMEOUT, value: "60s"}
+            - {name: GITEA__GIT_PODS__MIN_REPLICAS, value: "1"}
             - {name: GITEA__GIT_PODS__AUTOSCALE_MAX_REPLICAS, value: "0"}
             - {name: GITEA__GIT_PODS__AUTOSCALE_CPU_PERCENT, value: "80"}
             - {name: GITEA__GIT_PODS__MAIN_URL, value: "http://gitdepo-http.gitdepo.svc:3000/"}
@@ -328,7 +329,7 @@ spec:
 # namespace (with persistentVolumes: only of the PersistentVolume <namespace>-<share>, no StorageClass), Services only
 # ClusterIP, Secrets only Opaque, and Deployments only of the release's image claiming their own share's PVC and Secret,
 # non-root, without host access, host ports, a service account (token) or workload identity, with emptyDir and PVC
-# volumes only. The controller scales a Deployment only to 0 or 1 pods (the autoscaler, which adds more, runs as the
+# volumes only. The controller scales a Deployment only to 0 up to minReplicas pods (the autoscaler, which adds more, runs as the
 # controller manager); autoscalers only of their own share's Deployment, budgets only of their own share's pods.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -388,7 +389,7 @@ spec:
         'app.kubernetes.io/name' in variables.labels && variables.labels['app.kubernetes.io/name'] == 'gitdepo-git-pod' &&
         variables.share.matches(request.operation == 'DELETE' ? '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?|o-[1-9][0-9]*-direct|u-[1-9][0-9]*)$' : '^(p-[1-9][0-9]*(-o[1-9][0-9]*)?)$') &&
         variables.obj.metadata.name == variables.name)
-      message: only labelled Git pod objects of this release, named after their share, and scaled to 0 or 1 pods
+      message: only labelled Git pod objects of this release, named after their share, and scaled to at most 1 pods
     - expression: >-
         request.operation == 'DELETE' || request.resource.resource != 'persistentvolumeclaims' ||
         (has(object.spec.storageClassName) && object.spec.storageClassName == '' &&

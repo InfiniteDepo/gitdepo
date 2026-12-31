@@ -87,6 +87,8 @@ gitPods:
   # Pin busy projects warm (Site administration > Storage) instead of raising this for everyone.
   idleTimeout: 2h
   wakeTimeout: 60s
+  # two pods per project in different zones: a drain or the loss of a zone doesn't interrupt its git
+  minReplicas: 2
   autoscale:
     maxReplicas: 4
     cpuPercent: 80
