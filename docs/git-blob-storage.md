@@ -21,8 +21,23 @@ A container holds:
 - `packs/pack-<hash>.pack` and `.idx`: git packs, never changed once written;
 - `state.json`: the refs, HEAD, and the packs that hold everything the refs reach.
 
-Azure allows 250 storage accounts per region and subscription by default, up to 1,000 on request, so a site with more
-organizations needs more subscriptions or shared accounts. Microsoft publishes no bandwidth limit per container.
+Microsoft publishes no bandwidth limit per container.
+
+### Limit: storage accounts per subscription
+
+**Azure allows 250 storage accounts per region in each subscription by default, and up to 1,000 on request**
+([Microsoft's limits](https://learn.microsoft.com/en-us/azure/storage/common/scalability-targets-standard-account)).
+With an account per organization, that is the most organizations one subscription can hold in a region:
+
+- every storage account in the subscription and region counts, also those of other applications, and an organization
+  counts even while it is empty;
+- ask for a higher quota before the limit is near: at the limit, no account can be created for a new organization;
+- beyond it, organizations have to share accounts, or go to another subscription or region.
+
+For Azure Files, gitdepo handles this with `[repository.azure] ACCOUNT_LIMIT` (default 250) and `POOL_ACCOUNTS`: at the
+limit new organizations go to the shared pool accounts, or wait if there are none
+([storage layout](storage-layout.md)). Accounts for blob storage are to follow the same rule, and count toward the same
+limit. Containers aren't limited in number, so repositories don't add to it.
 
 ### Lifecycle (planned)
 
