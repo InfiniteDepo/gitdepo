@@ -239,6 +239,8 @@ help:
 	@echo " - lint-go                          lint go files"
 	@echo " - lint-go-fix                      lint go files and fix issues"
 	@echo " - lint-go-vet                      lint go files with vet"
+	@echo " - lint-git-boundary                check the list of git work outside the Git pods"
+	@echo " - lint-git-boundary-update         rewrite the counts of that list"
 	@echo " - lint-js                          lint js files"
 	@echo " - lint-js-fix                      lint js files and fix issues"
 	@echo " - lint-css                         lint css files"
@@ -463,7 +465,7 @@ lint-frontend: lint-js tsc lint-css
 lint-frontend-fix: lint-js-fix lint-css-fix
 
 .PHONY: lint-backend
-lint-backend: lint-go lint-go-vet lint-editorconfig lint-locale lint-locale-usage lint-disposable-emails lint-single-response
+lint-backend: lint-go lint-go-vet lint-editorconfig lint-locale lint-locale-usage lint-disposable-emails lint-single-response lint-git-boundary
 
 .PHONY: lint-backend-fix
 lint-backend-fix: lint-go-fix lint-go-vet lint-editorconfig lint-disposable-emails-fix
@@ -557,6 +559,15 @@ lint-disposable-emails-fix:
 .PHONY: lint-single-response
 lint-single-response:
 	$(GO) run ./build/lint-single-response/cmd ./...
+
+# the git work the main instances still do themselves (docs/git-pods.md, "The boundary")
+.PHONY: lint-git-boundary
+lint-git-boundary:
+	$(GO) run ./build/lint-git-boundary
+
+.PHONY: lint-git-boundary-update
+lint-git-boundary-update:
+	$(GO) run ./build/lint-git-boundary -update
 
 .PHONY: security-check
 security-check:
