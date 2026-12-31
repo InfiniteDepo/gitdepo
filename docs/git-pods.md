@@ -71,14 +71,29 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | --- | --- | --- | --- |
 | Archive builds (zip, tar.gz, bundle) | very high: compresses a whole tree, a bundle packs the whole history | no (only the archive storage) | **Git pod** |
 | Raw `.diff`/`.patch` of a commit (web and API) and of a pull request (web and API) | high on large commits and pull requests, unbounded output | no | **Git pod** |
-| Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | next |
-| Compare, commit lists, history of a file, language stats, code search indexing | medium to high (`git log`/`rev-list` over long histories) | no | next |
-| File, tree and README views, raw files, last-commit info | low per request (`cat-file --batch`), many requests | no | main instance (a round trip would cost more than it saves) |
-| Merges, rebases, squashes, conflict checks (`TestPullRequest`) | high: temporary clones, `merge-tree` | yes | later |
-| Web edits, uploads, branch and tag changes, wiki edits, cherry-picks | low to medium | yes | later |
-| Mirror syncs, push mirrors, gc/repack, fsck, moves between shares | high | yes | later |
+| File, tree and README views, raw files, last-commit info, wiki pages, snippets, file previews, issue templates and profile READMEs | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#799](https://github.com/InfiniteDepo/gitdepo/issues/799) |
+| Compare, commit lists, history of a file, branch and tag lists, language stats, code search indexing, secret and dependency scans, Actions workflow files, release notes, signature checks, the reads of pull request rules | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#799](https://github.com/InfiniteDepo/gitdepo/issues/799) |
+| Checks of a push (pre-receive, proc-receive) and what follows it (post-receive, webhook payloads) | low to high, by the size of the push | no | main instance until [#800](https://github.com/InfiniteDepo/gitdepo/issues/800) |
+| Merges, rebases, squashes, conflict checks (`TestPullRequest`), merge queue, merge forward, commit signing | high: temporary clones, `merge-tree` | yes | main instance until [#801](https://github.com/InfiniteDepo/gitdepo/issues/801) |
+| Web and API edits, uploads, branch and tag changes, commit notes, git hooks, wiki edits, cherry-picks, new repositories, forks, renames and transfers, snippets | low to medium | yes | main instance until [#802](https://github.com/InfiniteDepo/gitdepo/issues/802) |
+| Mirrors, imports and exports, adoption, gc/repack, fsck, `doctor`, deleting repositories, secret purge, backups, `dump`, snapshots and restores, moves between shares | high | yes | main instance until [#803](https://github.com/InfiniteDepo/gitdepo/issues/803) |
+| Git over HTTP and SSH and the operations above for a share without a ready pod (the fallback), and opening the repository for a page | as in the pod | yes | main instance until [#804](https://github.com/InfiniteDepo/gitdepo/issues/804) |
 
 Reads come first: a read that fails in the pod can be run again in the main instance, so routing them needs no new consistency rule. Writes need the repository's locks to be held across the RPC and the pod to run the same hooks and checks as a push, so they come after, together with the merge path.
+
+### The boundary
+
+The main instances decide: who may do what, the rules, the pull requests. The Git pods do the git work, and never decide who may do what. A Git pod enforces only fixed limits that depend on nothing but the repository and the configuration, such as the size and file limits of a snippet's push.
+
+[`build/lint-git-boundary/allowlist.txt`](../build/lint-git-boundary/allowlist.txt) lists every function of the main instances that runs git, opens a repository or asks for its path on disk, with the issue that moves it. `make lint-git-boundary` (part of `make lint-backend`, so of CI) finds the uses from the types of the code, also those through an already open repository (`ctx.Repo.GitRepo`) and the helpers of `modules/git`, and fails on a use that isn't listed, on a changed number of uses and on a line that no longer matches. So:
+
+- New git work goes into a typed operation (below), not into the main instances. When that can't be done yet, `make lint-git-boundary-update` adds the lines, and each needs an owner: an issue, or `keep` with the reason why it needs no repository on disk.
+- Code that moves to the pods leaves the list with the same command. What stays inside the last argument of `gitpod.RunOp` is listed apart as `[fallback]` and belongs to #804, which can turn it off; so once #803 is done, only lines of #804 and `keep` are left.
+
+What it can't see: a method a template calls on a commit or a tree entry (the file list and the file view do), a call through an interface or a function value, and a path built by hand from a setting it doesn't know. The setting of #804 that turns the fallback off is the proof for those.
+
+Two kinds of repositories have no share a pod could serve: those on the legacy share (`[repository] STORAGE_LAYOUT = legacy`, the default) and snippets (`-snippets` below the repository root). #804 has to route them or require that they move first.
 
 ### The RPC
 
