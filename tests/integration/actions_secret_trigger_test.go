@@ -285,7 +285,10 @@ func TestActionsSecretReferenceTriggers(t *testing.T) {
 			fork, err := repo_service.ForkRepositoryAndUpdates(git.DefaultContext, reader, reader, repo_service.ForkRepoOptions{BaseRepo: orgRepo, Name: "trigger-org-fork"})
 			require.NoError(t, err)
 			pr := pull(t, orgRepo, fork, reader, "from-releaser")
-			createNewReleaseUsingAPI(t, readerToken, org3, orgRepo, "v-by-releaser", head(t, orgRepo, pr), "a release", "")
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("/api/v1/repos/%s/releases", orgRepo.FullName()),
+				&api.CreateReleaseOption{TagName: "v-of-pull", Target: head(t, orgRepo, pr)}).AddTokenAuth(readerToken), http.StatusUnprocessableEntity)
+			// a release of the default branch by the releaser
+			createNewReleaseUsingAPI(t, readerToken, org3, orgRepo, "v-by-releaser", "main", "a release", "")
 			run := refused(t, orgRunner, "release")
 			assert.Equal(t, "refs/tags/v-by-releaser", run.Ref)
 			assert.Equal(t, reader.ID, run.TriggerUserID)

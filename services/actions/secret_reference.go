@@ -184,8 +184,8 @@ func (r *referenceRelease) released(ctx context.Context, sec *secret_model.Secre
 
 // runReleased tells if the run of the task is one that can get a reference: not in a mirror, not of a pull request
 // from a fork (which an AGit one counts as), of a ref releasableRun accepts, and started (and, if the job was run
-// again, restarted) by a user who can write the code of the repository now, so never with a job token. Only a
-// schedule skips the last rule: no user starts it, and it runs the workflow file of the default branch.
+// again, restarted) by a user who can write the code of the repository now, so never with a job token. A schedule's
+// run is started by whoever pushed the default branch last (handleSchedules): the same rule applies to them.
 func (r *referenceRelease) runReleased(ctx context.Context) (bool, error) {
 	run := r.task.Job.Run
 	if run.IsForkPullRequest || !releasableRun(run) {
@@ -194,13 +194,10 @@ func (r *referenceRelease) runReleased(ctx context.Context) (bool, error) {
 	if err := run.LoadRepo(ctx); err != nil || run.Repo.IsMirror {
 		return false, err
 	}
-	if run.ScheduleID == 0 {
-		if ok, err := canWriteCode(ctx, run.Repo, run.TriggerUserID); err != nil || !ok {
-			return false, err
-		}
+	if ok, err := canWriteCode(ctx, run.Repo, run.TriggerUserID); err != nil || !ok {
+		return false, err
 	}
-	// a schedule's trigger user wasn't checked, so whoever ran it again is
-	if id := r.task.Job.AttemptTriggerUserID; id != 0 && (id != run.TriggerUserID || run.ScheduleID != 0) {
+	if id := r.task.Job.AttemptTriggerUserID; id != 0 && id != run.TriggerUserID {
 		return canWriteCode(ctx, run.Repo, id)
 	}
 	return true, nil

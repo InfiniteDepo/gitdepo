@@ -268,6 +268,8 @@ func CreateRelease(ctx *context.APIContext) {
 				ctx.Error(http.StatusUnprocessableEntity, "ProtectedTagName", err)
 			} else if models.IsErrInvalidTagName(err) {
 				ctx.Error(http.StatusUnprocessableEntity, "InvalidTagName", err)
+			} else if models.IsErrInvalidTagTarget(err) {
+				ctx.Error(http.StatusUnprocessableEntity, "InvalidTagTarget", err)
 			} else if git.IsErrNotExist(err) {
 				ctx.Error(http.StatusNotFound, "ErrNotExist", fmt.Errorf("target \"%v\" not found: %w", rel.Target, err))
 			} else {
@@ -292,7 +294,10 @@ func CreateRelease(ctx *context.APIContext) {
 		rel.Publisher = ctx.Doer()
 		rel.Target = form.Target
 
-		if err = release_service.UpdateRelease(ctx, ctx.Doer(), ctx.Repo().GitRepo, rel, true, nil); err != nil {
+		if err = release_service.UpdateRelease(ctx, ctx.Doer(), ctx.Repo().GitRepo, rel, true, nil); models.IsErrInvalidTagTarget(err) {
+			ctx.Error(http.StatusUnprocessableEntity, "InvalidTagTarget", err)
+			return
+		} else if err != nil {
 			ctx.Error(http.StatusInternalServerError, "UpdateRelease", err)
 			return
 		}
@@ -423,7 +428,10 @@ func EditRelease(ctx *context.APIContext) {
 	if form.HideArchiveLinks != nil {
 		rel.HideArchiveLinks = *form.HideArchiveLinks
 	}
-	if err := release_service.UpdateRelease(ctx, ctx.Doer(), ctx.Repo().GitRepo, rel, false, nil); err != nil {
+	if err := release_service.UpdateRelease(ctx, ctx.Doer(), ctx.Repo().GitRepo, rel, false, nil); models.IsErrInvalidTagTarget(err) {
+		ctx.Error(http.StatusUnprocessableEntity, "InvalidTagTarget", err)
+		return
+	} else if err != nil {
 		ctx.Error(http.StatusInternalServerError, "UpdateRelease", err)
 		return
 	}

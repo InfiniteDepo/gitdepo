@@ -194,6 +194,12 @@ func TestActionsSecretReferenceRelease(t *testing.T) {
 			value, _ = next(t, "workflow_dispatch", "refs/heads/main")
 			assert.Equal(t, released, value, "workflow_dispatch")
 
+			// the schedule was made when Actions was turned on, not by a push: it gets nothing until a person pushes
+			schedule(t)
+			refused(t, "schedule", "refs/heads/main")
+			commit(t, "main", "main", "pushed.txt", "pushed")
+			value, _ = next(t, "push", "refs/heads/main")
+			assert.Equal(t, released, value, "push to the default branch")
 			schedule(t)
 			value, _ = next(t, "schedule", "refs/heads/main")
 			assert.Equal(t, released, value, "schedule")
