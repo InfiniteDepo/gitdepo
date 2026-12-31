@@ -389,6 +389,9 @@ func TestSecretReferences(t *testing.T) {
 				_, _, err := referenceFileForTask(ctx, task, "slow_cert")
 				require.Equal(t, externalsecret.ReasonTimeout, externalsecret.Reason(err), "%v", err)
 			}
+			// the fake notes a read once its delay is over, after the download gave up: wait for them, or they
+			// land in a later test's count
+			require.Eventually(t, func() bool { return fake.ConcurrentGets() == 0 }, 5*time.Second, 10*time.Millisecond)
 		}()
 		fake.SetStatus(http.StatusForbidden)
 		defer fake.SetStatus(0)

@@ -241,11 +241,24 @@ jobs:
 					notify_service.MergeGroupChecksRequested(t.Context(), owner, repo, changed)
 					assert.Equal(t, before, runs(old), "no run")
 					assert.Equal(t, pull_model.MergeQueueWaiting, entry(pr).Status)
+					// a build made in the same second as the one it replaces is the same commit, with that one's runs
+					var all []*actions_model.ActionRun
+					require.NoError(t, db.GetEngine(t.Context()).Where("repo_id = ?", repo.ID).Find(&all))
+					had := map[string]int{}
+					for _, run := range all {
+						had[run.CommitSHA]++
+					}
 					settleMergeQueues(t)
 					ea, eb, ec = entry(a), entry(b), entry(c)
+					built := false // pr's entry and the ones behind it are built again, the ones ahead keep their build
 					for _, e := range []*pull_model.MergeQueueEntry{ea, eb, ec} {
 						require.Equal(t, pull_model.MergeQueueBuilding, e.Status)
-						assert.Equal(t, 1, runs(e.TempCommitID), "the run of the new build")
+						built = built || e.PullID == pr.ID
+						want := 1
+						if built {
+							want = had[e.TempCommitID] + 1
+						}
+						assert.Equal(t, want, runs(e.TempCommitID), "the run of the new build")
 					}
 					assert.Equal(t, tip, ea.BaseCommitID)
 					assert.Equal(t, ea.TempCommitID, eb.BaseCommitID)
