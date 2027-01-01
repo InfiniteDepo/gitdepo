@@ -59,6 +59,7 @@ import (
 	files_service "forgejo.org/services/repository/files"
 
 	"github.com/editorconfig/editorconfig-core-go/v2"
+
 	_ "golang.org/x/image/bmp"  // for processing bmp images
 	_ "golang.org/x/image/webp" // for processing webp images
 )

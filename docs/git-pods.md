@@ -154,6 +154,17 @@ The rows without cache vary by about 100 ms at p95 from one run to the next, so 
 
 The rows without cache of the large repository are the one second the page looks for last commits, in the pod as in the main instance. With the view cached a page of that repository still takes about 270 ms: that is the rest of the page, not the file list (the last row makes no call to the pod).
 
+File pages, measured the same way (100 requests each), against the previous step, where a file's page made one call to learn that the path is a file and then read the file from the main instance's mount:
+
+| Page of a file | Before: disk, nothing cached | Before: disk, cached | Before: pod, nothing cached | Before: pod, cached | Now: disk, nothing cached | Now: disk, cached | Now: pod, nothing cached | Now: pod, cached |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| The README of a repository with one commit | 34 / 41 | 34 / 37 | 43 / 47 | 43 / 52 | 35 / 50 | 34 / 44 | 45 / 60 | 36 / 45 |
+| 60,000 commits: a file changed often | 397 / 415 | 259 / 272 | 406 / 429 | 269 / 283 | 389 / 420 | 249 / 264 | 391 / 413 | 253 / 266 |
+| The same repository: a file of the first commit | 939 / 1009 | 267 / 281 | 943 / 1012 | 278 / 291 | 904 / 959 | 251 / 266 | 908 / 982 | 254 / 268 |
+| The same repository: a README of 5 KB, rendered | 696 / 752 | 272 / 288 | 705 / 744 | 284 / 315 | 696 / 768 | 273 / 327 | 707 / 774 | 273 / 298 |
+
+One call per page in every pod column. Without cache the time is the search for the file's last commit, in the pod as on the main instance's disk.
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:
