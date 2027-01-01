@@ -267,7 +267,12 @@ func GetTemplateConfig(gitRepo *git.Repository, path string, commit *git.Commit)
 	if err != nil {
 		return GetDefaultTemplateConfig(), err
 	}
+	return ParseTemplateConfig(configContent)
+}
 
+// ParseTemplateConfig returns the issue config of the content of its file, the default one with an error for a
+// content that isn't valid.
+func ParseTemplateConfig(configContent []byte) (api.IssueConfig, error) {
 	issueConfig := GetDefaultTemplateConfig()
 	if err := yaml.Unmarshal(configContent, &issueConfig); err != nil {
 		return GetDefaultTemplateConfig(), err
@@ -286,8 +291,7 @@ func GetTemplateConfig(gitRepo *git.Repository, path string, commit *git.Commit)
 			return GetDefaultTemplateConfig(), fmt.Errorf("contact_link at position %d is missing about key", pos+1)
 		}
 
-		_, err = url.ParseRequestURI(link.URL)
-		if err != nil {
+		if _, err := url.ParseRequestURI(link.URL); err != nil {
 			return GetDefaultTemplateConfig(), fmt.Errorf("%s is not a valid URL", link.URL)
 		}
 	}

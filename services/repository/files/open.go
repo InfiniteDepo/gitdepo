@@ -107,18 +107,23 @@ func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	return f, nil
 }
 
-// View is what a page of the code shows of a path in a commit for a reader, with the content of a folder's README
-// once ReadmeContent is called. Close ends its use.
+// View is what a page of the code shows of a path in a commit for a reader, with the content of the file or of a
+// folder's README once Content is called. Close ends its use.
 type View struct {
 	*git.View
 	Readme *git.ViewReadme // of a folder, nil when it has none
 
-	open func() (io.ReadCloser, error)
-	body io.ReadCloser
+	contentID string // of the blob of the file or of the README, "" without one
+	open      func() (io.ReadCloser, error)
+	body      io.ReadCloser
 }
 
-// ReadmeContent returns the content of the README of a view that has one. It can be read once and is closed by Close.
-func (v *View) ReadmeContent() (io.Reader, error) {
+// HasContent reports whether the view is of a file, or of a folder with a README.
+func (v *View) HasContent() bool { return v.contentID != "" }
+
+// Content returns the content of the file, or of the README of a folder that has one. It can be read once and is
+// closed by Close.
+func (v *View) Content() (io.ReadCloser, error) {
 	if v.body == nil {
 		body, err := v.open()
 		if err != nil {
@@ -129,14 +134,14 @@ func (v *View) ReadmeContent() (io.Reader, error) {
 	return v.body, nil
 }
 
-// Close ends the read of the README, also of one that wasn't read to its end or at all.
+// Close ends the read of the content, also of one that wasn't read to its end or at all.
 func (v *View) Close() {
 	if v.body != nil {
 		_ = v.body.Close()
 	}
 }
 
-// A view is kept in the cache up to maxCachedView, for at most viewCacheTTL: any commit and folder a reader opens is a
+// A view is kept in the cache up to maxCachedView, for at most viewCacheTTL: any commit and path a reader opens is a
 // view of its own, so what readers can make the cache hold is what they open in that time.
 const (
 	maxCachedView = 256 << 10
@@ -145,36 +150,37 @@ const (
 
 // OpenView returns the view of treePath ("" for the root) in the commit commitID (a full ID), git.ErrNotExist when
 // the commit has no such path; see git.Repository.GetView. The caller has checked permissions. For a repository on a
-// routed share its Git pod reads it with one operation. A complete view of a folder (not the content of its README)
-// is kept in the cache, for readers of every language, so the next request for it only asks the pod for the README. A pod that fails midway makes
-// the main instance read the rest, or all of it, itself.
+// routed share its Git pod reads it with one operation. A complete view (not the content of the file or README) is
+// kept in the cache, for readers of every language, so the next request for it only asks the pod for that content. A
+// pod that fails midway makes the main instance read the rest, or all of it, itself.
 func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full bool) (*View, error) {
 	if !gitpod.ValidLanguage(lang) {
 		lang = ""
 	}
-	readmeBlob := func(v *View) (io.ReadCloser, error) {
-		blob, err := gitRepo.GetBlob(v.Readme.ID)
+	blob := func(v *View) (io.ReadCloser, error) {
+		blob, err := gitRepo.GetBlob(v.contentID)
 		if err != nil {
 			return nil, err
 		}
 		return blob.DataAsync()
+	}
+	newView := func(view *git.View) *View {
+		return &View{View: view, Readme: view.Readme(lang), contentID: view.ContentID(lang)}
 	}
 	local := func() (*View, error) {
 		view, err := gitRepo.GetView(ctx, commitID, treePath, full)
 		if err != nil {
 			return nil, err
 		}
-		v := &View{View: view, Readme: view.Readme(lang)}
-		if v.Readme != nil {
-			v.open = func() (io.ReadCloser, error) { return readmeBlob(v) }
-		}
+		v := newView(view)
+		v.open = func() (io.ReadCloser, error) { return blob(v) }
 		return v, nil
 	}
 	if !gitpod.Routed(repo.StorageShare) {
 		return local()
 	}
-	readme := func(v *View, body io.ReadCloser) {
-		v.body = &resumedReader{ctx: ctx, r: body, name: "the README of " + repo.FullName(), local: func() (io.ReadCloser, error) { return readmeBlob(v) }}
+	resumed := func(v *View, body io.ReadCloser) io.ReadCloser {
+		return &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) { return blob(v) }}
 	}
 
 	key := fmt.Sprintf("view:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
@@ -182,12 +188,9 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	if conn != nil {
 		if cached, ok := conn.Get(key).(string); ok {
 			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil {
-				v := &View{View: view, Readme: view.Readme(lang)}
-				if v.Readme != nil {
-					v.open = func() (io.ReadCloser, error) {
-						readme(v, runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpBlob, Commit: v.Readme.ID}))
-						return v.body, nil
-					}
+				v := newView(view)
+				v.open = func() (io.ReadCloser, error) {
+					return resumed(v, runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpBlob, Commit: v.contentID})), nil
 				}
 				return v, nil
 			}
@@ -204,15 +207,15 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		log.Error("The view of %s in %-v is read here, its Git pod failed: %v", treePath, repo, err)
 		return local()
 	}
-	v := &View{View: view, Readme: view.Readme(lang)}
-	if v.Readme != nil {
-		readme(v, body)
+	v := newView(view)
+	if v.HasContent() {
+		v.body = resumed(v, body)
 	} else {
 		_ = body.Close()
 	}
-	if conn != nil && view.Kind == git.ViewTree && view.Complete && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
+	if conn != nil && view.Complete && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
 		if err := conn.Put(key, string(encoded), int64(min(viewCacheTTL, setting.CacheService.LastCommit.TTL).Seconds())); err != nil {
-			log.Error("Unable to cache the view of a folder of %-v: %v", repo, err)
+			log.Error("Unable to cache the view of a path of %-v: %v", repo, err)
 		}
 	}
 	return v, nil

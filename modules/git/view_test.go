@@ -7,6 +7,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"encoding/gob"
 	"io"
 	"os"
 	"os/exec"
@@ -96,6 +97,10 @@ func newViewRepo(t *testing.T) (repo *Repository, head string) {
 	write("docs/README.pt-br.md", "leiame\n")
 	write("sub/README.txt", "txt\n")
 	write("sub/README", "plain\n")
+	write("sub/.gitattributes", "gen.txt linguist-generated linguist-vendored gitlab-language=go?a=b\n")
+	write("sub/gen.txt", "generated\n")
+	write("sub/run.sh", "#!/bin/sh\n")
+	require.NoError(t, os.Chmod(filepath.Join(work, "sub/run.sh"), 0o755))
 	write("latin/caf\xe9.txt", "not UTF-8\n") // Latin-1 names
 	write("latin/d\xe9p/only/x.txt", "x\n")
 	write("latin/README.\xe9.md", "readme\n")
@@ -225,8 +230,37 @@ func TestView(t *testing.T) {
 
 	t.Run("not a folder", func(t *testing.T) {
 		view, content := read(t, "--output=x", "")
-		assert.Equal(t, &View{Kind: ViewFile, commits: map[string]*Commit{}}, view)
-		assert.Empty(t, content)
+		assert.Equal(t, ViewFile, view.Kind)
+		assert.True(t, view.Complete)
+		assert.Equal(t, &ViewFileInfo{Mode: EntryModeBlob, ID: view.File.ID, Size: 10}, view.File)
+		assert.Equal(t, "an option\n", content)
+		assert.Equal(t, "first\n", view.Commit(view.Latest).CommitMessage)
+		assert.Equal(t, view.File.ID, view.ContentID("en-US"))
+
+		view, content = read(t, "file9.txt", "")
+		assert.Equal(t, "nine again\n", content)
+		assert.Equal(t, head, view.Latest)
+		assert.Equal(t, "second\n\nwith a body\n", view.Commit(view.Latest).CommitMessage, "the last commit of a file is whole")
+
+		view, content = read(t, "sub/gen.txt", "")
+		assert.Equal(t, &ViewFileInfo{Mode: EntryModeBlob, ID: view.File.ID, Size: 10, Vendored: true, Generated: true, Language: "go"}, view.File)
+		assert.Equal(t, "generated\n", content)
+		view, _ = read(t, "sub/run.sh", "")
+		assert.True(t, view.File.IsExecutable())
+
+		// symbolic links: the content is where they point, the target the path of what they lead to
+		view, content = read(t, "linked/README.md", "")
+		assert.True(t, view.File.IsLink())
+		assert.Equal(t, "file9.txt", view.File.Target)
+		assert.Equal(t, "../file9.txt", content)
+		view, _ = read(t, "to-dir", "")
+		assert.Equal(t, "docs", view.File.Target)
+		view, content = read(t, "linked/readme.org", "")
+		assert.Empty(t, view.File.Target, "a link that leads nowhere")
+		assert.Equal(t, "../none", content)
+		view, content = read(t, "latin/caf\xe9.txt", "")
+		assert.Equal(t, "not UTF-8\n", content)
+		assert.NotNil(t, view.File)
 		view, _ = read(t, "module", "")
 		assert.Equal(t, ViewSubmodule, view.Kind)
 		assert.Equal(t, "https://example.com/org/module.git", view.URL)
@@ -238,4 +272,11 @@ func TestView(t *testing.T) {
 		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true)
 		assert.True(t, IsErrNotExist(err), "%v", err)
 	})
+}
+
+func TestDecodeViewOfOlderVersion(t *testing.T) {
+	var encoded bytes.Buffer
+	require.NoError(t, gob.NewEncoder(&encoded).Encode(&View{Kind: ViewFile}))
+	_, err := DecodeView(nil, encoded.Bytes())
+	require.Error(t, err, "a file's view without the file can't be used")
 }

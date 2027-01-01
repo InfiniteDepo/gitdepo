@@ -373,16 +373,17 @@ func TestProjectSnapshotList(t *testing.T) {
 	api := newRepo(t, admin, org, group, "api")
 	s, err := projectsnapshot.Take(t.Context(), group, "manual")
 	require.NoError(t, err)
-	// one the operator took in Azure
+	// one the operator took in Azure, after it
+	later := time.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
 	f.mu.Lock()
-	f.snapshots[orgAcct+"/"+group.StorageShare()] = append(f.snapshots[orgAcct+"/"+group.StorageShare()], "2027-01-01T00:00:00.0000000Z")
+	f.snapshots[orgAcct+"/"+group.StorageShare()] = append(f.snapshots[orgAcct+"/"+group.StorageShare()], later.Format("2006-01-02T15:04:05.0000000Z"))
 	f.mu.Unlock()
 	held, err := projectsnapshot.HoldingRepo(t.Context(), api)
 	require.NoError(t, err)
 	require.Len(t, held, 2)
 	assert.Equal(t, s.ID, held[0].Row.ID)
 	assert.Nil(t, held[1].Row)
-	assert.Equal(t, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), held[1].Created)
+	assert.Equal(t, later, held[1].Created)
 }
 
 func TestProjectSnapshotFallback(t *testing.T) {

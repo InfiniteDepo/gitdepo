@@ -1769,18 +1769,23 @@ jobs:
 			testEditFileToNewBranch(t, session, repo.OwnerName, repo.Name, repo.DefaultBranch, "change-readme", "README.md", "Hello!")
 			testPullCreate(t, session, repo.OwnerName, repo.Name, true, repo.DefaultBranch, "change-readme", "Update README.md")
 
-			// Two distinct commits should result in two action runs.
+			received := func(n int) func() bool {
+				return func() bool {
+					inputMutex.Lock()
+					defer inputMutex.Unlock()
+
+					return len(receivedInput) == n
+				}
+			}
+
+			// Two distinct commits should result in two action runs. The pull request's own notification comes from a
+			// background check of the push, so the second push waits for it: the order below is the order of the pushes.
 			testEditFile(t, session, repo.OwnerName, repo.Name, "change-readme", "README.md", "One!")
+			require.Eventually(t, received(5), 5*time.Second, 50*time.Millisecond)
 			testEditFile(t, session, repo.OwnerName, repo.Name, "change-readme", "README.md", "Two!")
 
 			// Wait until all expected notifications have been generated and queued.
-			allInputsReceived := func() bool {
-				inputMutex.Lock()
-				defer inputMutex.Unlock()
-
-				return len(receivedInput) == 7
-			}
-			require.Eventually(t, allInputsReceived, 5*time.Second, 50*time.Millisecond)
+			require.Eventually(t, received(7), 5*time.Second, 50*time.Millisecond)
 
 			assert.Equal(t, webhook_module.HookEventPullRequest, receivedInput[2].Event)
 			assert.Equal(t, git.RefName("refs/pull/1/head"), receivedInput[2].Ref)

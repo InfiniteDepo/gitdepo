@@ -58,6 +58,8 @@ import (
 	repo_service "forgejo.org/services/repository"
 	files_service "forgejo.org/services/repository/files"
 
+	"github.com/editorconfig/editorconfig-core-go/v2"
+
 	_ "golang.org/x/image/bmp"  // for processing bmp images
 	_ "golang.org/x/image/webp" // for processing webp images
 )
@@ -169,9 +171,9 @@ func renderReadmeFile(ctx *context.Context, view *files_service.View) {
 	ctx.Data["ReadmeExist"] = true
 	ctx.Data["FileIsSymlink"] = readmeFile.Link
 
-	content, err := view.ReadmeContent()
+	content, err := view.Content()
 	if err != nil {
-		ctx.ServerError("ReadmeContent", err)
+		ctx.ServerError("Content", err)
 		return
 	}
 	// the view closes its content; sniffFile closes what it is given when it puts an LFS object in its place
@@ -269,11 +271,36 @@ func loadLatestCommitData(ctx *context.Context, latestCommit *git.Commit) bool {
 	return true
 }
 
-func renderFile(ctx *context.Context, entry *git.TreeEntry) {
+// checkedFile reports whether the page of the file at treePath also shows what is wrong in it, which needs all of it.
+func checkedFile(treePath string) bool {
+	return treePath == ".editorconfig" || issue_service.IsTemplateConfig(treePath) || actions.IsWorkflow(treePath) ||
+		slices.Contains(codeOwnersPaths, treePath) || funding_service.CouldBeFundingConfig(treePath)
+}
+
+var codeOwnersPaths = []string{"CODEOWNERS", "docs/CODEOWNERS", ".gitea/CODEOWNERS", ".forgejo/CODEOWNERS"}
+
+func renderFile(ctx *context.Context, view *files_service.View) {
 	ctx.Data["IsViewFile"] = true
 	ctx.Data["HideRepoInfo"] = true
-	blob := entry.Blob()
-	buf, dataRc, fInfo, err := getFileReader(ctx, ctx.Repo.Repository.ID, blob)
+	file := view.File
+	name := path.Base(ctx.Repo.TreePath)
+	body, err := view.Content()
+	if err != nil {
+		ctx.ServerError("Content", err)
+		return
+	}
+	// what the checks of the file's own content read: the file as git has it (of an LFS file its pointer)
+	var checked []byte
+	if checkedFile(ctx.Repo.TreePath) {
+		if checked, err = io.ReadAll(io.LimitReader(body, setting.UI.MaxDisplayFileSize)); err != nil {
+			ctx.ServerError("ReadAll", err)
+			return
+		}
+		body = io.NopCloser(io.MultiReader(bytes.NewReader(checked), body))
+	} else {
+		body = io.NopCloser(body) // the view closes its content; sniffFile closes what it is given
+	}
+	buf, dataRc, fInfo, err := sniffFile(ctx, ctx.Repo.Repository.ID, body, name, file.Size)
 	if err != nil {
 		ctx.ServerError("getFileReader", err)
 		return
@@ -281,85 +308,68 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 	defer dataRc.Close()
 
 	ctx.Data["Title"] = ctx.Tr("repo.file.title", ctx.Repo.Repository.Name+"/"+ctx.Repo.TreePath, ctx.Repo.RefName)
-	ctx.Data["FileIsSymlink"] = entry.IsLink()
-	ctx.Data["FileName"] = blob.Name()
+	ctx.Data["FileIsSymlink"] = file.IsLink()
+	ctx.Data["FileName"] = name
 	ctx.Data["RawFileLink"] = ctx.Repo.RepoLink + "/raw/" + ctx.Repo.BranchNameSubURL() + "/" + util.PathEscapeSegments(ctx.Repo.TreePath)
 
 	ctx.Data["OpenGraphTitle"] = ctx.Data["Title"]
 	ctx.Data["OpenGraphURL"] = ctx.Data["CanonicalURL"]
 	ctx.Data["OpenGraphNoDescription"] = true
 
-	if entry.IsLink() {
-		target, err := entry.FollowLinks()
-		// Errors should be allowed, because this shouldn't
-		// block rendering invalid symlink files.
-		if err == nil {
-			targetPath, err := target.Path()
-			if err == nil {
-				ctx.Data["SymlinkURL"] = ctx.Repo.RepoLink + "/src/" + ctx.Repo.BranchNameSubURL() + "/" + util.PathEscapeSegments(targetPath)
-			}
-		}
+	if file.Target != "" {
+		ctx.Data["SymlinkURL"] = ctx.Repo.RepoLink + "/src/" + ctx.Repo.BranchNameSubURL() + "/" + util.PathEscapeSegments(file.Target)
 	}
 
-	commit, err := ctx.Repo.Commit.GetCommitByPath(ctx.Repo.TreePath)
-	if err != nil {
-		ctx.ServerError("GetCommitByPath", err)
+	if !loadLatestCommitData(ctx, view.Commit(view.Latest)) {
 		return
 	}
 
-	if !loadLatestCommitData(ctx, commit) {
-		return
-	}
-
+	// checks that read all of a file would report of a part of it what isn't in the file
+	whole := file.Size <= setting.UI.MaxDisplayFileSize
 	if ctx.Repo.TreePath == ".editorconfig" {
-		_, editorconfigWarning, editorconfigErr := ctx.Repo.GetEditorconfig(ctx.Repo.Commit)
-		if editorconfigWarning != nil {
-			ctx.Data["FileWarning"] = strings.TrimSpace(editorconfigWarning.Error())
+		editorconfigErr := error(git.ErrNotExist{RelPath: ".editorconfig"})
+		if file.Size < setting.UI.MaxDisplayFileSize {
+			var editorconfigWarning error
+			_, editorconfigWarning, editorconfigErr = editorconfig.ParseGraceful(bytes.NewReader(checked))
+			if editorconfigWarning != nil {
+				ctx.Data["FileWarning"] = strings.TrimSpace(editorconfigWarning.Error())
+			}
 		}
 		if editorconfigErr != nil {
 			ctx.Data["FileError"] = strings.TrimSpace(editorconfigErr.Error())
 		}
-	} else if issue_service.IsTemplateConfig(ctx.Repo.TreePath) {
-		_, issueConfigErr := issue_service.GetTemplateConfig(ctx.Repo.GitRepo, ctx.Repo.TreePath, ctx.Repo.Commit)
+	} else if whole && issue_service.IsTemplateConfig(ctx.Repo.TreePath) {
+		_, issueConfigErr := issue_service.ParseTemplateConfig(checked)
 		if issueConfigErr != nil {
 			ctx.Data["FileError"] = strings.TrimSpace(issueConfigErr.Error())
 		}
-	} else if actions.IsWorkflow(ctx.Repo.TreePath) {
-		content, err := actions.GetContentFromEntry(entry)
-		if err != nil {
-			log.Error("actions.GetContentFromEntry: %v", err)
-		}
-		_, workFlowErr := actions.ReadWorkflowStrict(content)
+	} else if whole && actions.IsWorkflow(ctx.Repo.TreePath) {
+		_, workFlowErr := actions.ReadWorkflowStrict(checked)
 		if workFlowErr != nil {
 			ctx.Data["FileError"] = ctx.Locale.Tr("actions.runs.invalid_workflow_helper", workFlowErr.Error())
 		}
-	} else if slices.Contains([]string{"CODEOWNERS", "docs/CODEOWNERS", ".gitea/CODEOWNERS", ".forgejo/CODEOWNERS"}, ctx.Repo.TreePath) {
-		if rc, size, err := blob.NewTruncatedReader(setting.UI.MaxDisplayFileSize); err == nil {
-			owners := issues_model.ParseCodeOwners(ctx, ctx.Repo.Repository.OwnerID, rc, size > setting.UI.MaxDisplayFileSize)
-			if len(owners.Warnings) > 0 {
-				ctx.Data["FileWarning"] = strings.Join(owners.Warnings, "\n")
-			}
-			// owners who can't approve, with the reasons the viewer may see, only to those who can change the file: to
-			// anyone else the mark would tell whether an account can sign in
-			if ctx.Repo.CanWrite(unit_model.TypeCode) {
-				viewer := pull_service.NewOwnerViewer(ctx, ctx.Doer, ctx.Repo.Repository, ctx.Repo.IsAdmin())
-				if marks, more, err := pull_service.CodeOwnerLineMarks(ctx, ctx.Repo.Repository, viewer, owners.Rules); err != nil {
-					log.Error("CodeOwnerLineMarks: %v", err)
-				} else {
-					ctx.Data["CodeOwnerMarks"], ctx.Data["CodeOwnerMarksMore"] = marks, more
-				}
+	} else if slices.Contains(codeOwnersPaths, ctx.Repo.TreePath) {
+		owners := issues_model.ParseCodeOwners(ctx, ctx.Repo.Repository.OwnerID, io.NopCloser(bytes.NewReader(checked)), file.Size > setting.UI.MaxDisplayFileSize)
+		if len(owners.Warnings) > 0 {
+			ctx.Data["FileWarning"] = strings.Join(owners.Warnings, "\n")
+		}
+		// owners who can't approve, with the reasons the viewer may see, only to those who can change the file: to
+		// anyone else the mark would tell whether an account can sign in
+		if ctx.Repo.CanWrite(unit_model.TypeCode) {
+			viewer := pull_service.NewOwnerViewer(ctx, ctx.Doer, ctx.Repo.Repository, ctx.Repo.IsAdmin())
+			if marks, more, err := pull_service.CodeOwnerLineMarks(ctx, ctx.Repo.Repository, viewer, owners.Rules); err != nil {
+				log.Error("CodeOwnerLineMarks: %v", err)
+			} else {
+				ctx.Data["CodeOwnerMarks"], ctx.Data["CodeOwnerMarksMore"] = marks, more
 			}
 		}
 	} else if ctx.Repo.TreePath == ".gitmodules" {
 		if fInfo.fileSize > git.MaxGitmodulesFileSize {
 			ctx.Data["FileWarning"] = ctx.Locale.Tr("repo.view.gitmodules_too_large")
 		}
-	} else if funding_service.CouldBeFundingConfig(ctx.Repo.TreePath) {
-		funding, err := funding_service.GetFundingFromPath(ctx.Repo.Repository, ctx.Repo.TreePath, ctx.Repo.Commit)
-		if err != nil {
-			ctx.Data["FileError"] = ctx.Locale.Tr("funding.yaml_error.unknown", strings.TrimSpace(err.Error()))
-		} else if funding != nil && len(funding.Errors) > 0 {
-			ctx.Data["FileError"], ctx.Data["FileErrorDetails"] = renderFundingErrors(ctx.Locale, funding.Errors)
+	} else if whole && funding_service.CouldBeFundingConfig(ctx.Repo.TreePath) {
+		if errs := funding_service.ConfigErrors(checked); len(errs) > 0 {
+			ctx.Data["FileError"], ctx.Data["FileErrorDetails"] = renderFundingErrors(ctx.Locale, errs)
 		}
 	}
 
@@ -382,7 +392,7 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 	ctx.Data["IsRepresentableAsText"] = isRepresentableAsText
 	ctx.Data["IsDisplayingSource"] = isDisplayingSource
 	ctx.Data["IsDisplayingRendered"] = isDisplayingRendered
-	ctx.Data["IsExecutable"] = entry.IsExecutable()
+	ctx.Data["IsExecutable"] = file.IsExecutable()
 
 	isTextSource := fInfo.isTextFile || isDisplayingSource
 	ctx.Data["IsTextSource"] = isTextSource
@@ -431,16 +441,16 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 		rd := charset.ToUTF8WithFallbackReader(io.MultiReader(bytes.NewReader(buf), dataRc), charset.ConvertOpts{})
 
 		shouldRenderSource := ctx.FormString("display") == "source"
-		readmeExist := util.IsReadmeFileName(blob.Name())
+		readmeExist := util.IsReadmeFileName(name)
 		ctx.Data["ReadmeExist"] = readmeExist
 
-		markupType := markup.Type(blob.Name())
+		markupType := markup.Type(name)
 		// If the markup is detected by custom markup renderer it should not be reset later on
 		// to not pass it down to the render context.
 		detected := false
 		if markupType == "" {
 			detected = true
-			markupType = markup.DetectRendererType(blob.Name(), bytes.NewReader(buf))
+			markupType = markup.DetectRendererType(name, bytes.NewReader(buf))
 		}
 		if markupType != "" {
 			ctx.Data["HasSourceRenderedToggle"] = true
@@ -497,12 +507,7 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 			}
 			ctx.Data["NumLinesSet"] = true
 
-			language, err := files_service.TryGetContentLanguage(ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath)
-			if err != nil {
-				log.Error("Unable to get file language for %-v:%s. Error: %v", ctx.Repo.Repository, ctx.Repo.TreePath, err)
-			}
-
-			fileContent, lexerName, err := highlight.File(blob.Name(), language, buf)
+			fileContent, lexerName, err := highlight.File(name, file.Language, buf)
 			ctx.Data["LexerName"] = lexerName
 			if err != nil {
 				log.Error("highlight.File failed, fallback to plain text: %v", err)
@@ -517,7 +522,7 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 			ctx.Data["EscapeStatus"] = status
 			ctx.Data["FileContent"] = fileContent
 			ctx.Data["LineEscapeStatus"] = statuses
-			ctx.Data["IsCitationFile"] = git.IsCitationFile(entry.Name())
+			ctx.Data["IsCitationFile"] = git.IsCitationFile(name)
 		}
 		if !fInfo.isLFSFile {
 			if ctx.Repo.CanEnableEditor(ctx, ctx.Doer) {
@@ -564,7 +569,7 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 			break
 		}
 
-		if markupType := markup.Type(blob.Name()); markupType != "" {
+		if markupType := markup.Type(name); markupType != "" {
 			rd := io.MultiReader(bytes.NewReader(buf), dataRc)
 			ctx.Data["IsMarkup"] = true
 			ctx.Data["MarkupType"] = markupType
@@ -586,15 +591,8 @@ func renderFile(ctx *context.Context, entry *git.TreeEntry) {
 		}
 	}
 
-	if ctx.Repo.GitRepo != nil {
-		attrs, err := ctx.Repo.GitRepo.GitAttributes(ctx.Repo.CommitID, ctx.Repo.TreePath, "linguist-vendored", "linguist-generated")
-		if err != nil {
-			log.Error("GitAttributes(%s, %s) failed: %v", ctx.Repo.CommitID, ctx.Repo.TreePath, err)
-		} else {
-			ctx.Data["IsVendored"] = attrs["linguist-vendored"].Bool().ValueOrZeroValue()
-			ctx.Data["IsGenerated"] = attrs["linguist-generated"].Bool().ValueOrZeroValue()
-		}
-	}
+	ctx.Data["IsVendored"] = file.Vendored
+	ctx.Data["IsGenerated"] = file.Generated
 
 	if fInfo.st.IsImage() && !fInfo.st.IsSvgImage() {
 		img, _, err := image.DecodeConfig(bytes.NewReader(buf))
@@ -995,12 +993,7 @@ func renderHomeCode(ctx *context.Context) {
 	case git.ViewTree:
 		renderDirectory(ctx, view)
 	default:
-		entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
-		if err != nil {
-			HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
-			return
-		}
-		renderFile(ctx, entry)
+		renderFile(ctx, view)
 	}
 	if ctx.Written() {
 		return
