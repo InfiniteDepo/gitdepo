@@ -11,11 +11,9 @@ import (
 	"io"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/typesniffer"
 	"forgejo.org/routers/common"
@@ -76,7 +74,7 @@ func treePathParam(ctx *context.APIContext) string {
 // openPath resolves the commit `at` names (the default branch by default) and reads the path there with one
 // operation (files_service.OpenTree): the entries of a folder, or the entry of anything else with the content of a
 // file, which the caller closes. ok false is answered.
-func openPath(ctx *context.APIContext, treePath string, recursive, filesOnly bool, skip, limit int) (commit *git.Commit, list *git.TreeList, content io.ReadCloser, rev string, ok bool) {
+func openPath(ctx *context.APIContext, treePath string, filesOnly, dirsFirst bool, skip, limit int) (commit *git.Commit, list *git.TreeList, content io.ReadCloser, rev string, ok bool) {
 	rev = ctx.FormString("at")
 	if rev == "" {
 		rev = ctx.Repo().Repository.DefaultBranch
@@ -86,7 +84,7 @@ func openPath(ctx *context.APIContext, treePath string, recursive, filesOnly boo
 	}
 	var err error = git.ErrNotExist{}
 	if len(treePath) <= maxPathLen && !hasControl(treePath) {
-		list, content, err = files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), treePath, recursive, filesOnly, skip, limit)
+		list, content, err = files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), treePath, false, filesOnly, dirsFirst, skip, limit)
 	}
 	if git.IsErrNotExist(err) {
 		writeNotFound(ctx, exNoSuchPath, fmt.Sprintf("The path \"%s\" does not exist at revision \"%s\"", treePath, rev))
@@ -126,11 +124,9 @@ type fileLines struct {
 // only the size.
 func Browse(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
-	limit := gitpod.MaxTreeEntries // the whole folder: it is sorted before a page of it is taken
-	if ctx.FormBool("type") || ctx.FormBool("size") {
-		limit = 1
-	}
-	commit, list, content, rev, ok := openPath(ctx, treePath, false, false, 0, limit)
+	// of a folder, the page of its entries with directories first, as Bitbucket lists them
+	dirStart, dirLimit := pageParamsWith(ctx, defaultChildren, maxChildren)
+	_, list, content, rev, ok := openPath(ctx, treePath, false, true, dirStart, dirLimit+1)
 	if !ok {
 		return
 	}
@@ -151,7 +147,19 @@ func Browse(ctx *context.APIContext) {
 		return
 	}
 	if entry == nil {
-		browseDirectory(ctx, commit, list, treePath, rev)
+		children := []*child{}
+		for _, e := range list.Entries {
+			c := &child{Path: toPath(e.Path), ContentID: e.ID, Type: entryType(&e)}
+			if c.Type == "FILE" {
+				c.Size = &e.Size
+			}
+			children = append(children, c)
+		}
+		ctx.JSON(http.StatusOK, map[string]any{
+			"path":     toPath(treePath),
+			"revision": rev,
+			"children": newPage(children, dirStart, dirLimit),
+		})
 		return
 	}
 	start, limit := pageParamsWith(ctx, maxSourceLines, maxSourceLines)
@@ -221,50 +229,11 @@ func readLines(r io.Reader, start, n, budget int) (out []line, more bool, err er
 	}
 }
 
-func browseDirectory(ctx *context.APIContext, commit *git.Commit, list *git.TreeList, treePath, rev string) {
-	entries := list.Entries
-	for len(entries) < list.Total { // a folder of more entries than one operation returns
-		more, _, err := files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), treePath, false, false, len(entries), gitpod.MaxTreeEntries)
-		if err == nil && len(more.Entries) == 0 {
-			err = errors.New("the folder has fewer entries than it said")
-		}
-		if err != nil {
-			serverError(ctx, "OpenTree", err)
-			return
-		}
-		entries = append(entries, more.Entries...)
-	}
-	slices.SortFunc(entries, func(a, b git.TreeListEntry) int { // directories first, as Bitbucket lists them
-		if aDir, bDir := entryType(&a) != "FILE", entryType(&b) != "FILE"; aDir != bDir {
-			if aDir {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Path, b.Path)
-	})
-	start, limit := pageParamsWith(ctx, defaultChildren, maxChildren)
-	start = min(start, len(entries))
-	children := []*child{}
-	for _, e := range entries[start : start+min(limit+1, len(entries)-start)] {
-		c := &child{Path: toPath(e.Path), ContentID: e.ID, Type: entryType(&e)}
-		if c.Type == "FILE" {
-			c.Size = &e.Size
-		}
-		children = append(children, c)
-	}
-	ctx.JSON(http.StatusOK, map[string]any{
-		"path":     toPath(treePath),
-		"revision": rev,
-		"children": newPage(children, start, limit),
-	})
-}
-
 // ListFiles lists the paths of the files under a directory (the root by default), relative to it.
 func ListFiles(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
 	start, limit := pageParams(ctx)
-	_, list, content, rev, ok := openPath(ctx, treePath, false, true, start, limit+1)
+	_, list, content, rev, ok := openPath(ctx, treePath, true, false, start, limit+1)
 	if !ok {
 		return
 	}

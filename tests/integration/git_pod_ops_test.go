@@ -623,6 +623,11 @@ func TestGitPodOps(t *testing.T) {
 				for _, link := range []string{
 					"/browse?at=" + files,
 					"/browse/pages?at=" + files + "&limit=2&start=1",
+					"/browse?limit=3",
+					"/browse?limit=3&start=3",
+					"/browse?limit=1000&start=2",
+					"/browse?start=9223372036854775807",
+					"/browse/big.txt?at=" + files + "&start=9223372036854775807",
 					"/browse/pages?type=true",
 					"/browse/big.txt?at=" + files + "&type=true",
 					"/browse/big.txt?at=" + files + "&size=true",
@@ -670,6 +675,8 @@ func TestGitPodOps(t *testing.T) {
 					takeOps()
 				}
 				assert.Contains(t, rest("/browse/pages?at="+files), `"toString":"one"`)
+				root := rest("/browse")
+				assert.Less(t, strings.Index(root, `"toString":"pages"`), strings.Index(root, `"toString":"CITATION.cff"`), "directories first")
 				assert.Contains(t, rest("/files/pages?at="+files), `"one/two/x.txt"`)
 				takeOps()
 

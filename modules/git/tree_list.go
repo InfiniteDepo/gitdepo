@@ -9,6 +9,7 @@ import (
 	"encoding/gob"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -30,10 +31,11 @@ type TreeListEntry struct {
 
 // GetTreeList returns limit entries, after the first skip, of the tree with the ID id (of a tree, or of a commit
 // for its tree), with those of its folders when recursive. With filesOnly the entries are only the paths of the
-// files below the tree, at any depth, and Total isn't counted: the list ends where it has enough. With a treePath
+// files below the tree, at any depth, and Total isn't counted: the list ends where it has enough. With dirsFirst
+// the entries are in the order of Entries.Sort (folders and submodules, then files, each by name) instead of git's. With a treePath
 // it is the tree at that path in the commit id, or, when the path isn't a folder, only its Entry. It is ErrNotExist
 // when there is no such tree or path.
-func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly bool, skip, limit int) (*TreeList, error) {
+func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly, dirsFirst bool, skip, limit int) (*TreeList, error) {
 	tree, err := repo.GetTree(id)
 	if err != nil || tree == nil {
 		return nil, ErrNotExist{ID: id}
@@ -65,6 +67,10 @@ func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly bo
 	}
 	if err != nil {
 		return nil, err
+	}
+	if dirsFirst {
+		entries = slices.Clone(entries) // the tree keeps its own
+		entries.Sort()
 	}
 	list := &TreeList{ID: treeID.String(), Total: len(entries)}
 	start := min(max(skip, 0), len(entries))
@@ -101,8 +107,8 @@ func (repo *Repository) filePaths(treeID string, skip, limit int) ([]TreeListEnt
 
 // WriteTreeList writes GetTreeList's result to w, for ReadTreeList, and after it the content of an Entry that is a
 // file or a symbolic link.
-func (repo *Repository) WriteTreeList(id, treePath string, recursive, filesOnly bool, skip, limit int, w io.Writer) error {
-	list, err := repo.GetTreeList(id, treePath, recursive, filesOnly, skip, limit)
+func (repo *Repository) WriteTreeList(id, treePath string, recursive, filesOnly, dirsFirst bool, skip, limit int, w io.Writer) error {
+	list, err := repo.GetTreeList(id, treePath, recursive, filesOnly, dirsFirst, skip, limit)
 	if err != nil {
 		return err
 	}

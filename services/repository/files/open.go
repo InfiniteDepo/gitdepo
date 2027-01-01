@@ -242,13 +242,14 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 }
 
 // OpenTree returns limit entries, after the first skip, of the folder treePath ("" for the root) in the commit commitID
-// (a full ID), with those of its folders when recursive and without the folders themselves when filesOnly; see
+// (a full ID), with those of its folders when recursive, only the paths of the files below it when filesOnly and
+// folders first when dirsFirst; see
 // git.Repository.GetTreeList. For a path that isn't a folder it returns only the Entry, and the content of a file or
 // a symbolic link, which the caller closes. It is git.ErrNotExist when the commit has no such path. The caller has
 // checked permissions. For a repository on a routed share its Git pod reads it with one operation; a pod that fails
 // midway makes the main instance read the rest, or all of it, itself.
-func OpenTree(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string, recursive, filesOnly bool, skip, limit int) (*git.TreeList, io.ReadCloser, error) {
-	op := gitpod.Op{Name: gitpod.OpTree, Commit: commitID, Path: treePath, Full: recursive, Files: filesOnly, Skip: skip, Limit: limit}
+func OpenTree(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string, recursive, filesOnly, dirsFirst bool, skip, limit int) (*git.TreeList, io.ReadCloser, error) {
+	op := gitpod.Op{Name: gitpod.OpTree, Commit: commitID, Path: treePath, Full: recursive, Files: filesOnly, Sorted: dirsFirst, Skip: skip, Limit: limit}
 	body := runFileOp(ctx, repo, gitRepo, op)
 	list, err := git.ReadTreeList(body.r)
 	if err != nil && !git.IsErrNotExist(err) && ctx.Err() == nil && gitpod.Routed(repo.StorageShare) && op.Valid() {
@@ -364,7 +365,7 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 			case gitpod.OpView:
 				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
 			case gitpod.OpTree:
-				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Skip, op.Limit, w)
+				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 			}
 			return gitRepo.WriteFile(op.Commit, op.Path, w)
 		}))

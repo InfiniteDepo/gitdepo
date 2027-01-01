@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -345,7 +346,7 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	repo, head := newViewRepo(t)
 	read := func(id string, recursive bool, skip, limit int) *TreeList {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteTreeList(id, "", recursive, false, skip, limit, &out))
+		require.NoError(t, repo.WriteTreeList(id, "", recursive, false, false, skip, limit, &out))
 		list, err := ReadTreeList(&out)
 		require.NoError(t, err)
 		return list
@@ -379,13 +380,13 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	assert.Contains(t, paths, "only/one/folder/deep.txt")
 	assert.Contains(t, paths, "latin/caf\xe9.txt")
 
-	_, err = repo.GetTreeList(strings.Repeat("f", 40), "", false, false, 0, 1)
+	_, err = repo.GetTreeList(strings.Repeat("f", 40), "", false, false, false, 0, 1)
 	assert.True(t, IsErrNotExist(err), "%v", err)
 
 	// a path in the commit: a folder's entries, or what the path is and the content of a file
 	open := func(treePath string, recursive, filesOnly bool, skip, limit int) (*TreeList, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteTreeList(head, treePath, recursive, filesOnly, skip, limit, &out))
+		require.NoError(t, repo.WriteTreeList(head, treePath, recursive, filesOnly, false, skip, limit, &out))
 		r := bufio.NewReader(&out)
 		list, err := ReadTreeList(r)
 		require.NoError(t, err)
@@ -416,6 +417,26 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	page, _ = open("", false, true, 2, 3)
 	assert.Equal(t, files.Entries[2:5], page.Entries)
 
+	// folders and the submodule first, as Entries.Sort has them, and pages of that order
+	sorted := slices.Clone(entries)
+	sorted.Sort()
+	var want []TreeListEntry
+	for _, e := range sorted {
+		want = append(want, TreeListEntry{Path: e.Name(), Mode: e.Mode(), ID: e.ID.String(), Size: e.Size()})
+	}
+	require.Equal(t, EntryModeCommit, want[3].Mode, "%+v", want)
+	require.Equal(t, EntryModeBlob, want[6].Mode)
+	for _, page := range [][2]int{{0, 100}, {0, 3}, {3, 4}, {len(want) - 1, 5}, {len(want), 5}, {math.MaxInt, math.MaxInt}} {
+		got, err := repo.GetTreeList(head, "", false, false, true, page[0], page[1])
+		require.NoError(t, err)
+		start := min(page[0], len(want))
+		assert.Equal(t, want[start:start+min(page[1], len(want)-start)], append([]TreeListEntry{}, got.Entries...), "%v", page)
+		assert.Equal(t, len(want), got.Total)
+	}
+	inGitOrder, err := tree.ListEntries()
+	require.NoError(t, err)
+	assert.Equal(t, entries, inGitOrder, "the tree's own list keeps its order")
+
 	file, content := open("file9.txt", false, false, 0, 1)
 	assert.Equal(t, "nine again\n", content)
 	assert.Equal(t, &TreeList{Entry: &TreeListEntry{Path: "file9.txt", Mode: EntryModeBlob, ID: file.Entry.ID, Size: 11}}, file)
@@ -425,9 +446,9 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	module, content := open("module", false, false, 0, 1)
 	assert.Empty(t, content)
 	assert.Equal(t, EntryModeCommit, module.Entry.Mode)
-	_, err = repo.GetTreeList(head, "none", false, false, 0, 1)
+	_, err = repo.GetTreeList(head, "none", false, false, false, 0, 1)
 	assert.True(t, IsErrNotExist(err), "%v", err)
-	_, err = repo.GetTreeList(head, "file9.txt/x", false, false, 0, 1)
+	_, err = repo.GetTreeList(head, "file9.txt/x", false, false, false, 0, 1)
 	assert.True(t, IsErrNotExist(err), "%v", err)
 
 	blob, err := tree.GetBlobByPath("file9.txt")

@@ -265,7 +265,7 @@ func countLines(ctx *context.APIContext, rev, path string, atMost int64) (int64,
 	if err != nil {
 		return 0, err
 	}
-	list, r, err := files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), path, false, false, 0, 1)
+	list, r, err := files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), path, false, false, false, 0, 1)
 	if git.IsErrNotExist(err) {
 		return 0, nil
 	} else if err != nil {
