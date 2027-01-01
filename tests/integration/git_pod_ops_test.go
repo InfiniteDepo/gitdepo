@@ -613,6 +613,82 @@ func TestGitPodOps(t *testing.T) {
 				assert.Contains(t, api("/contents/link?ref="+files), `"target":"pages/one"`)
 			})
 
+			t.Run("Bitbucket browse API", func(t *testing.T) {
+				base := "/rest/api/1.0/projects/" + org3.Name + "~opspod/repos/api"
+				rest := func(link string) string {
+					resp := MakeRequest(t, NewRequest(t, "GET", base+link).AddTokenAuth(token), NoExpectedStatus)
+					return fmt.Sprintf("%d %s", resp.Code, resp.Body.String())
+				}
+				takeOps()
+				for _, link := range []string{
+					"/browse?at=" + files,
+					"/browse/pages?at=" + files + "&limit=2&start=1",
+					"/browse?limit=3",
+					"/browse?limit=3&start=3",
+					"/browse?limit=1000&start=2",
+					"/browse?start=9223372036854775807",
+					"/browse/big.txt?at=" + files + "&start=9223372036854775807",
+					"/browse/pages?type=true",
+					"/browse/big.txt?at=" + files + "&type=true",
+					"/browse/big.txt?at=" + files + "&size=true",
+					"/browse/big.txt?at=" + files + "&limit=3&start=2",
+					"/browse/big.txt?at=" + files,
+					"/browse/image.png?at=" + files,
+					"/browse/link?at=" + files,
+					"/browse/pages/--output=x",
+					"/browse/none.txt",
+					"/browse/pages/README.md/x",
+					"/files?at=" + files,
+					"/files/pages?limit=2&start=1",
+					"/files/big.txt?at=" + files,
+					"/raw/big.txt?at=" + files,
+					"/raw/pages/--output=x",
+					"/raw/pages",
+				} {
+					noCache()
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := rest(link)
+					restore()
+					require.Empty(t, takeOps())
+					if !strings.Contains(link, "none") && !strings.HasSuffix(link, "/x") && link != "/raw/pages" && !strings.HasPrefix(link, "/files/big.txt") {
+						require.True(t, strings.HasPrefix(want, "200 "), "%s: %s", link, want)
+					}
+
+					assert.Equal(t, want, rest(link), link)
+					assert.Equal(t, []string{"tree "}, takeOps(), "one call to the pod: %s", link)
+
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					assert.Equal(t, want, rest(link), "pod down: %s", link)
+					restore()
+					for _, after := range []int{1, 20, 600, 100000} {
+						restore = dying(after)
+						assert.Equal(t, want, rest(link), "pod dies after %d bytes: %s", after, link)
+						restore()
+					}
+					older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						http.Error(w, "bad request", http.StatusBadRequest)
+					}))
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return older.URL })
+					assert.Equal(t, want, rest(link), "pod of an older version: %s", link)
+					restore()
+					older.Close()
+					takeOps()
+				}
+				assert.Contains(t, rest("/browse/pages?at="+files), `"toString":"one"`)
+				root := rest("/browse")
+				assert.Less(t, strings.Index(root, `"toString":"pages"`), strings.Index(root, `"toString":"CITATION.cff"`), "directories first")
+				assert.Contains(t, rest("/files/pages?at="+files), `"one/two/x.txt"`)
+				takeOps()
+
+				// without a right to the code, nothing is asked of the pod
+				MakeRequest(t, NewRequest(t, "GET", base+"/browse"), http.StatusNotFound)
+				reader := getTokenForLoggedInUser(t, loginUser(t, "user5"), auth_model.AccessTokenScopeReadRepository)
+				for _, link := range []string{"/browse", "/files", "/raw/pages/--output=x"} {
+					MakeRequest(t, NewRequest(t, "GET", base+link).AddTokenAuth(reader), http.StatusForbidden) // a member who reads only the issues
+				}
+				assert.Empty(t, takeOps())
+			})
+
 			t.Run("permissions before the pod and the cache", func(t *testing.T) {
 				get("/src/branch/main/pages") // in the cache
 				takeOps()

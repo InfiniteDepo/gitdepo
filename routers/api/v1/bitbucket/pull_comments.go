@@ -20,6 +20,7 @@ import (
 	"forgejo.org/services/context"
 	issue_service "forgejo.org/services/issue"
 	pull_service "forgejo.org/services/pull"
+	files_service "forgejo.org/services/repository/files"
 
 	"xorm.io/builder"
 )
@@ -264,20 +265,19 @@ func countLines(ctx *context.APIContext, rev, path string, atMost int64) (int64,
 	if err != nil {
 		return 0, err
 	}
-	entry, err := commit.GetTreeEntryByPath(path)
+	list, r, err := files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), path, false, false, false, 0, 1)
 	if git.IsErrNotExist(err) {
 		return 0, nil
 	} else if err != nil {
 		return 0, err
 	}
-	if !entry.IsRegular() && !entry.IsExecutable() {
+	if r == nil {
 		return 0, nil
 	}
-	r, err := entry.Blob().DataAsync()
-	if err != nil {
-		return 0, err
-	}
 	defer r.Close()
+	if list.Entry.Mode != git.EntryModeBlob && list.Entry.Mode != git.EntryModeExec {
+		return 0, nil
+	}
 	var count int64
 	var last byte
 	buf := make([]byte, 32<<10)

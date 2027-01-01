@@ -88,24 +88,20 @@ modules/setting.loadRepositoryFrom	6	keep	reads the setting
 routers.InitWebInstalled	2	keep	sets up git itself, opens no repository
 routers/api/v1/admin.AdoptRepository	1	#819
 routers/api/v1/admin.DeleteUnadoptedRepository	1	#819
-routers/api/v1/bitbucket.Browse	3	#798
 routers/api/v1/bitbucket.EditFile	1	#817
 routers/api/v1/bitbucket.GetDefaultBranch	1	#812
-routers/api/v1/bitbucket.ListFiles	2	#798
-routers/api/v1/bitbucket.browseDirectory	3	#798
 routers/api/v1/bitbucket.checkAnchor	3	#814
-routers/api/v1/bitbucket.countLines	3	#798
+routers/api/v1/bitbucket.countLines	1	#812	finds the commit of a revision
 routers/api/v1/bitbucket.getBranchCommit	1	#812
 routers/api/v1/bitbucket.getCommit	1	#812
 routers/api/v1/bitbucket.listChanges	2	#813
 routers/api/v1/bitbucket.listCommits	3	#812
 routers/api/v1/bitbucket.mergeBase	3	#814
-routers/api/v1/bitbucket.pathAt	1	#798
 routers/api/v1/bitbucket.pullHead	2	#814
 routers/api/v1/bitbucket.refCommit	1	#812
-routers/api/v1/bitbucket.streamGit	1	#798
+routers/api/v1/bitbucket.streamGit	1	#813	only the diffs use it
 routers/api/v1/bitbucket.tagRefs	3	#812
-routers/api/v1/bitbucket.treeEntry	1	#798
+routers/api/v1/bitbucket.treeEntry	1	#817	only the file edit uses it
 routers/api/v1/bitbucket.writeDiff	2	#813
 routers/api/v1/misc.SigningKey	1	#801
 routers/api/v1/repo.ApplyPullEdit	1	#801
@@ -603,6 +599,7 @@ services/repository/files.CreateOrUpdateFile	1	#817
 services/repository/files.GetFileCommitResponse	1	#798
 services/repository/files.GetTreeBySHA	1	#798
 services/repository/files.OpenFile	2	#804
+services/repository/files.OpenTree	1	#804	the rest of a file whose pod failed midway
 services/repository/files.RevertPullRequest	1	#801
 services/repository/files.TemporaryUploadRepository.AddObjectToIndex	2	#817
 services/repository/files.TemporaryUploadRepository.Clone	4	#817

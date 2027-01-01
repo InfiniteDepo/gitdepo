@@ -6,7 +6,6 @@ package bitbucket
 import (
 	"bufio"
 	"bytes"
-	gocontext "context"
 	"errors"
 	"fmt"
 	"io"
@@ -15,8 +14,11 @@ import (
 	"strings"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/httpcache"
+	"forgejo.org/modules/typesniffer"
 	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 )
 
 const exNoSuchPath = "com.atlassian.bitbucket.content.NoSuchPathException"
@@ -54,11 +56,11 @@ func toPath(p string) *Path {
 	return out
 }
 
-func entryType(e *git.TreeEntry) string {
+func entryType(e *git.TreeListEntry) string {
 	switch {
-	case e.IsDir():
+	case e == nil || e.Mode == git.EntryModeTree:
 		return "DIRECTORY"
-	case e.IsSubmodule():
+	case e.Mode == git.EntryModeCommit:
 		return "SUBMODULE"
 	}
 	return "FILE"
@@ -69,31 +71,29 @@ func treePathParam(ctx *context.APIContext) string {
 	return strings.TrimPrefix(path.Clean("/"+ctx.Params("*")), "/")
 }
 
-// pathAt resolves the commit `at` names (the default branch by default) and the tree entry of the path; root is true
-// for the repository's root directory (entry nil). ok false is answered.
-func pathAt(ctx *context.APIContext, treePath string) (commit *git.Commit, entry *git.TreeEntry, rev string, ok bool) {
+// openPath resolves the commit `at` names (the default branch by default) and reads the path there with one
+// operation (files_service.OpenTree): the entries of a folder, or the entry of anything else with the content of a
+// file, which the caller closes. ok false is answered.
+func openPath(ctx *context.APIContext, treePath string, filesOnly, dirsFirst bool, skip, limit int) (commit *git.Commit, list *git.TreeList, content io.ReadCloser, rev string, ok bool) {
 	rev = ctx.FormString("at")
 	if rev == "" {
 		rev = ctx.Repo().Repository.DefaultBranch
 	}
 	if commit, ok = getCommit(ctx, rev); !ok {
-		return nil, nil, "", false
-	}
-	if treePath == "" {
-		return commit, nil, rev, true
+		return nil, nil, nil, "", false
 	}
 	var err error = git.ErrNotExist{}
 	if len(treePath) <= maxPathLen && !hasControl(treePath) {
-		entry, err = commit.GetTreeEntryByPath(treePath)
+		list, content, err = files_service.OpenTree(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), treePath, false, filesOnly, dirsFirst, skip, limit)
 	}
 	if git.IsErrNotExist(err) {
 		writeNotFound(ctx, exNoSuchPath, fmt.Sprintf("The path \"%s\" does not exist at revision \"%s\"", treePath, rev))
-		return nil, nil, "", false
+		return nil, nil, nil, "", false
 	} else if err != nil {
-		serverError(ctx, "GetTreeEntryByPath", err)
-		return nil, nil, "", false
+		serverError(ctx, "OpenTree", err)
+		return nil, nil, nil, "", false
 	}
-	return commit, entry, rev, true
+	return commit, list, content, rev, true
 }
 
 // child is one entry of a directory listing.
@@ -124,54 +124,62 @@ type fileLines struct {
 // only the size.
 func Browse(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
-	commit, entry, rev, ok := pathAt(ctx, treePath)
+	// of a folder, the page of its entries with directories first, as Bitbucket lists them
+	dirStart, dirLimit := pageParamsWith(ctx, defaultChildren, maxChildren)
+	_, list, content, rev, ok := openPath(ctx, treePath, false, true, dirStart, dirLimit+1)
 	if !ok {
 		return
 	}
+	if content != nil {
+		defer content.Close()
+	}
+	entry := list.Entry
 	switch {
 	case ctx.FormBool("type"):
-		typ := "DIRECTORY"
-		if entry != nil {
-			typ = entryType(entry)
-		}
-		ctx.JSON(http.StatusOK, map[string]string{"type": typ})
+		ctx.JSON(http.StatusOK, map[string]string{"type": entryType(entry)})
 		return
 	case ctx.FormBool("size"):
 		var size int64
-		if entry != nil && !entry.IsDir() && !entry.IsSubmodule() {
-			size = entry.Size()
+		if entryType(entry) == "FILE" {
+			size = entry.Size
 		}
 		ctx.JSON(http.StatusOK, map[string]int64{"size": size})
 		return
 	}
-	if entry == nil || entry.IsDir() {
-		browseDirectory(ctx, commit, treePath, rev)
+	if entry == nil {
+		children := []*child{}
+		for _, e := range list.Entries {
+			c := &child{Path: toPath(e.Path), ContentID: e.ID, Type: entryType(&e)}
+			if c.Type == "FILE" {
+				c.Size = &e.Size
+			}
+			children = append(children, c)
+		}
+		ctx.JSON(http.StatusOK, map[string]any{
+			"path":     toPath(treePath),
+			"revision": rev,
+			"children": newPage(children, dirStart, dirLimit),
+		})
 		return
 	}
 	start, limit := pageParamsWith(ctx, maxSourceLines, maxSourceLines)
 	page := fileLines{Lines: []line{}, Start: start, Limit: limit, IsLastPage: true}
-	if entry.IsSubmodule() {
+	if content == nil { // a submodule
 		ctx.JSON(http.StatusOK, page)
 		return
 	}
-	blob := entry.Blob()
-	sniffed, err := blob.GuessContentType()
-	if err != nil {
-		serverError(ctx, "GuessContentType", err)
+	br := bufio.NewReaderSize(content, 32<<10)
+	head, err := br.Peek(1024) // what the type is guessed from
+	if err != nil && !errors.Is(err, io.EOF) {
+		serverError(ctx, "Peek", err)
 		return
 	}
-	if !sniffed.IsText() {
+	if !typesniffer.DetectContentType(head, entry.Path).IsText() {
 		page.Binary = true
 		ctx.JSON(http.StatusOK, page)
 		return
 	}
-	rc, err := blob.DataAsync()
-	if err != nil {
-		serverError(ctx, "DataAsync", err)
-		return
-	}
-	defer rc.Close()
-	lines, more, err := readLines(rc, start, limit, maxPageBytes)
+	lines, more, err := readLines(br, start, limit, maxPageBytes)
 	if err != nil {
 		serverError(ctx, "readLines", err)
 		return
@@ -221,67 +229,24 @@ func readLines(r io.Reader, start, n, budget int) (out []line, more bool, err er
 	}
 }
 
-func browseDirectory(ctx *context.APIContext, commit *git.Commit, treePath, rev string) {
-	tree := &commit.Tree
-	if treePath != "" {
-		var err error
-		if tree, err = commit.SubTree(treePath); err != nil {
-			serverError(ctx, "SubTree", err)
-			return
-		}
-	}
-	entries, err := tree.ListEntries()
-	if err != nil {
-		serverError(ctx, "ListEntries", err)
-		return
-	}
-	entries.Sort() // directories first, as Bitbucket lists them
-	start, limit := pageParamsWith(ctx, defaultChildren, maxChildren)
-	children := []*child{}
-	for _, e := range entries[min(start, len(entries)):min(start+limit+1, len(entries))] {
-		c := &child{Path: toPath(e.Name()), ContentID: e.ID.String(), Type: entryType(e)}
-		if c.Type == "FILE" {
-			size := e.Size()
-			c.Size = &size
-		}
-		children = append(children, c)
-	}
-	ctx.JSON(http.StatusOK, map[string]any{
-		"path":     toPath(treePath),
-		"revision": rev,
-		"children": newPage(children, start, limit),
-	})
-}
-
 // ListFiles lists the paths of the files under a directory (the root by default), relative to it.
 func ListFiles(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
-	commit, entry, rev, ok := pathAt(ctx, treePath)
+	start, limit := pageParams(ctx)
+	_, list, content, rev, ok := openPath(ctx, treePath, true, false, start, limit+1)
 	if !ok {
 		return
 	}
-	if entry != nil && !entry.IsDir() {
+	if list.Entry != nil {
+		if content != nil {
+			content.Close()
+		}
 		writeNotFound(ctx, exNoSuchPath, fmt.Sprintf("The path \"%s\" is not a directory at revision \"%s\"", treePath, rev))
 		return
 	}
-	start, limit := pageParams(ctx)
-	out := streamGit(ctx, ctx.Repo().GitRepo.Path, func(c gocontext.Context) *git.Command {
-		return git.NewCommand(c, "ls-tree", "-r", "-z", "--name-only").AddDynamicArguments(commit.ID.String() + ":" + treePath)
-	})
-	defer out.Close()
-	br := bufio.NewReader(out)
 	files := []string{}
-	for i := 0; len(files) <= limit; i++ {
-		name, err := br.ReadString(0)
-		if errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			serverError(ctx, "ls-tree", err)
-			return
-		}
-		if i >= start {
-			files = append(files, strings.TrimSuffix(name, "\x00"))
-		}
+	for _, e := range list.Entries {
+		files = append(files, e.Path)
 	}
 	ctx.JSON(http.StatusOK, newPage(files, start, limit))
 }
@@ -289,16 +254,17 @@ func ListFiles(ctx *context.APIContext) {
 // Raw answers a file's content, as the native raw endpoint does.
 func Raw(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
-	commit, entry, rev, ok := pathAt(ctx, treePath)
+	commit, list, content, rev, ok := openPath(ctx, treePath, false, false, 0, 1)
 	if !ok {
 		return
 	}
-	if entry == nil || entry.IsDir() || entry.IsSubmodule() {
+	if content == nil {
 		writeNotFound(ctx, exNoSuchPath, fmt.Sprintf("The path \"%s\" is not a file at revision \"%s\"", treePath, rev))
 		return
 	}
+	defer content.Close()
 	defer common.RecordDownload(ctx.Base, ctx.Repo().Repository, "raw", treePath)
-	if err := common.ServeBlob(ctx.Base, treePath, entry.Blob(), &commit.Committer.When); err != nil {
-		serverError(ctx, "ServeBlob", err)
+	if !httpcache.HandleGenericETagTimeCache(ctx.Req, ctx.Resp, `"`+list.Entry.ID+`"`, &commit.Committer.When) {
+		common.ServeContentByReader(ctx.Base, treePath, list.Entry.Size, content)
 	}
 }

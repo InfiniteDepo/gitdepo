@@ -241,6 +241,36 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	return v, nil
 }
 
+// OpenTree returns limit entries, after the first skip, of the folder treePath ("" for the root) in the commit commitID
+// (a full ID), with those of its folders when recursive, only the paths of the files below it when filesOnly and
+// folders first when dirsFirst; see
+// git.Repository.GetTreeList. For a path that isn't a folder it returns only the Entry, and the content of a file or
+// a symbolic link, which the caller closes. It is git.ErrNotExist when the commit has no such path. The caller has
+// checked permissions. For a repository on a routed share its Git pod reads it with one operation; a pod that fails
+// midway makes the main instance read the rest, or all of it, itself.
+func OpenTree(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string, recursive, filesOnly, dirsFirst bool, skip, limit int) (*git.TreeList, io.ReadCloser, error) {
+	op := gitpod.Op{Name: gitpod.OpTree, Commit: commitID, Path: treePath, Full: recursive, Files: filesOnly, Sorted: dirsFirst, Skip: skip, Limit: limit}
+	body := runFileOp(ctx, repo, gitRepo, op)
+	list, err := git.ReadTreeList(body.r)
+	if err != nil && !git.IsErrNotExist(err) && ctx.Err() == nil && gitpod.Routed(repo.StorageShare) && op.Valid() {
+		log.Error("The tree of %s in %-v is read here, its Git pod failed: %v", treePath, repo, err)
+		_ = body.Close()
+		body = startFileOp(ctx, repo, gitRepo, op, false)
+		list, err = git.ReadTreeList(body.r)
+	}
+	if err != nil || list.Entry == nil || list.Entry.Mode == git.EntryModeCommit {
+		_ = body.Close()
+		return list, nil, err
+	}
+	return list, &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) {
+		blob, err := gitRepo.GetBlob(list.Entry.ID)
+		if err != nil {
+			return nil, err
+		}
+		return blob.DataAsync()
+	}}, nil
+}
+
 // resumedReader reads the output of a Git pod and, when that breaks off, the rest from the main instance's own
 // repository: the same bytes, since both read one blob.
 type resumedReader struct {
@@ -335,7 +365,7 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 			case gitpod.OpView:
 				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
 			case gitpod.OpTree:
-				return gitRepo.WriteTreeList(op.Commit, op.Full, op.Skip, op.Limit, w)
+				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 			}
 			return gitRepo.WriteFile(op.Commit, op.Path, w)
 		}))
