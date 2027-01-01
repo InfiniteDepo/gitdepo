@@ -18,6 +18,7 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/queue"
 	api "forgejo.org/modules/structs"
 	pull_service "forgejo.org/services/pull"
 
@@ -192,6 +193,9 @@ func TestReviewLabelsHardening(t *testing.T) {
 			pr, err := issues_model.GetPullRequestByIndex(db.DefaultContext, repo.ID, 1)
 			require.NoError(t, err)
 			count := func() int64 {
+				// a vote queues the pull request for the issue indexer, which reads it with about 20 queries in the
+				// background: sometimes twice, so two readings in a row could both include them
+				require.NoError(t, queue.GetManager().FlushAll(t.Context(), 10*time.Second))
 				var n int64
 				for range 5 { // a stray query of another goroutine can land in one reading
 					a := countQueries(t, func() {
