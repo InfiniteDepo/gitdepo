@@ -34,6 +34,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -920,6 +921,72 @@ func TestGitPodOps(t *testing.T) {
 			}).AddTokenAuth(writeToken), http.StatusOK)
 			resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo), http.StatusOK)
 			assert.NotContains(t, resp.Body.String(), "funding-modal")
+
+			// paths that are no files where a settings file is looked for: a folder, a submodule, a symbolic link. No
+			// page fails on them, and the pod answers as the main instance does.
+			for name, mode := range map[string]string{"odd-folders": "folder", "odd-modules": "160000", "odd-links": "120000"} {
+				odd, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: name, Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID, IsPrivate: true})
+				require.NoError(t, err)
+				index := filepath.Join(t.TempDir(), "index")
+				plumb := func(stdin string, args ...string) string {
+					cmd := exec.Command("git", args...)
+					cmd.Dir = odd.RepoPath()
+					cmd.Stdin = strings.NewReader(stdin)
+					cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
+						"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+					out, err := cmd.Output()
+					require.NoError(t, err, args)
+					return strings.TrimSpace(string(out))
+				}
+				parent := plumb("", "rev-parse", "refs/heads/main")
+				plumb("", "read-tree", parent)
+				plumb("", "update-index", "--add", "--cacheinfo", "100644,"+plumb("package tabs\n", "hash-object", "-w", "--stdin")+",tabs.go")
+				for _, settingsFile := range []string{
+					"FUNDING.yml", ".editorconfig", ".forgejo/ISSUE_TEMPLATE/config.yaml", ".forgejo/ISSUE_TEMPLATE/odd.md",
+					".forgejo/ISSUE_TEMPLATE/odd.yaml", "ISSUE_TEMPLATE.md", "PULL_REQUEST_TEMPLATE.md",
+				} {
+					switch mode {
+					case "folder":
+						plumb("", "update-index", "--add", "--cacheinfo", "100644,"+plumb("in a folder\n", "hash-object", "-w", "--stdin")+","+settingsFile+"/x.txt")
+					case "160000":
+						plumb("", "update-index", "--add", "--cacheinfo", mode+","+parent+","+settingsFile)
+					default:
+						plumb("", "update-index", "--add", "--cacheinfo", mode+","+plumb("tabs.go", "hash-object", "-w", "--stdin")+","+settingsFile)
+					}
+				}
+				plumb("", "update-ref", "refs/heads/main", plumb("odd\n", "commit-tree", plumb("", "write-tree"), "-p", parent))
+				_, err = repo_module.SyncRepoBranches(ctx, odd.ID, user2.ID)
+				require.NoError(t, err)
+
+				oddWeb, oddAPI := "/"+org3.Name+"/opspod/"+name, "/api/v1/repos/"+org3.Name+"/opspod/"+name+"/-"
+				takeOps()
+				for _, link := range []string{
+					oddWeb, oddWeb + "/src/branch/main/tabs.go", oddWeb + "/issues", oddWeb + "/issues/new/choose", oddWeb + "/issues/new",
+					oddWeb + "/issues/new?template=" + template + "odd.md", oddWeb + "/issues/new?template=" + template + "odd.yaml",
+					oddWeb + "/compare/main...main", oddWeb + "/compare/main...main?template=FUNDING.yml",
+					oddAPI + "/issue_templates", oddAPI + "/issue_config", oddAPI + "/issue_config/validate", oddAPI + "/editorconfig/tabs.go",
+				} {
+					noCache()
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					require.Empty(t, takeOps())
+					// a link's content is its target, which is no .editorconfig: the API answers 500 for one that can't
+					// be parsed, as it did before
+					if mode != "120000" || !strings.HasSuffix(link, "/editorconfig/tabs.go") {
+						assert.False(t, strings.HasPrefix(want, "500"), "%s: %s", link, want)
+					}
+					assert.NotContains(t, want, "Internal Server Error", link)
+					assert.Equal(t, want, get(link), link)
+					assert.Positive(t, paths(), "read by the pod: %s", link)
+					assert.Equal(t, want, get(link), "from the cache: %s", link)
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					noCache()
+					assert.Equal(t, want, get(link), "pod down: %s", link)
+					restore()
+					takeOps()
+				}
+			}
 
 			// permissions come first: nothing is read for someone who can't see the repository, from the pod or the cache
 			get(webRepo + "/issues/new/choose")

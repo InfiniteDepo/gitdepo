@@ -130,7 +130,8 @@ func GetFundingFromDefaultBranch(ctx context.Context, r *repo_model.Repository, 
 		return nil, err
 	}
 	config := settings.Funding
-	if config == nil {
+	if config == nil || !config.IsFile() {
+		// a folder or a submodule of that name is no funding config
 		return nil, NotExistError{Repo: r}
 	}
 	content, err := repopaths.Content(ctx, r, gitRepo, config)
