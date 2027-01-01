@@ -181,6 +181,20 @@ Main instances and Git pods of different versions: during an upgrade a main inst
 
 A pod that fails before or in the middle of an answer makes the main instance run the operation itself, so the API's answer is the same. None of them wakes a share.
 
+Measured as the pages above (whole API requests, p50 / p95 in ms; "before" is the main instance reading each entry by itself):
+
+| Request | Before: disk, nothing cached | Before: disk, cached | Now: disk, nothing cached | Now: disk, cached | Now: pod, nothing cached | Now: pod, cached | Calls to the pod |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: contents of the root (50 requests) | 28 / 34 | 25 / 29 | 19 / 21 | 19 / 24 | 29 / 33 | 17 / 19 | 1, cached 0 |
+| One commit: contents of the README | 25 / 31 | 25 / 30 | 18 / 20 | 18 / 21 | 28 / 29 | 22 / 24 | 1 |
+| One commit: tree, recursive | 11 / 12 | 11 / 11 | 12 / 13 | 12 / 13 | 14 / 16 | 14 / 17 | 1 |
+| 60,000 commits: contents of the root, 100 folders (6 requests) | 25985 / 26765 | 24683 / 25225 | 1063 / 1077 | 274 / 275 | 1033 / 1105 | 244 / 248 | 1, cached 0 |
+| The same repository: contents of a folder of 100 files (6 requests) | 31477 / 31728 | 23314 / 23486 | 843 / 897 | 264 / 267 | 871 / 907 | 241 / 248 | 1, cached 0 |
+| The same repository: contents of a file changed often (30 requests) | 395 / 446 | 257 / 287 | 387 / 420 | 246 / 257 | 396 / 456 | 249 / 328 | 1 |
+| The same repository: a blob by ID (50 requests) | 9 / 11 | 10 / 11 | 5 / 6 | 5 / 7 | 8 / 10 | 8 / 10 | 1 |
+| The same repository: tree of the root (50 requests) | 12 / 14 | 12 / 14 | 11 / 13 | 11 / 14 | 18 / 21 | 18 / 21 | 1 |
+| The same repository: tree, recursive, 10,000 files, 1,000 a page (30 requests) | 34 / 44 | 34 / 44 | 34 / 39 | 35 / 44 | 41 / 49 | 38 / 51 | 1 |
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:
