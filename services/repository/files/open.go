@@ -506,6 +506,8 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
 			case gitpod.OpTree:
 				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
+			case gitpod.OpObjects:
+				return gitRepo.WriteObjects(op.Paths, w)
 			}
 			return gitRepo.WriteFile(op.Commit, op.Path, op.Detail, w)
 		}))

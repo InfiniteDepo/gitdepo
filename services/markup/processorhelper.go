@@ -12,6 +12,7 @@ import (
 	"forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/user"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/markup"
 	app_context "forgejo.org/services/context"
 	file_service "forgejo.org/services/repository/files"
@@ -20,6 +21,16 @@ import (
 func ProcessorHelper() *markup.ProcessorHelper {
 	return &markup.ProcessorHelper{
 		ElementDir: "auto", // set dir="auto" for necessary (eg: <p>, <h?>, etc) tags
+		RepoObjectsExist: func(ctx context.Context, repoID int64, ids []string) map[string]bool {
+			// the repository of the text's own page: whoever may read the text sees its commit links, as before
+			r, err := cache.GetWithContextCache(ctx, "render_repository", repoID, func() (*repo.Repository, error) {
+				return repo.GetRepositoryByID(ctx, repoID)
+			})
+			if err != nil {
+				return nil
+			}
+			return file_service.ObjectsExist(ctx, r, nil, ids)
+		},
 		IsUsernameMentionable: func(ctx context.Context, username string) bool {
 			mentionedUser, err := user.GetUserByName(ctx, username)
 			if err != nil {
@@ -82,4 +93,16 @@ type previewContent struct {
 func (c previewContent) Close() error {
 	c.file.Close()
 	return nil
+}
+
+// PrefetchCommitLinks asks once which words of texts, which a page of the repository r is about to render, are commits of the
+// repository, so that rendering each text asks nothing (see markup.ProcessorHelper.RepoObjectsExist).
+func PrefetchCommitLinks(ctx context.Context, r *repo.Repository, texts ...string) {
+	var words []string
+	for _, text := range texts {
+		words = append(words, markup.HashWords(text)...)
+	}
+	if len(words) > 0 {
+		file_service.ObjectsExist(ctx, r, nil, words)
+	}
 }

@@ -35,6 +35,7 @@ const (
 	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page (with Detail: the API) shows, then its content
 	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit, or of Path in the commit; for a file, what it is and its content
 	OpPaths    = "paths"     // git.Repository.WritePaths: of each group of Paths, the first one Commit has, with its content
+	OpObjects  = "objects"   // git.Repository.WriteObjects: which of the object IDs in Paths the repository has
 	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 )
 
@@ -55,11 +56,17 @@ type Op struct {
 	Detail bool     // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int      // OpTree: how many entries to leave out at the start; OpPaths: how many paths found
 	Limit  int      // OpTree: how many entries at most; OpPaths: the size up to which a file comes with its content, 0 for any
-	Paths  []string // OpPaths: paths in the tree of Commit in groups, each group ended by ""
+	Paths  []string // OpPaths: paths in the tree of Commit in groups, each group ended by ""; OpObjects: object IDs, full or abbreviated
 	Exts   []string // OpPaths: the entries of a folder found whose names end in one of these come too
 	Fold   int      // OpPaths: in the first Fold groups the last name of a path matches in any case
 	Prefix bool     // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
 }
+
+// MaxObjects is how many object IDs one operation checks at most.
+const MaxObjects = 256
+
+// objectID is what OpObjects takes as an ID: what a rendered text can link as a commit, hex only.
+var objectID = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 // maxTreeEntries is how many entries of a tree one operation returns at most.
 const maxTreeEntries = 100000
@@ -165,7 +172,7 @@ func (op Op) encode() string {
 // light reports whether op is a read that git answers at once or within about a second: it takes a file slot in the
 // pod, and the main instance waits only opAnswerTimeout for its first byte.
 func (op Op) light() bool {
-	return op.Name == OpFile || op.Name == OpBlob || op.Name == OpPaths || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail
+	return op.Name == OpFile || op.Name == OpBlob || op.Name == OpPaths || op.Name == OpObjects || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail
 }
 
 // opAnswerTimeout is how long Open waits for the answer to a light operation, which comes with its first byte of
@@ -179,10 +186,13 @@ func (op Op) Valid() bool {
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree || op.Light && (op.Name != OpView || op.Full || op.Detail) ||
 		op.Detail && op.Name != OpView && op.Name != OpBlob && op.Name != OpFile || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
-		(len(op.Paths) > 0 || len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths {
+		(len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths || len(op.Paths) > 0 && op.Name != OpPaths && op.Name != OpObjects {
 		return false
 	}
 	switch op.Name {
+	case OpObjects:
+		return len(op.Paths) > 0 && len(op.Paths) <= MaxObjects && !slices.ContainsFunc(op.Paths, func(id string) bool { return !objectID.MatchString(id) }) &&
+			op.Commit == "" && op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpPaths:
 		// every group has a path and an end, and every path is one git can have
 		if len(op.Paths) == 0 || len(op.Paths) > maxPaths || op.Paths[len(op.Paths)-1] != "" || len(op.Exts) > 8 {
@@ -502,6 +512,8 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 	case OpPaths:
 		return repo.WritePaths(op.Commit, op.PathQuery(), op.Skip, w)
+	case OpObjects:
+		return repo.WriteObjects(op.Paths, w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}
