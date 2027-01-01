@@ -299,7 +299,7 @@ func readOp[T any](ctx context.Context, repo *repo_model.Repository, gitRepo *gi
 	body := runFileOp(ctx, repo, gitRepo, op)
 	v, err := read(body.r)
 	_ = body.Close()
-	if err == nil || git.IsErrNotExist(err) || ctx.Err() != nil || !gitpod.Routed(repo.StorageShare) {
+	if err == nil || git.IsErrNotExist(err) || ctx.Err() != nil || !gitpod.Routed(repo.StorageShare) || !op.Valid() { // an operation that isn't valid ran here
 		return v, err
 	}
 	log.Error("The operation %s on %-v runs here, its Git pod failed: %v", op.Name, repo, err)
