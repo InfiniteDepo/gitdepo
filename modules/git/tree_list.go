@@ -40,7 +40,8 @@ func (repo *Repository) GetTreeList(id string, recursive bool, skip, limit int) 
 		return nil, err
 	}
 	list := &TreeList{ID: tree.ResolvedID.String(), Total: len(entries)}
-	for _, e := range entries[min(max(skip, 0), len(entries)):min(max(skip, 0)+max(limit, 0), len(entries))] {
+	start := min(max(skip, 0), len(entries))
+	for _, e := range entries[start : start+min(max(limit, 0), len(entries)-start)] {
 		list.Entries = append(list.Entries, TreeListEntry{Path: e.Name(), Mode: e.Mode(), ID: e.ID.String(), Size: e.Size()})
 	}
 	return list, nil

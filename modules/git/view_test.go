@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/gob"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,6 +366,9 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	assert.Equal(t, all.Total, page.Total)
 	assert.Equal(t, all.Entries[2:5], page.Entries)
 	assert.Empty(t, read(head, false, all.Total, 3).Entries)
+	assert.Empty(t, read(head, false, math.MaxInt, math.MaxInt).Entries, "a page past the end")
+	assert.Equal(t, all.Entries[1:], read(head, false, 1, math.MaxInt).Entries)
+	assert.Equal(t, all.Entries, read(head, false, -1, math.MaxInt).Entries)
 
 	deep := read(head, true, 0, 1000)
 	assert.Greater(t, deep.Total, all.Total)

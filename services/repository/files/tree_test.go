@@ -4,10 +4,17 @@
 package files
 
 import (
+	"io"
+	"strings"
 	"testing"
+	"time"
 
+	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/log"
 	api "forgejo.org/modules/structs"
+	"forgejo.org/modules/test"
 	"forgejo.org/services/contexttest"
 
 	"github.com/stretchr/testify/assert"
@@ -49,4 +56,17 @@ func TestGetTreeBySHA(t *testing.T) {
 	}
 
 	assert.Equal(t, expectedTree, tree)
+}
+
+func TestFileOpPanic(t *testing.T) {
+	logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.ERROR)
+	logChecker.Filter("panic")
+	defer cleanup()
+	// without an open repository the operation panics, in a goroutine of its own
+	op := startFileOp(t.Context(), &repo_model.Repository{ID: 1}, nil, gitpod.Op{Name: gitpod.OpFile, Commit: strings.Repeat("a", 40), Path: "x"}, false)
+	_, err := io.ReadAll(op)
+	require.ErrorContains(t, err, "panic")
+	require.NoError(t, op.Close())
+	filtered, _ := logChecker.Check(5 * time.Second)
+	assert.True(t, filtered[0])
 }

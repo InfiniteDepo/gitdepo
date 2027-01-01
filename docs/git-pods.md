@@ -181,6 +181,10 @@ Main instances and Git pods of different versions: during an upgrade a main inst
 
 A pod that fails before or in the middle of an answer makes the main instance run the operation itself, so the API's answer is the same. None of them wakes a share.
 
+The last commit of a folder's entries (`last_commit_sha`, `last_commit_when`) is found the way folder pages find it, in one walk, so the API agrees with the page. For a few entries that is another commit than the one `GET /contents/{file}` gives for the file itself, or `git log -1 -- <path>`: where a merge brought a file to its present content, the single lookup names the merge and the walk a commit on one of its sides (2 of 299 entries compared on this repository's own history).
+
+`GET /contents` of a single file takes a slot of `MAX_OPERATIONS` too, though it does no more than a file's page: the pod only learns that the path is a file once it runs. With many clients reading files this way a pod is busy sooner, and the main instance then reads for the rest; not load tested.
+
 Measured as the pages above (whole API requests, p50 / p95 in ms; "before" is the main instance reading each entry by itself):
 
 | Request | Before: disk, nothing cached | Before: disk, cached | Now: disk, nothing cached | Now: disk, cached | Now: pod, nothing cached | Now: pod, cached | Calls to the pod |

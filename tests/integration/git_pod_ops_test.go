@@ -558,8 +558,12 @@ func TestGitPodOps(t *testing.T) {
 					"/git/trees/" + commit.Tree.ID.String():         "tree ",
 					"/git/trees/main?recursive=true":                "tree ",
 					"/git/trees/main?recursive=1&per_page=3&page=2": "tree ",
-					"/git/trees/" + none:                            "", // no such object: the main instance finds that when it looks up the ID
-					"/raw/pages/--output=x":                         "file ",
+					// pages past the end of a tree, also where the number of entries to skip doesn't fit an int
+					"/git/trees/main?per_page=3&page=3074457345618258603": "tree ",
+					"/git/trees/main?per_page=3&page=6148914691236517206": "tree ",
+					"/git/trees/main?per_page=3&page=9223372036854775807": "tree ",
+					"/git/trees/" + none:    "", // no such object: the main instance finds that when it looks up the ID
+					"/raw/pages/--output=x": "file ",
 				} {
 					noCache()
 					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)

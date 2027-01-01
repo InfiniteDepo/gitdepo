@@ -315,6 +315,12 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer func() { // no handler's recover reaches this goroutine
+			if p := recover(); p != nil {
+				log.Error("Operation %s of repository %d: panic: %v\n%s", op.Name, repo.ID, p, log.Stack(2))
+				_ = w.CloseWithError(fmt.Errorf("operation %s: panic: %v", op.Name, p))
+			}
+		}()
 		share := repo.StorageShare
 		if !inPod {
 			share = "" // no share without a name is routed

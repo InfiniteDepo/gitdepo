@@ -6,6 +6,7 @@ package files
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/url"
 
 	"forgejo.org/models"
@@ -30,7 +31,11 @@ func GetTreeBySHA(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 	if err != nil {
 		return nil, models.ErrSHANotFound{SHA: sha}
 	}
-	list, err := readOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpTree, Commit: id.String(), Full: recursive, Skip: perPage * (page - 1), Limit: perPage}, git.ReadTreeList)
+	skip := math.MaxInt // a page past the end of any tree
+	if page-1 <= math.MaxInt/perPage {
+		skip = perPage * (page - 1)
+	}
+	list, err := readOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpTree, Commit: id.String(), Full: recursive, Skip: skip, Limit: perPage}, git.ReadTreeList)
 	if err != nil {
 		if git.IsErrNotExist(err) {
 			return nil, models.ErrSHANotFound{SHA: sha}
