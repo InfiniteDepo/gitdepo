@@ -60,9 +60,6 @@ modules/indexer/code/elasticsearch.Indexer.addUpdate	3	#815
 modules/indexer/code/internal.WithBlobBatch	2	#815
 modules/indexer/code/zoekt.Indexer.addUpdate	3	#815
 modules/indexer/stats.DBIndexer.Index	8	#815
-modules/issue/template.UnmarshalFromCommit	1	#798
-modules/issue/template.UnmarshalFromRepo	1	#798
-modules/issue/template.unmarshalFromEntry	2	#798
 modules/lfs.SearchPointerBlobs	3	#803
 modules/markup.hashCurrentPatternProcessor	2	#798
 modules/markup.newFilePreview	1	#798
@@ -240,7 +237,6 @@ routers/web/repo.serviceRPC	3	#804	git over HTTP of a repository without a ready
 routers/web/repo.setCommitNotes	1	#817
 routers/web/repo.setCompareContext	2	#813
 routers/web/repo.setCsvCompareContext	2	#813
-routers/web/repo.setTemplateIfExists	1	#798
 routers/web/repo.snippetHead	3	#818
 routers/web/repo.snippetRPC	7	#818
 routers/web/repo.updateServerInfo	2	#804	git over HTTP of a repository without a ready pod
@@ -299,10 +295,8 @@ services/context.RepoAssignment	4	#804	opens the repository for the handlers beh
 services/context.RepoRefByType	10	#812
 services/context.RepoRefForAPI	6	#812
 services/context.Repository.CanCommitToBranch	2	#801	the signing key
-services/context.Repository.FileExists	2	#798
 services/context.Repository.GetCommitGraphsCount	4	#812
 services/context.Repository.GetCommitsCount	1	#812
-services/context.Repository.GetEditorconfig	4	#798
 services/context.getRefName	3	#812
 services/convert.ToAPIPullRequest	15	#814
 services/convert.ToCommit	3	#812
@@ -321,9 +315,6 @@ services/doctor.checkPullRequestRefs	2	#803
 services/doctor.initDBSkipLogger	1	keep	sets up git itself, opens no repository
 services/doctor.pullRequestRefs	3	#803
 services/doctor.synchronizeRepoHeads	9	#803
-services/funding.GetFundingFromCommit	1	#798
-services/funding.GetFundingFromDefaultBranch	3	#798
-services/funding.GetFundingFromPath	3	#798
 services/gitdiff.GetDiffFull	2	#813
 services/gitdiff.GetDiffNameStatus	6	#813
 services/gitdiff.GetDiffSimple	6	#813
@@ -333,16 +324,9 @@ services/gitdiff.SyncAndGetUserSpecificDiff	2	#813
 services/gitdiff.getCommitFileLineCount	2	#813
 services/gitpods.deployment	2	keep	the path goes into the pod's manifest
 services/issue.DeleteIssue	2	#803	removes the pull request refs
-services/issue.GetTemplateConfig	2	#798
-services/issue.HasIssueTemplates	1	#798
-services/issue.HasPullRequestTemplate	1	#798
 services/issue.LoadCodeOwnerRules	2	#814
 services/issue.PullRequestCodeOwnersReview	4	#814
-services/issue.TemplateCommit	1	#798
 services/issue.changedFiles	3	#814
-services/issue.sourceCommit	2	#814
-services/issue.templateConfigPath	1	#798
-services/issue.templatesFromCommit	2	#798
 services/mailer/incoming.ReplyHandler.Handle	2	#814
 services/markup.ProcessorHelper	3	#798
 services/mergeforward.AllowsStep	6	#801
@@ -523,6 +507,9 @@ services/repomove.resume	2	#803
 services/repomove.stop	11	#803
 services/repomove.syncSymrefs	10	#803
 services/repomove.verify	2	#803
+services/repopaths.Content	1	#804	a file of a repository without a ready pod, or whose pod failed midway
+services/repopaths.Find	2	#804	the settings files of a repository without a ready pod, or whose pod failed midway
+services/repopaths.start[fallback]	1	#804
 services/repository.AdoptRepository	3	#819
 services/repository.CacheRef	3	#812
 services/repository.ChangeRepositoryName	1	#819

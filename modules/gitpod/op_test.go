@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,9 @@ func TestOpValid(t *testing.T) {
 		{Name: OpTree, Commit: sha, Full: true, Skip: 2000, Limit: 1000},
 		{Name: OpTree, Commit: sha, Path: "a/--output=x", Files: true, Limit: 1},
 		{Name: OpTree, Commit: sha, Path: "a", Sorted: true, Skip: 1 << 40, Limit: 1},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpPaths, Commit: sha, Paths: []string{".github/FUNDING.yml", "--output=x", "", "a&paths=b", ""}, Exts: []string{".md", ".yaml"}, Fold: 1, Skip: 3, Limit: 8 << 20},
+		PathsOp(sha, git.PathQuery{Groups: [][]string{{"a", "b"}, {"c"}}, Exts: []string{".md"}, Limit: 5}, 0),
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -104,12 +108,31 @@ func TestOpValid(t *testing.T) {
 		{Name: OpTree, Commit: sha, Limit: 1, Detail: true},
 		{Name: OpView, Commit: sha, Limit: 1},
 		{Name: OpBlob, Commit: sha, Skip: 1},
+		{Name: OpPaths, Commit: sha},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a"}},         // a group without its end
+		{Name: OpPaths, Commit: sha, Paths: []string{"", "a", ""}}, // a group without a path
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", "", ""}}, // the same
+		{Name: OpPaths, Commit: sha, Paths: []string{"../a", ""}},  // no path of a tree
+		{Name: OpPaths, Commit: sha, Paths: []string{"a/", ""}},    // the same
+		{Name: OpPaths, Commit: "main", Paths: []string{"a", ""}},  // no commit ID
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Exts: []string{"md"}},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Exts: []string{".*"}},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Limit: -1},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Path: "a"},
+		{Name: OpPaths, Commit: sha, Paths: append(slices.Repeat([]string{"a"}, maxPaths), "")},
+		PathsOp("", git.PathQuery{Groups: [][]string{{"a"}}}, 0), // the head of a branch: the main instance looks it up
+		PathsOp(sha, git.PathQuery{Groups: [][]string{{"a"}, {}}}, 0),
+		{Name: OpView, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpTree, Commit: sha, Limit: 1, Exts: []string{".md"}},
+		{Name: OpFile, Commit: sha, Path: "a", Fold: 1},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Fold: -1},
+		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Fold: 3},
 	} {
 		assert.False(t, op.Valid(), "%+v", op)
 		_, err := decodeOp(op.encode())
 		require.Error(t, err, "%+v", op)
 	}
-	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff", "op=tree&commit=aaaa&limit=01", "op=tree&commit=aaaa&limit=1&skip=x"} {
+	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff", "op=tree&commit=aaaa&limit=01", "op=tree&commit=aaaa&limit=1&skip=x", "commit=aaaa&op=paths&paths=a&paths=&paths=", "commit=aaaa&op=paths&paths=a", "commit=aaaa&fold=1&fold=1&op=paths&paths=a&paths=", "commit=aaaa&fold=01&op=paths&paths=a&paths="} {
 		_, err := decodeOp(encoded)
 		require.Error(t, err, encoded)
 	}
@@ -205,6 +228,7 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpTree, Commit: second, Path: "a.txt", Limit: 1},
 		{Name: OpTree, Commit: second, Files: true, Skip: 1, Limit: 10},
 		{Name: OpTree, Commit: second, Sorted: true, Limit: 10},
+		PathsOp(second, git.PathQuery{Groups: [][]string{{"none", "a.txt"}, {"A.TXT"}, {"A.TXT"}}, Fold: 2, Limit: 100}, 0),
 		{Name: OpView, Commit: second, Path: "a.txt", Detail: true},
 		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171", Detail: true},
 		{Name: OpTree, Commit: second, Limit: 10},
@@ -336,6 +360,9 @@ func TestServeOpBusy(t *testing.T) {
 	_, err = io.ReadAll(file)
 	file.Close()
 	require.NoError(t, err)
+	file, err = Open(t.Context(), "p-1", "10.git", PathsOp(second, git.PathQuery{Groups: [][]string{{"a.txt"}}}, 0))
+	require.NoError(t, err, "and so has a read of some paths")
+	file.Close()
 	_, err = Open(t.Context(), "p-1", "10.git", Op{Name: OpView, Commit: second, Full: true})
 	require.ErrorIs(t, err, ErrUnavailable, "a view that walks the whole history is no light read")
 	clear(used.ids)

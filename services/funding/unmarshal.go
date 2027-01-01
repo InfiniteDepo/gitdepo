@@ -6,13 +6,15 @@ package funding
 import (
 	"strings"
 
+	"forgejo.org/services/repopaths"
+
 	"go.yaml.in/yaml/v3"
 )
 
 // CouldBeFundingConfig returns true if the given path could be that of a
 // repository funding config document.
 func CouldBeFundingConfig(path string) bool {
-	for _, name := range fundingCandidates {
+	for _, name := range repopaths.FundingCandidates {
 		if strings.EqualFold(path, name) {
 			return true
 		}

@@ -109,13 +109,13 @@ func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profile
 			if profileGitRepo, err = gitrepo.OpenRepository(ctx, profileDbRepo); err != nil {
 				log.Error("FindUserProfileReadme failed to OpenRepository: %v", err)
 			} else {
+				profileFunding, err = funding_service.GetFundingFromDefaultBranch(ctx, profileDbRepo, profileGitRepo)
+				if err != nil && !funding_service.IsNotExistError(err) {
+					log.Error("FindUserProfileReadme failed to GetFundingFromDefaultBranch: %v", err)
+				}
 				if commit, err := profileGitRepo.GetBranchCommit(profileDbRepo.DefaultBranch); err != nil {
 					log.Error("FindUserProfileReadme failed to GetBranchCommit: %v", err)
 				} else {
-					profileFunding, err = funding_service.GetFundingFromCommit(profileDbRepo, commit)
-					if err != nil && !funding_service.IsNotExistError(err) {
-						log.Error("FindUserProfileReadme failed to GetFundingFromCommit: %v", err)
-					}
 					tree, err := commit.SubTree("")
 					if err != nil {
 						log.Error("FindUserProfileReadme failed to get SubTree: %v", err)

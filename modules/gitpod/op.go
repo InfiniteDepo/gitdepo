@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,26 +34,30 @@ const (
 	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit; with Detail its size first
 	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page (with Detail: the API) shows, then its content
 	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit, or of Path in the commit; for a file, what it is and its content
+	OpPaths    = "paths"     // git.Repository.WritePaths: of each group of Paths, the first one Commit has, with its content
 	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 )
 
 // Op is one typed operation on a repository folder of a share.
 type Op struct {
 	Name   string
-	Commit string // a commit ID, full or abbreviated (OpArchive, OpBundle, OpRawDiff)
-	Base   string // a commit ID (OpPullDiff)
-	Pull   int64  // a pull request index (OpPullDiff)
-	Format string // zip or tar.gz (OpArchive)
-	Type   string // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
-	Path   string // a path in the tree of Commit (OpFile; OpView, where "" is the root)
-	Lang   string // the language to prefer for a README, such as en-US (OpView)
-	Full   bool   // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
-	Sorted bool   // OpTree: folders first, then files, each by name, instead of git's order
-	Files  bool   // OpTree: only the paths of the files below it, at any depth
-	Detail bool   // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
-	Skip   int    // OpTree: how many entries to leave out at the start
-	Limit  int    // OpTree: how many entries at most
-	Prefix bool   // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
+	Commit string   // a commit ID, full or abbreviated (OpArchive, OpBundle, OpRawDiff)
+	Base   string   // a commit ID (OpPullDiff)
+	Pull   int64    // a pull request index (OpPullDiff)
+	Format string   // zip or tar.gz (OpArchive)
+	Type   string   // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
+	Path   string   // a path in the tree of Commit (OpFile; OpView, where "" is the root)
+	Lang   string   // the language to prefer for a README, such as en-US (OpView)
+	Full   bool     // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
+	Sorted bool     // OpTree: folders first, then files, each by name, instead of git's order
+	Files  bool     // OpTree: only the paths of the files below it, at any depth
+	Detail bool     // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
+	Skip   int      // OpTree: how many entries to leave out at the start; OpPaths: how many paths found
+	Limit  int      // OpTree: how many entries at most; OpPaths: the size up to which a file comes with its content, 0 for any
+	Paths  []string // OpPaths: paths in the tree of Commit in groups, each group ended by ""
+	Exts   []string // OpPaths: the entries of a folder found whose names end in one of these come too
+	Fold   int      // OpPaths: in the first Fold groups the last name of a path matches in any case
+	Prefix bool     // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
 }
 
 // maxTreeEntries is how many entries of a tree one operation returns at most.
@@ -63,6 +68,36 @@ var commitID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
 
 // language is what an operation takes as a language: a locale's name.
 var language = regexp.MustCompile(`^[A-Za-z0-9]{1,8}(-[A-Za-z0-9]{1,8}){0,3}$`)
+
+// maxPaths is how many paths (and ends of groups) one operation takes.
+const maxPaths = 512
+
+// ext is what an operation takes as the end of a file name.
+var ext = regexp.MustCompile(`^\.[A-Za-z0-9]{1,16}$`)
+
+// PathsOp is the operation that reads what the commit has of q (see git.PathQuery), without the first skip paths.
+func PathsOp(commit string, q git.PathQuery, skip int) Op {
+	op := Op{Name: OpPaths, Commit: commit, Exts: q.Exts, Fold: q.Fold, Limit: int(q.Limit), Skip: skip}
+	for _, group := range q.Groups {
+		op.Paths = append(append(op.Paths, group...), "")
+	}
+	return op
+}
+
+// PathQuery is the query of an OpPaths.
+func (op Op) PathQuery() git.PathQuery {
+	q := git.PathQuery{Exts: op.Exts, Fold: op.Fold, Limit: int64(op.Limit)}
+	var group []string
+	for _, p := range op.Paths {
+		if p != "" {
+			group = append(group, p)
+			continue
+		}
+		q.Groups = append(q.Groups, group)
+		group = nil
+	}
+	return q
+}
 
 // ValidLanguage reports whether an operation takes lang as a language.
 func ValidLanguage(lang string) bool { return language.MatchString(lang) }
@@ -99,6 +134,15 @@ func (op Op) encode() string {
 	if op.Sorted {
 		v.Set("sorted", "1")
 	}
+	if op.Fold != 0 {
+		v.Set("fold", strconv.Itoa(op.Fold))
+	}
+	if len(op.Paths) > 0 {
+		v["paths"] = op.Paths
+	}
+	if len(op.Exts) > 0 {
+		v["exts"] = op.Exts
+	}
 	if op.Skip != 0 {
 		v.Set("skip", strconv.Itoa(op.Skip))
 	}
@@ -120,10 +164,23 @@ func (op Op) Valid() bool {
 		return false
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree ||
-		op.Detail && op.Name != OpView && op.Name != OpBlob || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree {
+		op.Detail && op.Name != OpView && op.Name != OpBlob || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
+		(len(op.Paths) > 0 || len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths {
 		return false
 	}
 	switch op.Name {
+	case OpPaths:
+		// every group has a path and an end, and every path is one git can have
+		if len(op.Paths) == 0 || len(op.Paths) > maxPaths || op.Paths[len(op.Paths)-1] != "" || len(op.Exts) > 8 {
+			return false
+		}
+		for i, p := range op.Paths {
+			if p == "" && (i == 0 || op.Paths[i-1] == "") || p != "" && !validPath(p) {
+				return false
+			}
+		}
+		return commitID.MatchString(op.Commit) && !slices.ContainsFunc(op.Exts, func(e string) bool { return !ext.MatchString(e) }) && op.Skip >= 0 && op.Limit >= 0 && op.Fold >= 0 && op.Fold <= len(op.Paths) &&
+			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpTree:
 		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && !(op.Full && op.Files) && !(op.Sorted && (op.Full || op.Files)) && op.Skip >= 0 && op.Limit > 0 && op.Limit <= maxTreeEntries &&
 			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
@@ -155,12 +212,12 @@ func decodeOp(encoded string) (Op, error) {
 		return Op{}, err
 	}
 	for k, vs := range v {
-		if len(vs) != 1 {
+		if len(vs) != 1 && k != "paths" && k != "exts" {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1"}
-	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit} {
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
+	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
 				return Op{}, err
@@ -342,7 +399,7 @@ func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTok
 		return
 	}
 	slots := limits.heavy
-	if op.Name == OpFile || op.Name == OpBlob || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail {
+	if op.Name == OpFile || op.Name == OpBlob || op.Name == OpPaths || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail {
 		slots = limits.files
 	}
 	select {
@@ -411,6 +468,8 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
 	case OpTree:
 		return repo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
+	case OpPaths:
+		return repo.WritePaths(op.Commit, op.PathQuery(), op.Skip, w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}

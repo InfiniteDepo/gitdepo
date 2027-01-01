@@ -6,7 +6,7 @@ package issue
 import (
 	"context"
 	"fmt"
-	"io"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -16,13 +16,14 @@ import (
 	"forgejo.org/models/db"
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
+	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/issue/template"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/repopaths"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -82,14 +83,150 @@ func IsTemplateDirFile(name string) bool {
 	return slices.Contains(templateDirCandidates, path.Dir(name)) && template.CouldBe(path.Base(name))
 }
 
-// TemplateCommit returns the default-branch commit of the first template source for which has is true:
+// TemplateFiles is what the head of the default branch of a repository has of the paths its issue and pull request
+// templates and its issue config can be at, read with one operation for all of them (repopaths.Find). It lives for
+// one request.
+type TemplateFiles struct {
+	ctx     context.Context
+	repo    *repo_model.Repository
+	gitRepo *git.Repository           // nil for one opened when it is read
+	files   map[string]*git.PathFound // the single-file candidates it has, and the file asked for on top, by path
+	folders []*git.PathFound          // the files of its template folders, in their order
+	config  *git.PathFound            // its issue config, nil without one
+
+	parsed    bool // the templates of the folders
+	templates []*api.IssueTemplate
+	invalid   map[string]error
+}
+
+// loadTemplateFiles reads the template files of repo, and with its own read the file extra (a path of the repo's own,
+// "" for none) on top. It is nil for a repository without a default branch, or one that can't be read. A request
+// reads the template files of a repository once.
+func loadTemplateFiles(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, extra string) *TemplateFiles {
+	if repo.IsEmpty {
+		return nil
+	}
+	load := func() (*TemplateFiles, error) {
+		q := git.PathQuery{Exts: []string{".md", ".yaml", ".yml"}, Limit: setting.UI.MaxDisplayFileSize}
+		for _, dir := range templateDirCandidates {
+			q.Groups = append(q.Groups, []string{dir})
+		}
+		configGroup := len(q.Groups)
+		var configs []string
+		for _, name := range templateConfigCandidates {
+			configs = append(configs, name+".yaml", name+".yml")
+		}
+		q.Groups = append(q.Groups, configs)
+		for _, name := range slices.Concat(IssueTemplateCandidates, PullRequestTemplateCandidates) {
+			q.Groups = append(q.Groups, []string{name})
+		}
+		t := &TemplateFiles{ctx: ctx, repo: repo, gitRepo: gitRepo, files: map[string]*git.PathFound{}}
+		for f, err := range repopaths.Find(ctx, repo, gitRepo, "", q, true) {
+			switch {
+			case err != nil:
+				return nil, err
+			case f.Group < configGroup:
+				if f.InFolder {
+					t.folders = append(t.folders, f)
+				}
+			case f.InFolder:
+				// of a folder where a file is expected: nothing
+			case f.Group == configGroup:
+				t.config = f
+			default:
+				t.files[q.Groups[f.Group][0]] = f
+			}
+		}
+		return t, nil
+	}
+	t, err := cache.GetWithContextCache(ctx, "issue_template_files", repo.ID, load)
+	if err != nil {
+		if !git.IsErrNotExist(err) {
+			log.Error("Template files of %-v: %v", repo, err)
+		}
+		return nil
+	}
+	if extra != "" {
+		with := *t
+		with.files = maps.Clone(t.files)
+		if f, err := repopaths.First(ctx, repo, gitRepo, "", setting.UI.MaxDisplayFileSize, extra); err == nil {
+			with.files[extra] = f
+		} else {
+			delete(with.files, extra)
+			if !git.IsErrNotExist(err) {
+				log.Error("Template file %q of %-v: %v", extra, repo, err)
+			}
+		}
+		return &with
+	}
+	return t
+}
+
+func (t *TemplateFiles) file(name string) *git.PathFound {
+	if f := t.files[name]; f != nil {
+		return f
+	}
+	clean := path.Clean(name)
+	if f := t.files[clean]; f != nil {
+		return f
+	}
+	for _, f := range t.folders {
+		if f.Path == clean {
+			return f
+		}
+	}
+	return nil
+}
+
+// Has reports whether name is a file here: one of the paths templates can be at, or the one asked for on top.
+func (t *TemplateFiles) Has(name string) bool {
+	f := t.file(name)
+	return f != nil && f.IsFile()
+}
+
+// Template parses out a valid template from the file name, see Has.
+func (t *TemplateFiles) Template(name string) (*api.IssueTemplate, error) {
+	f := t.file(name)
+	if f == nil {
+		return nil, fmt.Errorf("get entry for %q: %w", name, git.ErrNotExist{RelPath: name})
+	}
+	return parseTemplate(t.ctx, t.repo, t.gitRepo, f, name)
+}
+
+func parseTemplate(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, f *git.PathFound, name string) (*api.IssueTemplate, error) {
+	if f.Size > setting.UI.MaxDisplayFileSize {
+		return nil, fmt.Errorf("too large: %v > MaxDisplayFileSize", f.Size)
+	}
+	content, err := repopaths.Content(ctx, repo, gitRepo, f)
+	if err != nil {
+		return nil, fmt.Errorf("data async: %w", err)
+	}
+	return template.Unmarshal(name, content)
+}
+
+// OwnTemplate parses out a valid template from the file name on the default branch of repo. Only for the
+// repository's own files: a fallback source is never read by a path a user gives.
+func OwnTemplate(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, name string) (*api.IssueTemplate, error) {
+	f, err := repopaths.First(ctx, repo, gitRepo, "", setting.UI.MaxDisplayFileSize, name)
+	if err != nil {
+		return nil, fmt.Errorf("get entry for %q: %w", name, err)
+	}
+	return parseTemplate(ctx, repo, gitRepo, f, name)
+}
+
+// TemplateSource returns the template files of the first template source for which has is true:
 // the repo itself, then the owner's ".forgejo" repo, then [repository] DEFAULT_TEMPLATES_REPO.
-// own reports whether the commit is the repo's own. closer must always be called once the commit is no longer used.
+// own reports whether they are the repo's own.
 // Fallback files are read on the server: callers must only read fixed template paths from them.
-func TemplateCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, has func(*git.Commit) bool) (commit *git.Commit, own bool, closer func()) {
-	if gitRepo != nil && !repo.IsEmpty {
-		if c, err := gitRepo.GetBranchCommit(repo.DefaultBranch); err == nil && has(c) {
-			return c, true, func() {}
+func TemplateSource(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, has func(*TemplateFiles) bool) (files *TemplateFiles, own bool) {
+	return templateSource(ctx, repo, gitRepo, "", has)
+}
+
+// templateSource is TemplateSource, with the file extra of the repo itself read on top.
+func templateSource(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, extra string, has func(*TemplateFiles) bool) (files *TemplateFiles, own bool) {
+	if gitRepo != nil {
+		if t := loadTemplateFiles(ctx, repo, gitRepo, extra); t != nil && has(t) {
+			return t, true
 		}
 	}
 
@@ -103,11 +240,11 @@ func TemplateCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *g
 			continue
 		}
 		seen[src.ID] = true
-		if c, closer := sourceCommit(ctx, src, has); c != nil {
-			return c, false, closer
+		if t := sourceFiles(ctx, src, has); t != nil {
+			return t, false
 		}
 	}
-	return nil, false, func() {}
+	return nil, false
 }
 
 // ownerTemplatesRepo returns the owner's ".forgejo" repo of repo, or nil.
@@ -116,40 +253,31 @@ func ownerTemplatesRepo(ctx context.Context, repo *repo_model.Repository) *repo_
 	return r
 }
 
-// sourceCommit returns the default-branch commit of the fallback source src if has is true for it, or nil.
-func sourceCommit(ctx context.Context, src *repo_model.Repository, has func(*git.Commit) bool) (*git.Commit, func()) {
-	if src.IsEmpty {
-		return nil, nil
+// sourceFiles returns the template files of the fallback source src if has is true for them, or nil.
+func sourceFiles(ctx context.Context, src *repo_model.Repository, has func(*TemplateFiles) bool) *TemplateFiles {
+	if t := loadTemplateFiles(ctx, src, nil, ""); t != nil && has(t) {
+		return t
 	}
-	srcGitRepo, err := gitrepo.OpenRepository(ctx, src)
-	if err != nil {
-		log.Error("OpenRepository(%s): %v", src.FullName(), err)
-		return nil, nil
-	}
-	if c, err := srcGitRepo.GetBranchCommit(src.DefaultBranch); err == nil && has(c) {
-		return c, func() { srcGitRepo.Close() }
-	}
-	srcGitRepo.Close()
-	return nil, nil
+	return nil
 }
 
-// PullRequestTemplateCommit is TemplateCommit for the pull request template. explicit is true when the caller names a
-// file of the repo itself (?template=): the repo's own commit is then taken even without a template candidate. When
-// the organization locks its pull request template (PullRequestTemplateLocked) and its ".forgejo" repo has one, that
-// one is used and the repo's own files are ignored, so ?template= can't pick another file either.
-func PullRequestTemplateCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, explicit bool) (commit *git.Commit, own bool, closer func()) {
+// PullRequestTemplateSource is TemplateSource for the pull request template. explicit is the file of the repo itself
+// the caller names (?template=), "" for none: with one, the repo's own files are taken even without a template
+// candidate. When the organization locks its pull request template (PullRequestTemplateLocked) and its ".forgejo"
+// repo has one, that one is used and the repo's own files are ignored, so ?template= can't pick another file either.
+func PullRequestTemplateSource(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, explicit string) (files *TemplateFiles, own bool) {
 	if locked, err := PullRequestTemplateLocked(ctx, repo.OwnerID); err != nil {
 		// fail closed: without the setting we can't tell whether the repository may use its own template
 		log.Error("PullRequestTemplateLocked(%d): %v", repo.OwnerID, err)
-		return nil, false, func() {}
+		return nil, false
 	} else if locked {
 		if src := ownerTemplatesRepo(ctx, repo); src != nil && src.ID != repo.ID {
-			if c, closer := sourceCommit(ctx, src, HasPullRequestTemplate); c != nil {
-				return c, false, closer
+			if t := sourceFiles(ctx, src, (*TemplateFiles).HasPullRequestTemplate); t != nil {
+				return t, false
 			}
 		}
 	}
-	return TemplateCommit(ctx, repo, gitRepo, func(c *git.Commit) bool { return explicit || HasPullRequestTemplate(c) })
+	return templateSource(ctx, repo, gitRepo, explicit, func(t *TemplateFiles) bool { return explicit != "" || t.HasPullRequestTemplate() })
 }
 
 // PullRequestTemplateCandidates are the paths of a pull request template, e.g. ".forgejo/PULL_REQUEST_TEMPLATE.md".
@@ -165,12 +293,9 @@ var PullRequestTemplateCandidates = func() []string {
 	return result
 }()
 
-// HasPullRequestTemplate reports whether commit has a pull request template.
-func HasPullRequestTemplate(commit *git.Commit) bool {
-	return slices.ContainsFunc(PullRequestTemplateCandidates, func(name string) bool {
-		ok, _ := commit.HasFile(name)
-		return ok
-	})
+// HasPullRequestTemplate reports whether the files have a pull request template.
+func (t *TemplateFiles) HasPullRequestTemplate() bool {
+	return slices.ContainsFunc(PullRequestTemplateCandidates, t.Has)
 }
 
 // OrgPullRequestTemplateLockedKey is the user setting of an organization that makes its repositories use the
@@ -243,29 +368,16 @@ func GetDefaultTemplateConfig() api.IssueConfig {
 	}
 }
 
-// GetTemplateConfig loads the given issue config file.
+// Config loads the issue config file of the files, the default one without a file that can be read.
 // It never returns a nil config.
-func GetTemplateConfig(gitRepo *git.Repository, path string, commit *git.Commit) (api.IssueConfig, error) {
-	if gitRepo == nil {
+func (t *TemplateFiles) Config() (api.IssueConfig, error) {
+	if t.config == nil {
 		return GetDefaultTemplateConfig(), nil
 	}
-
-	treeEntry, err := commit.GetTreeEntryByPath(path)
+	configContent, err := repopaths.Content(t.ctx, t.repo, t.gitRepo, t.config)
 	if err != nil {
-		return GetDefaultTemplateConfig(), err
-	}
-
-	reader, err := treeEntry.Blob().DataAsync()
-	if err != nil {
-		log.Debug("DataAsync: %v", err)
+		log.Debug("Content: %v", err)
 		return GetDefaultTemplateConfig(), nil
-	}
-
-	defer reader.Close()
-
-	configContent, err := io.ReadAll(reader)
-	if err != nil {
-		return GetDefaultTemplateConfig(), err
 	}
 	return ParseTemplateConfig(configContent)
 }
@@ -312,78 +424,51 @@ func IsTemplateConfig(path string) bool {
 // GetTemplatesFromDefaultBranch checks for issue templates in the default branch of the repo or its fallback source,
 // returns valid templates and the errors of invalid template files.
 func GetTemplatesFromDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) ([]*api.IssueTemplate, map[string]error) {
-	commit, _, closer := TemplateCommit(ctx, repo, gitRepo, HasIssueTemplates)
-	defer closer()
-	if commit == nil {
+	files, _ := TemplateSource(ctx, repo, gitRepo, (*TemplateFiles).HasIssueTemplates)
+	if files == nil {
 		return nil, map[string]error{}
 	}
-	return templatesFromCommit(commit)
+	return files.Templates()
 }
 
-// HasIssueTemplates reports whether commit has issue templates, in a template directory or as a single file.
-func HasIssueTemplates(commit *git.Commit) bool {
-	if templates, errs := templatesFromCommit(commit); len(templates)+len(errs) > 0 {
+// HasIssueTemplates reports whether the files have issue templates, in a template directory or as a single file.
+func (t *TemplateFiles) HasIssueTemplates() bool {
+	if templates, errs := t.Templates(); len(templates)+len(errs) > 0 {
 		return true
 	}
-	return slices.ContainsFunc(IssueTemplateCandidates, func(name string) bool {
-		ok, _ := commit.HasFile(name)
-		return ok
-	})
+	return slices.ContainsFunc(IssueTemplateCandidates, t.Has)
 }
 
-func templatesFromCommit(commit *git.Commit) ([]*api.IssueTemplate, map[string]error) {
-	var issueTemplates []*api.IssueTemplate
-	invalidFiles := map[string]error{}
-	for _, dirName := range templateDirCandidates {
-		tree, err := commit.SubTree(dirName)
-		if err != nil {
-			log.Debug("get sub tree of %s: %v", dirName, err)
+// Templates returns the valid templates of the template directories and the errors of their invalid files.
+func (t *TemplateFiles) Templates() ([]*api.IssueTemplate, map[string]error) {
+	if t.parsed {
+		return t.templates, t.invalid
+	}
+	t.parsed, t.invalid = true, map[string]error{}
+	for _, f := range t.folders {
+		if !template.CouldBe(path.Base(f.Path)) {
 			continue
 		}
-		entries, err := tree.ListEntries()
-		if err != nil {
-			log.Debug("list entries in %s: %v", dirName, err)
-			return issueTemplates, invalidFiles
-		}
-		for _, entry := range entries {
-			if !template.CouldBe(entry.Name()) {
-				continue
+		if it, err := parseTemplate(t.ctx, t.repo, t.gitRepo, f, f.Path); err != nil {
+			t.invalid[f.Path] = err
+		} else {
+			if !strings.HasPrefix(it.Ref, "refs/") { // Assume that the ref intended is always a branch - for tags users should use refs/tags/<ref>
+				it.Ref = git.BranchPrefix + it.Ref
 			}
-			fullName := path.Join(dirName, entry.Name())
-			if it, err := template.UnmarshalFromEntry(entry, dirName); err != nil {
-				invalidFiles[fullName] = err
-			} else {
-				if !strings.HasPrefix(it.Ref, "refs/") { // Assume that the ref intended is always a branch - for tags users should use refs/tags/<ref>
-					it.Ref = git.BranchPrefix + it.Ref
-				}
-				issueTemplates = append(issueTemplates, it)
-			}
+			t.templates = append(t.templates, it)
 		}
 	}
-	return issueTemplates, invalidFiles
+	return t.templates, t.invalid
 }
 
 // GetTemplateConfigFromDefaultBranch returns the issue config for this repo, or of its fallback source.
 // It never returns a nil config.
 func GetTemplateConfigFromDefaultBranch(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) (api.IssueConfig, error) {
-	commit, _, closer := TemplateCommit(ctx, repo, gitRepo, func(c *git.Commit) bool { return templateConfigPath(c) != "" })
-	defer closer()
-	if commit == nil {
+	files, _ := TemplateSource(ctx, repo, gitRepo, func(t *TemplateFiles) bool { return t.config != nil })
+	if files == nil || gitRepo == nil {
 		return GetDefaultTemplateConfig(), nil
 	}
-	return GetTemplateConfig(gitRepo, templateConfigPath(commit), commit)
-}
-
-// templateConfigPath returns the path of the issue config file in commit, or "".
-func templateConfigPath(commit *git.Commit) string {
-	for _, configName := range templateConfigCandidates {
-		for _, ext := range []string{".yaml", ".yml"} {
-			if _, err := commit.GetTreeEntryByPath(configName + ext); err == nil {
-				return configName + ext
-			}
-		}
-	}
-	return ""
+	return files.Config()
 }
 
 func HasTemplatesOrContactLinks(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) bool {

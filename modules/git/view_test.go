@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/gob"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -458,4 +459,82 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	assert.Equal(t, blob.ID.String()+" 11\nnine again\n", out.String())
 	err = repo.WriteSizedBlob(strings.Repeat("f", 40), &out)
 	assert.True(t, IsErrNotExist(err), "%v", err)
+}
+
+func TestPaths(t *testing.T) {
+	repo, head := newViewRepo(t)
+	find := func(q PathQuery, skip int) (found []*PathFound) {
+		var out bytes.Buffer
+		require.NoError(t, repo.WritePaths(head, q, skip, &out))
+		for f, err := range ReadPaths(bufio.NewReader(&out)) {
+			require.NoError(t, err)
+			found = append(found, f)
+		}
+		return found
+	}
+	paths := func(found []*PathFound) (paths []string) {
+		for _, f := range found {
+			paths = append(paths, fmt.Sprintf("%d:%s", f.Group, f.Path))
+		}
+		return paths
+	}
+
+	// of each group the first path the commit has, with its content; a group the commit has nothing of is left out
+	found := find(PathQuery{Groups: [][]string{{"none", "sub/README", "file9.txt"}, {"nothing"}, {"docs"}, {"module"}, {"to-file"}, {"--output=x"}}}, 0)
+	require.Equal(t, []string{"0:sub/README", "2:docs", "3:module", "4:to-file", "5:--output=x"}, paths(found))
+	assert.Equal(t, "plain\n", string(found[0].Content))
+	assert.True(t, found[0].IsFile())
+	assert.EqualValues(t, 6, found[0].Size)
+	assert.False(t, found[1].IsFile(), "a folder")
+	assert.False(t, found[1].HasContent)
+	assert.False(t, found[2].IsFile(), "a submodule")
+	assert.Equal(t, EntryModeSymlink, found[3].Mode)
+	assert.Equal(t, "file9.txt", string(found[3].Content), "a symbolic link has its target as content")
+	blob, err := repo.GetBlob(found[4].ID)
+	require.NoError(t, err)
+	assert.EqualValues(t, blob.Size(), found[4].Size)
+
+	// names in another case are found only when asked to, and come as the commit has them
+	assert.Empty(t, find(PathQuery{Groups: [][]string{{"SUB/readme", "sub/readme.TXT"}}}, 0))
+	found = find(PathQuery{Groups: [][]string{{"SUB/readme", "sub/readme.TXT"}, {"citation.CFF"}, {"FILE9.txt", "file10.txt"}}, Fold: 2}, 0)
+	assert.Equal(t, []string{"0:sub/README.txt", "1:CITATION.cff", "2:file10.txt"}, paths(found), "only the last name, as GetTreeEntryByFoldedPath, and only in the first groups")
+
+	// after a folder come its entries with one of the extensions, not those of its folders
+	found = find(PathQuery{Groups: [][]string{{"docs"}, {"sub"}, {"only"}}, Exts: []string{".md", ".txt"}}, 0)
+	require.Equal(t, []string{"0:docs", "0:docs/README.md", "0:docs/README.pt-br.md", "1:sub", "1:sub/README.txt", "1:sub/gen.txt", "2:only"}, paths(found))
+	assert.True(t, found[1].InFolder)
+	assert.False(t, found[0].InFolder)
+	assert.Equal(t, "docs readme\n", string(found[1].Content))
+	assert.Equal(t, "generated\n", string(found[5].Content))
+
+	// the rest after the first paths found is the same
+	all := find(PathQuery{Groups: [][]string{{"docs"}, {"sub"}, {"file9.txt"}}, Exts: []string{".md", ".txt"}, Limit: 12}, 0)
+	for skip := range len(all) + 2 {
+		assert.Equal(t, all[min(skip, len(all)):], append([]*PathFound{}, find(PathQuery{Groups: [][]string{{"docs"}, {"sub"}, {"file9.txt"}}, Exts: []string{".md", ".txt"}, Limit: 12}, skip)...), "skip %d", skip)
+	}
+
+	// a file above the limit comes without its content, and so does every file once the ones before hold as much
+	found = find(PathQuery{Groups: [][]string{{"docs"}, {"file9.txt"}, {"file10.txt"}}, Exts: []string{".md"}, Limit: 11}, 0)
+	require.Equal(t, []string{"0:docs", "0:docs/README.md", "0:docs/README.pt-br.md", "1:file9.txt", "2:file10.txt"}, paths(found))
+	assert.False(t, found[1].HasContent, "12 bytes")
+	assert.True(t, found[2].HasContent, "7 bytes")
+	assert.True(t, found[3].HasContent, "11 bytes, 7 before it")
+	assert.False(t, found[4].HasContent, "4 bytes, 18 before it")
+	assert.EqualValues(t, 4, found[4].Size)
+	assert.True(t, found[4].IsFile())
+
+	// no commit, and an output that was cut off
+	require.True(t, IsErrNotExist(repo.WritePaths(strings.Repeat("f", 40), PathQuery{Groups: [][]string{{"docs"}}}, 0, io.Discard)))
+	var out bytes.Buffer
+	require.NoError(t, repo.WritePaths(head, PathQuery{Groups: [][]string{{"file9.txt"}, {"sub/README"}}}, 0, &out))
+	for cut := range out.Len() {
+		var last error
+		n := 0
+		for _, err := range ReadPaths(bufio.NewReader(bytes.NewReader(out.Bytes()[:cut]))) {
+			last = err
+			n++
+		}
+		require.Error(t, last, "cut at %d of %d", cut, out.Len())
+		require.LessOrEqual(t, n, 3)
+	}
 }

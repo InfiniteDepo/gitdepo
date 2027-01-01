@@ -10,6 +10,8 @@ import (
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
+	issue_service "forgejo.org/services/issue"
+	"forgejo.org/services/repopaths"
 	files_service "forgejo.org/services/repository/files"
 )
 
@@ -36,6 +38,13 @@ func CacheRef(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 			return err
 		}
 		view.Close()
+	}
+	if gitpod.Routed(repo.StorageShare) && fullRefName.IsBranch() && fullRefName.BranchName() == repo.DefaultBranch {
+		// The files pages read of the default branch are kept too, so a page makes no call to the pod for them.
+		if _, err := repopaths.DefaultBranchSettings(ctx, repo, gitRepo); err != nil && !git.IsErrNotExist(err) {
+			return err
+		}
+		issue_service.TemplateSource(ctx, repo, gitRepo, func(*issue_service.TemplateFiles) bool { return true })
 	}
 
 	return commit.CacheCommit(ctx)

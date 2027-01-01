@@ -950,17 +950,15 @@ func RetrieveRepoMetas(ctx *context.Context, repo *repo_model.Repository, isPull
 // Tries to load and set an issue template, from the repo or its fallback source. The first return value indicates if a template was loaded.
 func setTemplateIfExists(ctx *context.Context, ctxDataKey string, possibleFiles []string) (bool, map[string]error) {
 	t := ctx.FormString("template")
-	var commit *git.Commit
+	var files *issue_service.TemplateFiles
 	var own bool
-	var closer func()
 	if ctxDataKey == pullRequestTemplateKey {
 		// ?template= names a file of the repo itself (compare requires code access), so it never falls back.
-		commit, own, closer = issue_service.PullRequestTemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, t != "")
+		files, own = issue_service.PullRequestTemplateSource(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, t)
 	} else {
-		commit, own, closer = issue_service.TemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, issue_service.HasIssueTemplates)
+		files, own = issue_service.TemplateSource(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, (*issue_service.TemplateFiles).HasIssueTemplates)
 	}
-	defer closer()
-	if commit == nil {
+	if files == nil {
 		return false, nil
 	}
 
@@ -974,10 +972,10 @@ func setTemplateIfExists(ctx *context.Context, ctxDataKey string, possibleFiles 
 
 	templateErrs := map[string]error{}
 	for _, filename := range templateCandidates {
-		if ok, _ := commit.HasFile(filename); !ok {
+		if !files.Has(filename) {
 			continue
 		}
-		template, err := issue_template.UnmarshalFromCommit(commit, filename)
+		template, err := files.Template(filename)
 		if err != nil {
 			templateErrs[filename] = err
 			continue
@@ -1325,13 +1323,12 @@ func NewIssuePost(ctx *context.Context) {
 
 	content := form.Content
 	if filename := ctx.Req.Form.Get("template-file"); issue_service.IsTemplateDirFile(filename) || slices.Contains(issue_service.IssueTemplateCandidates, filename) {
-		commit, _, closer := issue_service.TemplateCommit(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, issue_service.HasIssueTemplates)
-		if commit != nil {
-			if template, err := issue_template.UnmarshalFromCommit(commit, filename); err == nil {
+		files, _ := issue_service.TemplateSource(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, (*issue_service.TemplateFiles).HasIssueTemplates)
+		if files != nil {
+			if template, err := files.Template(filename); err == nil {
 				content = issue_template.RenderToMarkdown(template, ctx.Req.Form)
 			}
 		}
-		closer()
 	}
 
 	issue := &issues_model.Issue{

@@ -6,37 +6,19 @@ package funding
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/url"
 	"slices"
 	"strings"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/util"
+	"forgejo.org/services/repopaths"
 
 	"golang.org/x/net/idna"
 )
-
-// Funding config files are considered in this order. When a file is found
-// matching one of these (case-insensitive) paths, it is treated as the config
-// and others are ignored.
-//
-// If that config is invalid, the other candidates are still ignored. This is
-// because a funding file in one of the more specific .forgejo or .github
-// directories is more likely to have intentional meaning than one at the
-// repository root, so users would probably expect this degree of strictness.
-var fundingCandidates = []string{
-	".forgejo/FUNDING.yaml",
-	".forgejo/FUNDING.yml",
-	".github/FUNDING.yaml",
-	".github/FUNDING.yml",
-	"FUNDING.yaml",
-	"FUNDING.yml",
-}
 
 // Returns a copy of the given URL, with its hostname converted into its
 // punycode representation if needed.
@@ -128,79 +110,37 @@ type RepoFunding struct {
 	Errors []error
 }
 
-// GetFundingFromPath parses a funding config from the file at the given `path`
-// in the given commit on the repository.
-func GetFundingFromPath(r *repo_model.Repository, path string, commit *git.Commit) (*RepoFunding, error) {
-	var err error
-
-	treeEntry, err := commit.GetTreeEntryByFoldedPath(path)
-	if err != nil {
-		return nil, err
-	}
-
-	configPath, err := treeEntry.Path()
-	if err != nil {
-		return nil, err
-	}
-
-	reader, err := treeEntry.Blob().DataAsync()
-	if err != nil {
-		log.Error("DataAsync: failed to read blob for funding config due to error: %v", err)
-		return nil, err
-	}
-	defer reader.Close()
-
-	configContent, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
-	}
-
-	configPath = fmt.Sprintf("%s/src/branch/%s/%s", r.Link(), util.PathEscapeSegments(r.DefaultBranch), configPath)
-
-	data, errors := getFundingFromBlob(configContent)
-	funding := &RepoFunding{
-		ConfigPath: configPath,
-		Entries:    data,
-		Errors:     errors,
-	}
-	return funding, nil
-}
-
 // ConfigErrors returns what is wrong in the content of a funding config.
 func ConfigErrors(content []byte) []error {
 	_, errs := getFundingFromBlob(content)
 	return errs
 }
 
-func GetFundingFromCommit(r *repo_model.Repository, commit *git.Commit) (*RepoFunding, error) {
-	for _, configName := range fundingCandidates {
-		if _, err := commit.GetTreeEntryByFoldedPath(configName); err == nil {
-			return GetFundingFromPath(r, configName, commit)
-		}
-	}
-
-	return nil, NotExistError{Repo: r}
-}
-
-// GetFundingFromDefaultBranch returns the funding for this repo.
-func GetFundingFromDefaultBranch(ctx context.Context, r *repo_model.Repository) (*RepoFunding, error) {
+// GetFundingFromDefaultBranch returns the funding for this repo: what the first of its funding config files on the
+// default branch holds. gitRepo is its open repository, or nil.
+func GetFundingFromDefaultBranch(ctx context.Context, r *repo_model.Repository, gitRepo *git.Repository) (*RepoFunding, error) {
 	if r.IsEmpty {
 		return nil, NotExistError{Repo: r}
 	}
-
-	gitRepo, err := git.OpenRepository(ctx, r.RepoPath())
-	if err != nil {
-		return nil, err
-	}
-	defer gitRepo.Close()
-
-	commit, err := gitRepo.GetBranchCommit(r.DefaultBranch)
+	settings, err := repopaths.DefaultBranchSettings(ctx, r, gitRepo)
 	if err != nil {
 		if git.IsErrNotExist(err) {
 			return nil, NotExistError{Repo: r}
 		}
 		return nil, err
 	}
-
-	return GetFundingFromCommit(r, commit)
+	config := settings.Funding
+	if config == nil {
+		return nil, NotExistError{Repo: r}
+	}
+	content, err := repopaths.Content(ctx, r, gitRepo, config)
+	if err != nil {
+		return nil, err
+	}
+	data, errors := getFundingFromBlob(content)
+	return &RepoFunding{
+		ConfigPath: fmt.Sprintf("%s/src/branch/%s/%s", r.Link(), util.PathEscapeSegments(r.DefaultBranch), config.Path),
+		Entries:    data,
+		Errors:     errors,
+	}, nil
 }
