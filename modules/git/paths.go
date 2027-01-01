@@ -34,7 +34,6 @@ type PathFound struct {
 	InFolder   bool  // an entry of the folder found before it
 	HasContent bool
 	Content    []byte // of a file or a symbolic link, when HasContent
-
 }
 
 // IsFile reports whether the path is a file or a symbolic link, which has a content.

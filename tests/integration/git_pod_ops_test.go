@@ -728,8 +728,8 @@ func TestGitPodOps(t *testing.T) {
 				defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
 				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
 				require.NoError(t, err)
-				defer func() {
-					_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+				defer func() { // SetGitPodShares leaves a share that is scaled to zero as it is
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
 					require.NoError(t, err)
 				}()
 				noCache()
@@ -943,7 +943,7 @@ func TestGitPodOps(t *testing.T) {
 			_, err = repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
 			require.NoError(t, err)
 			defer func() {
-				_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
 				require.NoError(t, err)
 			}()
 			noCache()

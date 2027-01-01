@@ -492,7 +492,7 @@ func TestPaths(t *testing.T) {
 	assert.Equal(t, "file9.txt", string(found[3].Content), "a symbolic link has its target as content")
 	blob, err := repo.GetBlob(found[4].ID)
 	require.NoError(t, err)
-	assert.EqualValues(t, blob.Size(), found[4].Size)
+	assert.Equal(t, blob.Size(), found[4].Size)
 
 	// names in another case are found only when asked to, and come as the commit has them
 	assert.Empty(t, find(PathQuery{Groups: [][]string{{"SUB/readme", "sub/readme.TXT"}}}, 0))
