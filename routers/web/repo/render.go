@@ -22,29 +22,25 @@ import (
 
 // RenderFile renders a file by repos path
 func RenderFile(ctx *context.Context) {
-	// the view of the file, which its page has just read: on a routed share the Git pod reads it, or the cache has it
-	view, err := files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, "", false)
-	if err == nil && view.Kind != git.ViewFile {
-		view.Close()
-		err = git.ErrNotExist{RelPath: ctx.Repo.TreePath}
-	}
+	// the file as a preview reads it: without the search of the history for its last change, which the page doesn't show
+	file, err := files_service.OpenPreview(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath)
 	if err != nil {
 		if git.IsErrNotExist(err) {
-			ctx.NotFound("OpenView", err)
+			ctx.NotFound("OpenPreview", err)
 		} else {
-			ctx.ServerError("OpenView", err)
+			ctx.ServerError("OpenPreview", err)
 		}
 		return
 	}
-	defer view.Close()
-	content, err := view.Content()
+	defer file.Close()
+	content, err := file.Open()
 	if err != nil {
-		ctx.ServerError("Content", err)
+		ctx.ServerError("Open", err)
 		return
 	}
 
-	// the view closes its content; sniffFile closes what it is given when it puts an LFS object in its place
-	buf, dataRc, fInfo, err := sniffFile(ctx, ctx.Repo.Repository.ID, io.NopCloser(content), path.Base(ctx.Repo.TreePath), view.File.Size)
+	// the file closes its content; sniffFile closes what it is given when it puts an LFS object in its place
+	buf, dataRc, fInfo, err := sniffFile(ctx, ctx.Repo.Repository.ID, io.NopCloser(content), file.Name, file.Size)
 	if err != nil {
 		ctx.ServerError("getFileReader", err)
 		return

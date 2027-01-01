@@ -165,11 +165,11 @@ const maxCachedPreview = 32 << 10
 
 // OpenPreview returns the file at treePath in the commit commitID for a preview of some of its lines in a rendered
 // text, with the language to highlight it in: see git.Repository.GetFile. It is git.ErrNotExist when there is none or it
-// is a directory or a submodule. The caller has checked that the reader may read the code of repo, which it has not
-// open. For a repository on a routed share its Git pod reads the file with one operation, and a small file is kept in
+// is a directory or a submodule. The page that renders a file on its own (/render/) reads it the same way. The caller
+// has checked that the reader may read the code of repo; gitRepo is nil when the caller has it not open. For a repository on a routed share its Git pod reads the file with one operation, and a small file is kept in
 // the cache for the next reader, unless the link has an abbreviated commit ID, which can come to name another commit; a
 // pod that fails makes the main instance read the file.
-func OpenPreview(ctx context.Context, repo *repo_model.Repository, commitID, treePath string) (*File, error) {
+func OpenPreview(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*File, error) {
 	op := gitpod.Op{Name: gitpod.OpFile, Commit: commitID, Path: treePath, Detail: true}
 	f := &File{Name: path.Base(treePath)}
 	routed := gitpod.Routed(repo.StorageShare) && op.Valid()
@@ -192,7 +192,7 @@ func OpenPreview(ctx context.Context, repo *repo_model.Repository, commitID, tre
 	var line string
 	var err error
 	for _, inPod := range []bool{true, false} {
-		body = startFileOp(ctx, repo, nil, op, inPod)
+		body = startFileOp(ctx, repo, gitRepo, op, inPod)
 		if line, err = body.r.ReadString('\n'); err == nil {
 			err = json.Unmarshal([]byte(line), &f.FileInfo)
 		} else if errors.Is(err, io.EOF) {
@@ -209,7 +209,7 @@ func OpenPreview(ctx context.Context, repo *repo_model.Repository, commitID, tre
 		return nil, err
 	}
 	f.body = &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) {
-		return localBlob(ctx, repo, nil, f.ID)
+		return localBlob(ctx, repo, gitRepo, f.ID)
 	}}
 	if conn != nil && f.Size <= maxCachedPreview {
 		content, err := io.ReadAll(f.body)

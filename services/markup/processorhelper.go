@@ -56,7 +56,7 @@ func ProcessorHelper() *markup.ProcessorHelper {
 				return nil, errors.New("cannot access repository code")
 			}
 
-			file, err := file_service.OpenPreview(ctx, repo, commitSha, filePath)
+			file, err := file_service.OpenPreview(ctx, repo, nil, commitSha, filePath)
 			if err != nil {
 				return nil, err
 			}

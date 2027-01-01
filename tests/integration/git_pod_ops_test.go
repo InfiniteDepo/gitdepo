@@ -841,11 +841,11 @@ func TestGitPodOps(t *testing.T) {
 				cold, warm []string // the operations with an empty cache, and for the next request
 			}{
 				"/" + user2.Name: {"The profile of the test", []string{"view profile"}, []string{"blob profile"}},
-				webRepo + "/render/branch/main/docs/page.md":                                                                    {"A page of its own", []string{"view "}, []string{"blob "}},
-				webRepo + "/render/commit/" + head + "/code/sample.tpl":                                                         {"func Sample()", []string{"view "}, []string{"blob "}},
-				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"view "}, []string{}},
-				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"view "}, []string{"view "}},
-				webRepo + "/render/branch/main/code/--output=x":                                                                 {"a name like an option", []string{"view "}, []string{"blob "}},
+				webRepo + "/render/branch/main/docs/page.md":                                                                    {"A page of its own", []string{"file "}, []string{}},
+				webRepo + "/render/commit/" + head + "/code/sample.tpl":                                                         {"func Sample()", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"file "}, []string{"file "}},
+				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"file "}, []string{"file "}},
+				webRepo + "/render/branch/main/code/--output=x":                                                                 {"a name like an option", []string{"file "}, []string{}},
 				webRepo + "/tree-list/branch/main":                                                                              {`"code/sample.tpl"`, []string{"tree "}, []string{"tree "}},
 				"markup:" + previewLink(head, "code/sample.tpl", "L3-L4"):                                                       {"Sample", []string{"file "}, []string{}},
 				"markup:" + previewLink(head, "code/long.txt", "L1500-L1502"):                                                   {"line 1501 of the sample", []string{"file "}, []string{"file "}}, // too large to keep
