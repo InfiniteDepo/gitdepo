@@ -50,6 +50,10 @@ func TestOpValid(t *testing.T) {
 		{Name: OpTree, Commit: sha, Path: "a/--output=x", Files: true, Limit: 1},
 		{Name: OpTree, Commit: sha, Path: "a", Sorted: true, Skip: 1 << 40, Limit: 1},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpObjects, Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Paths: []string{sha, "0123456789abcdef", sha}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a/b.bin", "--output=x", "a&paths=b"}},
 		{Name: OpPaths, Commit: sha, Paths: []string{".github/FUNDING.yml", "--output=x", "", "a&paths=b", ""}, Exts: []string{".md", ".yaml"}, Fold: 1, Skip: 3, Limit: 8 << 20},
 		PathsOp(sha, git.PathQuery{Groups: [][]string{{"a", "b"}, {"c"}}, Exts: []string{".md"}, Limit: 5}, 0),
 	} {
@@ -113,6 +117,25 @@ func TestOpValid(t *testing.T) {
 		{Name: OpView, Commit: sha, Limit: 1},
 		{Name: OpBlob, Commit: sha, Skip: 1},
 		{Name: OpPaths, Commit: sha},
+		{Name: OpObjects},
+		{Name: OpObjects, Paths: []string{"abcdef"}},      // too short to be an ID
+		{Name: OpObjects, Paths: []string{"ABCDEF0"}},     // no ID
+		{Name: OpObjects, Paths: []string{"main"}},        // a ref
+		{Name: OpObjects, Paths: []string{"--all"}},       // an option
+		{Name: OpObjects, Paths: []string{"abcdef0", ""}}, // an empty one
+		{Name: OpObjects, Paths: make([]string, MaxObjects+1)},
+		{Name: OpObjects, Commit: sha, Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Path: "a", Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Paths: []string{"abcdef0"}, Limit: 1},
+		{Name: OpLockables, Commit: sha},
+		{Name: OpLockables, Paths: []string{"a"}},
+		{Name: OpLockables, Commit: "main", Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"../a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpLockables, Commit: sha, Paths: make([]string, maxPaths+1)},
+		{Name: OpLockables, Commit: sha, Path: "a", Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a"}, Full: true},
+		{Name: OpBlob, Commit: sha, Paths: []string{"a"}},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a"}},         // a group without its end
 		{Name: OpPaths, Commit: sha, Paths: []string{"", "a", ""}}, // a group without a path
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", "", ""}}, // the same
