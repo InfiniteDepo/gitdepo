@@ -345,7 +345,7 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	repo, head := newViewRepo(t)
 	read := func(id string, recursive bool, skip, limit int) *TreeList {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteTreeList(id, recursive, skip, limit, &out))
+		require.NoError(t, repo.WriteTreeList(id, "", recursive, false, skip, limit, &out))
 		list, err := ReadTreeList(&out)
 		require.NoError(t, err)
 		return list
@@ -379,7 +379,56 @@ func TestTreeListAndSizedBlob(t *testing.T) {
 	assert.Contains(t, paths, "only/one/folder/deep.txt")
 	assert.Contains(t, paths, "latin/caf\xe9.txt")
 
-	_, err = repo.GetTreeList(strings.Repeat("f", 40), false, 0, 1)
+	_, err = repo.GetTreeList(strings.Repeat("f", 40), "", false, false, 0, 1)
+	assert.True(t, IsErrNotExist(err), "%v", err)
+
+	// a path in the commit: a folder's entries, or what the path is and the content of a file
+	open := func(treePath string, recursive, filesOnly bool, skip, limit int) (*TreeList, string) {
+		var out bytes.Buffer
+		require.NoError(t, repo.WriteTreeList(head, treePath, recursive, filesOnly, skip, limit, &out))
+		r := bufio.NewReader(&out)
+		list, err := ReadTreeList(r)
+		require.NoError(t, err)
+		content, err := io.ReadAll(r)
+		require.NoError(t, err)
+		return list, string(content)
+	}
+	names := func(list *TreeList) (paths []string) {
+		for _, e := range list.Entries {
+			paths = append(paths, e.Path)
+		}
+		return paths
+	}
+	sub, content := open("sub", false, false, 0, 100)
+	assert.Empty(t, content)
+	assert.Nil(t, sub.Entry)
+	assert.Equal(t, []string{".gitattributes", "README", "README.txt", "gen.txt", "run.sh"}, names(sub))
+	subTree, err := tree.SubTree("sub")
+	require.NoError(t, err)
+	assert.Equal(t, subTree.ID.String(), sub.ID)
+	only, _ := open("only", true, false, 0, 100)
+	assert.Equal(t, []string{"one", "one/folder", "one/folder/deep.txt"}, names(only))
+	only, _ = open("only", true, true, 0, 100)
+	assert.Equal(t, []string{"one/folder/deep.txt"}, names(only))
+	files, _ := open("", true, true, 0, 1000)
+	assert.Contains(t, names(files), "module", "a submodule is no folder")
+	assert.NotContains(t, names(files), "sub")
+	page, _ = open("", true, true, 2, 3)
+	assert.Equal(t, files.Total, page.Total)
+	assert.Equal(t, files.Entries[2:5], page.Entries)
+
+	file, content := open("file9.txt", false, false, 0, 1)
+	assert.Equal(t, "nine again\n", content)
+	assert.Equal(t, &TreeList{Entry: &TreeListEntry{Path: "file9.txt", Mode: EntryModeBlob, ID: file.Entry.ID, Size: 11}}, file)
+	link, content := open("to-file", true, true, 5, 1)
+	assert.Equal(t, "file9.txt", content)
+	assert.Equal(t, EntryModeSymlink, link.Entry.Mode)
+	module, content := open("module", false, false, 0, 1)
+	assert.Empty(t, content)
+	assert.Equal(t, EntryModeCommit, module.Entry.Mode)
+	_, err = repo.GetTreeList(head, "none", false, false, 0, 1)
+	assert.True(t, IsErrNotExist(err), "%v", err)
+	_, err = repo.GetTreeList(head, "file9.txt/x", false, false, 0, 1)
 	assert.True(t, IsErrNotExist(err), "%v", err)
 
 	blob, err := tree.GetBlobByPath("file9.txt")

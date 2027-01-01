@@ -32,7 +32,7 @@ const (
 	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details, then its content
 	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit; with Detail its size first
 	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page (with Detail: the API) shows, then its content
-	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit
+	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit, or of Path in the commit; for a file, what it is and its content
 	OpPullDiff = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 )
 
@@ -47,14 +47,15 @@ type Op struct {
 	Path   string // a path in the tree of Commit (OpFile; OpView, where "" is the root)
 	Lang   string // the language to prefer for a README, such as en-US (OpView)
 	Full   bool   // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
+	Files  bool   // OpTree: without the folders themselves
 	Detail bool   // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int    // OpTree: how many entries to leave out at the start
 	Limit  int    // OpTree: how many entries at most
 	Prefix bool   // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
 }
 
-// maxTreeEntries is how many entries of a tree one operation returns at most.
-const maxTreeEntries = 100000
+// MaxTreeEntries is how many entries of a tree one operation returns at most.
+const MaxTreeEntries = 100000
 
 // commitID is what an operation takes as a commit: hex only, so it can never be read as an option or a ref.
 var commitID = regexp.MustCompile(`^[0-9a-f]{4,64}$`)
@@ -91,6 +92,9 @@ func (op Op) encode() string {
 	if op.Detail {
 		v.Set("detail", "1")
 	}
+	if op.Files {
+		v.Set("files", "1")
+	}
 	if op.Skip != 0 {
 		v.Set("skip", strconv.Itoa(op.Skip))
 	}
@@ -108,7 +112,7 @@ func (op Op) encode() string {
 
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
-	if op.Path != "" && op.Name != OpFile && op.Name != OpView {
+	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree || op.Files && op.Name != OpTree {
 		return false
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree ||
@@ -117,7 +121,7 @@ func (op Op) Valid() bool {
 	}
 	switch op.Name {
 	case OpTree:
-		return commitID.MatchString(op.Commit) && op.Skip >= 0 && op.Limit > 0 && op.Limit <= maxTreeEntries &&
+		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && op.Skip >= 0 && op.Limit > 0 && op.Limit <= MaxTreeEntries &&
 			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpView:
 		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && (op.Lang == "" || ValidLanguage(op.Lang)) &&
@@ -151,7 +155,7 @@ func decodeOp(encoded string) (Op, error) {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1"}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Files: v.Get("files") == "1"}
 	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
@@ -402,7 +406,7 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 	case OpView:
 		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
 	case OpTree:
-		return repo.WriteTreeList(op.Commit, op.Full, op.Skip, op.Limit, w)
+		return repo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Skip, op.Limit, w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}
