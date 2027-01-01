@@ -177,7 +177,7 @@ func TestRepoViewFileLines(t *testing.T) {
 // findReadme picks the README of the folder the context is at, as its page does.
 func findReadme(t *testing.T, ctx *context.Context) *git.ViewReadme {
 	t.Helper()
-	view, err := ctx.Repo.GitRepo.GetView(ctx, ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath, false, false)
+	view, err := ctx.Repo.GitRepo.GetView(ctx, ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath, false, false, true)
 	require.NoError(t, err)
 	return view.Readme(ctx.Locale.Language())
 }

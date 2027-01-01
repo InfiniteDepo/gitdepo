@@ -163,12 +163,15 @@ func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 // maxCachedPreview is the size up to which the file of a preview is kept in the cache, with its content.
 const maxCachedPreview = 32 << 10
 
+// previewNotFound is what the cache holds, for a minute, for a preview of a path its commit doesn't have.
+const previewNotFound = "-"
+
 // OpenPreview returns the file at treePath in the commit commitID for a preview of some of its lines in a rendered
 // text, with the language to highlight it in: see git.Repository.GetFile. It is git.ErrNotExist when there is none or it
 // is a directory or a submodule. The page that renders a file on its own (/render/) reads it the same way. The caller
 // has checked that the reader may read the code of repo; gitRepo is nil when the caller has it not open. For a repository on a routed share its Git pod reads the file with one operation, and a small file is kept in
 // the cache for the next reader, unless the link has an abbreviated commit ID, which can come to name another commit; a
-// pod that fails makes the main instance read the file.
+// pod that fails makes the main instance read the file. That a commit has no such file is kept for a minute.
 func OpenPreview(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*File, error) {
 	op := gitpod.Op{Name: gitpod.OpFile, Commit: commitID, Path: treePath, Detail: true}
 	f := &File{Name: path.Base(treePath)}
@@ -181,6 +184,9 @@ func OpenPreview(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 	}
 	if conn != nil {
 		if cached, ok := conn.Get(key).(string); ok {
+			if cached == previewNotFound {
+				return nil, git.ErrNotExist{RelPath: treePath}
+			}
 			if line, content, found := strings.Cut(cached, "\n"); found && json.Unmarshal([]byte(line), &f.FileInfo) == nil && int64(len(content)) == f.Size {
 				f.body = io.NopCloser(strings.NewReader(content))
 				return f, nil
@@ -206,6 +212,12 @@ func OpenPreview(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 	}
 	if err != nil {
 		_ = body.Close()
+		if conn != nil && git.IsErrNotExist(err) {
+			// a dead link in a text is asked for on every view of it
+			if err := conn.Put(key, previewNotFound, 60); err != nil {
+				log.Error("Unable to cache the preview of a file of %-v: %v", repo, err)
+			}
+		}
 		return nil, err
 	}
 	f.body = &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) {
@@ -274,15 +286,21 @@ const (
 // kept in the cache, for readers of every language, so the next request for it only asks the pod for that content. A
 // pod that fails midway makes the main instance read the rest, or all of it, itself.
 func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full bool) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false)
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false, false)
+}
+
+// OpenLightView is OpenView for a light view (see git.Repository.GetView): a folder's entries and README without the
+// last commit of any entry, which costs the same whatever the length of the history.
+func OpenLightView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string) (*View, error) {
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, false, false, true)
 }
 
 // openDetailedView is OpenView for a detailed view (see git.Repository.GetView), which is what the API shows of a path.
 func openDetailedView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true)
+	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true, false)
 }
 
-func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed bool) (*View, error) {
+func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed, light bool) (*View, error) {
 	if !gitpod.ValidLanguage(lang) {
 		lang = ""
 	}
@@ -296,7 +314,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 			return nil, err
 		}
 		defer done()
-		view, err := from.GetView(ctx, commitID, treePath, full, detailed)
+		view, err := from.GetView(ctx, commitID, treePath, full, detailed, light)
 		if err != nil {
 			return nil, err
 		}
@@ -314,6 +332,8 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	key := fmt.Sprintf("view:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
 	if detailed {
 		key = "detailed_" + key
+	} else if light {
+		key = "light_" + key
 	}
 	// an answer without what this reader is about to use is one it can't use
 	usable := func(view *git.View) bool { return !detailed || view.Self != nil }
@@ -330,7 +350,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		}
 	}
 
-	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed})
+	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed, Light: light})
 	view, encoded, err := git.ReadView(gitRepo, body.r)
 	if err == nil && !usable(view) {
 		err = errors.New("a view without the details asked for")
@@ -352,7 +372,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	} else {
 		_ = body.Close()
 	}
-	if conn != nil && view.Complete && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
+	if conn != nil && (view.Complete || light) && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
 		if err := conn.Put(key, string(encoded), int64(min(viewCacheTTL, setting.CacheService.LastCommit.TTL).Seconds())); err != nil {
 			log.Error("Unable to cache the view of a path of %-v: %v", repo, err)
 		}
@@ -483,7 +503,7 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 				}
 				return gitRepo.WriteBlob(op.Commit, w)
 			case gitpod.OpView:
-				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
+				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
 			case gitpod.OpTree:
 				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 			}

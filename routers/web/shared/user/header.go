@@ -146,7 +146,8 @@ func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profile
 		log.Error("FindUserProfileReadme failed to GetFundingFromDefaultBranch: %v", err)
 	}
 	// without the repository: the view may be read after this function closed it
-	view, err := files_service.OpenView(ctx, profileDbRepo, nil, commitID, "", ctx.Locale.Language(), false)
+	// a light view: a profile shows no commits, and its time must not grow with the history
+	view, err := files_service.OpenLightView(ctx, profileDbRepo, nil, commitID, "", ctx.Locale.Language())
 	if err != nil {
 		log.Error("FindUserProfileReadme failed to OpenView: %v", err)
 		return profileDbRepo, nil, profileFunding, profileClose

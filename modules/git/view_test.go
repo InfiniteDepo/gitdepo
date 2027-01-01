@@ -134,7 +134,7 @@ func TestView(t *testing.T) {
 	repo, head := newViewRepo(t)
 	read := func(t *testing.T, treePath, lang string) (*View, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, false, &out))
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, false, false, &out))
 		r := bufio.NewReader(&out)
 		view, encoded, err := ReadView(repo, r)
 		require.NoError(t, err)
@@ -145,7 +145,7 @@ func TestView(t *testing.T) {
 		assert.Equal(t, view.Entries, again.Entries)
 
 		// the same view without the trip through its text
-		direct, err := repo.GetView(t.Context(), head, treePath, true, false)
+		direct, err := repo.GetView(t.Context(), head, treePath, true, false, false)
 		require.NoError(t, err)
 		assert.Equal(t, direct.Entries, view.Entries)
 		assert.Equal(t, direct.Readmes, view.Readmes)
@@ -227,7 +227,7 @@ func TestView(t *testing.T) {
 		assert.Equal(t, "caf\xe9.txt", view.Entries[1].Name)
 		assert.Equal(t, "README.\xe9.md", view.Readme("\xe9").Name)
 		assert.Equal(t, "readme\n", content)
-		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true, false)
+		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true, false, false)
 		require.NoError(t, err)
 	})
 
@@ -269,10 +269,10 @@ func TestView(t *testing.T) {
 		assert.Equal(t, "https://example.com/org/module.git", view.URL)
 
 		for _, missing := range []string{"none", "file9.txt/x", "docs/none"} {
-			_, err := repo.GetView(t.Context(), head, missing, true, false)
+			_, err := repo.GetView(t.Context(), head, missing, true, false, false)
 			assert.True(t, IsErrNotExist(err), "%s: %v", missing, err)
 		}
-		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true, false)
+		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true, false, false)
 		assert.True(t, IsErrNotExist(err), "%v", err)
 	})
 }
@@ -290,7 +290,7 @@ func TestDetailedView(t *testing.T) {
 	require.NoError(t, err)
 	read := func(t *testing.T, treePath string) (*View, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteView(t.Context(), head, treePath, "en-US", false, true, &out))
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, "en-US", false, true, false, &out))
 		r := bufio.NewReader(&out)
 		view, _, err := ReadView(repo, r)
 		require.NoError(t, err)
@@ -572,4 +572,31 @@ func TestFilePreview(t *testing.T) {
 	line, content, _ := strings.Cut(out.String(), "\n")
 	assert.Contains(t, line, `"Language":"go"`)
 	assert.Len(t, content, int(blob.Size()))
+}
+
+func TestLightView(t *testing.T) {
+	repo, head := newViewRepo(t)
+	full, err := repo.GetView(t.Context(), head, "", true, false, false)
+	require.NoError(t, err)
+
+	// the same entries and READMEs, and no commit at all
+	var out bytes.Buffer
+	require.NoError(t, repo.WriteView(t.Context(), head, "", "en-US", false, false, true, &out))
+	r := bufio.NewReader(&out)
+	light, _, err := ReadView(repo, r)
+	require.NoError(t, err)
+	assert.Equal(t, ViewTree, light.Kind)
+	assert.False(t, light.Complete)
+	assert.Empty(t, light.Latest)
+	require.Len(t, light.Entries, len(full.Entries))
+	for i, e := range light.Entries {
+		assert.Equal(t, full.Entries[i].Name, e.Name)
+		assert.Equal(t, full.Entries[i].ID, e.ID)
+		assert.Empty(t, e.Commit)
+	}
+	assert.Equal(t, full.Readmes, light.Readmes)
+	require.NotNil(t, light.Readme("en-US"))
+	content, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.Len(t, content, int(light.Readme("en-US").Size))
 }

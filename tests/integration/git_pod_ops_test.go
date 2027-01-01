@@ -838,22 +838,22 @@ func TestGitPodOps(t *testing.T) {
 
 			links := map[string]struct {
 				shows      string
-				cold, warm []string // the operations with an empty cache, and for the next request
+				cold, warm []string // the operations with an empty cache, and for the next request (a missing file is kept for a minute)
 			}{
 				"/" + user2.Name: {"The profile of the test", []string{"view profile"}, []string{"blob profile"}},
 				webRepo + "/render/branch/main/docs/page.md":                                                                    {"A page of its own", []string{"file "}, []string{}},
 				webRepo + "/render/commit/" + head + "/code/sample.tpl":                                                         {"func Sample()", []string{"file "}, []string{}},
-				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"file "}, []string{"file "}},
-				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"file "}, []string{"file "}},
+				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"file "}, []string{}},
 				webRepo + "/render/branch/main/code/--output=x":                                                                 {"a name like an option", []string{"file "}, []string{}},
 				webRepo + "/tree-list/branch/main":                                                                              {`"code/sample.tpl"`, []string{"tree "}, []string{"tree "}},
 				"markup:" + previewLink(head, "code/sample.tpl", "L3-L4"):                                                       {"Sample", []string{"file "}, []string{}},
 				"markup:" + previewLink(head, "code/long.txt", "L1500-L1502"):                                                   {"line 1501 of the sample", []string{"file "}, []string{"file "}}, // too large to keep
-				"markup:" + previewLink(head, "code/none.txt", "L1"):                                                            {"", []string{"file "}, []string{"file "}},
-				"markup:" + previewLink(head, "code", "L1"):                                                                     {"", []string{"file "}, []string{"file "}},
+				"markup:" + previewLink(head, "code/none.txt", "L1"):                                                            {"", []string{"file "}, []string{}},
+				"markup:" + previewLink(head, "code", "L1"):                                                                     {"", []string{"file "}, []string{}},
 				"markup:" + previewLink(head, "code/--output=x", "L1"):                                                          {"a name like an option", []string{"file "}, []string{}},
 				"markup:" + previewLink(head[:10], "code/sample.tpl", "L3-L4"):                                                  {"Sample", []string{"file "}, []string{"file "}}, // an abbreviated commit ID: not kept
-				"markup:" + previewLink(strings.Repeat("0", 40), "a.txt", "L1"):                                                 {"", []string{"file "}, []string{"file "}},
+				"markup:" + previewLink(strings.Repeat("0", 40), "a.txt", "L1"):                                                 {"", []string{"file "}, []string{}},
 				"markup:two " + previewLink(head, "code/sample.tpl", "L1") + " and " + previewLink(head, "code/long.txt", "L2"): {"line 2 of the sample", []string{"file ", "file "}, []string{"file "}},
 			}
 			takeOps()
