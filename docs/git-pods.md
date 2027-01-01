@@ -77,7 +77,7 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | The Bitbucket-compatible browse API (`/rest/api/1.0/…/browse`, `/files`, `/raw`, and the line count a pull request comment's anchor is checked against) | low per request, many requests | no | **Git pod**, one operation per request ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
 | The settings files of a repository: the funding file behind the sponsor button, `.editorconfig`, the issue and pull request templates and the issue config (web and API) | low per request (`cat-file --batch`), on almost every page | no | **Git pod**, one operation for all of a kind, kept until the next push ([below](#settings-files)) |
 | Rendered files in a frame (`/render/`), the file list of "find a file", file previews in rendered text and profile READMEs | low per request (`cat-file --batch`, `ls-tree`), many requests | no | **Git pod**, one operation each ([below](#rendered-files-file-lists-previews-and-profile-readmes)) |
-| Commit links in rendered text and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) |
+| Commit links in rendered text (which words of a comment, a description or a commit message are commits of the repository) and the LFS locks page | low per request (`cat-file --batch-check`, `check-attr`), many requests | no | **Git pod**, one operation per page ([below](#commit-links-and-the-lfs-locks-page)) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
@@ -115,7 +115,7 @@ The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-po
 
 The main instance checks permissions before it calls anything: the operations are called from the same handlers and the same archive queue as before, after their permission checks, so a refused request never reaches a pod.
 
-The main instance waits 10 seconds at most for the answer to a light operation (a file, a blob, settings paths, a view that isn't full or detailed, a tree that isn't recursive), which comes with the first byte of output; after that it reads the repository itself, as for a pod that can't be reached. So a pod that takes connections and never answers holds no page longer than that. Archives, bundles, diffs and the full views wait as long as the request does.
+The main instance waits 10 seconds at most for the answer to a light operation (a file, a blob, settings paths, object IDs, lockables, a view that isn't full or detailed, a tree that isn't recursive), which comes with the first byte of output; after that it reads the repository itself, as for a pod that can't be reached. So a pod that takes connections and never answers holds no page longer than that. Archives, bundles, diffs and the full views wait as long as the request does. After such a wait the main instance reads the light operations of that share itself for 30 seconds without asking the pod (per process), so a text with 20 previews waits once and not 20 times.
 
 ### Files
 
@@ -289,6 +289,34 @@ Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests 
 | The same repository: a text with 20 different previews | 315 / 342 | 229 / 241 | 292 / 308 | 21 | 282 / 308 | 20 | 27 / 36 | 0 |
 
 The largest rise at p95 is 24 ms (a large file rendered on its own, with an empty cache and two calls; the rendered files were measured with 150 requests each). With Git pods off the profile page takes what it took before, whatever the length of the profile repository's history; a preview and the file list are faster than before, since the preview no longer opens the repository for each link and the list no longer builds an object for each entry. The profile repository of the run got its files without a push, so its settings files were never kept: its second call is theirs.
+
+### Commit links and the LFS locks page
+
+**Commit links.** A word of 7 to 64 hex digits in a rendered text becomes a link to the commit when the repository has such an object. The renderer no longer opens the repository for that: it asks `files_service.ObjectsExist`, which for a routed share sends the words to the pod in one `objects` operation (at most 256 IDs, each 7 to 64 lowercase hex digits, answered with one byte each) and otherwise looks itself.
+
+- A page asks once for all its texts before it renders them: an issue or pull request page for the title, the description and every comment; the commit lists (commits, a pull request's commits, compare) and a folder's last commits for their messages. Rendering then reads the answers kept for the request.
+- A text rendered on its own (a preview while writing, a page without the step above) asks once, with all its words.
+- More than 256 different words make more operations, 4 at most for one question; words past those 1,024 get no link in that request. Without pods there is no such limit, as before.
+- The answers are kept in the cache per repository and word: 10 minutes for a word the repository has, one minute for one it lacks. So a commit pushed a moment ago gets its link within a minute, and a link to a commit that a secret purge or a gc removed stays for 10 minutes at most and leads to "not found". A word never says more than the text it stands in: as before, whoever may read the text gets its links.
+
+**The LFS locks page** (repository settings) marks each lock whose path is a file of the default branch, and whether the `lockable` attribute is set for it. It used to clone the repository into a temporary folder for that; now one `lockables` operation answers both for all locks of the page from the commit itself (at most 512 paths; the page shows fewer), and the head of the default branch comes from the `branch` table for a routed share. Nothing is cached: the page is for administrators and rare.
+
+Both need the right to see the page first, neither wakes a sleeping share, and a pod that fails before or in the middle of its answer makes the main instance look itself.
+
+Measured as the pages above (whole requests, p50 / p95 in ms, 40 to 60 requests each, 2 ms added to each call to the pod). "Empty cache" includes the page's calls for the settings files.
+
+| Request | Before, disk | Now, disk | Now, pod, empty cache | Calls | Now, pod, settings files kept | Calls | Now, pod, cached | Calls |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: an issue with 50 comments that each name two commits and two words that are none | 416 / 460 | 350 / 367 | 369 / 391 | 3 | 341 / 355 | 1 | 50 / 60 | 0 |
+| 60,000 commits: the same issue | 607 / 757 | 537 / 561 | 559 / 571 | 3 | 536 / 557 | 1 | 240 / 254 | 0 |
+| One commit: a text with a commit ID | 18 / 27 | 17 / 19 | 25 / 27 | 2 | 14 / 16 | 1 | 9 / 9 | 0 |
+| 60,000 commits: a text with a commit ID | 17 / 19 | 17 / 19 | 26 / 27 | 2 | 15 / 16 | 1 | 9 / 10 | 0 |
+| One commit: the commit list | 26 / 32 | 25 / 27 | 34 / 36 | 1 | 23 / 25 | 0 | 23 / 24 | 0 |
+| 60,000 commits: the commit list (no message names a commit) | 430 / 446 | 421 / 441 | 427 / 443 | 1 | 416 / 427 | 0 | 417 / 485 | 0 |
+| One commit: the LFS locks page, 20 locks | 36 / 47 | 33 / 42 | 41 / 54 | 2 | 30 / 32 | 1 | 30 / 36 | 1 |
+| 60,000 commits: the LFS locks page, 20 locks | 258 / 265 | 227 / 240 | 236 / 259 | 2 | 225 / 234 | 1 | 226 / 233 | 1 |
+
+The largest rise at p95 with a pod is 8 ms (a text with one commit ID in the large repository, empty cache, two calls); the issue page is faster in every column, since its 51 texts no longer each open the repository. Most of what is left of the issue page with an empty cache is git looking for the about 120 different words, of which 100 are no objects (about 2 ms each: a word git doesn't find makes it look at the pack folder again); that time is the pod's now.
 
 ### Checks of a push
 
