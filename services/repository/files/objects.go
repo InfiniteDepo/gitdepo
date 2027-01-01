@@ -32,8 +32,9 @@ type objectKey struct {
 // ObjectsExist reports which of ids (full or abbreviated object IDs, as a rendered text links commits) repo has: the
 // IDs it has are in the result. The caller has checked that the reader may read the repository's code. An answer is
 // kept for the rest of the request, so a page asks once for all its texts and rendering them asks nothing. For a
-// repository on a routed share its Git pod answers, gitpod.MaxObjects IDs an operation and maxObjectCalls operations
-// at most, and the answers are kept in the cache; a pod that fails makes the main instance look itself.
+// repository on a routed share its Git pod answers, gitpod.MaxObjects IDs an operation, and the answers are kept in
+// the cache; a pod that fails makes the main instance look itself. One call makes maxObjectCalls operations at most:
+// the IDs past them count as missing for the rest of the request.
 func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, ids []string) map[string]bool {
 	exist := make(map[string]bool, len(ids))
 	routed := gitpod.Routed(repo.StorageShare)
@@ -88,6 +89,11 @@ func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 					log.Error("Unable to cache an object ID of %-v: %v", repo, err)
 				}
 			}
+		}
+	}
+	if routed && ctx.Err() == nil {
+		for _, id := range ask { // past the operations of one request: not linked, and not asked again by the next text
+			cache.SetContextData(ctx, "object_exists", objectKey{repo.ID, id}, false)
 		}
 	}
 	for id, found := range exist {

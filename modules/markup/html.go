@@ -1399,6 +1399,9 @@ func emojiProcessor(ctx *RenderContext, node *html.Node) {
 
 // hashCurrentPatternProcessor renders SHA1/SHA256 strings to corresponding links that
 // are assumed to be in the same repository.
+// hashWordPattern matches every word hashCurrentPattern can match, whatever is around it.
+var hashWordPattern = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
+
 func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 	if ctx.Metas == nil || ctx.Metas["user"] == "" || ctx.Metas["repo"] == "" || DefaultProcessorHelper.RepoObjectsExist == nil {
 		return
@@ -1459,20 +1462,11 @@ func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 	}
 }
 
-// HashWords returns the words of a text that hashCurrentPatternProcessor would check as commit IDs of the
-// repository: what a page asks for at once (ProcessorHelper.RepoObjectsExist) before it renders its texts. In HTML it
-// can find more words than the text has, never fewer.
+// HashWords returns the words of a text (as written or rendered) that hashCurrentPatternProcessor can come to check
+// as commit IDs of the repository: what a page asks for at once (ProcessorHelper.RepoObjectsExist) before it renders
+// its texts. It finds more words than are checked in the end, never fewer.
 func HashWords(text string) []string {
-	var words []string
-	for start := 0; start < len(text); {
-		m := hashCurrentPattern.FindStringSubmatchIndex(text[start:])
-		if m == nil {
-			break
-		}
-		words = append(words, text[start+m[2]:start+m[3]])
-		start += m[3]
-	}
-	return words
+	return hashWordPattern.FindAllString(text, -1)
 }
 
 // fediAddressProcessor replaces raw fediverse handles with toolforge links
