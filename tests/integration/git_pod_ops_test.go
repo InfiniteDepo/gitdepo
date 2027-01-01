@@ -533,6 +533,86 @@ func TestGitPodOps(t *testing.T) {
 			assert.Contains(t, get("/src/commit/"+latin+"/d%E9p"), "x.txt")
 			takeOps()
 
+			t.Run("file APIs", func(t *testing.T) {
+				api := func(link string) string {
+					resp := MakeRequest(t, NewRequest(t, "GET", apiRepo+link).AddTokenAuth(token), NoExpectedStatus)
+					return fmt.Sprintf("%d %s", resp.Code, resp.Body.String())
+				}
+				commit, err := gitRepo.GetCommit(files)
+				require.NoError(t, err)
+				blob, err := commit.GetBlobByPath("big.txt")
+				require.NoError(t, err)
+				none := strings.Repeat("f", 40)
+				for link, op := range map[string]string{ // with the one operation of each
+					"/contents?ref=" + files:                        "view ",
+					"/contents/pages?ref=" + files:                  "view ",
+					"/contents/big.txt?ref=" + files:                "view ",
+					"/contents/image.png?ref=" + files:              "view ",
+					"/contents/link?ref=" + files:                   "view ",
+					"/contents/nowhere?ref=" + files:                "view ",
+					"/contents/pages/--output=x":                    "view ",
+					"/contents/none.txt":                            "view ",
+					"/git/blobs/" + blob.ID.String():                "blob ",
+					"/git/blobs/" + none:                            "blob ",
+					"/git/trees/" + files:                           "tree ",
+					"/git/trees/" + commit.Tree.ID.String():         "tree ",
+					"/git/trees/main?recursive=true":                "tree ",
+					"/git/trees/main?recursive=1&per_page=3&page=2": "tree ",
+					// pages past the end of a tree, also where the number of entries to skip doesn't fit an int
+					"/git/trees/main?per_page=3&page=3074457345618258603": "tree ",
+					"/git/trees/main?per_page=3&page=6148914691236517206": "tree ",
+					"/git/trees/main?per_page=3&page=9223372036854775807": "tree ",
+					"/git/trees/" + none:    "", // no such object: the main instance finds that when it looks up the ID
+					"/raw/pages/--output=x": "file ",
+				} {
+					noCache()
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := api(link)
+					restore()
+					require.Empty(t, takeOps())
+					if !strings.Contains(link, "none") && !strings.Contains(link, none) {
+						require.True(t, strings.HasPrefix(want, "200 "), "%s: %s", link, want)
+					}
+
+					assert.Equal(t, want, api(link), link)
+					var ops []string
+					if op != "" {
+						ops = []string{op}
+					}
+					assert.Equal(t, ops, takeOps(), "one call to the pod: %s", link)
+
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					assert.Equal(t, want, api(link), "pod down: %s", link)
+					noCache()
+					assert.Equal(t, want, api(link), "pod down, no cache: %s", link)
+					restore()
+
+					if op != "file " { // a raw file that breaks off is cut short, as the raw files test shows
+						for _, after := range []int{1, 20, 600, 100000} {
+							noCache()
+							restore = dying(after)
+							assert.Equal(t, want, api(link), "pod dies after %d bytes: %s", after, link)
+							restore()
+						}
+					}
+
+					// a pod of a version that doesn't know the operation refuses it
+					noCache()
+					older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						http.Error(w, "bad request", http.StatusBadRequest)
+					}))
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return older.URL })
+					assert.Equal(t, want, api(link), "pod of an older version: %s", link)
+					restore()
+					older.Close()
+					takeOps()
+				}
+
+				list := api("/contents/pages?ref=" + files)
+				assert.Less(t, strings.Index(list, `"name":"--output=x"`), strings.Index(list, `"name":"README.md"`), "in git's order")
+				assert.Contains(t, api("/contents/link?ref="+files), `"target":"pages/one"`)
+			})
+
 			t.Run("permissions before the pod and the cache", func(t *testing.T) {
 				get("/src/branch/main/pages") // in the cache
 				takeOps()

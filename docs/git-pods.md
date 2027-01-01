@@ -73,7 +73,8 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | Raw `.diff`/`.patch` of a commit (web and API) and of a pull request (web and API) | high on large commits and pull requests, unbounded output | no | **Git pod** |
 | Raw and media files by branch, tag or commit (web and API, so also the MCP tool that reads files) | low per request, many requests | no | **Git pod**, one operation per file (finding the commit a branch or tag names is still the main instance's) |
 | Folder and file pages: the file list, the last commit of each entry and the README (repository home, folders, the list's later load of missing commits); a file's page with its last commit, attributes and content | low to medium per request (a walk of the history for the last commits), many requests | no | **Git pod**, one operation per page ([below](#folder-and-file-pages); finding the commit a branch or tag names and the rest of the page are still the main instance's) |
-| Rendered files in a frame (`/render/`), blobs by ID, the contents and tree APIs, file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| The contents, blob and tree APIs (`/contents`, `/git/blobs`, `/git/trees`; so also the MCP tools that list and read files, and the web editor's file tree) | low to medium per request (the contents of a folder walk the history for the last commit of each entry) | no | **Git pod**, one operation per request, one per blob of a batch ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
+| Rendered files in a frame (`/render/`), file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
@@ -105,7 +106,7 @@ Two kinds of repositories have no share a pod could serve: those on the legacy s
 
 ### The RPC
 
-Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). The path of a file (`file`) or of a page (`view`, where an empty path is the root) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. The reader's language (`view`, to pick a README such as `README.pt-br.md`) is letters and digits in at most four parts joined by `-`, and is only compared with file names. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
+Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). A tree's entries (`tree`) are asked for by the ID of the tree or commit, with how many to skip and how many to return (at most 100,000). The path of a file (`file`) or of a page (`view`, where an empty path is the root) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. The reader's language (`view`, to pick a README such as `README.pt-br.md`) is letters and digits in at most four parts joined by `-`, and is only compared with file names. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
 
 The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-pod-op`), so a git token is no operation token and the other way round: signed with the share's key, naming the share, the repository folder, the operation and a hash of its arguments (the canonical encoding in the `Gitdepo-Op` header, which the pod decodes and re-encodes before it compares), valid once for a minute. As for `/git`, "once" is per pod: a token taken by one pod could be replayed, within its minute, to another replica of the share (`MIN_REPLICAS`, autoscaled, or during a rollout), where it runs the same read once more; nothing it returns goes anywhere but to the caller.
 
@@ -169,8 +170,34 @@ Main instances and Git pods of different versions: during an upgrade a main inst
 
 - A field is only ever added to an answer, never renamed or given another meaning; a reader ignores fields it doesn't know (gob does).
 - A reader checks that an answer holds what it is about to use before it uses it, and treats an answer that doesn't as a failed pod: the main instance reads the repository itself, and doesn't keep the answer. A cached answer gets the same check. `git.DecodeView` is that check for views: a file's view without the file's details, which a pod of the version before file pages gives, is refused.
-- A pod that doesn't know an operation or an argument refuses it (`Op.Valid`), which is a failed pod too.
+- A pod that doesn't know an operation or an argument refuses it (`Op.Valid`, answer 400). The main instance has checked the operation itself before it asked, so it takes that answer for a pod of an older version: a failed pod too, logged.
 - Content after the header may be more than an older reader wants: it closes the answer.
+
+### The contents, blob and tree APIs
+
+`GET /contents/{path}` is one `view` operation with `detail`: the view of the path as the API shows it, which is the entry itself and, for a folder, every entry with its size, the target of a symbolic link as the link has it, the URL of a submodule and the last commit that changed it, then the content of a file. It leaves out what only a page shows (READMEs, attributes) and always looks for every last commit, so it takes a slot of `MAX_OPERATIONS` like a full view. Before, the main instance looked up each entry of a folder by itself, with a walk of the history for each; now a folder is one walk, in the pod or, without one, on the main instance. A detailed view is cached like any view, under its own key; the content never is. The answer a file change (`POST`, `PUT`, `DELETE /contents`) gives of the new file is read the same way.
+
+`GET /git/blobs/{sha}` is one `blob` operation with `detail` (the blob's ID and size on a line, then its content, which the main instance stops reading when the blob is larger than `[api] DEFAULT_MAX_BLOB_SIZE`); a batch of blobs is one operation for each. `GET /git/trees/{sha}` is one `tree` operation, which returns the one page asked for and the number of entries; the main instance first turns a branch or tag name into an ID. Nothing of these two is cached.
+
+A pod that fails before or in the middle of an answer makes the main instance run the operation itself, so the API's answer is the same. None of them wakes a share.
+
+The last commit of a folder's entries (`last_commit_sha`, `last_commit_when`) is found the way folder pages find it, in one walk, so the API agrees with the page. For a few entries that is another commit than the one `GET /contents/{file}` gives for the file itself, or `git log -1 -- <path>`: where a merge brought a file to its present content, the single lookup names the merge and the walk a commit on one of its sides (2 of 299 entries compared on this repository's own history).
+
+`GET /contents` of a single file takes a slot of `MAX_OPERATIONS` too, though it does no more than a file's page: the pod only learns that the path is a file once it runs. With many clients reading files this way a pod is busy sooner, and the main instance then reads for the rest; not load tested.
+
+Measured as the pages above (whole API requests, p50 / p95 in ms; "before" is the main instance reading each entry by itself):
+
+| Request | Before: disk, nothing cached | Before: disk, cached | Now: disk, nothing cached | Now: disk, cached | Now: pod, nothing cached | Now: pod, cached | Calls to the pod |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: contents of the root (50 requests) | 28 / 34 | 25 / 29 | 19 / 21 | 19 / 24 | 29 / 33 | 17 / 19 | 1, cached 0 |
+| One commit: contents of the README | 25 / 31 | 25 / 30 | 18 / 20 | 18 / 21 | 28 / 29 | 22 / 24 | 1 |
+| One commit: tree, recursive | 11 / 12 | 11 / 11 | 12 / 13 | 12 / 13 | 14 / 16 | 14 / 17 | 1 |
+| 60,000 commits: contents of the root, 100 folders (6 requests) | 25985 / 26765 | 24683 / 25225 | 1063 / 1077 | 274 / 275 | 1033 / 1105 | 244 / 248 | 1, cached 0 |
+| The same repository: contents of a folder of 100 files (6 requests) | 31477 / 31728 | 23314 / 23486 | 843 / 897 | 264 / 267 | 871 / 907 | 241 / 248 | 1, cached 0 |
+| The same repository: contents of a file changed often (30 requests) | 395 / 446 | 257 / 287 | 387 / 420 | 246 / 257 | 396 / 456 | 249 / 328 | 1 |
+| The same repository: a blob by ID (50 requests) | 9 / 11 | 10 / 11 | 5 / 6 | 5 / 7 | 8 / 10 | 8 / 10 | 1 |
+| The same repository: tree of the root (50 requests) | 12 / 14 | 12 / 14 | 11 / 13 | 11 / 14 | 18 / 21 | 18 / 21 | 1 |
+| The same repository: tree, recursive, 10,000 files, 1,000 a page (30 requests) | 34 / 44 | 34 / 44 | 34 / 39 | 35 / 44 | 41 / 49 | 38 / 51 | 1 |
 
 ### Checks of a push
 

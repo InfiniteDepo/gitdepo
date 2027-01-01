@@ -40,6 +40,7 @@ type View struct {
 	Readmes  []*ViewReadme // what can be the README of a folder: see Readme
 	URL      string        // of a submodule
 	File     *ViewFileInfo // of a file
+	Self     *ViewEntry    // of a detailed view: the entry of the path itself, with the last commit that changed it
 	// Raw has the commits by ID, as git stores them: the one of Latest whole, of those of the entries what a list
 	// shows (the committer with the date and the first line of the message). Set by WriteView for ReadView.
 	Raw map[string][]byte
@@ -56,6 +57,8 @@ type ViewEntry struct {
 	Jump      string // of a folder: its path through the folders that hold nothing but one folder
 	LinkToDir bool   // a symbolic link to a folder
 	URL       string // of a submodule
+	Size      int64  // in a detailed view: of a file or a symbolic link
+	Target    string // in a detailed view: of a symbolic link, as it is written in the link
 }
 
 // ViewReadme is a file that can be the README of a folder, by its name. The file to show is the blob ID, which a
@@ -125,8 +128,10 @@ func (e *ViewEntry) RefURL(repoURL string) string {
 func (v *View) Commit(id string) *Commit { return v.commits[id] }
 
 // GetView returns the view of treePath ("" for the root) in a commit, and ErrNotExist when the commit has no such
-// path. Unless full, the last commits of the entries are only looked for during viewCommitsTimeout.
-func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, full bool) (*View, error) {
+// path. Unless full, the last commits of the entries are only looked for during viewCommitsTimeout. A detailed view
+// is what the API shows of a path: it is full, has Self and the size and link target of every entry, and leaves out
+// what only a page shows (a folder's READMEs, a file's attributes).
+func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, full, detailed bool) (*View, error) {
 	commit, err := repo.GetCommit(commitID)
 	if err != nil {
 		return nil, err
@@ -135,15 +140,31 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 	if err != nil {
 		return nil, err
 	}
+	var self *ViewEntry
+	if detailed {
+		full = true
+		if self, err = detailedEntry(entry); err != nil {
+			return nil, err
+		}
+	}
 	if entry.IsSubmodule() {
 		submodule, err := commit.GetSubmodule(treePath, entry)
 		if err != nil {
 			return nil, err
 		}
-		return &View{Kind: ViewSubmodule, URL: submodule.URL}, nil
+		view := &View{Kind: ViewSubmodule, URL: submodule.URL}
+		if detailed {
+			latest, err := commit.GetCommitByPath(treePath)
+			if err != nil {
+				return nil, err
+			}
+			self.Commit, self.URL = latest.ID.String(), submodule.URL
+			view.Self, view.commits = self, map[string]*Commit{self.Commit: latest}
+		}
+		return view, nil
 	}
 	if !entry.IsDir() {
-		return repo.fileView(commit, treePath, entry)
+		return repo.fileView(commit, treePath, entry, self)
 	}
 	tree, err := commit.SubTree(treePath)
 	if err != nil {
@@ -166,13 +187,22 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 		return nil, err
 	}
 
-	view := &View{Kind: ViewTree, Entries: make([]*ViewEntry, len(infos)), Complete: latest != nil, commits: map[string]*Commit{}}
+	view := &View{Kind: ViewTree, Entries: make([]*ViewEntry, len(infos)), Complete: latest != nil, Self: self, commits: map[string]*Commit{}}
 	if latest != nil {
 		view.Latest = latest.ID.String()
 		view.commits[view.Latest] = latest
 	}
+	if detailed {
+		self.Commit = view.Latest
+	}
 	for i, info := range infos {
-		e := &ViewEntry{Name: info.Entry.Name(), Mode: info.Entry.Mode(), ID: info.Entry.ID.String(), URL: info.Submodule.URL}
+		e := &ViewEntry{Name: info.Entry.Name(), Mode: info.Entry.Mode(), ID: info.Entry.ID.String()}
+		if detailed {
+			if e, err = detailedEntry(info.Entry); err != nil {
+				return nil, err
+			}
+		}
+		e.URL = info.Submodule.URL
 		if info.Commit != nil {
 			e.Commit = info.Commit.ID.String()
 			view.commits[e.Commit] = info.Commit
@@ -189,6 +219,9 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 		view.Entries[i] = e
 	}
 
+	if detailed {
+		return view, nil
+	}
 	readmes, err := findReadmes(entries, true, treePath == "")
 	if err != nil {
 		return nil, err
@@ -204,8 +237,20 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 	return view, nil
 }
 
-// fileView returns the view of the file entry at treePath in commit.
-func (repo *Repository) fileView(commit *Commit, treePath string, entry *TreeEntry) (*View, error) {
+// detailedEntry returns what a detailed view has of an entry, without the last commit that changed it.
+func detailedEntry(entry *TreeEntry) (*ViewEntry, error) {
+	e := &ViewEntry{Name: entry.Name(), Mode: entry.Mode(), ID: entry.ID.String(), Size: entry.Size()}
+	if entry.IsLink() {
+		var err error
+		if e.Target, err = entry.LinkTarget(); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
+}
+
+// fileView returns the view of the file entry at treePath in commit, a detailed one when self is set.
+func (repo *Repository) fileView(commit *Commit, treePath string, entry *TreeEntry, self *ViewEntry) (*View, error) {
 	latest, err := commit.GetCommitByPath(treePath)
 	if err != nil {
 		return nil, err
@@ -218,6 +263,12 @@ func (repo *Repository) fileView(commit *Commit, treePath string, entry *TreeEnt
 			file.Target, _ = target.Path()
 		}
 	}
+	id := latest.ID.String()
+	view := &View{Kind: ViewFile, File: file, Latest: id, Complete: true, Self: self, commits: map[string]*Commit{id: latest}}
+	if self != nil {
+		self.Commit = id
+		return view, nil
+	}
 	attrs, err := repo.GitAttributes(commit.ID.String(), treePath, "linguist-vendored", "linguist-generated", "linguist-language", "gitlab-language")
 	if err != nil {
 		log.Error("GitAttributes(%s, %s) failed: %v", commit.ID, treePath, err)
@@ -228,8 +279,7 @@ func (repo *Repository) fileView(commit *Commit, treePath string, entry *TreeEnt
 			file.Language = attrs["gitlab-language"].Prefix()
 		}
 	}
-	id := latest.ID.String()
-	return &View{Kind: ViewFile, File: file, Latest: id, Complete: true, commits: map[string]*Commit{id: latest}}, nil
+	return view, nil
 }
 
 // ContentID returns the ID of the blob that follows the view in WriteView's output for a reader of language lang:
@@ -252,8 +302,8 @@ func (v *View) Readme(lang string) *ViewReadme {
 // WriteView writes the view of treePath in a commit to w: the length of the encoded View on a line, the View (see
 // DecodeView), then the content of the file, or of a folder's README for a reader of language lang if it has one. Names and messages are
 // kept as git has them, also those that aren't UTF-8.
-func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full bool, w io.Writer) error {
-	view, err := repo.GetView(ctx, commitID, treePath, full)
+func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full, detailed bool, w io.Writer) error {
+	view, err := repo.GetView(ctx, commitID, treePath, full, detailed)
 	if err != nil {
 		return err
 	}

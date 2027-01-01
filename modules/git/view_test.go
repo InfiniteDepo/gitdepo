@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"encoding/gob"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,7 +132,7 @@ func TestView(t *testing.T) {
 	repo, head := newViewRepo(t)
 	read := func(t *testing.T, treePath, lang string) (*View, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, &out))
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, false, &out))
 		r := bufio.NewReader(&out)
 		view, encoded, err := ReadView(repo, r)
 		require.NoError(t, err)
@@ -142,7 +143,7 @@ func TestView(t *testing.T) {
 		assert.Equal(t, view.Entries, again.Entries)
 
 		// the same view without the trip through its text
-		direct, err := repo.GetView(t.Context(), head, treePath, true)
+		direct, err := repo.GetView(t.Context(), head, treePath, true, false)
 		require.NoError(t, err)
 		assert.Equal(t, direct.Entries, view.Entries)
 		assert.Equal(t, direct.Readmes, view.Readmes)
@@ -224,7 +225,7 @@ func TestView(t *testing.T) {
 		assert.Equal(t, "caf\xe9.txt", view.Entries[1].Name)
 		assert.Equal(t, "README.\xe9.md", view.Readme("\xe9").Name)
 		assert.Equal(t, "readme\n", content)
-		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true)
+		_, err := repo.GetView(t.Context(), head, "latin/"+view.Entries[1].Name, true, false)
 		require.NoError(t, err)
 	})
 
@@ -266,10 +267,10 @@ func TestView(t *testing.T) {
 		assert.Equal(t, "https://example.com/org/module.git", view.URL)
 
 		for _, missing := range []string{"none", "file9.txt/x", "docs/none"} {
-			_, err := repo.GetView(t.Context(), head, missing, true)
+			_, err := repo.GetView(t.Context(), head, missing, true, false)
 			assert.True(t, IsErrNotExist(err), "%s: %v", missing, err)
 		}
-		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true)
+		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true, false)
 		assert.True(t, IsErrNotExist(err), "%v", err)
 	})
 }
@@ -279,4 +280,113 @@ func TestDecodeViewOfOlderVersion(t *testing.T) {
 	require.NoError(t, gob.NewEncoder(&encoded).Encode(&View{Kind: ViewFile}))
 	_, err := DecodeView(nil, encoded.Bytes())
 	require.Error(t, err, "a file's view without the file can't be used")
+}
+
+func TestDetailedView(t *testing.T) {
+	repo, head := newViewRepo(t)
+	first, err := repo.GetCommit(head + "~1")
+	require.NoError(t, err)
+	read := func(t *testing.T, treePath string) (*View, string) {
+		var out bytes.Buffer
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, "en-US", false, true, &out))
+		r := bufio.NewReader(&out)
+		view, _, err := ReadView(repo, r)
+		require.NoError(t, err)
+		content, err := io.ReadAll(r)
+		require.NoError(t, err)
+		return view, string(content)
+	}
+	entry := func(view *View, name string) *ViewEntry {
+		for _, e := range view.Entries {
+			if e.Name == name {
+				return e
+			}
+		}
+		require.Fail(t, "no entry "+name)
+		return nil
+	}
+
+	view, content := read(t, "")
+	assert.Empty(t, content, "no README follows a detailed view")
+	assert.Empty(t, view.Readmes)
+	assert.True(t, view.Complete)
+	assert.Equal(t, &ViewEntry{Mode: EntryModeTree, ID: view.Self.ID, Commit: head}, view.Self)
+	nine := entry(view, "file9.txt")
+	assert.Equal(t, int64(11), nine.Size)
+	assert.Equal(t, head, nine.Commit)
+	assert.Equal(t, int64(1767225600), view.Commit(nine.Commit).Committer.When.Unix())
+	assert.Equal(t, "file9.txt", entry(view, "to-file").Target)
+	assert.Equal(t, int64(9), entry(view, "to-file").Size)
+	assert.Equal(t, first.ID.String(), entry(view, "docs").Commit)
+	assert.Zero(t, entry(view, "docs").Size)
+	assert.Equal(t, "https://example.com/org/module.git", entry(view, "module").URL)
+
+	view, content = read(t, "file9.txt")
+	assert.Equal(t, "nine again\n", content)
+	assert.Equal(t, &ViewEntry{Name: "file9.txt", Mode: EntryModeBlob, ID: view.File.ID, Size: 11, Commit: head}, view.Self)
+
+	view, content = read(t, "linked/readme.org")
+	assert.Equal(t, "../none", content)
+	assert.Equal(t, "../none", view.Self.Target, "as the link has it, also when it leads nowhere")
+	assert.Equal(t, first.ID.String(), view.Self.Commit)
+
+	view, content = read(t, "module")
+	assert.Empty(t, content)
+	assert.Equal(t, ViewSubmodule, view.Kind)
+	assert.Equal(t, &ViewEntry{Name: "module", Mode: EntryModeCommit, ID: first.ID.String(), Commit: head, URL: "https://example.com/org/module.git", Size: view.Self.Size}, view.Self)
+	assert.NotNil(t, view.Commit(head))
+
+	view, _ = read(t, "only/one")
+	assert.Equal(t, "one", view.Self.Name)
+	assert.Equal(t, first.ID.String(), view.Self.Commit)
+}
+
+func TestTreeListAndSizedBlob(t *testing.T) {
+	repo, head := newViewRepo(t)
+	read := func(id string, recursive bool, skip, limit int) *TreeList {
+		var out bytes.Buffer
+		require.NoError(t, repo.WriteTreeList(id, recursive, skip, limit, &out))
+		list, err := ReadTreeList(&out)
+		require.NoError(t, err)
+		return list
+	}
+	all := read(head, false, 0, 100)
+	assert.Equal(t, len(all.Entries), all.Total)
+	tree, err := repo.GetTree(head)
+	require.NoError(t, err)
+	entries, err := tree.ListEntries()
+	require.NoError(t, err)
+	require.Len(t, all.Entries, len(entries))
+	for i, e := range entries {
+		assert.Equal(t, TreeListEntry{Path: e.Name(), Mode: e.Mode(), ID: e.ID.String(), Size: e.Size()}, all.Entries[i])
+	}
+	assert.Equal(t, all.ID, read(all.ID, false, 0, 1).ID, "by the ID of the tree")
+
+	page := read(head, false, 2, 3)
+	assert.Equal(t, all.Total, page.Total)
+	assert.Equal(t, all.Entries[2:5], page.Entries)
+	assert.Empty(t, read(head, false, all.Total, 3).Entries)
+	assert.Empty(t, read(head, false, math.MaxInt, math.MaxInt).Entries, "a page past the end")
+	assert.Equal(t, all.Entries[1:], read(head, false, 1, math.MaxInt).Entries)
+	assert.Equal(t, all.Entries, read(head, false, -1, math.MaxInt).Entries)
+
+	deep := read(head, true, 0, 1000)
+	assert.Greater(t, deep.Total, all.Total)
+	var paths []string
+	for _, e := range deep.Entries {
+		paths = append(paths, e.Path)
+	}
+	assert.Contains(t, paths, "only/one/folder/deep.txt")
+	assert.Contains(t, paths, "latin/caf\xe9.txt")
+
+	_, err = repo.GetTreeList(strings.Repeat("f", 40), false, 0, 1)
+	assert.True(t, IsErrNotExist(err), "%v", err)
+
+	blob, err := tree.GetBlobByPath("file9.txt")
+	require.NoError(t, err)
+	var out bytes.Buffer
+	require.NoError(t, repo.WriteSizedBlob(blob.ID.String(), &out))
+	assert.Equal(t, blob.ID.String()+" 11\nnine again\n", out.String())
+	err = repo.WriteSizedBlob(strings.Repeat("f", 40), &out)
+	assert.True(t, IsErrNotExist(err), "%v", err)
 }

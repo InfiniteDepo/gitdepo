@@ -4,6 +4,7 @@
 package git
 
 import (
+	"fmt"
 	"io"
 	"time"
 
@@ -63,6 +64,24 @@ func (repo *Repository) WriteBlob(blobID string, w io.Writer) error {
 		return err
 	}
 	return blob.writeTo(w)
+}
+
+// WriteSizedBlob writes the ID and the size of a blob on a line, then its content.
+func (repo *Repository) WriteSizedBlob(blobID string, w io.Writer) error {
+	blob, err := repo.GetBlob(blobID)
+	if err != nil {
+		return err
+	}
+	rc, err := blob.DataAsync() // also finds the size, and that there is no such object
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if _, err := fmt.Fprintf(w, "%s %d\n", blob.ID, blob.Size()); err != nil {
+		return err
+	}
+	_, err = io.Copy(w, rc)
+	return err
 }
 
 func (b *Blob) writeTo(w io.Writer) error {

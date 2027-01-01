@@ -154,6 +154,15 @@ const (
 // kept in the cache, for readers of every language, so the next request for it only asks the pod for that content. A
 // pod that fails midway makes the main instance read the rest, or all of it, itself.
 func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full bool) (*View, error) {
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false)
+}
+
+// openDetailedView is OpenView for a detailed view (see git.Repository.GetView), which is what the API shows of a path.
+func openDetailedView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*View, error) {
+	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true)
+}
+
+func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed bool) (*View, error) {
 	if !gitpod.ValidLanguage(lang) {
 		lang = ""
 	}
@@ -168,7 +177,7 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		return &View{View: view, Readme: view.Readme(lang), contentID: view.ContentID(lang)}
 	}
 	local := func() (*View, error) {
-		view, err := gitRepo.GetView(ctx, commitID, treePath, full)
+		view, err := gitRepo.GetView(ctx, commitID, treePath, full, detailed)
 		if err != nil {
 			return nil, err
 		}
@@ -184,10 +193,15 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	}
 
 	key := fmt.Sprintf("view:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
+	if detailed {
+		key = "detailed_" + key
+	}
+	// an answer without what this reader is about to use is one it can't use
+	usable := func(view *git.View) bool { return !detailed || view.Self != nil }
 	conn := cache.GetCache()
 	if conn != nil {
 		if cached, ok := conn.Get(key).(string); ok {
-			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil {
+			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil && usable(view) {
 				v := newView(view)
 				v.open = func() (io.ReadCloser, error) {
 					return resumed(v, runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpBlob, Commit: v.contentID})), nil
@@ -197,11 +211,17 @@ func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		}
 	}
 
-	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full})
+	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed})
 	view, encoded, err := git.ReadView(gitRepo, body.r)
+	if err == nil && !usable(view) {
+		err = errors.New("a view without the details asked for")
+	}
 	if err != nil {
 		_ = body.Close()
-		if git.IsErrNotExist(err) || ctx.Err() != nil {
+		if git.IsErrNotExist(err) {
+			return nil, git.ErrNotExist{RelPath: treePath} // as the main instance's own read says it
+		}
+		if ctx.Err() != nil {
 			return nil, err
 		}
 		log.Error("The view of %s in %-v is read here, its Git pod failed: %v", treePath, repo, err)
@@ -270,17 +290,52 @@ func (o *fileOp) Close() error {
 
 // runFileOp runs op in the Git pod of repo, or here when no pod does, and returns its output.
 func runFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, op gitpod.Op) *fileOp {
+	return startFileOp(ctx, repo, gitRepo, op, true)
+}
+
+// readOp returns what read makes of the output of op, which it must read to its end. When the repository's Git pod
+// fails on the way, the main instance runs the operation itself.
+func readOp[T any](ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, op gitpod.Op, read func(io.Reader) (T, error)) (T, error) {
+	body := runFileOp(ctx, repo, gitRepo, op)
+	v, err := read(body.r)
+	_ = body.Close()
+	if err == nil || git.IsErrNotExist(err) || ctx.Err() != nil || !gitpod.Routed(repo.StorageShare) || !op.Valid() { // an operation that isn't valid ran here
+		return v, err
+	}
+	log.Error("The operation %s on %-v runs here, its Git pod failed: %v", op.Name, repo, err)
+	body = startFileOp(ctx, repo, gitRepo, op, false)
+	defer body.Close()
+	return read(body.r)
+}
+
+// startFileOp is runFileOp, which never asks a Git pod unless inPod.
+func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, op gitpod.Op, inPod bool) *fileOp {
 	ctx, cancel := context.WithCancel(ctx)
 	r, w := io.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = w.CloseWithError(gitpod.RunOp(ctx, repo.StorageShare, repo.StorageFolder, false, op, false, w, func() error {
+		defer func() { // no handler's recover reaches this goroutine
+			if p := recover(); p != nil {
+				log.Error("Operation %s of repository %d: panic: %v\n%s", op.Name, repo.ID, p, log.Stack(2))
+				_ = w.CloseWithError(fmt.Errorf("operation %s: panic: %v", op.Name, p))
+			}
+		}()
+		share := repo.StorageShare
+		if !inPod {
+			share = "" // no share without a name is routed
+		}
+		_ = w.CloseWithError(gitpod.RunOp(ctx, share, repo.StorageFolder, false, op, false, w, func() error {
 			switch op.Name {
 			case gitpod.OpBlob:
+				if op.Detail {
+					return gitRepo.WriteSizedBlob(op.Commit, w)
+				}
 				return gitRepo.WriteBlob(op.Commit, w)
 			case gitpod.OpView:
-				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, w)
+				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
+			case gitpod.OpTree:
+				return gitRepo.WriteTreeList(op.Commit, op.Full, op.Skip, op.Limit, w)
 			}
 			return gitRepo.WriteFile(op.Commit, op.Path, w)
 		}))

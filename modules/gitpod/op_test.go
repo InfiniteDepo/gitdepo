@@ -40,6 +40,10 @@ func TestOpValid(t *testing.T) {
 		{Name: OpBlob, Commit: sha},
 		{Name: OpView, Commit: sha},
 		{Name: OpView, Commit: sha, Path: "docs/--output=x", Lang: "pt-BR", Full: true},
+		{Name: OpView, Commit: sha, Path: "docs", Full: true, Detail: true},
+		{Name: OpBlob, Commit: sha, Detail: true},
+		{Name: OpTree, Commit: sha, Limit: 1},
+		{Name: OpTree, Commit: sha, Full: true, Skip: 2000, Limit: 1000},
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -80,12 +84,23 @@ func TestOpValid(t *testing.T) {
 		{Name: OpView, Commit: sha, Lang: "en/../x"},
 		{Name: OpView, Commit: sha, Format: "zip"},
 		{Name: OpArchive, Commit: sha, Format: "zip", Path: "a"},
+		{Name: OpFile, Commit: sha, Path: "a", Detail: true},
+		{Name: OpBundle, Commit: sha, Detail: true},
+		{Name: OpTree, Commit: sha},
+		{Name: OpTree, Commit: "main", Limit: 1},
+		{Name: OpTree, Commit: sha, Limit: -1},
+		{Name: OpTree, Commit: sha, Limit: maxTreeEntries + 1},
+		{Name: OpTree, Commit: sha, Skip: -1, Limit: 1},
+		{Name: OpTree, Commit: sha, Limit: 1, Path: "a"},
+		{Name: OpTree, Commit: sha, Limit: 1, Detail: true},
+		{Name: OpView, Commit: sha, Limit: 1},
+		{Name: OpBlob, Commit: sha, Skip: 1},
 	} {
 		assert.False(t, op.Valid(), "%+v", op)
 		_, err := decodeOp(op.encode())
 		require.Error(t, err, "%+v", op)
 	}
-	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff"} {
+	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff", "op=tree&commit=aaaa&limit=01", "op=tree&commit=aaaa&limit=1&skip=x"} {
 		_, err := decodeOp(encoded)
 		require.Error(t, err, encoded)
 	}
@@ -177,6 +192,11 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpView, Commit: second, Full: true},
 		{Name: OpView, Commit: first, Lang: "en-US"},
 		{Name: OpView, Commit: second, Path: "a.txt"},
+		{Name: OpView, Commit: second, Full: true, Detail: true},
+		{Name: OpView, Commit: second, Path: "a.txt", Detail: true},
+		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171", Detail: true},
+		{Name: OpTree, Commit: second, Limit: 10},
+		{Name: OpTree, Commit: second, Full: true, Skip: 1, Limit: 1},
 	} {
 		var want bytes.Buffer
 		require.NoError(t, runOp(t.Context(), gitRepo, op, &want))
@@ -268,6 +288,7 @@ func TestOpenFallbackStatuses(t *testing.T) {
 	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
 	op := Op{Name: OpBundle, Commit: strings.Repeat("a", 40)}
 	for _, status = range []int{
+		http.StatusBadRequest, // an operation the pod doesn't know: a pod of an older version
 		http.StatusUnauthorized, http.StatusMisdirectedRequest, http.StatusInternalServerError,
 		http.StatusBadGateway, http.StatusServiceUnavailable,
 	} {
@@ -277,7 +298,7 @@ func TestOpenFallbackStatuses(t *testing.T) {
 	status = http.StatusNotFound
 	_, err := Open(t.Context(), "p-1", "10.git", op)
 	assert.True(t, git.IsErrNotExist(err), "%v", err)
-	status = http.StatusBadRequest
+	status = http.StatusForbidden
 	_, err = Open(t.Context(), "p-1", "10.git", op)
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrUnavailable)
