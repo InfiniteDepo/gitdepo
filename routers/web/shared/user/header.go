@@ -134,7 +134,8 @@ func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profile
 			log.Error("FindUserProfileReadme failed to OpenRepository: %v", err)
 			return profileDbRepo, nil, nil, profileClose
 		}
-		defer gitRepo.Close()
+		// open until the caller has read the README: every read opens git's batch processes again otherwise
+		profileClose = func() { gitRepo.Close() }
 		if commitID, err = gitRepo.GetBranchCommitID(profileDbRepo.DefaultBranch); err != nil {
 			log.Error("FindUserProfileReadme failed to GetBranchCommitID: %v", err)
 			return profileDbRepo, nil, nil, profileClose
@@ -145,9 +146,8 @@ func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profile
 	if err != nil && !funding_service.IsNotExistError(err) {
 		log.Error("FindUserProfileReadme failed to GetFundingFromDefaultBranch: %v", err)
 	}
-	// without the repository: the view may be read after this function closed it
 	// a light view: a profile shows no commits, and its time must not grow with the history
-	view, err := files_service.OpenLightView(ctx, profileDbRepo, nil, commitID, "", ctx.Locale.Language())
+	view, err := files_service.OpenLightView(ctx, profileDbRepo, gitRepo, commitID, "", ctx.Locale.Language())
 	if err != nil {
 		log.Error("FindUserProfileReadme failed to OpenView: %v", err)
 		return profileDbRepo, nil, profileFunding, profileClose
@@ -156,7 +156,11 @@ func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profile
 		view.Close()
 		return profileDbRepo, nil, profileFunding, profileClose
 	}
-	return profileDbRepo, view, profileFunding, view.Close
+	closeRepo := profileClose
+	return profileDbRepo, view, profileFunding, func() {
+		view.Close()
+		closeRepo()
+	}
 }
 
 func RenderUserHeader(ctx *context.Context) {

@@ -277,7 +277,8 @@ Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests 
 
 | Request | Before, disk | Now, disk | Now, pod, empty cache | Calls | Now, pod, settings files kept | Calls | Now, pod, cached | Calls |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Profile page with a README of 5 KB | 19 / 27 | 30 / 38 | 32 / 44 | 2 | 32 / 35 | 2 | 16 / 18 | 1 |
+| Profile page: a README of 5 KB that each of 30,000 commits changed | 15 / 25 | 15 / 27 | 27 / 31 | 2 | 27 / 31 | 2 | 14 / 20 | 1 |
+| The same profile: the repositories tab | 13 / 13 | 13 / 21 | 26 / 32 | 2 | 26 / 35 | 2 | 6 / 9 | 0 |
 | One commit: a file rendered on its own | 20 / 24 | 22 / 25 | 40 / 45 | 2 | 28 / 34 | 1 | 17 / 20 | 0 |
 | 60,000 commits: a README of 5 KB rendered on its own | 217 / 228 | 217 / 231 | 237 / 252 | 2 | 225 / 238 | 1 | 211 / 221 | 0 |
 | One commit: the file list | 24 / 33 | 22 / 27 | 39 / 53 | 2 | 28 / 32 | 1 | 28 / 35 | 1 |
@@ -287,7 +288,7 @@ Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests 
 | The same repository: a text with three previews | 68 / 78 | 49 / 52 | 64 / 75 | 4 | 51 / 61 | 3 | 13 / 16 | 0 |
 | The same repository: a text with 20 different previews | 315 / 342 | 229 / 241 | 292 / 308 | 21 | 282 / 308 | 20 | 27 / 36 | 0 |
 
-The largest rise at p95 is 24 ms (a large file rendered on its own, with an empty cache and two calls; the rendered files were measured with 150 requests each). With Git pods off the profile page is about 10 ms slower than before, because the view it now reads also finds the last commit of each entry of the profile repository's root; a preview and the file list are faster than before, since the preview no longer opens the repository for each link and the list no longer builds an object for each entry. The profile repository of the run got its files without a push, so its settings files were never kept: its second call is theirs.
+The largest rise at p95 is 24 ms (a large file rendered on its own, with an empty cache and two calls; the rendered files were measured with 150 requests each). With Git pods off the profile page takes what it took before, whatever the length of the profile repository's history; a preview and the file list are faster than before, since the preview no longer opens the repository for each link and the list no longer builds an object for each entry. The profile repository of the run got its files without a push, so its settings files were never kept: its second call is theirs.
 
 ### Checks of a push
 
