@@ -59,6 +59,7 @@ import (
 	"forgejo.org/services/convert"
 	"forgejo.org/services/forms"
 	issue_service "forgejo.org/services/issue"
+	markup_service "forgejo.org/services/markup"
 	"forgejo.org/services/mergeforward"
 	"forgejo.org/services/mergequeue"
 	pull_service "forgejo.org/services/pull"
@@ -1583,6 +1584,12 @@ func ViewIssue(ctx *context.Context) {
 		}
 	}
 	ctx.Data["IssueWatch"] = iw
+	// one question for all texts of the page, so that rendering each of them asks nothing
+	texts := []string{issue.Title, issue.Content}
+	for _, c := range issue.Comments {
+		texts = append(texts, c.Content)
+	}
+	markup_service.PrefetchCommitLinks(ctx, ctx.Repo.Repository, texts...)
 	issue.RenderedContent, err = markdown.RenderString(&markup.RenderContext{
 		Links: markup.Links{
 			Base: ctx.Repo.RepoLink,

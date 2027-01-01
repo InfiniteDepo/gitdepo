@@ -411,6 +411,7 @@ func TestOpenClientGone(t *testing.T) {
 func TestOpenNoAnswer(t *testing.T) {
 	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
 	defer test.MockVariableValue(&opAnswerTimeout, 100*time.Millisecond)()
+	defer noAnswer.Clear()
 	release := make(chan struct{})
 	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select { // takes the request and never answers
@@ -428,6 +429,27 @@ func TestOpenNoAnswer(t *testing.T) {
 	_, err := Open(t.Context(), "p-1", "1.git", Op{Name: OpFile, Commit: sha, Path: "a", Detail: true})
 	require.ErrorIs(t, err, ErrUnavailable)
 	assert.Less(t, time.Since(start), 5*time.Second)
+
+	// for a while the next light operations don't ask the pod at all, so a text with many previews waits once
+	start = time.Now()
+	for range 20 {
+		_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha})
+		require.ErrorIs(t, err, ErrUnavailable)
+	}
+	assert.Less(t, time.Since(start), 90*time.Millisecond)
+	_, err = Open(t.Context(), "p-2", "1.git", Op{Name: OpBlob, Commit: sha}) // another share is asked
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	// and then the pod is asked again
+	defer test.MockVariableValue(&noAnswerPause, time.Duration(0))()
+	noAnswer.Clear()
+	start = time.Now()
+	_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha})
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha}) // a pause of 0 has ended
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 200*time.Millisecond)
 
 	// an archive may take its time: only the caller ends the wait
 	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)

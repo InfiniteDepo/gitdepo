@@ -32,6 +32,7 @@ import (
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
 	"forgejo.org/services/gitdiff"
+	markup_service "forgejo.org/services/markup"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/services/repository/gitgraph"
 )
@@ -92,6 +93,7 @@ func Commits(ctx *context.Context) {
 		ctx.ServerError("CommitsByRange", err)
 		return
 	}
+	prefetchCommitLinks(ctx, commits...)
 	ctx.Data["Commits"] = git_model.ParseCommitsWithStatus(ctx, commits, ctx.Repo.Repository)
 
 	commitIDs := make([]string, 0, len(commits))
@@ -221,6 +223,7 @@ func SearchCommits(ctx *context.Context) {
 		return
 	}
 	ctx.Data["CommitCount"] = len(commits)
+	prefetchCommitLinks(ctx, commits...)
 	ctx.Data["Commits"] = git_model.ParseCommitsWithStatus(ctx, commits, ctx.Repo.Repository)
 
 	ctx.Data["Keyword"] = query
@@ -287,6 +290,7 @@ func FileHistory(ctx *context.Context) {
 	branchLink := ctx.Repo.RepoLink + "/src/" + ctx.Repo.BranchNameSubURL()
 	ctx.Data["BranchLink"] = branchLink
 
+	prefetchCommitLinks(ctx, commits...)
 	ctx.Data["Commits"] = git_model.ParseCommitsWithStatus(ctx, commits, ctx.Repo.Repository)
 
 	ctx.Data["Username"] = ctx.Repo.Owner.Name
@@ -520,4 +524,16 @@ func removeCommitNotes(ctx *context.Context, redirectURL string) {
 
 func RemoveCommitNotes(ctx *context.Context) {
 	removeCommitNotes(ctx, ctx.Repo.Repository.CommitLink(ctx.Params(":sha")))
+}
+
+// prefetchCommitLinks asks once which words of the messages of commits, which the page is about to render, are
+// commits of the repository, so that no message asks for itself.
+func prefetchCommitLinks(ctx *context.Context, commits ...*git.Commit) {
+	texts := make([]string, 0, len(commits))
+	for _, c := range commits {
+		if c != nil {
+			texts = append(texts, c.CommitMessage)
+		}
+	}
+	markup_service.PrefetchCommitLinks(ctx, ctx.Repo.Repository, texts...)
 }

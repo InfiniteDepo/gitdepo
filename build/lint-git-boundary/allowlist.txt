@@ -36,7 +36,6 @@ models/repo.GroupRepoPath	2	keep	builds the path; its callers are listed
 models/repo.GroupWikiPath	2	keep	builds the path; its callers are listed
 models/repo.IsRepositoryModelOrDirExist	1	#819	is the directory taken
 models/repo.RepoPath	1	keep	builds the path; its callers are listed
-models/repo.Repository.ComposeMetas	1	#798	the path for commit links in rendered text: next part of #798
 models/repo.Repository.HasWiki	2	#818
 models/repo.Repository.RepoPath	2	keep	builds the path; its callers are listed
 models/repo.Repository.WikiPath	2	keep	builds the path; its callers are listed
@@ -61,7 +60,6 @@ modules/indexer/code/internal.WithBlobBatch	2	#815
 modules/indexer/code/zoekt.Indexer.addUpdate	3	#815
 modules/indexer/stats.DBIndexer.Index	8	#815
 modules/lfs.SearchPointerBlobs	3	#803
-modules/markup.hashCurrentPatternProcessor	2	#798	commit links in rendered text: next part of #798
 modules/metrics.GitCacheCollector.Collect	1	keep	the pack cache of this machine, not a repository
 modules/private.HookPreReceive	1	keep	runs in the hook, next to the pushed commits
 modules/repository.CheckInitRepository	2	#819
@@ -247,11 +245,10 @@ routers/web/repo/setting.GitHooks	1	#816
 routers/web/repo/setting.GitHooksEdit	1	#816
 routers/web/repo/setting.GitHooksEditPost	1	#816
 routers/web/repo/setting.LFSFileFind	1	#812
-routers/web/repo/setting.LFSLocks	5	#798	the LFS locks page: next part of #798
+routers/web/repo/setting.LFSLocks	2	#804	the head of the default branch of a share without pods
 routers/web/repo/setting.SettingsCtxData	1	#801	the signing key
 routers/web/repo/setting.SettingsPost	1	#816
 routers/web/repo/setting.UnitsPost	1	#816
-routers/web/repo/setting.lockablesGitAttributes	1	#798	the LFS locks page: next part of #798
 routers/web/shared/user.FindUserProfileReadme	2	#804	the head of the default branch of a profile repository that isn't on a routed share
 routers/web/user/setting.AdoptOrDeleteRepository	1	#819
 routers/web/user/setting.Repos	1	#803
@@ -600,7 +597,7 @@ services/repository/files.localBlob	1	#804	the content of a file of a repository
 services/repository/files.localRepo	1	#804	opens the repository for a caller without one, only for a read without a ready pod
 services/repository/files.openContents	4	#798	finds the commit of a ref; the last part of #798 moves that
 services/repository/files.openView	1	#804	a folder or file of a repository without a ready pod, or whose pod failed midway
-services/repository/files.startFileOp[fallback]	5	#804
+services/repository/files.startFileOp[fallback]	7	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
 services/repository/gitgraph.Graph.LoadAndProcessCommits	1	#812
 services/secretpurge.Purge	1	#803

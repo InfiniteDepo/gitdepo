@@ -101,3 +101,16 @@ func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 func objectCacheKey(repoID int64, id string) string {
 	return fmt.Sprintf("object:%d:%s", repoID, id)
 }
+
+// Lockables returns, for each of paths in the commit commitID (a full ID), whether the commit has a file there and
+// whether its attributes make it lockable: what the LFS locks page shows. The caller has checked permissions. For a
+// repository on a routed share its Git pod answers with one operation; a pod that fails makes the main instance look
+// itself.
+func Lockables(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID string, paths []string) (linkable, lockable []bool, err error) {
+	type flags struct{ linkable, lockable []bool }
+	f, err := readOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpLockables, Commit: commitID, Paths: paths}, func(r io.Reader) (flags, error) {
+		linkable, lockable, err := git.ReadLockables(r, len(paths))
+		return flags{linkable, lockable}, err
+	})
+	return f.linkable, f.lockable, err
+}
