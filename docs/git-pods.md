@@ -165,6 +165,13 @@ File pages, measured the same way (100 requests each), against the previous step
 
 One call per page in every pod column. Without cache the time is the search for the file's last commit, in the pod as on the main instance's disk.
 
+Main instances and Git pods of different versions: during an upgrade a main instance can ask a pod of the version before or after its own, and the cache can hold an answer of either. The rules for every operation:
+
+- A field is only ever added to an answer, never renamed or given another meaning; a reader ignores fields it doesn't know (gob does).
+- A reader checks that an answer holds what it is about to use before it uses it, and treats an answer that doesn't as a failed pod: the main instance reads the repository itself, and doesn't keep the answer. A cached answer gets the same check. `git.DecodeView` is that check for views: a file's view without the file's details, which a pod of the version before file pages gives, is refused.
+- A pod that doesn't know an operation or an argument refuses it (`Op.Valid`), which is a failed pod too.
+- Content after the header may be more than an older reader wants: it closes the answer.
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:

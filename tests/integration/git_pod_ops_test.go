@@ -6,6 +6,7 @@ package integration
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/gob"
 	"fmt"
 	"io"
 	"net/http"
@@ -487,12 +488,37 @@ func TestGitPodOps(t *testing.T) {
 					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
 					restore()
 				}
+				if file {
+					// a pod of the version before file pages answers only that the path is a file
+					noCache()
+					var old bytes.Buffer
+					require.NoError(t, gob.NewEncoder(&old).Encode(&git.View{Kind: git.ViewFile}))
+					pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						fmt.Fprintf(w, "%d\n%s", old.Len(), old.Bytes())
+					}))
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })
+					assert.Equal(t, want, get(link), "pod of an older version: %s", link)
+					restore()
+					pod.Close()
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					assert.Equal(t, want, get(link), "the older version's answer isn't kept: %s", link)
+					restore()
+				}
 				get(link)
 				restore = dying(100000)
 				assert.Equal(t, want, get(link), "pod dies in the README of a cached list: %s", link)
 				restore()
 				takeOps()
 			}
+
+			// a file too large to show in full isn't checked: an error in its first part may not be one of the file
+			for _, name := range []string{".forgejo/workflows/bad.yaml", ".forgejo/FUNDING.yaml", ".forgejo/issue_template/config.yaml"} {
+				assert.Contains(t, get("/src/commit/"+files+"/"+name), "ui error message", name)
+				restore := test.MockVariableValue(&setting.UI.MaxDisplayFileSize, 5)
+				assert.NotContains(t, get("/src/commit/"+files+"/"+name), "ui error message", name)
+				restore()
+			}
+			takeOps()
 
 			// the links of names that aren't UTF-8 lead to their pages, also from the pod's answer
 			for _, cached := range []bool{false, true} {

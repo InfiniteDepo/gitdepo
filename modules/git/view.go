@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -347,6 +348,10 @@ func DecodeView(repo *Repository, encoded []byte) (*View, error) {
 	view := &View{}
 	if err := gob.NewDecoder(bytes.NewReader(encoded)).Decode(view); err != nil {
 		return nil, err
+	}
+	// an answer of a version that didn't know what this one reads of it is one this version can't use
+	if view.Kind == ViewFile && view.File == nil {
+		return nil, errors.New("the view of a file without the file: written by an older version")
 	}
 	view.commits = make(map[string]*Commit, len(view.Raw))
 	for id, raw := range view.Raw {

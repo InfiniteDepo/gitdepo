@@ -324,6 +324,8 @@ func renderFile(ctx *context.Context, view *files_service.View) {
 		return
 	}
 
+	// checks that read all of a file would report of a part of it what isn't in the file
+	whole := file.Size <= setting.UI.MaxDisplayFileSize
 	if ctx.Repo.TreePath == ".editorconfig" {
 		editorconfigErr := error(git.ErrNotExist{RelPath: ".editorconfig"})
 		if file.Size < setting.UI.MaxDisplayFileSize {
@@ -336,12 +338,12 @@ func renderFile(ctx *context.Context, view *files_service.View) {
 		if editorconfigErr != nil {
 			ctx.Data["FileError"] = strings.TrimSpace(editorconfigErr.Error())
 		}
-	} else if issue_service.IsTemplateConfig(ctx.Repo.TreePath) {
+	} else if whole && issue_service.IsTemplateConfig(ctx.Repo.TreePath) {
 		_, issueConfigErr := issue_service.ParseTemplateConfig(checked)
 		if issueConfigErr != nil {
 			ctx.Data["FileError"] = strings.TrimSpace(issueConfigErr.Error())
 		}
-	} else if actions.IsWorkflow(ctx.Repo.TreePath) {
+	} else if whole && actions.IsWorkflow(ctx.Repo.TreePath) {
 		_, workFlowErr := actions.ReadWorkflowStrict(checked)
 		if workFlowErr != nil {
 			ctx.Data["FileError"] = ctx.Locale.Tr("actions.runs.invalid_workflow_helper", workFlowErr.Error())
@@ -365,7 +367,7 @@ func renderFile(ctx *context.Context, view *files_service.View) {
 		if fInfo.fileSize > git.MaxGitmodulesFileSize {
 			ctx.Data["FileWarning"] = ctx.Locale.Tr("repo.view.gitmodules_too_large")
 		}
-	} else if funding_service.CouldBeFundingConfig(ctx.Repo.TreePath) {
+	} else if whole && funding_service.CouldBeFundingConfig(ctx.Repo.TreePath) {
 		if errs := funding_service.ConfigErrors(checked); len(errs) > 0 {
 			ctx.Data["FileError"], ctx.Data["FileErrorDetails"] = renderFundingErrors(ctx.Locale, errs)
 		}

@@ -7,6 +7,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"encoding/gob"
 	"io"
 	"os"
 	"os/exec"
@@ -271,4 +272,11 @@ func TestView(t *testing.T) {
 		_, err := repo.GetView(t.Context(), strings.Repeat("f", 40), "", true)
 		assert.True(t, IsErrNotExist(err), "%v", err)
 	})
+}
+
+func TestDecodeViewOfOlderVersion(t *testing.T) {
+	var encoded bytes.Buffer
+	require.NoError(t, gob.NewEncoder(&encoded).Encode(&View{Kind: ViewFile}))
+	_, err := DecodeView(nil, encoded.Bytes())
+	require.Error(t, err, "a file's view without the file can't be used")
 }
