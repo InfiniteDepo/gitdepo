@@ -538,3 +538,38 @@ func TestPaths(t *testing.T) {
 		require.LessOrEqual(t, n, 3)
 	}
 }
+
+func TestFilePreview(t *testing.T) {
+	repo, head := newViewRepo(t)
+
+	// a preview has the language the repository gives the file, and no search of the history for its last change
+	info, blob, err := repo.GetFile(head, "sub/gen.txt", true)
+	require.NoError(t, err)
+	assert.Equal(t, "go", info.Language)
+	assert.True(t, info.LastModified.IsZero())
+	assert.Equal(t, blob.ID.String(), info.ID)
+	assert.Equal(t, blob.Size(), info.Size)
+
+	plain, _, err := repo.GetFile(head, "sub/gen.txt", false)
+	require.NoError(t, err)
+	assert.Empty(t, plain.Language)
+	assert.False(t, plain.LastModified.IsZero())
+	assert.Equal(t, info.ID, plain.ID)
+
+	info, _, err = repo.GetFile(head[:12], "--output=x", true) // an abbreviated commit ID, a name like an option
+	require.NoError(t, err)
+	assert.Empty(t, info.Language)
+
+	for _, path := range []string{"sub", "none.txt"} {
+		_, _, err = repo.GetFile(head, path, true)
+		assert.True(t, IsErrNotExist(err), path)
+	}
+	_, _, err = repo.GetFile(strings.Repeat("0", 40), "file9.txt", true)
+	assert.True(t, IsErrNotExist(err))
+
+	var out bytes.Buffer
+	require.NoError(t, repo.WriteFile(head, "sub/gen.txt", true, &out))
+	line, content, _ := strings.Cut(out.String(), "\n")
+	assert.Contains(t, line, `"Language":"go"`)
+	assert.Len(t, content, int(blob.Size()))
+}

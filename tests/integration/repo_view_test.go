@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	user_model "forgejo.org/models/user"
-	"forgejo.org/routers/web/repo"
+	"forgejo.org/modules/git"
 	"forgejo.org/services/context"
 	"forgejo.org/services/contexttest"
 	"forgejo.org/tests"
@@ -53,7 +53,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.en.md", file.Name())
 		})
@@ -63,7 +63,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.md", file.Name())
 		})
@@ -73,7 +73,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.en.org", file.Name())
 		})
@@ -83,7 +83,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.org", file.Name())
 		})
@@ -93,7 +93,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.txt", file.Name())
 		})
@@ -103,7 +103,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README", file.Name())
 		})
@@ -113,7 +113,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Equal(t, "README.tex", file.Name())
 		})
@@ -123,7 +123,7 @@ func TestRepoView_FindReadme(t *testing.T) {
 
 			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
 			entries, _ := tree.ListEntries()
-			_, file, _ := repo.FindReadmeFileInEntries(ctx, entries, false)
+			_, file, _ := findReadmeInEntries(ctx, entries, false)
 
 			assert.Nil(t, file)
 		})
@@ -187,4 +187,9 @@ func TestRepoViewFileLines(t *testing.T) {
 			})
 		})
 	})
+}
+
+// findReadmeInEntries picks the README of the folder the context is at, as its page does (git.View.Readme).
+func findReadmeInEntries(ctx *context.Context, entries []*git.TreeEntry, tryWellKnownDirs bool) (string, *git.TreeEntry, error) {
+	return git.FindReadme(entries, git.ReadmeExtensions(ctx.Locale.Language()), tryWellKnownDirs, ctx.Repo.TreePath == "")
 }

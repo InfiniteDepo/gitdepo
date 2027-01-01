@@ -32,7 +32,9 @@ const (
 
 type ProcessorHelper struct {
 	IsUsernameMentionable func(ctx context.Context, username string) bool
-	GetRepoFileBlob       func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (*git.Blob, error)
+	// GetRepoFileBlob returns the content of a file for a preview, which the caller closes, after checking that the
+	// reader may see it; language, when not nil, is set to the language the repository gives the file.
+	GetRepoFileBlob func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error)
 
 	ElementDir string // the direction of the elements, eg: "ltr", "rtl", "auto", default to no direction attribute
 }

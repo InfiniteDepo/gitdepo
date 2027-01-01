@@ -878,7 +878,7 @@ func TestRender_FilePreview(t *testing.T) {
 
 	defer test.MockVariableValue(&setting.AppURL, markup.TestAppURL)()
 	markup.Init(&markup.ProcessorHelper{
-		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (*git.Blob, error) {
+		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			if ownerName == "sub" { // an app sub-URL prefix reads as owner/project/repo, which does not exist
 				return nil, errors.New("repository does not exist")
 			}
@@ -892,7 +892,7 @@ func TestRender_FilePreview(t *testing.T) {
 			blob, err := commit.GetBlobByPath(filePath)
 			require.NoError(t, err)
 
-			return blob, nil
+			return blob.DataAsync()
 		},
 	})
 
@@ -1542,7 +1542,7 @@ func TestRender_FilePreviewProject(t *testing.T) {
 
 	var asked []string
 	markup.Init(&markup.ProcessorHelper{
-		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (*git.Blob, error) {
+		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			asked = append(asked, ownerName+"|"+groupName+"|"+repoName)
 			if groupName == "secret" { // the helper refuses a viewer who can't read the code
 				return nil, errors.New("cannot access repository code")
@@ -1552,7 +1552,9 @@ func TestRender_FilePreviewProject(t *testing.T) {
 			defer gitRepo.Close()
 			commit, err := gitRepo.GetCommit(commitSha)
 			require.NoError(t, err)
-			return commit.GetBlobByPath(filePath)
+			blob, err := commit.GetBlobByPath(filePath)
+			require.NoError(t, err)
+			return blob.DataAsync()
 		},
 	})
 

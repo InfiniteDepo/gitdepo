@@ -19,7 +19,6 @@ import (
 	repo_model "forgejo.org/models/repo"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/base"
-	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/markup/markdown"
@@ -31,6 +30,7 @@ import (
 	shared_user "forgejo.org/routers/web/shared/user"
 	"forgejo.org/services/context"
 	funding_service "forgejo.org/services/funding"
+	files_service "forgejo.org/services/repository/files"
 	user_service "forgejo.org/services/user"
 )
 
@@ -74,11 +74,11 @@ func userProfile(ctx *context.Context) {
 	ctx.Data["OpenGraphDescription"] = ctx.ContextUser.Description
 	ctx.SetProfileStructuredData(ctx.ContextUser)
 
-	profileDbRepo, profileGitRepo, profileReadmeBlob, profileFunding, profileClose := shared_user.FindUserProfileReadme(ctx, ctx.Doer)
+	profileDbRepo, profileReadme, profileFunding, profileClose := shared_user.FindUserProfileReadme(ctx, ctx.Doer)
 	defer profileClose()
 
 	showPrivate := ctx.IsSigned && (ctx.Doer.IsAdmin || ctx.Doer.ID == ctx.ContextUser.ID)
-	prepareUserProfileTabData(ctx, showPrivate, profileDbRepo, profileGitRepo, profileReadmeBlob)
+	prepareUserProfileTabData(ctx, showPrivate, profileDbRepo, profileReadme)
 	prepareUserProfileFunding(ctx, profileFunding)
 	// call PrepareContextForProfileBigAvatar later to avoid re-querying the NumFollowers & NumFollowing
 	shared_user.PrepareContextForProfileBigAvatar(ctx)
@@ -96,7 +96,7 @@ func prepareUserProfileFunding(ctx *context.Context, profileFunding *funding_ser
 	ctx.Data["FundingTarget"] = ctx.ContextUser.DisplayName()
 }
 
-func prepareUserProfileTabData(ctx *context.Context, showPrivate bool, profileDbRepo *repo_model.Repository, profileGitRepo *git.Repository, profileReadme *git.Blob) {
+func prepareUserProfileTabData(ctx *context.Context, showPrivate bool, profileDbRepo *repo_model.Repository, profileReadme *files_service.View) {
 	// if there is a profile readme, default to "overview" page, otherwise, default to "repositories" page
 	// if there is not a profile readme, the overview tab should be treated as the repositories tab
 	tab := ctx.FormString("tab")
@@ -301,16 +301,15 @@ func prepareUserProfileTabData(ctx *context.Context, showPrivate bool, profileDb
 
 		total = int(count)
 	case "overview":
-		if rc, _, err := profileReadme.NewTruncatedReader(setting.UI.MaxDisplayFileSize); err != nil {
-			log.Error("failed to NewTruncatedReader: %v", err)
+		if content, err := profileReadme.Content(); err != nil {
+			log.Error("failed to read the profile README: %v", err)
 		} else {
-			defer rc.Close()
+			rc := io.LimitReader(content, setting.UI.MaxDisplayFileSize) // the view closes its content
 
-			if markupType := markup.Type(profileReadme.Name()); markupType != "" {
+			if markupType := markup.Type(profileReadme.Readme.Target); markupType != "" {
 				if profileContent, err := markdown.RenderReader(&markup.RenderContext{
-					Ctx:     ctx,
-					Type:    markupType,
-					GitRepo: profileGitRepo,
+					Ctx:  ctx,
+					Type: markupType,
 					Links: markup.Links{
 						// Give the repo link to the markdown render for the full link of media element.
 						// the media link usually be like /[user]/[repoName]/media/branch/[branchName],

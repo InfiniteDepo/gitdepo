@@ -5,50 +5,37 @@ package repo
 
 import (
 	"net/http"
+	"sort"
 
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 
 	"github.com/go-enry/go-enry/v2"
 )
 
+// treeListPage is how many entries TreeList asks for at a time: one operation for all but the largest repositories.
+const treeListPage = 100000
+
 // TreeList get all files' entries of a repository
 func TreeList(ctx *context.Context) {
-	tree, err := ctx.Repo.Commit.SubTree("/")
-	if err != nil {
-		ctx.ServerError("Repo.Commit.SubTree", err)
-		return
-	}
-
-	entries, err := tree.ListEntriesRecursiveFast()
-	if err != nil {
-		ctx.ServerError("ListEntriesRecursiveFast", err)
-		return
-	}
-	entries.CustomSort(util.NaturalSortLess)
-
-	files := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if !isExcludedEntry(entry) {
-			files = append(files, entry.Name())
+	files := []string{}
+	for skip := 0; ; skip += treeListPage {
+		list, _, err := files_service.OpenTree(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, "", true, false, false, skip, treeListPage)
+		if err != nil {
+			ctx.ServerError("OpenTree", err)
+			return
+		}
+		for _, entry := range list.Entries {
+			if entry.Mode != git.EntryModeTree && entry.Mode != git.EntryModeCommit && !enry.IsVendor(entry.Path) {
+				files = append(files, entry.Path)
+			}
+		}
+		if len(list.Entries) == 0 || skip+len(list.Entries) >= list.Total {
+			break
 		}
 	}
+	sort.Slice(files, func(i, j int) bool { return util.NaturalSortLess(files[i], files[j]) })
 	ctx.JSON(http.StatusOK, files)
-}
-
-func isExcludedEntry(entry *git.TreeEntry) bool {
-	if entry.IsDir() {
-		return true
-	}
-
-	if entry.IsSubmodule() {
-		return true
-	}
-
-	if enry.IsVendor(entry.Name()) {
-		return true
-	}
-
-	return false
 }

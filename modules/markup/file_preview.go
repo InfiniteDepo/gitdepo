@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"io"
 	"net/url"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -106,7 +107,7 @@ func newFilePreview(ctx *RenderContext, node *html.Node, locale translation.Loca
 	repoName := projPathSegments[len(projPathSegments)-1]
 
 	var language string
-	fileBlob, err := DefaultProcessorHelper.GetRepoFileBlob(
+	dataRc, err := DefaultProcessorHelper.GetRepoFileBlob(
 		ctx.Ctx,
 		ownerName,
 		groupName,
@@ -117,6 +118,7 @@ func newFilePreview(ctx *RenderContext, node *html.Node, locale translation.Loca
 	if err != nil {
 		return nil
 	}
+	defer dataRc.Close()
 
 	titleBuffer := new(bytes.Buffer)
 
@@ -181,12 +183,6 @@ func newFilePreview(ctx *RenderContext, node *html.Node, locale translation.Loca
 		lineCount = setting.FilePreviewMaxLines
 	}
 
-	dataRc, err := fileBlob.DataAsync()
-	if err != nil {
-		return nil
-	}
-	defer dataRc.Close()
-
 	reader := bufio.NewReader(dataRc)
 
 	// skip all lines until we find our startLine
@@ -210,7 +206,7 @@ func newFilePreview(ctx *RenderContext, node *html.Node, locale translation.Loca
 	}
 
 	// highlight the file...
-	fileContent, _, err := highlight.File(fileBlob.Name(), language, lineBuffer.Bytes())
+	fileContent, _, err := highlight.File(path.Base(filePath), language, lineBuffer.Bytes())
 	if err != nil {
 		log.Error("highlight.File failed, fallback to plain text: %v", err)
 		fileContent = highlight.PlainText(lineBuffer.Bytes())

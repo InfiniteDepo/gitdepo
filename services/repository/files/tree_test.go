@@ -11,6 +11,7 @@ import (
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unittest"
+	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/log"
 	api "forgejo.org/modules/structs"
@@ -62,8 +63,8 @@ func TestFileOpPanic(t *testing.T) {
 	logChecker, cleanup := test.NewLogChecker(log.DEFAULT, log.ERROR)
 	logChecker.Filter("panic")
 	defer cleanup()
-	// without an open repository the operation panics, in a goroutine of its own
-	op := startFileOp(t.Context(), &repo_model.Repository{ID: 1}, nil, gitpod.Op{Name: gitpod.OpFile, Commit: strings.Repeat("a", 40), Path: "x"}, false)
+	// on a repository that was never opened the operation panics, in a goroutine of its own
+	op := startFileOp(t.Context(), &repo_model.Repository{ID: 1}, &git.Repository{}, gitpod.Op{Name: gitpod.OpFile, Commit: strings.Repeat("a", 40), Path: "x"}, false)
 	_, err := io.ReadAll(op)
 	require.ErrorContains(t, err, "panic")
 	require.NoError(t, op.Close())

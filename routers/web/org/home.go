@@ -15,7 +15,6 @@ import (
 	"forgejo.org/models/organization"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/base"
-	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/markup/markdown"
@@ -25,6 +24,7 @@ import (
 	shared_user "forgejo.org/routers/web/shared/user"
 	"forgejo.org/services/context"
 	funding_service "forgejo.org/services/funding"
+	files_service "forgejo.org/services/repository/files"
 )
 
 const (
@@ -187,29 +187,28 @@ func Home(ctx *context.Context) {
 
 	ctx.Data["ShowMemberAndTeamTab"] = ctx.Org.IsMember || len(members) > 0
 
-	profileDbRepo, profileGitRepo, profileReadmeBlob, profileFunding, profileClose := shared_user.FindUserProfileReadme(ctx, ctx.Doer)
+	profileDbRepo, profileReadme, profileFunding, profileClose := shared_user.FindUserProfileReadme(ctx, ctx.Doer)
 	defer profileClose()
-	prepareOrgProfileReadme(ctx, profileGitRepo, profileDbRepo, profileReadmeBlob)
+	prepareOrgProfileReadme(ctx, profileDbRepo, profileReadme)
 	prepareOrgProfileFunding(ctx, profileFunding)
 
 	ctx.HTML(http.StatusOK, tplOrgHome)
 }
 
-func prepareOrgProfileReadme(ctx *context.Context, profileGitRepo *git.Repository, profileDbRepo *repo_model.Repository, profileReadme *git.Blob) {
-	if profileGitRepo == nil || profileReadme == nil {
+func prepareOrgProfileReadme(ctx *context.Context, profileDbRepo *repo_model.Repository, profileReadme *files_service.View) {
+	if profileReadme == nil {
 		return
 	}
 
-	if rc, _, err := profileReadme.NewTruncatedReader(setting.UI.MaxDisplayFileSize); err != nil {
-		log.Error("failed to NewTruncatedReader: %v", err)
+	if content, err := profileReadme.Content(); err != nil {
+		log.Error("failed to read the profile README: %v", err)
 	} else {
-		defer rc.Close()
+		rc := io.LimitReader(content, setting.UI.MaxDisplayFileSize) // the view closes its content
 
-		if markupType := markup.Type(profileReadme.Name()); markupType != "" {
+		if markupType := markup.Type(profileReadme.Readme.Target); markupType != "" {
 			if profileContent, err := markdown.RenderReader(&markup.RenderContext{
-				Ctx:     ctx,
-				Type:    markupType,
-				GitRepo: profileGitRepo,
+				Ctx:  ctx,
+				Type: markupType,
 				Links: markup.Links{
 					// Pass repo link to markdown render for the full link of media elements.
 					// The profile of default branch would be shown.

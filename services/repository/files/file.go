@@ -57,14 +57,12 @@ func GetFileCommitResponse(repo *repo_model.Repository, commit *git.Commit) (*ap
 	}
 	commitURL, _ := url.Parse(repo.APIURL() + "/git/commits/" + url.PathEscape(commit.ID.String()))
 	commitTreeURL, _ := url.Parse(repo.APIURL() + "/git/trees/" + url.PathEscape(commit.Tree.ID.String()))
-	parents := make([]*api.CommitMeta, commit.ParentCount())
-	for i := 0; i <= commit.ParentCount(); i++ {
-		if parent, err := commit.Parent(i); err == nil && parent != nil {
-			parentCommitURL, _ := url.Parse(repo.APIURL() + "/git/commits/" + url.PathEscape(parent.ID.String()))
-			parents[i] = &api.CommitMeta{
-				SHA: parent.ID.String(),
-				URL: parentCommitURL.String(),
-			}
+	parents := make([]*api.CommitMeta, len(commit.Parents))
+	for i, parent := range commit.Parents { // their IDs are all that is shown of them
+		parentCommitURL, _ := url.Parse(repo.APIURL() + "/git/commits/" + url.PathEscape(parent.String()))
+		parents[i] = &api.CommitMeta{
+			SHA: parent.String(),
+			URL: parentCommitURL.String(),
 		}
 	}
 	commitHTMLURL, _ := url.Parse(repo.HTMLURL() + "/commit/" + url.PathEscape(commit.ID.String()))

@@ -73,11 +73,6 @@ const (
 	tplMigrating    base.TplName = "repo/migrate/migrating"
 )
 
-// FindReadmeFileInEntries locates a README for a tree in one of the supported paths, see git.FindReadme.
-func FindReadmeFileInEntries(ctx *context.Context, entries []*git.TreeEntry, tryWellKnownDirs bool) (string, *git.TreeEntry, error) {
-	return git.FindReadme(entries, git.ReadmeExtensions(ctx.Locale.Language()), tryWellKnownDirs, ctx.Repo.TreePath == "")
-}
-
 func renderDirectory(ctx *context.Context, view *files_service.View) {
 	renderDirectoryFiles(ctx, view)
 	if ctx.Written() {
@@ -98,14 +93,6 @@ type fileInfo struct {
 	fileSize   int64
 	lfsMeta    *lfs.Pointer
 	st         typesniffer.SniffedType
-}
-
-func getFileReader(ctx gocontext.Context, repoID int64, blob *git.Blob) ([]byte, io.ReadCloser, *fileInfo, error) {
-	dataRc, err := blob.DataAsync()
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return sniffFile(ctx, repoID, dataRc, blob.Name(), blob.Size())
 }
 
 // sniffFile reads the start of a file to find what it is; an LFS pointer is replaced by its object. It returns what

@@ -30,7 +30,7 @@ const (
 	OpArchive  = "archive"   // git archive of Commit in Format (zip, tar.gz), with the prefix when Prefix
 	OpBundle   = "bundle"    // a bundle of the history of Commit (git.Repository.CreateBundle)
 	OpRawDiff  = "raw-diff"  // git.GetRawDiff of Commit, Type diff or patch
-	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details, then its content
+	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details (with Detail: those of a preview), then its content
 	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit; with Detail its size first
 	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page (with Detail: the API) shows, then its content
 	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit, or of Path in the commit; for a file, what it is and its content
@@ -164,7 +164,7 @@ func (op Op) Valid() bool {
 		return false
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree ||
-		op.Detail && op.Name != OpView && op.Name != OpBlob || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
+		op.Detail && op.Name != OpView && op.Name != OpBlob && op.Name != OpFile || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
 		(len(op.Paths) > 0 || len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths {
 		return false
 	}
@@ -458,7 +458,7 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 	case OpRawDiff:
 		return git.GetRawDiff(repo, op.Commit, git.RawDiffType(op.Type), w)
 	case OpFile:
-		return repo.WriteFile(op.Commit, op.Path, w)
+		return repo.WriteFile(op.Commit, op.Path, op.Detail, w)
 	case OpBlob:
 		if op.Detail {
 			return repo.WriteSizedBlob(op.Commit, w)
