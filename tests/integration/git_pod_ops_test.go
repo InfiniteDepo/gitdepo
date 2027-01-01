@@ -34,6 +34,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
+	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 	"forgejo.org/modules/test"
@@ -124,6 +125,8 @@ func TestGitPodOps(t *testing.T) {
 			require.NoError(t, org_service.TeamAddRepository(ctx, issues, repo))
 			reader := loginUser(t, "user5")
 			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/issues"), http.StatusOK)
+			// which reads what every page of a repository shows, and the issue templates: no code
+			assert.Equal(t, []string{"paths ", "paths "}, takeOps())
 			readerToken := getTokenForLoggedInUser(t, reader, auth_model.AccessTokenScopeReadRepository)
 			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/archive/main.zip"), http.StatusNotFound)
 			reader.MakeRequest(t, NewRequest(t, "GET", webRepo+"/commit/"+sha+".diff"), http.StatusNotFound)
@@ -287,7 +290,12 @@ func TestGitPodOps(t *testing.T) {
 					assert.Equal(t, found, want.status == http.StatusOK, "%s: %d", link, want.status)
 
 					assert.Equal(t, want, get(link, ""), link)
-					assert.Equal(t, []string{"file "}, takeOps(), "one call to the pod: %s", link)
+					ops := []string{"file "}
+					if strings.HasPrefix(link, webRepo) {
+						// a page of the web reads the settings files of the default branch too, which a push keeps
+						ops = []string{"paths ", "file "}
+					}
+					assert.Equal(t, ops, takeOps(), "one call to the pod for the file: %s", link)
 					if found {
 						assert.Equal(t, want, get(link, ""), "details from the cache: %s", link)
 						assert.Equal(t, []string{"blob "}, takeOps(), link)
@@ -464,7 +472,8 @@ func TestGitPodOps(t *testing.T) {
 				}
 
 				assert.Equal(t, want, get(link), link)
-				assert.Equal(t, []string{"view "}, takeOps(), "one call to the pod: %s", link)
+				// and one for the settings files of the default branch, which a push keeps: the cache is empty here
+				assert.Equal(t, []string{"paths ", "view "}, takeOps(), "one call to the pod for the page: %s", link)
 				if !missing {
 					assert.Equal(t, want, get(link), "the view from the cache: %s", link)
 					var ops []string
@@ -720,8 +729,8 @@ func TestGitPodOps(t *testing.T) {
 				defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
 				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
 				require.NoError(t, err)
-				defer func() {
-					_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+				defer func() { // SetGitPodShares leaves a share that is scaled to zero as it is
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
 					require.NoError(t, err)
 				}()
 				noCache()
@@ -729,6 +738,285 @@ func TestGitPodOps(t *testing.T) {
 				assert.Empty(t, kube.scaled(), "not woken")
 				assert.Empty(t, takeOps(), "read in the main instance")
 			})
+		})
+
+		t.Run("settings files", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			issueToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeReadRepository, auth_model.AccessTokenScopeReadIssue)
+			write := func(apiRepo, branch, name, content string) {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+util.PathEscapeSegments(name), &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: branch, Message: name},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
+				}).AddTokenAuth(writeToken), http.StatusCreated)
+			}
+			before, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			form := "name: Bug\nabout: A bug\ntitle: \"[bug] \"\nref: main\nbody:\n  - type: textarea\n    id: what\n    attributes:\n      label: What happened\n"
+			for name, content := range map[string]string{
+				".github/Funding.YML":                   "custom: test.local\n", // found in any case of its name
+				".editorconfig":                         "root = true\n[*.go]\nindent_style = tab\ntab_width = 3\n",
+				"tabs.go":                               "package tabs\n",
+				".forgejo/ISSUE_TEMPLATE/bug.yaml":      form,
+				".forgejo/ISSUE_TEMPLATE/broken.yaml":   "name: Broken\nabout: no body\n",
+				".forgejo/ISSUE_TEMPLATE/note.md":       "---\nname: Note\nabout: A note\ntitle: Note\n---\n\nWrite the note here.\n",
+				".forgejo/ISSUE_TEMPLATE/sub/deep.md":   "---\nname: Deep\nabout: never one\n---\n\nIn a folder of the folder.\n",
+				".forgejo/ISSUE_TEMPLATE/config.yaml":   "blank_issues_enabled: true\ncontact_links:\n  - name: Chat\n    url: https://chat.example.com\n    about: Ask there\n",
+				".github/ISSUE_TEMPLATE/ignored.md":     "---\nname: Ignored\nabout: of a later folder\n---\n\nOf another folder.\n",
+				".forgejo/PULL_REQUEST_TEMPLATE.md":     "What this pull request changes, from the template.\n",
+				"docs/other.md":                         "Another file, named by the link.\n",
+				".forgejo/ISSUE_TEMPLATE/--output=x.md": "---\nname: Option\nabout: no option of git\n---\n\nA name like an option.\n",
+			} {
+				write(apiRepo, "", name, content)
+			}
+			write(apiRepo, "settings-feature", "feature.txt", "feature\n")
+
+			// a repository without templates takes those of its organization's ".forgejo" repository, which is on no
+			// routed share
+			_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "plain", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID, IsPrivate: true})
+			require.NoError(t, err)
+			_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: ".forgejo", Readme: "Default", AutoInit: true, DefaultBranch: "main", IsPrivate: true})
+			require.NoError(t, err)
+			write("/api/v1/repos/"+org3.Name+"/.forgejo", "", ".forgejo/ISSUE_TEMPLATE/org.md", "---\nname: Of the organization\nabout: From the fallback\n---\n\nThe template of the organization.\n")
+			plain := "/" + org3.Name + "/opspod/plain"
+
+			// what a page shows of the settings files, or the whole answer of the API
+			get := func(link string) string {
+				if strings.HasPrefix(link, "/api/") {
+					resp := MakeRequest(t, NewRequest(t, "GET", link).AddTokenAuth(issueToken), NoExpectedStatus)
+					return fmt.Sprint(resp.Code, resp.Body.String())
+				}
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), NoExpectedStatus)
+				if resp.Code != http.StatusOK {
+					return fmt.Sprint(resp.Code, resp.Header().Get("Location"))
+				}
+				doc := NewHTMLParser(t, resp.Body)
+				var page strings.Builder
+				for _, part := range []string{"#funding-modal", ".donation.button", ".non-diff-file-content", ".page-content .ui.container"} {
+					doc.Find(part).Each(func(_ int, s *goquery.Selection) {
+						html, err := goquery.OuterHtml(s)
+						require.NoError(t, err)
+						if class, _ := s.Attr("class"); part == ".non-diff-file-content" {
+							html = class // the tab size, from .editorconfig
+						}
+						page.WriteString(html)
+					})
+				}
+				require.NotZero(t, page.Len(), link)
+				return page.String()
+			}
+			noCache := func() { require.NoError(t, cache.GetCache().Flush()) }
+			podAt := func(h http.HandlerFunc) func() {
+				pod := httptest.NewServer(h)
+				restore := test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })
+				return func() { restore(); pod.Close() }
+			}
+			paths := func() (n int) {
+				for _, op := range takeOps() {
+					if op == "paths " {
+						n++
+					}
+				}
+				return n
+			}
+
+			template := url.QueryEscape(".forgejo/ISSUE_TEMPLATE/")
+			links := map[string]struct {
+				shows string // what the page must show
+				paths int    // the calls for paths that a page of an empty cache makes
+			}{
+				webRepo:                              {"https://test.local", 1},
+				webRepo + "/src/branch/main/tabs.go": {"tab-size-3", 1},
+				webRepo + "/issues":                  {"", 2},
+				webRepo + "/issues/new/choose":       {"Ask there", 2},
+				webRepo + "/issues/new":              {"", 2},
+				webRepo + "/issues/new?template=" + template + "bug.yaml":              {"What happened", 2},
+				webRepo + "/issues/new?template=" + template + "note.md":               {"Write the note here.", 2},
+				webRepo + "/issues/new?template=" + template + "broken.yaml":           {"", 2},
+				webRepo + "/issues/new?template=" + template + "sub%2Fdeep.md":         {"", 2},
+				webRepo + "/issues/new?template=" + template + "--output%3Dx.md":       {"A name like an option.", 2},
+				webRepo + "/issues/new?template=docs%2Fother.md":                       {"", 2}, // no template: only a folder's files are
+				webRepo + "/issues/new?template=.github%2FISSUE_TEMPLATE%2Fignored.md": {"Of another folder.", 2},
+				webRepo + "/compare/main...settings-feature":                           {"from the template.", 2},
+				webRepo + "/compare/main...settings-feature?template=docs%2Fother.md":  {"named by the link.", 3},
+				webRepo + "/compare/main...settings-feature?template=docs%2Fnone.md":   {"", 3},
+				webRepo + "/compare/main...settings-feature?template=..%2Fother.md":    {"", 2}, // no path of a repository: read here
+				plain + "/issues/new/choose":                                           {"From the fallback", 2},
+				plain + "/issues/new?template=" + template + "org.md":                  {"The template of the organization.", 2},
+				plain + "/compare/main...main":                                         {"", 2},
+				apiRepo + "/issue_templates":                                           {`"name":"Bug"`, 1},
+				apiRepo + "/issue_config":                                              {"chat.example.com", 1},
+				apiRepo + "/issue_config/validate":                                     {`"valid":true`, 1},
+				apiRepo + "/editorconfig/tabs.go":                                      {`"indent_style":"tab"`, 1},
+				apiRepo + "/editorconfig/tabs.go?ref=" + before:                        {"404", 1},
+				apiRepo + "/editorconfig/tabs.go?ref=settings-feature":                 {`"indent_style":"tab"`, 1},
+			}
+			takeOps()
+			for link, c := range links {
+				noCache()
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps())
+				if c.shows != "" {
+					assert.Contains(t, want, c.shows, link)
+				}
+				assert.NotContains(t, want, "In a folder of the folder.", link)
+
+				assert.Equal(t, want, get(link), link)
+				assert.Equal(t, c.paths, paths(), "calls for paths, empty cache: %s", link)
+				assert.Equal(t, want, get(link), "from the cache: %s", link)
+				assert.Zero(t, paths(), "calls for paths, from the cache: %s", link)
+
+				// no pod that answers, with and without the cache
+				restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				noCache()
+				assert.Equal(t, want, get(link), "pod down, no cache: %s", link)
+				restore()
+
+				// a pod that dies after the first path, in the middle of a file and near the end, one of a version that
+				// doesn't know the operation, and one that sends something else
+				for _, after := range []int{3, 90, 400, 2000} {
+					noCache()
+					restore = podAt(func(w http.ResponseWriter, r *http.Request) {
+						handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: after}, r)
+					})
+					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
+					restore()
+				}
+				for name, answer := range map[string]http.HandlerFunc{
+					"an older version": func(w http.ResponseWriter, r *http.Request) {
+						http.Error(w, "unknown operation", http.StatusBadRequest)
+					},
+					"no paths": func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, strings.Repeat("no paths at all ", 100)) },
+					"nothing":  func(w http.ResponseWriter, r *http.Request) {},
+				} {
+					noCache()
+					restore = podAt(answer)
+					assert.Equal(t, want, get(link), "pod answers %s: %s", name, link)
+					restore()
+					assert.Equal(t, want, get(link), "and its answer isn't kept: %s", link)
+				}
+				takeOps()
+			}
+
+			// a push to the default branch keeps the files, so the pages after it make no call for them
+			noCache()
+			write(apiRepo, "", "pushed-settings.txt", "pushed\n")
+			takeOps()
+			for _, link := range []string{webRepo, webRepo + "/issues/new/choose", webRepo + "/compare/main...settings-feature", apiRepo + "/issue_templates", apiRepo + "/editorconfig/tabs.go"} {
+				get(link)
+				assert.Zero(t, paths(), "after a push: %s", link)
+			}
+
+			// a push changes what the pages show at once
+			write(apiRepo, "", ".forgejo/ISSUE_TEMPLATE/later.md", "---\nname: Later\nabout: Added later\n---\n\nAdded by a later push.\n")
+			assert.Contains(t, get(webRepo+"/issues/new/choose"), "Added later")
+			MakeRequest(t, NewRequestWithJSON(t, "DELETE", apiRepo+"/contents/.github/Funding.YML", &api.DeleteFileOptions{
+				FileOptions: api.FileOptions{BranchName: "main", Message: "no funding"}, SHA: func() string {
+					var c api.ContentsResponse
+					DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", apiRepo+"/contents/.github/Funding.YML").AddTokenAuth(token), http.StatusOK), &c)
+					return c.SHA
+				}(),
+			}).AddTokenAuth(writeToken), http.StatusOK)
+			resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo), http.StatusOK)
+			assert.NotContains(t, resp.Body.String(), "funding-modal")
+
+			// paths that are no files where a settings file is looked for: a folder, a submodule, a symbolic link. No
+			// page fails on them, and the pod answers as the main instance does.
+			for name, mode := range map[string]string{"odd-folders": "folder", "odd-modules": "160000", "odd-links": "120000"} {
+				odd, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: name, Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID, IsPrivate: true})
+				require.NoError(t, err)
+				index := filepath.Join(t.TempDir(), "index")
+				plumb := func(stdin string, args ...string) string {
+					cmd := exec.Command("git", args...)
+					cmd.Dir = odd.RepoPath()
+					cmd.Stdin = strings.NewReader(stdin)
+					cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.com",
+						"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.com")
+					out, err := cmd.Output()
+					require.NoError(t, err, args)
+					return strings.TrimSpace(string(out))
+				}
+				parent := plumb("", "rev-parse", "refs/heads/main")
+				plumb("", "read-tree", parent)
+				plumb("", "update-index", "--add", "--cacheinfo", "100644,"+plumb("package tabs\n", "hash-object", "-w", "--stdin")+",tabs.go")
+				for _, settingsFile := range []string{
+					"FUNDING.yml", ".editorconfig", ".forgejo/ISSUE_TEMPLATE/config.yaml", ".forgejo/ISSUE_TEMPLATE/odd.md",
+					".forgejo/ISSUE_TEMPLATE/odd.yaml", "ISSUE_TEMPLATE.md", "PULL_REQUEST_TEMPLATE.md",
+				} {
+					switch mode {
+					case "folder":
+						plumb("", "update-index", "--add", "--cacheinfo", "100644,"+plumb("in a folder\n", "hash-object", "-w", "--stdin")+","+settingsFile+"/x.txt")
+					case "160000":
+						plumb("", "update-index", "--add", "--cacheinfo", mode+","+parent+","+settingsFile)
+					default:
+						plumb("", "update-index", "--add", "--cacheinfo", mode+","+plumb("tabs.go", "hash-object", "-w", "--stdin")+","+settingsFile)
+					}
+				}
+				plumb("", "update-ref", "refs/heads/main", plumb("odd\n", "commit-tree", plumb("", "write-tree"), "-p", parent))
+				_, err = repo_module.SyncRepoBranches(ctx, odd.ID, user2.ID)
+				require.NoError(t, err)
+
+				oddWeb, oddAPI := "/"+org3.Name+"/opspod/"+name, "/api/v1/repos/"+org3.Name+"/opspod/"+name+"/-"
+				takeOps()
+				for _, link := range []string{
+					oddWeb, oddWeb + "/src/branch/main/tabs.go", oddWeb + "/issues", oddWeb + "/issues/new/choose", oddWeb + "/issues/new",
+					oddWeb + "/issues/new?template=" + template + "odd.md", oddWeb + "/issues/new?template=" + template + "odd.yaml",
+					oddWeb + "/compare/main...main", oddWeb + "/compare/main...main?template=FUNDING.yml",
+					oddAPI + "/issue_templates", oddAPI + "/issue_config", oddAPI + "/issue_config/validate", oddAPI + "/editorconfig/tabs.go",
+				} {
+					noCache()
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					require.Empty(t, takeOps())
+					// a link's content is its target, which is no .editorconfig: the API answers 500 for one that can't
+					// be parsed, as it did before
+					if mode != "120000" || !strings.HasSuffix(link, "/editorconfig/tabs.go") {
+						assert.False(t, strings.HasPrefix(want, "500"), "%s: %s", link, want)
+					}
+					assert.NotContains(t, want, "Internal Server Error", link)
+					assert.Equal(t, want, get(link), link)
+					assert.Positive(t, paths(), "read by the pod: %s", link)
+					assert.Equal(t, want, get(link), "from the cache: %s", link)
+					restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+					noCache()
+					assert.Equal(t, want, get(link), "pod down: %s", link)
+					restore()
+					takeOps()
+				}
+			}
+
+			// permissions come first: nothing is read for someone who can't see the repository, from the pod or the cache
+			get(webRepo + "/issues/new/choose")
+			takeOps()
+			for _, link := range []string{webRepo, webRepo + "/issues/new/choose", webRepo + "/compare/main...settings-feature"} {
+				resp := MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+				assert.NotContains(t, resp.Body.String(), "Ask there", link)
+			}
+			for _, link := range []string{"/issue_templates", "/issue_config", "/editorconfig/tabs.go"} {
+				MakeRequest(t, NewRequest(t, "GET", apiRepo+link), http.StatusNotFound)
+			}
+			noCache()
+			for _, link := range []string{webRepo, webRepo + "/issues/new/choose", apiRepo + "/issue_templates"} {
+				MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+			}
+			assert.Empty(t, takeOps())
+
+			// and a sleeping pod isn't woken for them
+			kube := &scaleKube{}
+			defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+			_, err = repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+			require.NoError(t, err)
+			defer func() {
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+				require.NoError(t, err)
+			}()
+			noCache()
+			assert.Contains(t, get(webRepo+"/issues/new/choose"), "Added later")
+			assert.Empty(t, kube.scaled(), "not woken")
+			assert.Empty(t, takeOps(), "read in the main instance")
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

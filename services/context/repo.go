@@ -6,6 +6,7 @@
 package context
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -45,6 +46,7 @@ import (
 	dependency_service "forgejo.org/services/dependency"
 	funding_service "forgejo.org/services/funding"
 	redirect_service "forgejo.org/services/redirect"
+	"forgejo.org/services/repopaths"
 	vulnerability_service "forgejo.org/services/vulnerability"
 
 	"github.com/editorconfig/editorconfig-core-go/v2"
@@ -247,51 +249,29 @@ func (r *Repository) BranchNameSubURL() string {
 	return ""
 }
 
-// FileExists returns true if a file exists in the given repo branch
-func (r *Repository) FileExists(path, branch string) (bool, error) {
-	if branch == "" {
-		branch = r.Repository.DefaultBranch
-	}
-	commit, err := r.GitRepo.GetBranchCommit(branch)
-	if err != nil {
-		return false, err
-	}
-	if _, err := commit.GetTreeEntryByPath(path); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // GetEditorconfig returns the .editorconfig definition if found in the
-// HEAD of the default repo branch.
-func (r *Repository) GetEditorconfig(optCommit ...*git.Commit) (cfg *editorconfig.Editorconfig, warning, err error) {
+// HEAD of the default repo branch, or in the given commit.
+func (r *Repository) GetEditorconfig(ctx context.Context, optCommit ...*git.Commit) (cfg *editorconfig.Editorconfig, warning, err error) {
 	if r.GitRepo == nil {
 		return nil, nil, nil
 	}
-
-	var commit *git.Commit
-
+	commitID := "" // the head of the default branch
 	if len(optCommit) != 0 {
-		commit = optCommit[0]
-	} else {
-		commit, err = r.GitRepo.GetBranchCommit(r.Repository.DefaultBranch)
-		if err != nil {
-			return nil, nil, err
-		}
+		commitID = optCommit[0].ID.String()
 	}
-	treeEntry, err := commit.GetTreeEntryByPath(".editorconfig")
+	settings, err := repopaths.SettingsAt(ctx, r.Repository, r.GitRepo, commitID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if treeEntry.Blob().Size() >= setting.UI.MaxDisplayFileSize {
+	file := settings.Editorconfig
+	if file == nil || !file.IsFile() || file.Size >= setting.UI.MaxDisplayFileSize {
 		return nil, nil, git.ErrNotExist{ID: "", RelPath: ".editorconfig"}
 	}
-	reader, err := treeEntry.Blob().DataAsync()
+	content, err := repopaths.Content(ctx, r.Repository, r.GitRepo, file)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer reader.Close()
-	return editorconfig.ParseGraceful(reader)
+	return editorconfig.ParseGraceful(bytes.NewReader(content))
 }
 
 // RetrieveBaseRepo retrieves base repository
@@ -845,7 +825,7 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 		return cancel
 	}
 
-	funding, err := funding_service.GetFundingFromDefaultBranch(ctx, ctx.Repo.Repository)
+	funding, err := funding_service.GetFundingFromDefaultBranch(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo)
 	if err != nil && !funding_service.IsNotExistError(err) {
 		ctx.ServerError("GetFundingFromDefaultBranch", err)
 		return cancel

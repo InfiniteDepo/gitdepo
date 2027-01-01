@@ -233,7 +233,7 @@ func editFile(ctx *context.Context, isNewFile bool) {
 
 // GetEditorConfig returns a editorconfig object for given treePath or nil
 func GetEditorConfig(ctx *context.Context, treePath string) (ec *editorconfig.Editorconfig) {
-	ec, _, err := ctx.Repo.GetEditorconfig()
+	ec, _, err := ctx.Repo.GetEditorconfig(ctx)
 	if err == nil {
 		return ec
 	}
@@ -242,7 +242,7 @@ func GetEditorConfig(ctx *context.Context, treePath string) (ec *editorconfig.Ed
 
 // GetEditorConfigJSON returns a editorconfig JSON string for given treePath or "null"
 func GetEditorConfigJSON(ctx *context.Context, treePath string) string {
-	ec, _, err := ctx.Repo.GetEditorconfig()
+	ec, _, err := ctx.Repo.GetEditorconfig(ctx)
 	if err == nil {
 		def, err := ec.GetDefinitionForFilename(treePath)
 		if err == nil {

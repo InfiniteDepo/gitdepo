@@ -56,7 +56,7 @@ func FromDefaultBranch(t *testing.T) {
 	t.Run("empty repo", func(t *testing.T) {
 		repo := forgery.CreateRepository(t, nil, nil)
 
-		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 		require.Nil(t, fnd)
 		require.Error(t, err)
 		assert.True(t, funding.IsNotExistError(err))
@@ -67,7 +67,7 @@ func FromDefaultBranch(t *testing.T) {
 			Files: forgery.FilesInit{},
 		})
 
-		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 		require.Nil(t, fnd)
 		require.Error(t, err)
 		assert.True(t, funding.IsNotExistError(err))
@@ -82,7 +82,7 @@ func FromDefaultBranch(t *testing.T) {
 					Files: forgery.MapFS{path: forgery.MapFile(config1)},
 				})
 
-				fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+				fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 				require.NoError(t, err)
 				require.NotNil(t, fnd)
 				assertEntriesMatchConfig1(t, repo, fnd, path)
@@ -98,7 +98,7 @@ func FromDefaultBranch(t *testing.T) {
 			},
 		})
 
-		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 		require.NoError(t, err)
 		require.NotNil(t, fnd)
 		assertEntriesMatchConfig1(t, repo, fnd, ".forgejo/funding.yml")
@@ -112,7 +112,7 @@ func FromDefaultBranch(t *testing.T) {
 			},
 		})
 
-		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 		require.NoError(t, err)
 		require.NotNil(t, fnd)
 		assertEntriesMatchConfig1(t, repo, fnd, ".github/funding.yml")
@@ -126,7 +126,7 @@ func FromDefaultBranch(t *testing.T) {
 			},
 		})
 
-		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo)
+		fnd, err := funding.GetFundingFromDefaultBranch(t.Context(), repo, nil)
 		require.NoError(t, err)
 		require.NotNil(t, fnd)
 		assertEntriesMatchConfig1(t, repo, fnd, ".forgejo/funding.yml")

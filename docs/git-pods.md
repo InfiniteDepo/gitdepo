@@ -75,7 +75,8 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | Folder and file pages: the file list, the last commit of each entry and the README (repository home, folders, the list's later load of missing commits); a file's page with its last commit, attributes and content | low to medium per request (a walk of the history for the last commits), many requests | no | **Git pod**, one operation per page ([below](#folder-and-file-pages); finding the commit a branch or tag names and the rest of the page are still the main instance's) |
 | The contents, blob and tree APIs (`/contents`, `/git/blobs`, `/git/trees`; so also the MCP tools that list and read files, and the web editor's file tree) | low to medium per request (the contents of a folder walk the history for the last commit of each entry) | no | **Git pod**, one operation per request, one per blob of a batch ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
 | The Bitbucket-compatible browse API (`/rest/api/1.0/…/browse`, `/files`, `/raw`, and the line count a pull request comment's anchor is checked against) | low per request, many requests | no | **Git pod**, one operation per request ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
-| Rendered files in a frame (`/render/`), file previews, issue templates, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| The settings files of a repository: the funding file behind the sponsor button, `.editorconfig`, the issue and pull request templates and the issue config (web and API) | low per request (`cat-file --batch`), on almost every page | no | **Git pod**, one operation for all of a kind, kept until the next push ([below](#settings-files)) |
+| Rendered files in a frame (`/render/`), file previews, commit links in rendered text, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
@@ -216,6 +217,44 @@ Measured as the pages above (whole API requests, p50 / p95 in ms; "before" is th
 | The same repository: a blob by ID (50 requests) | 9 / 11 | 10 / 11 | 5 / 6 | 5 / 7 | 8 / 10 | 8 / 10 | 1 |
 | The same repository: tree of the root (50 requests) | 12 / 14 | 12 / 14 | 11 / 13 | 11 / 14 | 18 / 21 | 18 / 21 | 1 |
 | The same repository: tree, recursive, 10,000 files, 1,000 a page (30 requests) | 34 / 44 | 34 / 44 | 34 / 39 | 35 / 44 | 41 / 49 | 38 / 51 | 1 |
+
+### Settings files
+
+Some files of a repository are settings: pages read them whatever they show. Every page of a repository reads the funding file of the default branch (`FUNDING.yml` and its other names, for the sponsor button) and the pages that show code its `.editorconfig` (the tab size); the issue pages read the issue templates, the issue config and the pull request template.
+
+They are read with one `paths` operation: it takes groups of candidate paths and answers, for each group, the first path the commit has, with its content, and after a folder the entries in it that end in one of the given extensions (the template folders). Its arguments are checked like those of every operation: a commit ID, at most 512 paths of a tree, extensions of letters and digits, a size up to which contents are sent. A page needs two groups of files, so there are two answers for a repository:
+
+- **funding and `.editorconfig`**, one operation for both;
+- **the templates**: every template folder with its files, the single-file issue and pull request templates and the issue config, one operation for all.
+
+The main instance keeps each answer in the cache under the commit it was read from, and takes the head of the default branch from the database (the `branch` table, which every push updates), so it needs no call to know whether the answer is still the right one. A push to the default branch reads both answers right after it (as it keeps the last commits of the root of a large repository), so a page normally finds them in the cache and makes no call for them. There is one kept answer of each kind for a repository: the next one replaces it, and it stays as long as last commits do (`[cache.last_commit] ITEM_TTL`). The answer for a commit a request names (the `.editorconfig` API with `ref`) stays one hour, and an answer above 256 KiB isn't kept. Only when the cache lost them does a page make a call for each answer it needs, on top of its own: at most two more on the issue pages, one more elsewhere.
+
+The templates an organization's `.forgejo` repository or `[repository] DEFAULT_TEMPLATES_REPO` provide are read the same way, from the share that repository is on, and only at the fixed template paths. A pull request template named in the link (`?template=`) is a file of the repository itself, read with an operation of its own and kept for an hour at most.
+
+Permissions are unchanged and checked first: the sponsor button, the templates and the issue config are shown to everyone who may open the page they are on (an issue reader sees the templates without reading code, as before), the `.editorconfig` API needs code access. A pod that fails before or in the middle of an answer makes the main instance read the rest itself; an answer that didn't come whole from the pod isn't kept. Nothing here wakes a share. With Git pods off, or for a repository on a share that isn't routed, the main instance reads the files from its own mount on every request, as before, and keeps nothing.
+
+The head of the default branch comes from the database only for a routed share. If the `branch` table is behind the repository (a change made on disk behind gitdepo's back), the settings shown are those of the commit the table names until the next push or branch sync.
+
+Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests each, 2 ms added to each call to the pod; both repositories have a funding file, an `.editorconfig`, three issue templates, an issue config and a pull request template). "Before" reads the settings files from the main instance's mount. "Empty cache" is the worst case: nothing kept, so the page's own read and the settings are all read by the pod. "After a push" is the usual case: the settings were kept by the push and only the page's own read is new. The calls are all calls to the pod for the page.
+
+| Request | Before, disk | Now, disk | Now, pod, empty cache | Calls | Now, pod, after a push | Calls |
+| --- | --- | --- | --- | --- | --- | --- |
+| One commit: home page (sponsor button) | 53 / 68 | 48 / 64 | 79 / 97 | 2 | 58 / 76 | 1 |
+| One commit: a file's page (tab size) | 53 / 60 | 50 / 57 | 80 / 94 | 2 | 60 / 71 | 1 |
+| One commit: issue list | 48 / 53 | 45 / 62 | 75 / 102 | 2 | 36 / 82 | 0 |
+| One commit: new issue, choose a template | 49 / 63 | 40 / 49 | 68 / 79 | 2 | 30 / 35 | 0 |
+| One commit: new issue from a template | 56 / 71 | 41 / 49 | 69 / 79 | 2 | 32 / 36 | 0 |
+| One commit: API `issue_templates` | 17 / 20 | 20 / 24 | 23 / 32 | 1 | 3 / 3 | 0 |
+| One commit: API `editorconfig` | 14 / 16 | 18 / 22 | 31 / 36 | 1 | 15 / 17 | 0 |
+| 60,000 commits: home page | 1391 / 1425 | 1376 / 1398 | 1415 / 1430 | 2 | 1394 / 1413 | 1 |
+| The same repository: a file's page | 534 / 602 | 534 / 593 | 559 / 587 | 2 | 543 / 573 | 1 |
+| The same repository: issue list | 343 / 372 | 335 / 369 | 361 / 409 | 2 | 325 / 356 | 0 |
+| The same repository: new issue, choose a template | 341 / 385 | 328 / 351 | 359 / 401 | 2 | 321 / 334 | 0 |
+| The same repository: new issue from a template | 349 / 368 | 325 / 338 | 355 / 366 | 2 | 320 / 330 | 0 |
+| The same repository: API `issue_templates` | 17 / 21 | 17 / 19 | 20 / 21 | 1 | 2 / 3 | 0 |
+| The same repository: API `editorconfig` | 14 / 16 | 17 / 20 | 29 / 36 | 1 | 14 / 15 | 0 |
+
+With an empty cache a page is up to 49 ms slower at p95 than before (the issue list of the small repository, two calls), after a push it is as fast as before or faster, because the main instance no longer reads the files itself. With Git pods off the `editorconfig` API is 3 to 4 ms slower, as the read goes through the operation's encoding in the main instance; the pages are not slower.
 
 ### Checks of a push
 

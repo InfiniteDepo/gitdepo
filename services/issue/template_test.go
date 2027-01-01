@@ -77,15 +77,15 @@ func TestPullRequestTemplateCommitLockedWithoutOrgTemplate(t *testing.T) {
 	defer gitRepo.Close()
 
 	// the organization has no pull request template, so the lock leaves the repository's own files in use
-	commit, own, closer := PullRequestTemplateCommit(ctx, repo, gitRepo, true)
-	defer closer()
-	require.NotNil(t, commit)
+	files, own := PullRequestTemplateSource(ctx, repo, gitRepo, "README.md")
+	require.NotNil(t, files)
 	assert.True(t, own)
-	assert.False(t, HasPullRequestTemplate(commit))
+	assert.False(t, files.HasPullRequestTemplate())
+	assert.True(t, files.Has("README.md"), "the file asked for on top")
+	assert.False(t, files.Has("LICENSE"), "no other file of the repository")
 
-	commit, _, closer2 := PullRequestTemplateCommit(ctx, repo, gitRepo, false)
-	defer closer2()
-	assert.Nil(t, commit, "no template anywhere")
+	files, _ = PullRequestTemplateSource(ctx, repo, gitRepo, "")
+	assert.Nil(t, files, "no template anywhere")
 }
 
 func TestPullRequestTemplateCommitFailsClosed(t *testing.T) {
@@ -99,7 +99,6 @@ func TestPullRequestTemplateCommitFailsClosed(t *testing.T) {
 	cancel() // the setting can't be read
 	_, err = PullRequestTemplateLocked(ctx, repo.OwnerID)
 	require.Error(t, err)
-	commit, _, closer := PullRequestTemplateCommit(ctx, repo, gitRepo, true)
-	defer closer()
-	assert.Nil(t, commit, "no template while the lock is unknown, not the repository's own")
+	files, _ := PullRequestTemplateSource(ctx, repo, gitRepo, "README.md")
+	assert.Nil(t, files, "no template while the lock is unknown, not the repository's own")
 }
