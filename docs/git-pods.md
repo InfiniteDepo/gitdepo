@@ -76,7 +76,8 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | The contents, blob and tree APIs (`/contents`, `/git/blobs`, `/git/trees`; so also the MCP tools that list and read files, and the web editor's file tree) | low to medium per request (the contents of a folder walk the history for the last commit of each entry) | no | **Git pod**, one operation per request, one per blob of a batch ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
 | The Bitbucket-compatible browse API (`/rest/api/1.0/…/browse`, `/files`, `/raw`, and the line count a pull request comment's anchor is checked against) | low per request, many requests | no | **Git pod**, one operation per request ([below](#the-contents-blob-and-tree-apis); finding the commit a branch or tag names is still the main instance's) |
 | The settings files of a repository: the funding file behind the sponsor button, `.editorconfig`, the issue and pull request templates and the issue config (web and API) | low per request (`cat-file --batch`), on almost every page | no | **Git pod**, one operation for all of a kind, kept until the next push ([below](#settings-files)) |
-| Rendered files in a frame (`/render/`), file previews, commit links in rendered text, profile READMEs and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) (one operation per page: a round trip per git call would cost more than it saves) |
+| Rendered files in a frame (`/render/`), the file list of "find a file", file previews in rendered text and profile READMEs | low per request (`cat-file --batch`, `ls-tree`), many requests | no | **Git pod**, one operation each ([below](#rendered-files-file-lists-previews-and-profile-readmes)) |
+| Commit links in rendered text and the LFS locks page | low per request (`cat-file --batch`), many requests | no | main instance until [#798](https://github.com/InfiniteDepo/gitdepo/issues/798) |
 | Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
@@ -233,6 +234,8 @@ The templates an organization's `.forgejo` repository or `[repository] DEFAULT_T
 
 Permissions are unchanged and checked first: the sponsor button, the templates and the issue config are shown to everyone who may open the page they are on (an issue reader sees the templates without reading code, as before), the `.editorconfig` API needs code access. A pod that fails before or in the middle of an answer makes the main instance read the rest itself; an answer that didn't come whole from the pod isn't kept. Nothing here wakes a share. With Git pods off, or for a repository on a share that isn't routed, the main instance reads the files from its own mount on every request, as before, and keeps nothing.
 
+One call to the pod per page is the rule. The settings files are the accepted exception: when the cache has lost their answers, a page makes one more call for them, and an issue page two more; the 50 ms target holds all the same.
+
 The head of the default branch comes from the database only for a routed share. If the `branch` table is behind the repository (a change made on disk behind gitdepo's back), the settings shown are those of the commit the table names until the next push or branch sync.
 
 Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests each, 2 ms added to each call to the pod; both repositories have a funding file, an `.editorconfig`, three issue templates, an issue config and a pull request template). "Before" reads the settings files from the main instance's mount. "Empty cache" is the worst case: nothing kept, so the page's own read and the settings are all read by the pod. "After a push" is the usual case: the settings were kept by the push and only the page's own read is new. The calls are all calls to the pod for the page.
@@ -255,6 +258,34 @@ Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests 
 | The same repository: API `editorconfig` | 14 / 16 | 17 / 20 | 29 / 36 | 1 | 14 / 15 | 0 |
 
 With an empty cache a page is up to 49 ms slower at p95 than before (the issue list of the small repository, two calls), after a push it is as fast as before or faster, because the main instance no longer reads the files itself. With Git pods off the `editorconfig` API is 3 to 4 ms slower, as the read goes through the operation's encoding in the main instance; the pages are not slower.
+
+### Rendered files, file lists, previews and profile READMEs
+
+These reads use the operations above, and none of them needs the repository open on the main instance:
+
+- **Profile READMEs** (a user's or an organization's `.profile` repository): the `view` of the root of the default branch, whose head comes from the `branch` table for a routed share, as for the settings files. The view picks the README as a repository's home does (the reader's language first) and sends its content in the same answer; the view is kept in the cache like every view, so the next request only asks for the README's content. The pages that only show the profile's tabs ask the same view.
+- **A file rendered on its own** (`/render/`, the frame a rendered file is shown in) and **file previews** (a link to lines of a file in a comment or another rendered text): the `file` operation in its preview form, which answers with the language the repository's attributes give the file and doesn't search the history for the file's last change, which neither shows. A file of up to 32 KiB is kept in the cache with its content for an hour at most, under the repository, the commit and the path; a link with an abbreviated commit ID is read by the pod too, but not kept, since an abbreviation can come to name another commit or none.
+- **The file list of "find a file"** (`/tree-list/`): the `tree` operation, 100,000 entries per call.
+
+Permissions are unchanged and checked first. A preview names its own repository, often another one than the page's: the renderer looks that repository up and checks that the reader may read its code before anything is asked of the pod or taken from the cache, as before. A pod that fails before or in the middle of an answer makes the main instance read the file itself, and none of these reads wakes a sleeping share.
+
+**Calls per page.** A profile page, a rendered file and a file list make one call each. A text makes one call for each different file it previews that isn't in the cache, in a row, on top of the page's own call; nothing limits how many preview links a text has (it never did: every link was a read of its own on the main instance too), and each call holds one of the pod's `files` slots only while it runs.
+
+Measured as the pages above (whole requests, p50 / p95 in ms, 30 to 60 requests each, 2 ms added to each call to the pod). "Before" reads from the main instance's mount. "Empty cache" includes the page's call for the settings files where the page is one of a repository.
+
+| Request | Before, disk | Now, disk | Now, pod, empty cache | Calls | Now, pod, settings files kept | Calls | Now, pod, cached | Calls |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Profile page with a README of 5 KB | 19 / 27 | 30 / 38 | 32 / 44 | 2 | 32 / 35 | 2 | 16 / 18 | 1 |
+| One commit: a file rendered on its own | 20 / 24 | 23 / 33 | 41 / 52 | 2 | 29 / 35 | 1 | 18 / 21 | 0 |
+| 60,000 commits: a README of 5 KB rendered on its own | 217 / 228 | 220 / 233 | 241 / 293 | 2 | 227 / 241 | 1 | 215 / 281 | 0 |
+| One commit: the file list | 24 / 33 | 22 / 27 | 39 / 53 | 2 | 28 / 32 | 1 | 28 / 35 | 1 |
+| 60,000 commits: the file list, 30,100 files | 789 / 894 | 421 / 514 | 440 / 538 | 2 | 425 / 519 | 1 | 427 / 533 | 1 |
+| One commit: a text with a file preview | 31 / 36 | 24 / 26 | 33 / 37 | 2 | 21 / 28 | 1 | 10 / 23 | 0 |
+| 60,000 commits: a text with a file preview | 34 / 39 | 26 / 32 | 36 / 41 | 2 | 24 / 27 | 1 | 10 / 12 | 0 |
+| The same repository: a text with three previews | 68 / 78 | 49 / 52 | 64 / 75 | 4 | 51 / 61 | 3 | 13 / 16 | 0 |
+| The same repository: a text with 20 different previews | 315 / 342 | 229 / 241 | 292 / 308 | 21 | 282 / 308 | 20 | 27 / 36 | 0 |
+
+The largest rise at p95 is 28 ms (a small file rendered on its own, with an empty cache and two calls). With Git pods off the profile page is about 10 ms slower than before, because the view it now reads also finds the last commit of each entry of the profile repository's root; a preview and the file list are faster than before, since the preview no longer opens the repository for each link and the list no longer builds an object for each entry. The profile repository of the run got its files without a push, so its settings files were never kept: its second call is theirs.
 
 ### Checks of a push
 

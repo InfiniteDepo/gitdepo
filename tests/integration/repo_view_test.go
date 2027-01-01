@@ -17,6 +17,7 @@ import (
 	"forgejo.org/tests/forgery"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func createRepoAndGetContext(t *testing.T, user *user_model.User, filenames ...string) *context.Context {
@@ -51,79 +52,63 @@ func TestRepoView_FindReadme(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.en.md", "README.en.org", "README.org", "README.txt", "README.tex", "README.md")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.en.md", file.Name())
+			assert.Equal(t, "README.en.md", file.Name)
 		})
 		t.Run("PrioTwoMdReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.en.org", "README.org", "README.txt", "README.tex", "README.md")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.md", file.Name())
+			assert.Equal(t, "README.md", file.Name)
 		})
 		t.Run("PrioThreeLocalizedOrgReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.en.org", "README.org", "README.txt", "README.tex")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.en.org", file.Name())
+			assert.Equal(t, "README.en.org", file.Name)
 		})
 		t.Run("PrioFourOrgReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.org", "README.txt", "README.tex")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.org", file.Name())
+			assert.Equal(t, "README.org", file.Name)
 		})
 		t.Run("PrioFiveTxtReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.txt", "README", "README.tex")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.txt", file.Name())
+			assert.Equal(t, "README.txt", file.Name)
 		})
 		t.Run("PrioSixWithoutExtensionReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README", "README.tex")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README", file.Name())
+			assert.Equal(t, "README", file.Name)
 		})
 		t.Run("PrioSevenAnyReadme", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user, "README.tex")
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
-			assert.Equal(t, "README.tex", file.Name())
+			assert.Equal(t, "README.tex", file.Name)
 		})
 		t.Run("DoNotPickReadmeIfNonPresent", func(t *testing.T) {
 			defer tests.PrintCurrentTest(t)()
 			ctx := createRepoAndGetContext(t, user)
 
-			tree, _ := ctx.Repo.Commit.SubTree(ctx.Repo.TreePath)
-			entries, _ := tree.ListEntries()
-			_, file, _ := findReadmeInEntries(ctx, entries, false)
+			file := findReadme(t, ctx)
 
 			assert.Nil(t, file)
 		})
@@ -189,7 +174,10 @@ func TestRepoViewFileLines(t *testing.T) {
 	})
 }
 
-// findReadmeInEntries picks the README of the folder the context is at, as its page does (git.View.Readme).
-func findReadmeInEntries(ctx *context.Context, entries []*git.TreeEntry, tryWellKnownDirs bool) (string, *git.TreeEntry, error) {
-	return git.FindReadme(entries, git.ReadmeExtensions(ctx.Locale.Language()), tryWellKnownDirs, ctx.Repo.TreePath == "")
+// findReadme picks the README of the folder the context is at, as its page does.
+func findReadme(t *testing.T, ctx *context.Context) *git.ViewReadme {
+	t.Helper()
+	view, err := ctx.Repo.GitRepo.GetView(ctx, ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath, false, false)
+	require.NoError(t, err)
+	return view.Readme(ctx.Locale.Language())
 }

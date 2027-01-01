@@ -449,31 +449,11 @@ func localizedExtensions(ext, languageCode string) (localizedExts []string) {
 	return []string{lowerLangCode + ext, ext}
 }
 
-// FindReadme locates the README among the entries of a tree, with the extensions exts in the order to prefer them.
-// With tryWellKnownDirs, for the root of a repository, it falls back to one in docs/, .forgejo/, .gitea/ or .github/,
-// whose name it returns first.
-func FindReadme(entries Entries, exts []string, tryWellKnownDirs, root bool) (string, *TreeEntry, error) {
-	readmes, err := findReadmes(entries, tryWellKnownDirs, root)
-	if err != nil {
-		return "", nil, err
-	}
-	var dir string
-	var entry *TreeEntry
-	if readme := pickReadme(readmes, exts); readme != nil {
-		dir, entry = readme.dir, readme.TreeEntry
-	}
-	return dir, entry, nil
-}
-
 // readme is an entry that can be the README of a tree, by its name.
 type readme struct {
 	*TreeEntry
 	dir    string     // the well-known folder it is in, "" for the tree itself
 	target *TreeEntry // the file: the entry or what the symbolic link leads to, nil for a link that leads to no file
-}
-
-func (r *readme) readmeName() (dir, name string, usable bool) {
-	return r.dir, r.Name(), r.target != nil
 }
 
 func (r *ViewReadme) readmeName() (dir, name string, usable bool) { return r.Dir, r.Name, !r.Broken }

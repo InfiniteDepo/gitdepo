@@ -37,7 +37,7 @@ func TestOpValid(t *testing.T) {
 		{Name: OpPullDiff, Base: sha, Pull: 3, Type: "binary"},
 		{Name: OpFile, Commit: sha, Path: "a/b c.txt"},
 		{Name: OpFile, Commit: sha, Path: "a/b c.txt", Detail: true}, // for a preview
-		{Name: OpFile, Commit: sha, Path: "--output=x"}, // a file can be called that: it is never an argument of its own
+		{Name: OpFile, Commit: sha, Path: "--output=x"},              // a file can be called that: it is never an argument of its own
 		{Name: OpFile, Commit: sha, Path: ":(glob)**&op=blob\xff"},
 		{Name: OpBlob, Commit: sha},
 		{Name: OpView, Commit: sha},
