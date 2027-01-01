@@ -44,7 +44,7 @@ func TestOpValid(t *testing.T) {
 		{Name: OpBlob, Commit: sha, Detail: true},
 		{Name: OpTree, Commit: sha, Limit: 1},
 		{Name: OpTree, Commit: sha, Full: true, Skip: 2000, Limit: 1000},
-		{Name: OpTree, Commit: sha, Path: "a/--output=x", Full: true, Files: true, Limit: 1},
+		{Name: OpTree, Commit: sha, Path: "a/--output=x", Files: true, Limit: 1},
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -94,6 +94,7 @@ func TestOpValid(t *testing.T) {
 		{Name: OpTree, Commit: sha, Skip: -1, Limit: 1},
 		{Name: OpTree, Commit: sha, Limit: 1, Path: "a/../b"},
 		{Name: OpTree, Commit: sha, Limit: 1, Path: "--output=x/.."},
+		{Name: OpTree, Commit: sha, Full: true, Files: true, Limit: 1},
 		{Name: OpView, Commit: sha, Files: true},
 		{Name: OpBlob, Commit: sha, Files: true},
 		{Name: OpTree, Commit: sha, Limit: 1, Detail: true},
@@ -198,7 +199,7 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpView, Commit: second, Path: "a.txt"},
 		{Name: OpView, Commit: second, Full: true, Detail: true},
 		{Name: OpTree, Commit: second, Path: "a.txt", Limit: 1},
-		{Name: OpTree, Commit: second, Full: true, Files: true, Limit: 10},
+		{Name: OpTree, Commit: second, Files: true, Skip: 1, Limit: 10},
 		{Name: OpView, Commit: second, Path: "a.txt", Detail: true},
 		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171", Detail: true},
 		{Name: OpTree, Commit: second, Limit: 10},

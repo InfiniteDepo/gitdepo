@@ -47,7 +47,7 @@ type Op struct {
 	Path   string // a path in the tree of Commit (OpFile; OpView, where "" is the root)
 	Lang   string // the language to prefer for a README, such as en-US (OpView)
 	Full   bool   // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
-	Files  bool   // OpTree: without the folders themselves
+	Files  bool   // OpTree: only the paths of the files below it, at any depth
 	Detail bool   // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int    // OpTree: how many entries to leave out at the start
 	Limit  int    // OpTree: how many entries at most
@@ -121,7 +121,7 @@ func (op Op) Valid() bool {
 	}
 	switch op.Name {
 	case OpTree:
-		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && op.Skip >= 0 && op.Limit > 0 && op.Limit <= MaxTreeEntries &&
+		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && !(op.Full && op.Files) && op.Skip >= 0 && op.Limit > 0 && op.Limit <= MaxTreeEntries &&
 			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpView:
 		return commitID.MatchString(op.Commit) && (op.Path == "" || validPath(op.Path)) && (op.Lang == "" || ValidLanguage(op.Lang)) &&

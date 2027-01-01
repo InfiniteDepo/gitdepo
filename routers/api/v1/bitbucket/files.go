@@ -264,7 +264,7 @@ func browseDirectory(ctx *context.APIContext, commit *git.Commit, list *git.Tree
 func ListFiles(ctx *context.APIContext) {
 	treePath := treePathParam(ctx)
 	start, limit := pageParams(ctx)
-	_, list, content, rev, ok := openPath(ctx, treePath, true, true, start, limit+1)
+	_, list, content, rev, ok := openPath(ctx, treePath, false, true, start, limit+1)
 	if !ok {
 		return
 	}

@@ -4,9 +4,12 @@
 package git
 
 import (
+	"bufio"
+	"context"
 	"encoding/gob"
+	"errors"
 	"io"
-	"slices"
+	"strings"
 )
 
 // TreeList is a part of the entries of a tree, in git's order.
@@ -26,9 +29,10 @@ type TreeListEntry struct {
 }
 
 // GetTreeList returns limit entries, after the first skip, of the tree with the ID id (of a tree, or of a commit
-// for its tree), with those of its folders when recursive and without the folders themselves when filesOnly. With a
-// treePath it is the tree at that path in the commit id, or, when the path isn't a folder, only its Entry. It is
-// ErrNotExist when there is no such tree or path.
+// for its tree), with those of its folders when recursive. With filesOnly the entries are only the paths of the
+// files below the tree, at any depth, and Total isn't counted: the list ends where it has enough. With a treePath
+// it is the tree at that path in the commit id, or, when the path isn't a folder, only its Entry. It is ErrNotExist
+// when there is no such tree or path.
 func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly bool, skip, limit int) (*TreeList, error) {
 	tree, err := repo.GetTree(id)
 	if err != nil || tree == nil {
@@ -48,6 +52,11 @@ func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly bo
 		}
 		treeID = tree.ID
 	}
+	if filesOnly {
+		list := &TreeList{ID: treeID.String()}
+		list.Entries, err = repo.filePaths(tree.ID.String(), max(skip, 0), max(limit, 0))
+		return list, err
+	}
 	var entries Entries
 	if recursive {
 		entries, err = tree.ListEntriesRecursiveWithSize()
@@ -57,15 +66,37 @@ func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly bo
 	if err != nil {
 		return nil, err
 	}
-	if filesOnly {
-		entries = slices.DeleteFunc(slices.Clone(entries), func(e *TreeEntry) bool { return e.IsDir() })
-	}
 	list := &TreeList{ID: treeID.String(), Total: len(entries)}
 	start := min(max(skip, 0), len(entries))
 	for _, e := range entries[start : start+min(max(limit, 0), len(entries)-start)] {
 		list.Entries = append(list.Entries, TreeListEntry{Path: e.Name(), Mode: e.Mode(), ID: e.ID.String(), Size: e.Size()})
 	}
 	return list, nil
+}
+
+// filePaths returns the paths of limit files below a tree, after the first skip, and reads no further.
+func (repo *Repository) filePaths(treeID string, skip, limit int) ([]TreeListEntry, error) {
+	ctx, cancel := context.WithCancel(repo.Ctx)
+	defer cancel()
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		_ = w.CloseWithError(NewCommand(ctx, "ls-tree", "-r", "-z", "--name-only").AddDynamicArguments(treeID).Run(&RunOpts{Dir: repo.Path, Stdout: w}))
+	}()
+	br := bufio.NewReader(r)
+	var out []TreeListEntry
+	for i := 0; len(out) < limit; i++ {
+		name, err := br.ReadString(0)
+		if errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		if i >= skip {
+			out = append(out, TreeListEntry{Path: strings.TrimSuffix(name, "\x00")})
+		}
+	}
+	return out, nil
 }
 
 // WriteTreeList writes GetTreeList's result to w, for ReadTreeList, and after it the content of an Entry that is a

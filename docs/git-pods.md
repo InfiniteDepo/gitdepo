@@ -107,7 +107,7 @@ Two kinds of repositories have no share a pod could serve: those on the legacy s
 
 ### The RPC
 
-Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). A tree's entries (`tree`) are asked for by the ID of the tree or commit, or by a commit and a path in it, with how many to skip and how many to return (at most 100,000), optionally with the entries of its folders and without the folders themselves. The path of a file (`file`) or of a page (`view`, where an empty path is the root) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. The reader's language (`view`, to pick a README such as `README.pt-br.md`) is letters and digits in at most four parts joined by `-`, and is only compared with file names. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
+Typed operations only (`gitpod.Op`, `POST /op` on the pod): each is one function of `modules/git` with its arguments checked on both sides (`Op.Valid`: a known name, exactly the arguments it takes, commit and blob IDs as lowercase hex only, so nothing can be read as an option or a ref; the pod only builds the one ref it needs, `refs/pull/<n>/head`). A tree's entries (`tree`) are asked for by the ID of the tree or commit, or by a commit and a path in it, with how many to skip and how many to return (at most 100,000), optionally with the entries of its folders, or as only the paths of the files below it, which stops where it has enough. The path of a file (`file`) or of a page (`view`, where an empty path is the root) is relative, without empty, `.` or `..` segments or a NUL, at most 4096 bytes; git gets it only as a tree entry to look up and after `--` with `GIT_LITERAL_PATHSPECS`, so a file called `--output=x` or `:(glob)*` is just that file. The reader's language (`view`, to pick a README such as `README.pt-br.md`) is letters and digits in at most four parts joined by `-`, and is only compared with file names. There is no endpoint that runs a git command given by the caller. The pod opens the folder named in the request on its own share only (`repostorage.Path`), as for `/git`.
 
 The token is the scheme of git over HTTP, with its own audience (`gitdepo-git-pod-op`), so a git token is no operation token and the other way round: signed with the share's key, naming the share, the repository folder, the operation and a hash of its arguments (the canonical encoding in the `Gitdepo-Op` header, which the pod decodes and re-encodes before it compares), valid once for a minute. As for `/git`, "once" is per pod: a token taken by one pod could be replayed, within its minute, to another replica of the share (`MIN_REPLICAS`, autoscaled, or during a rollout), where it runs the same read once more; nothing it returns goes anywhere but to the caller.
 
@@ -181,6 +181,19 @@ Main instances and Git pods of different versions: during an upgrade a main inst
 `GET /git/blobs/{sha}` is one `blob` operation with `detail` (the blob's ID and size on a line, then its content, which the main instance stops reading when the blob is larger than `[api] DEFAULT_MAX_BLOB_SIZE`); a batch of blobs is one operation for each. `GET /git/trees/{sha}` is one `tree` operation, which returns the one page asked for and the number of entries; the main instance first turns a branch or tag name into an ID. Nothing of these two is cached.
 
 The Bitbucket-compatible `browse`, `files` and `raw` requests are one `tree` operation with a path: for a folder its entries (all of them for `browse`, which lists directories first and so sorts before it takes a page; one page of file paths for `files`), for anything else what the path is, followed by the content of a file, of which the main instance reads only the lines or bytes it answers. A folder of more than 100,000 entries takes one more operation for each further 100,000. Nothing of it is cached.
+
+| Bitbucket request (p50 / p95 in ms, 30 to 50 requests each) | Before, disk | Now, disk | Now, pod | Calls to the pod |
+| --- | --- | --- | --- | --- |
+| One commit: `browse` of the root | 13 / 15 | 16 / 26 | 30 / 37 | 1 |
+| One commit: `browse` of the README's lines | 12 / 14 | 18 / 21 | 31 / 37 | 1 |
+| One commit: `files` | 15 / 19 | 17 / 18 | 25 / 29 | 1 |
+| 60,000 commits: `browse` of the root, 100 folders | 14 / 17 | 16 / 19 | 29 / 34 | 1 |
+| The same repository: `browse` of a folder of 100 files | 22 / 26 | 22 / 26 | 35 / 40 | 1 |
+| The same repository: `browse` of a file's lines | 16 / 19 | 18 / 22 | 32 / 42 | 1 |
+| The same repository: `browse?type=true` of a file | 15 / 17 | 17 / 20 | 29 / 33 | 1 |
+| The same repository: `files`, the first 25 of 10,000 | 14 / 16 | 18 / 20 | 26 / 31 | 1 |
+| The same repository: `files`, 1,000 from the 5,000th | 20 / 24 | 23 / 28 | 30 / 33 | 1 |
+| The same repository: `raw` of a file | 19 / 23 | 18 / 21 | 31 / 40 | 1 |
 
 A pod that fails before or in the middle of an answer makes the main instance run the operation itself, so the API's answer is the same. None of them wakes a share.
 
