@@ -46,7 +46,7 @@ var safeGitProtocol = regexp.MustCompile(`^[0-9a-zA-Z]+=[0-9a-zA-Z]+(:[0-9a-zA-Z
 // folder of share for a request with a valid token not used before (see Run), POST /op runs one typed
 // operation (see Open) the same way, GET /healthz answers once the share is
 // mounted. With blobs, the repositories are in blob storage instead of on a mounted share: the request names the
-// container, and POST /op isn't served.
+// container, POST /op isn't served, and POST /head changes a repository's default branch (SetHead).
 func Handler(share string, blobs *gitblob.Store) http.Handler {
 	used := &usedTokens{ids: map[string]time.Time{}}
 	ops := newOpSlots(max(setting.GitPods.MaxOperations, 1))
@@ -67,7 +67,30 @@ func Handler(share string, blobs *gitblob.Store) http.Handler {
 		serveOp(w, r, share, used, ops)
 	})
 	mux.HandleFunc("POST /ssh", func(w http.ResponseWriter, r *http.Request) { serveSSH(w, r, share, used, blobs) })
+	mux.HandleFunc("POST /head", func(w http.ResponseWriter, r *http.Request) { serveHead(w, r, share, used, blobs) })
 	return mux
+}
+
+// serveHead changes the default branch of a repository in blob storage (SetHead); a pod without blobs refuses it.
+func serveHead(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, blobs *gitblob.Store) {
+	if blobs == nil {
+		http.Error(w, "this Git pod keeps repositories elsewhere", http.StatusBadRequest)
+		return
+	}
+	folder, vars, ok := checkToken(w, r, share, used, headTokenService)
+	if !ok {
+		return
+	}
+	containerURL, branch := vars.Get(blobContainerVar), vars.Get(headVar)
+	if containerURL == "" || len(vars[headVar]) != 1 || !gitblob.ValidBranch(branch) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	if err := gitblob.SetHead(r.Context(), containerURL, branch); err != nil {
+		log.Error("Git pod %s: set the default branch of %s: %v", share, folder, err)
+		w.Header().Set("Retry-After", "10")
+		http.Error(w, "repository storage unavailable", http.StatusServiceUnavailable)
+	}
 }
 
 // gitEnv is the pod's environment without the variables that carry keys, for git and the hooks it runs.
@@ -131,26 +154,8 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 // authorize checks the request's folder and its token for tokenService (valid for this share and the forwarded
 // variables, not used before) and returns the repository's directory and git's environment, or answers the refusal.
 func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, tokenService string, blobs *gitblob.Store) (dir string, env []string, done func(), ok bool) {
-	folder := r.URL.Query().Get("folder")
-	if !repostorage.ValidFolder(folder) {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return "", nil, nil, false
-	}
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	encoded := r.Header.Get(envHeader)
-	now := time.Now()
-	id, expires, err := VerifyToken(token, share, folder, tokenService, encoded, now)
-	if err == nil && !used.use(id, expires, now) {
-		err = errors.New("token used before")
-	}
-	if err != nil {
-		log.Warn("Git pod %s: refused a request for %s %s: %v", share, tokenService, folder, err)
-		http.Error(w, "invalid token", http.StatusUnauthorized)
-		return "", nil, nil, false
-	}
-	vars, err := url.ParseQuery(encoded)
-	if err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
+	folder, vars, ok := checkToken(w, r, share, used, tokenService)
+	if !ok {
 		return "", nil, nil, false
 	}
 	dir, env, done = repostorage.Path(share, folder), gitEnv(), func() {}
@@ -181,6 +186,33 @@ func authorize(w http.ResponseWriter, r *http.Request, share string, used *usedT
 		}
 	}
 	return dir, env, done, true
+}
+
+// checkToken checks the request's folder and its token for tokenService (valid for this share and the forwarded
+// variables, not used before) and returns the folder and the variables, or answers the refusal.
+func checkToken(w http.ResponseWriter, r *http.Request, share string, used *usedTokens, tokenService string) (folder string, vars url.Values, ok bool) {
+	folder = r.URL.Query().Get("folder")
+	if !repostorage.ValidFolder(folder) {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return "", nil, false
+	}
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	encoded := r.Header.Get(envHeader)
+	now := time.Now()
+	id, expires, err := VerifyToken(token, share, folder, tokenService, encoded, now)
+	if err == nil && !used.use(id, expires, now) {
+		err = errors.New("token used before")
+	}
+	if err != nil {
+		log.Warn("Git pod %s: refused a request for %s %s: %v", share, tokenService, folder, err)
+		http.Error(w, "invalid token", http.StatusUnauthorized)
+		return "", nil, false
+	}
+	if vars, err = url.ParseQuery(encoded); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return "", nil, false
+	}
+	return folder, vars, true
 }
 
 // serveSSH runs git as over SSH (StartSSH): git reads the request body while its output streams back, and the answer

@@ -80,6 +80,14 @@ Not built yet; the rules the provisioning is to follow:
 - **A pod that dies** before `state.json` is replaced has changed nothing; an unused pack may stay in the container. One
   that dies after has stored the push, although its client saw an error: fetching shows it. A starting pod empties its
   directory, since a killed git leaves lock files.
+- **The default branch** is `head` in `state.json`, and git runs no hook when it changes. So
+  `gitrepo.SetDefaultBranch` asks a Git pod of the share (`POST /head`, with a token for that alone, which covers the
+  branch and the container) to replace `state.json` with only its `head` changed, on the same ETag condition and with
+  the same tries as a push: neither undoes the other. It is stored before the main instance hears that it worked. A
+  pod that can't be reached is asked again (another pod, as the Service picks it), since setting the same branch
+  again changes nothing; so a change whose answer was lost is no error. The branch need not exist yet. The name is
+  checked on both sides. Every pod's copy takes the new `HEAD` at its next request, like the refs, so the next clone
+  from any pod checks it out. A pod started without `--blob` refuses it.
 - **Credentials:** the pods have no Azure identity. Each request carries a SAS for its one container, covered by the
   request's token. It is never passed to git.
 
@@ -98,7 +106,8 @@ a pod whose `emptyDir` outgrows its `sizeLimit`.
 - **The main instances read the share.** Web pages, the API, MCP, merges, web edits, branch protection (which reads a
   push's objects before they are stored), indexing, archives and maintenance all need the repository on their disk.
 - Creating the accounts and containers, issuing the SAS, moving existing repositories in, and the Helm chart.
-- Changing the default branch (git runs no hook for it).
+- Renaming a branch, also the default one: apart from changing `head`, every step still reads or changes the
+  repository on the main instance's disk (#802).
 - Merging small packs: each push adds one, so a busy repository gets slower until something repacks it, and nothing
   removes unused packs.
 - A SAS must outlive the request that carries it: a long push needs one that is valid long enough.

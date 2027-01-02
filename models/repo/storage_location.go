@@ -28,6 +28,11 @@ func (repo *Repository) IsLegacyStorage() bool {
 	return repo.StorageShare == repostorage.LegacyShare
 }
 
+// StorageLocation returns the share and folder of the repository's git data (gitrepo.SetDefaultBranch).
+func (repo *Repository) StorageLocation() (share, folder string) {
+	return repo.StorageShare, repo.StorageFolder
+}
+
 // FollowNames points the folder of a legacy repository at its current names; any other share keeps its folder.
 // Call it whenever OwnerName, GroupID/GroupName or Name change, and write storage_folder with them.
 func (repo *Repository) FollowNames() {
