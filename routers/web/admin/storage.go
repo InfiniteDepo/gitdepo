@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	audit_model "forgejo.org/models/audit"
 	"forgejo.org/models/db"
@@ -143,6 +144,9 @@ func Storage(ctx *context.Context) {
 			*repo_model.GitPodShare
 			Project *repo_model.RepoGroup
 			Owner   *user_model.User // who the organization direct or personal share was made for (the repositories' owner may differ after a transfer)
+			// IdleTimeout applies to the share (0: never); IdleOwn: it is the project's own, not the site's
+			IdleTimeout time.Duration
+			IdleOwn     bool
 		}
 		ids := make([]int64, 0, len(rows))
 		ownerIDs := make([]int64, 0, len(rows))
@@ -166,7 +170,11 @@ func Storage(ctx *context.Context) {
 			if r.State == repo_model.GitPodNoVolume {
 				shares = append(shares, noVolume{r.Share, gitpods.PVName(r.Share), r.Since})
 			}
-			pods = append(pods, gitPod{r, projects[repo_model.ShareProjectID(r.Share)], shareOwners[repo_model.ShareOwnerID(r.Share)]})
+			project := projects[repo_model.ShareProjectID(r.Share)]
+			pods = append(pods, gitPod{
+				r, project, shareOwners[repo_model.ShareOwnerID(r.Share)],
+				gitpods.IdleTimeout(r.Share, project), project != nil && project.GitPodIdleTimeout > 0,
+			})
 		}
 		ctx.Data["GitPodsNoVolume"] = shares
 		ctx.Data["GitPods"] = pods
@@ -359,5 +367,32 @@ func GitPodPin(ctx *context.Context) {
 	} else {
 		ctx.Flash.Success(ctx.Tr("admin.storage.git_pods.unpinned"))
 	}
+	ctx.Redirect(setting.AppSubURL + "/admin/storage")
+}
+
+// GitPodIdleTimeout sets the idle time of the Git pods of the project in "project" to "idle_timeout" (a duration
+// such as 8h; empty: the site's IDLE_TIMEOUT).
+func GitPodIdleTimeout(ctx *context.Context) {
+	group, err := repo_model.GetRepoGroupByIDAnyOwner(ctx, ctx.FormInt64("project"))
+	if errors.Is(err, repo_model.ErrRepoGroupNotExist) {
+		ctx.NotFound("GetRepoGroupByIDAnyOwner", err)
+		return
+	} else if err != nil {
+		ctx.ServerError("GetRepoGroupByIDAnyOwner", err)
+		return
+	}
+	var idle time.Duration
+	if v := ctx.FormTrim("idle_timeout"); v != "" {
+		if idle, err = time.ParseDuration(v); err != nil || idle < setting.GitPodMinIdleTimeout {
+			ctx.Flash.Error(ctx.Tr("admin.storage.git_pods.idle_timeout.invalid", setting.GitPodMinIdleTimeout))
+			ctx.Redirect(setting.AppSubURL + "/admin/storage")
+			return
+		}
+	}
+	if err := repo_model.SetRepoGroupGitPodIdleTimeout(ctx, group, idle); err != nil {
+		ctx.ServerError("SetRepoGroupGitPodIdleTimeout", err)
+		return
+	}
+	ctx.Flash.Success(ctx.Tr("admin.storage.git_pods.idle_timeout.saved"))
 	ctx.Redirect(setting.AppSubURL + "/admin/storage")
 }

@@ -88,6 +88,7 @@
 						<th>{{ctx.Locale.Tr "admin.storage.git_pods.state"}}</th>
 						<th>{{ctx.Locale.Tr "admin.storage.git_pods.last_activity"}}</th>
 						<th>{{ctx.Locale.Tr "admin.storage.git_pods.warm"}}</th>
+						<th>{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout"}}</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -110,6 +111,16 @@
 									<input type="hidden" name="project" value="{{.Project.ID}}">
 									<input type="hidden" name="warm" value="{{not .Project.GitPodWarm}}">
 									<button class="ui tiny button">{{if .Project.GitPodWarm}}{{ctx.Locale.Tr "admin.storage.git_pods.unpin"}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.pin"}}{{end}}</button>
+								</form>
+								{{end}}
+							</td>
+							<td class="git-pod-idle">
+								<span>{{if .IdleTimeout}}{{.IdleTimeout}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout.never"}}{{end}} ({{if .IdleOwn}}{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout.own"}}{{else}}{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout.site"}}{{end}}{{if and .Project .Project.GitPodWarm}}, {{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout.kept_running"}}{{end}})</span>
+								{{if .Project}}
+								<form class="ui form tw-flex tw-gap-1 tw-mt-1" method="post" action="{{AppSubUrl}}/admin/storage/git-pods/idle-timeout">
+									<input type="hidden" name="project" value="{{.Project.ID}}">
+									<input name="idle_timeout" size="6" aria-label="{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout"}}" placeholder="{{ctx.Locale.Tr "admin.storage.git_pods.idle_timeout.placeholder"}}" value="{{if .IdleOwn}}{{.IdleTimeout}}{{end}}">
+									<button class="ui tiny button">{{ctx.Locale.Tr "save"}}</button>
 								</form>
 								{{end}}
 							</td>

@@ -35,9 +35,12 @@ type RepoGroup struct { //revive:disable-line:exported
 	// project moves to another organization and the storage provider keeps every organization's shares apart.
 	Share string `xorm:"VARCHAR(64) NOT NULL DEFAULT ''"`
 	// GitPodWarm keeps the Git pods of the project's shares running when idle (docs/git-pods.md); set by a site admin.
-	GitPodWarm  bool               `xorm:"NOT NULL DEFAULT false"`
-	CreatedUnix timeutil.TimeStamp `xorm:"created"`
-	UpdatedUnix timeutil.TimeStamp `xorm:"updated"`
+	GitPodWarm bool `xorm:"NOT NULL DEFAULT false"`
+	// GitPodIdleTimeout is how long, in seconds, the project's shares may go without git traffic before their Git pods
+	// are scaled to zero; 0 is the site's [git_pods] IDLE_TIMEOUT. Set by a site admin.
+	GitPodIdleTimeout int64              `xorm:"NOT NULL DEFAULT 0"`
+	CreatedUnix       timeutil.TimeStamp `xorm:"created"`
+	UpdatedUnix       timeutil.TimeStamp `xorm:"updated"`
 }
 
 // RepoGroupNameClaim reserves a name at the root of an owner. Every root repository (trashed ones included) and

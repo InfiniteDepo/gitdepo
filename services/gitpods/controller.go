@@ -359,19 +359,19 @@ func applyPods(ctx context.Context, c Client, share string) (Object, error) {
 	return stored, nil
 }
 
-// warmProjects reads the pinned projects (a variable for tests).
-var warmProjects = repo_model.GitPodWarmProjects
+// gitPodProjects reads the projects with Git pod settings of their own (a variable for tests).
+var gitPodProjects = repo_model.GitPodProjects
 
 // scaleShares runs scaleShare for every share with Git pods, and returns the autoscalers and budgets to keep; scaled
 // is false when it couldn't run at all, so none may be deleted.
 func scaleShares(ctx context.Context, c Client, deployments map[string]Object) (hpas, pdbs []string, scaled bool, err error) {
-	warm, err := warmProjects(ctx)
+	projects, err := gitPodProjects(ctx)
 	if err != nil {
 		return nil, nil, false, err
 	}
 	var errs []error
 	for _, share := range slices.Sorted(maps.Keys(deployments)) {
-		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], warm[repo_model.ShareProjectID(share)])
+		hpaKept, pdbKept, err := scaleShare(ctx, c, share, deployments[share], projects[repo_model.ShareProjectID(share)])
 		if err != nil {
 			errs = append(errs, err)
 			hpaKept, pdbKept = true, true // kept until a reconcile gets through
