@@ -670,7 +670,7 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	commitFile(t, w, "one", "1")
 	pushed := make(chan string, 1)
 	go func() {
-		out, err := tryGit(w, "push", "origin", "HEAD:main")
+		out, err := tryGit(w, "push", "-q", "origin", "HEAD:main") // -q: progress before git dies cuts the answer short
 		pushed <- fmt.Sprintf("%v: %s", err, out)
 	}()
 	select {
@@ -689,8 +689,12 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	assert.Equal(t, runGit(t, w2, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
 
 	releaseOnce()
-	result := <-pushed
-	assert.NotContains(t, result, "<nil>", "the push lost to pod 2's")
+	select {
+	case result := <-pushed:
+		assert.NotContains(t, result, "<nil>", "the push lost to pod 2's")
+	case <-time.After(2 * time.Minute):
+		t.Fatal("pod 1's push never ended")
+	}
 	assert.Contains(t, b.pods[0].logs(), gitblob.ErrRefMoved.Error())
 	runGit(t, w, "pull", "-q", "--rebase", "origin", "main")
 	runGit(t, w, "push", "-q", "origin", "HEAD:main")
