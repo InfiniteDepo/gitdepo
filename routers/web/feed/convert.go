@@ -303,12 +303,27 @@ func GetFeedType(name string, req *http.Request) (bool, string, string) {
 	return false, name, ""
 }
 
+// PrefetchCommitLinks asks once for each repository which words of the feed's commit messages and titles are its
+// commits, so that rendering each entry asks nothing.
+func PrefetchCommitLinks(ctx *context.Context, actions activities_model.ActionList) {
+	texts := make(map[int64][]string)
+	for _, act := range actions {
+		texts[act.RepoID] = append(texts[act.RepoID], act.Content)
+	}
+	markup.PrefetchCommitLinksOfRepos(ctx, texts)
+}
+
 // feedActionsToFeedItems convert repository releases into feed items.
 func releasesToFeedItems(ctx *context.Context, releases repo_model.ReleaseList) (items []*feeds.Item, err error) {
 	if err := releases.LoadAttributes(ctx); err != nil {
 		return nil, err
 	}
 
+	notes := make(map[int64][]string)
+	for _, rel := range releases {
+		notes[rel.RepoID] = append(notes[rel.RepoID], rel.Note)
+	}
+	markup.PrefetchCommitLinksOfRepos(ctx, notes)
 	composeCache := make(map[int64]map[string]string)
 	for _, rel := range releases {
 		var title string

@@ -6,6 +6,7 @@ package markup
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/url"
 	"path"
@@ -337,7 +338,7 @@ func postProcess(ctx *RenderContext, procs []processor, input io.Reader, output 
 		node = node.FirstChild
 	}
 
-	ctx.hashWords = func() []string { return HashWords(string(rawHTML)) }
+	ctx.hashWords = func() []string { return hashWordsIn(node, nil) }
 	visitNode(ctx, procs, node)
 
 	newNodes := make([]*html.Node, 0, 5)
@@ -1397,11 +1398,40 @@ func emojiProcessor(ctx *RenderContext, node *html.Node) {
 	}
 }
 
+var (
+	// hashWordPattern matches every word hashCurrentPattern can match, whatever is around it.
+	hashWordPattern = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
+	// unlinkedPattern matches what a text as written holds that is never searched for commit IDs: fenced code, inline
+	// code and URLs.
+	unlinkedPattern = regexp.MustCompile("(?s)```.*?(?:```|$)|~~~.*?(?:~~~|$)|`[^`\n]*`|[a-z]+://\\S+")
+)
+
+// hashWordsIn returns the words below node that hashCurrentPatternProcessor would check: those of the text outside
+// links and code.
+func hashWordsIn(node *html.Node, words []string) []string {
+	switch node.Type {
+	case html.TextNode:
+		for start := 0; ; {
+			m := hashCurrentPattern.FindStringSubmatchIndex(node.Data[start:])
+			if m == nil {
+				break
+			}
+			words = append(words, node.Data[start+m[2]:start+m[3]])
+			start += m[3]
+		}
+	case html.ElementNode:
+		if node.Data == "a" || node.Data == "code" || node.Data == "pre" {
+			return words
+		}
+	}
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		words = hashWordsIn(child, words)
+	}
+	return words
+}
+
 // hashCurrentPatternProcessor renders SHA1/SHA256 strings to corresponding links that
 // are assumed to be in the same repository.
-// hashWordPattern matches every word hashCurrentPattern can match, whatever is around it.
-var hashWordPattern = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
-
 func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 	if ctx.Metas == nil || ctx.Metas["user"] == "" || ctx.Metas["repo"] == "" || DefaultProcessorHelper.RepoObjectsExist == nil {
 		return
@@ -1462,11 +1492,29 @@ func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 	}
 }
 
-// HashWords returns the words of a text (as written or rendered) that hashCurrentPatternProcessor can come to check
-// as commit IDs of the repository: what a page asks for at once (ProcessorHelper.RepoObjectsExist) before it renders
-// its texts. It finds more words than are checked in the end, never fewer.
-func HashWords(text string) []string {
-	return hashWordPattern.FindAllString(text, -1)
+// PrefetchCommitLinks asks once (ProcessorHelper.RepoObjectsExist) which words of texts are commits of the repository
+// repoID, for a page that is about to render them as texts of that repository: rendering each then asks nothing. It
+// reads the texts as written, so it leaves out fenced and inline code and URLs, which are never linked, and otherwise
+// asks for more words than are linked in the end.
+func PrefetchCommitLinks(ctx context.Context, repoID int64, texts ...string) {
+	if DefaultProcessorHelper.RepoObjectsExist == nil {
+		return
+	}
+	var words []string
+	for _, text := range texts {
+		words = append(words, hashWordPattern.FindAllString(unlinkedPattern.ReplaceAllString(text, " "), -1)...)
+	}
+	if len(words) > 0 {
+		DefaultProcessorHelper.RepoObjectsExist(ctx, repoID, words)
+	}
+}
+
+// PrefetchCommitLinksOfRepos is PrefetchCommitLinks for a page with texts of several repositories: one question for
+// each repository.
+func PrefetchCommitLinksOfRepos(ctx context.Context, texts map[int64][]string) {
+	for repoID, texts := range texts {
+		PrefetchCommitLinks(ctx, repoID, texts...)
+	}
 }
 
 // fediAddressProcessor replaces raw fediverse handles with toolforge links

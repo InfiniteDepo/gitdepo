@@ -23,6 +23,7 @@ import (
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/markup"
 	"forgejo.org/modules/optional"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
@@ -95,6 +96,13 @@ func Branches(ctx *context.Context) {
 		commitIDs = append(commitIDs, branch.DBBranch.CommitID)
 	}
 
+	messages := make([]string, 0, len(branches)+1) // one question for all of them, so that rendering each asks nothing
+	for _, b := range append(branches, defaultBranch) {
+		if b != nil && b.DBBranch != nil {
+			messages = append(messages, b.DBBranch.CommitMessage)
+		}
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, messages...)
 	commitStatuses, err := git_model.GetLatestCommitStatusForRepoCommitIDs(ctx, ctx.Repo.Repository.ID, commitIDs)
 	if err != nil {
 		ctx.ServerError("LoadBranches", err)

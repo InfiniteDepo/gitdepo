@@ -146,6 +146,7 @@ func Dashboard(ctx *context.Context) {
 		return
 	}
 
+	feed.PrefetchCommitLinks(ctx, feeds)
 	ctx.Data["Feeds"] = feeds
 
 	pager := context.NewPagination(int(count), setting.UI.FeedPagingNum, page, 5)
@@ -264,6 +265,11 @@ func Milestones(ctx *context.Context) {
 		return strings.Compare(a.FullName(), b.FullName())
 	})
 
+	texts := make(map[int64][]string) // one question for each repository, so that rendering each text asks nothing
+	for _, m := range milestones {
+		texts[m.RepoID] = append(texts[m.RepoID], m.Content)
+	}
+	markup.PrefetchCommitLinksOfRepos(ctx, texts)
 	for i := 0; i < len(milestones); {
 		for _, repo := range showRepos {
 			if milestones[i].RepoID == repo.ID {
