@@ -19,6 +19,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -90,6 +92,7 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	t.Cleanup(func() {
 		for i, p := range b.pods {
 			p.kill()
+			assert.Empty(t, p.processes(), "pod %d is gone with every process it started", i+1)
 			if t.Failed() {
 				t.Logf("pod %d:\n%s", i+1, p.logs())
 			}
@@ -179,6 +182,7 @@ func freeAddr(t *testing.T) string {
 
 // start runs the pod's process on its own disk, and waits until it is ready.
 func (b *blobPods) start(p *blobPod) {
+	require.Empty(b.t, p.processes(), "nothing of the pod's earlier run is left")
 	var err error
 	p.log, err = os.OpenFile(filepath.Join(p.dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(b.t, err)
@@ -186,9 +190,8 @@ func (b *blobPods) start(p *blobPod) {
 	require.NoError(b.t, err)
 	p.cmd = exec.Command(os.Args[0], append([]string{"git-pod", "--share", blobShare, "--listen", p.addr, "--blob"}, p.args...)...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
-	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so kill takes git and the hooks with it
 	p.cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir, "TMPDIR=" + p.dir, testAppEnv + "=1",
+		"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir, "TMPDIR=" + p.dir, testAppEnv + "=1", p.marker(),
 		"GITEA_I_AM_BEING_UNSAFE_RUNNING_AS_ROOT=true", "GITEA_WORK_DIR=" + p.dir,
 		"GITEA__SECURITY__INSTALL_LOCK=true",
 		"GITEA__SERVER__INTERNAL_LISTENER_PATH=" + filepath.Join(p.dir, "run", "i.sock"),
@@ -206,6 +209,7 @@ func (b *blobPods) start(p *blobPod) {
 		_ = resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}, 30*time.Second, 50*time.Millisecond, "the pod starts: %s", p.logs())
+	require.Contains(b.t, p.processes(), p.cmd.Process.Pid, "kill finds the pod's processes")
 }
 
 func (p *blobPod) logs() string {
@@ -213,11 +217,39 @@ func (p *blobPod) logs() string {
 	return string(content)
 }
 
-// kill is a pod that is gone at once with the git it runs, as when its node fails.
+// kill is a pod that is gone at once with every process it started, as when its node fails. git runs in process
+// groups of its own (modules/process), so they are found by a variable that only this pod's processes inherit.
 func (p *blobPod) kill() {
-	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
+	_ = p.cmd.Process.Kill()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		pids := p.processes()
+		if len(pids) == 0 {
+			break
+		}
+		for _, pid := range pids {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	}
 	_ = p.cmd.Wait()
 	_ = p.log.Close()
+}
+
+func (p *blobPod) marker() string { return "GITDEPO_TEST_BLOB_POD=" + p.dir }
+
+// processes are the pod's processes that still run (a killed one that isn't reaped yet has no environment).
+func (p *blobPod) processes() (pids []int) {
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		env, err := os.ReadFile(filepath.Join("/proc", e.Name(), "environ"))
+		if err == nil && slices.Contains(strings.Split(string(env), "\x00"), p.marker()) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 func (p *blobPod) copies() string { return filepath.Join(p.dir, "shares", blobShare) }
