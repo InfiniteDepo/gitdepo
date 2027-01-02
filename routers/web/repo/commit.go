@@ -33,6 +33,7 @@ import (
 	"forgejo.org/services/forms"
 	"forgejo.org/services/gitdiff"
 	repo_service "forgejo.org/services/repository"
+	files_service "forgejo.org/services/repository/files"
 	"forgejo.org/services/repository/gitgraph"
 )
 
@@ -73,12 +74,6 @@ func Commits(ctx *context.Context) {
 	}
 	ctx.Data["PageIsViewCode"] = true
 
-	commitsCount, err := ctx.Repo.GetCommitsCount(ctx)
-	if err != nil {
-		ctx.ServerError("GetCommitsCount", err)
-		return
-	}
-
 	page := max(ctx.FormInt("page"), 1)
 
 	pageSize := ctx.FormInt("limit")
@@ -86,12 +81,11 @@ func Commits(ctx *context.Context) {
 		pageSize = setting.Git.CommitsRangeSize
 	}
 
-	// Both `git log branchName` and `git log commitId` work.
-	commits, err := ctx.Repo.Commit.CommitsByRange(page, pageSize, "")
-	if err != nil {
-		ctx.ServerError("CommitsByRange", err)
+	list := commitList(ctx, git.CommitListOptions{Skip: (page - 1) * pageSize, Limit: pageSize})
+	if list == nil {
 		return
 	}
+	commitsCount, commits := ctx.Repo.CommitsCount, list.Commits()
 	prefetchCommitLinks(ctx, commits...)
 	ctx.Data["Commits"] = git_model.ParseCommitsWithStatus(ctx, commits, ctx.Repo.Repository)
 
@@ -220,12 +214,11 @@ func SearchCommits(ctx *context.Context) {
 	}
 
 	all := ctx.FormBool("all")
-	opts := git.NewSearchCommitsOptions(query, all)
-	commits, err := ctx.Repo.Commit.SearchCommits(opts)
-	if err != nil {
-		ctx.ServerError("SearchCommits", err)
+	list := commitList(ctx, git.CommitListOptions{Query: query, All: all})
+	if list == nil {
 		return
 	}
+	commits := list.Commits()
 	ctx.Data["CommitCount"] = len(commits)
 	prefetchCommitLinks(ctx, commits...)
 	ctx.Data["Commits"] = git_model.ParseCommitsWithStatus(ctx, commits, ctx.Repo.Repository)
@@ -247,43 +240,23 @@ func FileHistory(ctx *context.Context) {
 		return
 	}
 
-	commitsCount, err := ctx.Repo.GitRepo.FileCommitsCount(ctx.Repo.RefName, fileName)
-	if err != nil {
-		ctx.ServerError("FileCommitsCount", err)
-		return
-	} else if commitsCount == 0 {
-		ctx.NotFound("FileCommitsCount", nil)
-		return
-	}
-
 	page := max(ctx.FormInt("page"), 1)
 
-	commits, err := ctx.Repo.GitRepo.CommitsByFileAndRange(
-		git.CommitsByFileAndRangeOptions{
-			Revision: ctx.Repo.RefName,
-			File:     fileName,
-			Page:     page,
-		},
-	)
-	if err != nil {
-		ctx.ServerError("CommitsByFileAndRange", err)
+	list := commitList(ctx, git.CommitListOptions{
+		Path: fileName, Skip: (page - 1) * setting.Git.CommitsRangeSize, Limit: setting.Git.CommitsRangeSize, Count: true, Renames: true,
+	})
+	if list == nil {
 		return
 	}
-
+	commitsCount, commits := list.Total, list.Commits()
 	if len(commits) == 0 {
-		ctx.NotFound("CommitsByFileAndRange", nil)
+		ctx.NotFound("CommitList", nil)
 		return
 	}
 
 	oldestCommit := commits[len(commits)-1]
 
-	renamedFiles, err := git.GetCommitFileRenames(ctx, ctx.Repo.GitRepo.Path, oldestCommit.ID.String())
-	if err != nil {
-		ctx.ServerError("GetCommitFileRenames", err)
-		return
-	}
-
-	for _, renames := range renamedFiles {
+	for _, renames := range list.Renames {
 		if renames[1] == fileName {
 			ctx.Data["OldFilename"] = renames[0]
 			ctx.Data["OldFilenameHistory"] = fmt.Sprintf("%s/commits/commit/%s/%s", ctx.Repo.RepoLink, oldestCommit.ID.String(), url.PathEscape(renames[0]))
@@ -307,6 +280,32 @@ func FileHistory(ctx *context.Context) {
 	ctx.Data["Page"] = pager
 
 	ctx.HTML(http.StatusOK, tplCommits)
+}
+
+// commitList returns the commits opts ask for of the history of the commit in view, with what rendering their
+// messages needs; nil after it answered the request with an error. A page that runs without the repository has
+// nobody here who counted the commits of the view, which every commit page shows: it is the number kept since the
+// last push, as on the home page, or the Git pod counts it with the list.
+func commitList(ctx *context.Context, opts git.CommitListOptions) *git.CommitList {
+	kept := !ctx.Repo.NoGitRepo || ctx.Repo.GitRepo != nil // counted with the ref
+	if !kept {
+		ctx.Repo.CommitsCount, kept = ctx.Repo.KeptCommitsCount()
+	}
+	opts.Commit, opts.Links, opts.History = ctx.Repo.CommitID, true, !kept
+	list, err := files_service.CommitList(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, opts)
+	if git.IsErrNotExist(err) { // a full commit ID of a page without the repository, which no commit has
+		ctx.NotFound("CommitList", err)
+		return nil
+	} else if err != nil {
+		ctx.ServerError("CommitList", err)
+		return nil
+	}
+	if !kept {
+		ctx.Repo.CommitsCount = list.History
+		ctx.Repo.KeepCommitsCount(list.History)
+	}
+	ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
+	return list
 }
 
 func LoadBranchesAndTags(ctx *context.Context) {

@@ -520,8 +520,8 @@ func GetFullCommitID(ctx context.Context, repoPath, shortID string) (string, err
 
 // GetRepositoryDefaultPublicGPGKey returns the default public key for this commit
 func (c *Commit) GetRepositoryDefaultPublicGPGKey(forceUpdate bool) (*GPGSettings, error) {
-	if c.repo == nil {
-		return nil, nil
+	if c.repo == nil { // a commit that came from a Git pod: the repository's own config isn't read
+		return InstanceDefaultPublicGPGKey(DefaultContext)
 	}
 	return c.repo.GetDefaultPublicGPGKey(forceUpdate)
 }

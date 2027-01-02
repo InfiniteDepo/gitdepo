@@ -497,15 +497,34 @@ func getFollowedCommits(ctx *context.APIContext, sha, treePath, not string, page
 	if !common.ChargeHeavyAPI(ctx) {
 		return
 	}
-	commit := historyCommit(ctx, ctx.Repo().GitRepo, sha)
-	if commit == nil {
-		return
+	ref := sha
+	if ref == "" {
+		ref = ctx.Repo().Repository.DefaultBranch
 	}
-	commits, hasMore, err := ctx.Repo().GitRepo.CommitsByFileFollow(commit.ID.String(), treePath, skip, pageSize)
-	if err != nil {
+	ids, known := commitIDsFromDatabase(ctx, []string{ref})
+	if !known {
+		if err := ctx.Repo().OpenGitRepo(ctx); err != nil {
+			ctx.ServerError("OpenGitRepo", err)
+			return
+		}
+		commit := historyCommit(ctx, ctx.Repo().GitRepo, sha)
+		if commit == nil {
+			return
+		}
+		ids[0] = commit.ID.String()
+	}
+	toCommitOpts := convert.ParseCommitOptions(ctx)
+	list, err := files_service.CommitList(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, git.CommitListOptions{
+		Commit: ids[0], Path: treePath, Follow: true, Skip: skip, Limit: pageSize, Stat: toCommitOpts.Stat, Files: toCommitOpts.Files,
+	})
+	if git.IsErrNotExist(err) { // a full commit ID that no commit has
+		ctx.NotFound()
+		return
+	} else if err != nil {
 		historyError(ctx, ctx, "CommitsByFileFollow", err)
 		return
 	}
+	commits, hasMore := list.Commits(), list.More
 	if page == 1 && len(commits) == 0 {
 		ctx.NotFound("CommitsByFileFollow", nil)
 		return
@@ -513,8 +532,8 @@ func getFollowedCommits(ctx *context.APIContext, sha, treePath, not string, page
 
 	userCache := make(map[string]*user_model.User)
 	apiCommits := make([]*api.Commit, len(commits))
-	for i, c := range commits {
-		if apiCommits[i], err = convert.ToCommit(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, c, userCache, convert.ParseCommitOptions(ctx)); err != nil {
+	for i := range commits {
+		if apiCommits[i], err = convert.ToListedCommit(ctx, ctx.Repo().Repository, list, i, userCache, toCommitOpts.Verification); err != nil {
 			ctx.ServerError("toCommit", err)
 			return
 		}

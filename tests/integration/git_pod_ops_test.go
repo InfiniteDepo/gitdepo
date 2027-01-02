@@ -37,6 +37,7 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
+	"forgejo.org/modules/json"
 	repo_module "forgejo.org/modules/repository"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
@@ -1079,7 +1080,7 @@ func TestGitPodOps(t *testing.T) {
 				// more numbers than a question looks up: full IDs and words with a letter come before them
 				"markup:" + pasted + "\nbroken since " + first + " or " + second[:9]: {[]string{"/commit/" + first + `"`, "/commit/" + second[:9] + `"`}, []string{"objects "}, []string{"objects "}}, // the next request asks for more of the numbers
 				issueLink:                        {[]string{"/commit/" + first + `"`, "/commit/" + second[:8] + `"`, "/commit/" + first[:7] + `"`}, []string{"objects "}, []string{}},
-				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"objects "}, []string{}},
+				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"commits "}, []string{"commits "}}, // listed with what its messages name
 				"markup:" + first[:9] + " or " + missing + " twice " + first[:9]: {[]string{"/commit/" + first[:9] + `"`}, []string{"objects "}, []string{}},
 				"markup:" + many + first:        {[]string{"/commit/" + first + `"`}, []string{"objects ", "objects "}, []string{}},
 				"markup:no commit here":         {nil, []string{}, []string{}},
@@ -2060,6 +2061,245 @@ func TestGitPodOps(t *testing.T) {
 			}
 			assert.Equal(t, "500", get("/archive/" + head[:10] + ".zip")[:3])
 			takeOps()
+		})
+
+		t.Run("commit lists", func(t *testing.T) {
+			// a history with a second author, a rename, a side branch and its merge, and a message that names a commit
+			index := filepath.Join(t.TempDir(), "index")
+			plumb := func(stdin, author string, args ...string) string {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = gitRepo.Path
+				cmd.Stdin = strings.NewReader(stdin)
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME="+author, "GIT_AUTHOR_EMAIL="+author+"@example.com",
+					"GIT_COMMITTER_NAME=c", "GIT_COMMITTER_EMAIL=c@example.com")
+				out, err := cmd.Output()
+				require.NoError(t, err, args)
+				return strings.TrimSpace(string(out))
+			}
+			commit := func(author, message string, parents []string, files ...string) string {
+				for i := 0; i < len(files); i += 2 {
+					if files[i+1] == "-" {
+						plumb("0 "+strings.Repeat("0", 40)+"\t"+files[i]+"\n", author, "update-index", "--index-info")
+						continue
+					}
+					plumb("", author, "update-index", "--add", "--cacheinfo", "100644,"+plumb(files[i+1], author, "hash-object", "-w", "--stdin")+","+files[i])
+				}
+				args := []string{"commit-tree", plumb("", author, "write-tree")}
+				for _, parent := range parents {
+					args = append(args, "-p", parent)
+				}
+				return plumb(message, author, args...)
+			}
+			plumb("", "a", "read-tree", "--empty")
+			content := strings.Repeat("a line of the file\n", 20)
+			h1 := commit("a", "first: add files as in "+sha[:10]+"\n\nand not in 1234567\n", nil, "a.txt", content, "dir/b.txt", "b\n")
+			h2 := commit("other", "second change", []string{h1}, "a.txt", content+"two\n")
+			h3 := commit("a", "rename a to c", []string{h2}, "a.txt", "-", "c.txt", content+"two\n")
+			h4 := commit("a", "fourth: fix c", []string{h3}, "c.txt", content+"two\nfour\n")
+			plumb("", "a", "read-tree", h2)
+			s1 := commit("other", "side work", []string{h2}, "side.txt", "side\n")
+			plumb("", "a", "read-tree", h4)
+			h5 := commit("a", "Merge side", []string{h4, s1}, "side.txt", "side\n")
+			h6 := commit("a", "sixth", []string{h5}, "dir/b.txt", "b\nsix\n")
+			tree := plumb("", "a", "rev-parse", h6+"^{tree}")
+			blob := plumb("", "a", "rev-parse", h6+":c.txt")
+
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/branches", &api.CreateBranchRepoOption{BranchName: "hist", OldRefName: h6}).AddTokenAuth(writeToken), http.StatusCreated)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/tags", &api.CreateTagOption{TagName: "histtag", Target: "hist", Message: "annotated"}).AddTokenAuth(writeToken), http.StatusCreated)
+			tag := plumb("", "a", "rev-parse", "refs/tags/histtag")
+			require.NotEqual(t, h6, tag)
+			require.NoError(t, cache.GetCache().Flush())
+
+			web := func(ref, rest string) string { return webRepo + "/commits/" + ref + rest }
+			apiCommits := func(query string) string { return "api:" + apiRepo + "/commits?" + query }
+			// the number of calls to the pod of each request; those not named make one
+			calls := map[string]int{
+				// the database doesn't know the ref: the main instance looks it up and lists what it finds
+				web("branch/nope", ""): 0, web("tag/nope", ""): 0, apiCommits("sha=nope"): 0, apiCommits("sha=nope&path=c.txt"): 0,
+				apiCommits("sha=hist&not=nope"): 0, apiCommits("sha=hist&path=c.txt&follow=true&not=main"): 0, apiCommits("sha=nope&path=c.txt&follow=true"): 0,
+				apiCommits("sha=" + tree): 1, apiCommits("sha=" + blob): 1,
+				// what no operation takes is listed here: a path that isn't clean, a page of more than 1000 commits
+				// and a path with pathspec magic; one with a wildcard is a pathspec as before
+				apiCommits("sha=hist&path=dir/"): 0, web("branch/hist", "?limit=1001"): 0, apiCommits("sha=hist&path=:(glob)**/b.txt"): 0,
+				apiCommits("sha=hist&path=*.txt"): 1,
+				// the old form of the link, whose ref the repository tells from the path, and a search for nothing
+				web("hist", ""): 0, web("branch/hist", "/search"): 0,
+			}
+			links := []string{
+				web("branch/hist", ""), web("branch/hist", "?page=2&limit=2"), web("branch/hist", "?limit=3"), web("branch/hist", "?page=99"),
+				web("tag/histtag", ""), web("commit/"+h6, ""), web("commit/"+h4, "?limit=2"), web("branch/main", ""),
+				web("commit/"+h6[:10], ""), web("commit/"+strings.Repeat("1", 40), ""), web("commit/"+tree, ""), web("commit/"+blob, ""), web("commit/"+tag, ""),
+				web("branch/hist", "/c.txt"), web("branch/hist", "/dir/b.txt"), web("branch/hist", "/dir"), web("branch/hist", "/none"),
+				web("commit/"+h3, "/a.txt"), web("commit/"+h2, "/a.txt"), web("tag/histtag", "/side.txt"),
+				web("branch/hist", "/search?q=second"), web("branch/hist", "/search?q=author:other"), web("branch/hist", "/search?q=none-such"),
+				web("branch/hist", "/search?q="+h2), web("branch/main", "/search?q=side&all=true"), web("branch/main", "/search?q=side"),
+				web("branch/hist", "/search?q=fix+c"), web("branch/hist", "/search?q=after:2000-01-01+sixth"),
+				apiCommits(""), apiCommits("sha=hist"), apiCommits("sha=hist&limit=2&page=2"), apiCommits("sha=hist&page=99"), apiCommits("sha=" + h6),
+				apiCommits("sha=histtag"), apiCommits("sha=" + tag), apiCommits("sha=" + h6[:10]), apiCommits("sha=" + strings.Repeat("1", 40)),
+				apiCommits("sha=hist&stat=false&files=false&verification=false"), apiCommits("sha=hist&not=" + h4), apiCommits("sha=hist&not=main"),
+				apiCommits("sha=hist&path=c.txt"), apiCommits("sha=hist&path=dir/b.txt&limit=1"), apiCommits("sha=hist&path=dir"), apiCommits("sha=hist&path=none"),
+				apiCommits("path=README.md"), apiCommits("sha=hist&path=c.txt&not=" + h3), apiCommits("sha=" + strings.Repeat("1", 40) + "&path=c.txt"),
+				apiCommits("sha=hist&path=c.txt&follow=true"), apiCommits("sha=hist&path=c.txt&follow=true&limit=1&page=2"),
+				apiCommits("sha=hist&path=none&follow=true"), apiCommits("sha=" + strings.Repeat("1", 40) + "&path=c.txt&follow=true"),
+			}
+			for link := range calls {
+				links = append(links, link)
+			}
+
+			// what the page and the API answer, apart from what differs between two requests
+			get := func(link string) string {
+				if apiLink, ok := strings.CutPrefix(link, "api:"); ok {
+					resp := MakeRequest(t, NewRequest(t, "GET", apiLink).AddTokenAuth(token), NoExpectedStatus)
+					var commits []*api.Commit
+					if resp.Code == http.StatusOK { // the files of a commit come in no order
+						DecodeJSON(t, resp, &commits)
+						for _, c := range commits {
+							slices.SortFunc(c.Files, func(a, b *api.CommitAffectedFiles) int { return strings.Compare(a.Filename, b.Filename) })
+						}
+						body, err := json.Marshal(commits)
+						require.NoError(t, err)
+						return fmt.Sprint(resp.Code, " ", resp.Header().Get("X-Total"), " ", resp.Header().Get("X-HasMore"), " ", resp.Header().Get("Link"), " ", string(body))
+					}
+					return fmt.Sprint(resp.Code, " ", resp.Body.String())
+				}
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), NoExpectedStatus)
+				if resp.Code != http.StatusOK {
+					return fmt.Sprint(resp.Code, " ", resp.Header().Get("Location"))
+				}
+				var page strings.Builder
+				NewHTMLParser(t, resp.Body).Find(".page-content .repository-menu a.item, .page-content h4.commits-table, #commits-table, .page-content .ui.bottom.attached.header, .page-content .pagination").Each(func(_ int, s *goquery.Selection) {
+					html, err := goquery.OuterHtml(s)
+					require.NoError(t, err)
+					page.WriteString(html)
+				})
+				require.NotZero(t, page.Len(), link)
+				return page.String()
+			}
+			lists := func() []string {
+				var got []string
+				for _, op := range takeOps() {
+					if op != "paths " { // the settings files of the page, with an empty cache
+						got = append(got, op)
+					}
+				}
+				return got
+			}
+			dying := func(after int) func() {
+				pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: after}, r)
+				}))
+				restore := test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })
+				return func() { restore(); pod.Close() }
+			}
+			takeOps()
+			for _, link := range links {
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps(), link)
+
+				// with nothing in the cache, so the pod also counts the commits of the page's ref
+				require.NoError(t, cache.GetCache().Flush())
+				assert.Equal(t, want, get(link), "with a pod: %s", link)
+				want1 := 1
+				if n, ok := calls[link]; ok {
+					want1 = n
+				}
+				assert.Len(t, lists(), want1, "calls to the pod: %s", link)
+				assert.Equal(t, want, get(link), "with a pod, again: %s", link)
+				assert.Len(t, lists(), want1, "calls to the pod, again: %s", link)
+
+				restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				restore()
+				for _, after := range []int{20, 600, 5000} {
+					restore = dying(after)
+					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
+					restore()
+				}
+				takeOps()
+			}
+
+			// what the answers must show, from the pod as from the main instance
+			for link, content := range map[string]string{
+				web("branch/hist", ""):                                           "/commit/" + sha[:10] + `"`, // the commit a message names is a link
+				web("branch/hist", "?page=2&limit=2"):                            "fourth: fix c",
+				web("branch/hist", "/c.txt"):                                     "/commits/commit/" + h3 + "/a.txt", // the history goes on under the old name
+				web("branch/hist", "/none"):                                      "404",
+				web("branch/hist", "/search?q=author:other"):                     "side work",
+				web("branch/main", "/search?q=side&all=true"):                    "side work",
+				web("commit/"+strings.Repeat("1", 40), ""):                       "404",
+				web("branch/hist", "/search"):                                    "303",
+				apiCommits("sha=hist&limit=2&page=2"):                            `"message":"fourth: fix c`,
+				apiCommits("sha=hist&path=c.txt"):                                "200 2 ",
+				apiCommits("sha=hist&path=c.txt&follow=true"):                    `"message":"first: add files as in`,
+				apiCommits("sha=hist&not=" + h4):                                 "200 3 ",
+				apiCommits("sha=hist&path=none"):                                 "404",
+				apiCommits("sha=" + strings.Repeat("1", 40)):                     "404 null",
+				apiCommits("sha=hist"):                                           `{"filename":"dir/b.txt","status":"modified"}`,
+				apiCommits("sha=hist&stat=false&files=false&verification=false"): `"files":null`,
+			} {
+				assert.Contains(t, get(link), content, link)
+			}
+			takeOps()
+
+			t.Run("permissions before the pod", func(t *testing.T) {
+				reader := loginUser(t, "user5")
+				readerToken := getTokenForLoggedInUser(t, reader, auth_model.AccessTokenScopeReadRepository)
+				for _, link := range []string{web("branch/hist", ""), web("branch/hist", "/c.txt"), web("branch/hist", "/search?q=second")} {
+					MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+					reader.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+				}
+				// a member who reads only the issues (after the first subtest) is refused, anyone else doesn't see it
+				resp := MakeRequest(t, NewRequest(t, "GET", apiRepo+"/commits?sha=hist").AddTokenAuth(readerToken), NoExpectedStatus)
+				assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, resp.Code)
+				assert.Empty(t, lists())
+			})
+
+			t.Run("a page never wakes the pods", func(t *testing.T) {
+				kube := &scaleKube{}
+				defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+				require.NoError(t, err)
+				defer func() {
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+					require.NoError(t, err)
+				}()
+				for _, link := range []string{web("branch/hist", ""), web("branch/hist", "/c.txt"), web("branch/hist", "/search?q=second"), apiCommits("sha=hist")} {
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					assert.Equal(t, want, get(link), link)
+				}
+				assert.Empty(t, kube.scaled(), "not woken")
+				assert.Empty(t, lists(), "listed in the main instance")
+			})
+
+			t.Run("without the repository on the main instance", func(t *testing.T) {
+				// the pod reads a copy; the main instance has nothing at the repository's path
+				away := repo.RepoPath() + ".away"
+				for _, link := range []string{
+					web("branch/hist", ""), web("tag/histtag", ""), web("commit/"+h4, "?limit=2"), web("branch/hist", "/c.txt"),
+					web("branch/hist", "/search?q=second"), apiCommits("sha=hist"), apiCommits(""), apiCommits("sha=histtag&path=c.txt"),
+					apiCommits("sha=hist&not=main"), apiCommits("sha=hist&path=c.txt&follow=true"),
+				} {
+					want := get(link)
+					takeOps()
+					require.NoError(t, cache.GetCache().Flush())
+					require.NoError(t, os.Rename(repo.RepoPath(), away))
+					inPod = func(serve func()) {
+						require.NoError(t, os.Rename(away, repo.RepoPath()))
+						defer func() { require.NoError(t, os.Rename(repo.RepoPath(), away)) }()
+						serve()
+					}
+					got := get(link)
+					inPod = func(serve func()) { serve() }
+					require.NoError(t, os.Rename(away, repo.RepoPath()))
+					assert.Equal(t, want, got, link)
+					assert.Len(t, lists(), 1, link)
+				}
+			})
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {
