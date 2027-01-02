@@ -12,12 +12,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/emoji"
-	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup/common"
 	"forgejo.org/modules/references"
@@ -337,6 +337,7 @@ func postProcess(ctx *RenderContext, procs []processor, input io.Reader, output 
 		node = node.FirstChild
 	}
 
+	ctx.hashWords = func() []string { return HashWords(string(rawHTML)) }
 	visitNode(ctx, procs, node)
 
 	newNodes := make([]*html.Node, 0, 5)
@@ -1398,8 +1399,15 @@ func emojiProcessor(ctx *RenderContext, node *html.Node) {
 
 // hashCurrentPatternProcessor renders SHA1/SHA256 strings to corresponding links that
 // are assumed to be in the same repository.
+// hashWordPattern matches every word hashCurrentPattern can match, whatever is around it.
+var hashWordPattern = regexp.MustCompile(`\b[0-9a-f]{7,64}\b`)
+
 func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
-	if ctx.Metas == nil || ctx.Metas["user"] == "" || ctx.Metas["repo"] == "" || ctx.Metas["repoPath"] == "" {
+	if ctx.Metas == nil || ctx.Metas["user"] == "" || ctx.Metas["repo"] == "" || DefaultProcessorHelper.RepoObjectsExist == nil {
+		return
+	}
+	repoID, _ := strconv.ParseInt(ctx.Metas["repoID"], 10, 64)
+	if repoID <= 0 {
 		return
 	}
 
@@ -1429,21 +1437,17 @@ func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 		// check cache first
 		exist, inCache := ctx.ShaExistCache[hash]
 		if !inCache {
-			if ctx.GitRepo == nil {
-				var err error
-				ctx.GitRepo, err = git.OpenRepository(ctx.Ctx, ctx.Metas["repoPath"])
-				if err != nil {
-					log.Error("unable to open repository: %s Error: %v", ctx.Metas["repoPath"], err)
-					return
-				}
-				ctx.AddCancel(func() {
-					ctx.GitRepo.Close()
-					ctx.GitRepo = nil
-				})
+			// ask once for every word of the text that can be a hash, not once for each
+			ids := []string{hash}
+			if ctx.hashWords != nil {
+				ids = append(ids, ctx.hashWords()...)
+				ctx.hashWords = nil
 			}
-
-			exist = ctx.GitRepo.IsReferenceExist(hash)
-			ctx.ShaExistCache[hash] = exist
+			found := DefaultProcessorHelper.RepoObjectsExist(ctx.Ctx, repoID, ids)
+			for _, id := range ids {
+				ctx.ShaExistCache[id] = found[id]
+			}
+			exist = found[hash]
 		}
 
 		if !exist {
@@ -1456,6 +1460,13 @@ func hashCurrentPatternProcessor(ctx *RenderContext, node *html.Node) {
 		start = 0
 		node = node.NextSibling.NextSibling
 	}
+}
+
+// HashWords returns the words of a text (as written or rendered) that hashCurrentPatternProcessor can come to check
+// as commit IDs of the repository: what a page asks for at once (ProcessorHelper.RepoObjectsExist) before it renders
+// its texts. It finds more words than are checked in the end, never fewer.
+func HashWords(text string) []string {
+	return hashWordPattern.FindAllString(text, -1)
 }
 
 // fediAddressProcessor replaces raw fediverse handles with toolforge links

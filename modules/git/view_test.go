@@ -100,7 +100,7 @@ func newViewRepo(t *testing.T) (repo *Repository, head string) {
 	write("docs/README.pt-br.md", "leiame\n")
 	write("sub/README.txt", "txt\n")
 	write("sub/README", "plain\n")
-	write("sub/.gitattributes", "gen.txt linguist-generated linguist-vendored gitlab-language=go?a=b\n")
+	write("sub/.gitattributes", "gen.txt linguist-generated linguist-vendored gitlab-language=go?a=b lockable\n")
 	write("sub/gen.txt", "generated\n")
 	write("sub/run.sh", "#!/bin/sh\n")
 	require.NoError(t, os.Chmod(filepath.Join(work, "sub/run.sh"), 0o755))
@@ -599,4 +599,38 @@ func TestLightView(t *testing.T) {
 	content, err := io.ReadAll(r)
 	require.NoError(t, err)
 	assert.Len(t, content, int(light.Readme("en-US").Size))
+}
+
+func TestObjectsAndLockables(t *testing.T) {
+	repo, head := newViewRepo(t)
+	commit, err := repo.GetCommit(head)
+	require.NoError(t, err)
+	entry, err := commit.GetTreeEntryByPath("file9.txt")
+	require.NoError(t, err)
+	blob := entry.ID.String()
+
+	ids := []string{head, head[:7], strings.Repeat("0", 40), "abcdef0", blob, head[:10] + "x"}
+	var out bytes.Buffer
+	require.NoError(t, repo.WriteObjects(ids, &out))
+	exist, err := ReadObjects(&out, len(ids))
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true, true, false, false, true, false}, exist)
+	for _, bad := range []string{"", "1", "10", "12\n", "1x\n", "111\n"[:3]} {
+		_, err = ReadObjects(strings.NewReader(bad), 2)
+		require.Error(t, err, "%q", bad)
+	}
+
+	// a file to link to, and the lockable attribute of the commit's own .gitattributes files
+	paths := []string{"file9.txt", "sub/gen.txt", "sub/other.bin", "sub", "none/at/all", "--output=x"}
+	out.Reset()
+	require.NoError(t, repo.WriteLockables(head, paths, &out))
+	linkable, lockable, err := ReadLockables(&out, len(paths))
+	require.NoError(t, err)
+	assert.Equal(t, []bool{true, true, false, false, false, true}, linkable)
+	assert.Equal(t, []bool{false, true, false, false, false, false}, lockable)
+	require.ErrorAs(t, repo.WriteLockables(strings.Repeat("0", 40), paths, &out), &ErrNotExist{})
+	for _, bad := range []string{"", "3", "34\n", "3"} {
+		_, _, err = ReadLockables(strings.NewReader(bad), 1)
+		require.Error(t, err, "%q", bad)
+	}
 }

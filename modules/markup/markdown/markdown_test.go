@@ -31,9 +31,9 @@ const (
 
 // these values should match the const above
 var localMetas = map[string]string{
-	"user":     "gogits",
-	"repo":     "gogs",
-	"repoPath": "../../../tests/gitea-repositories-meta/user13/repo11.git/",
+	"user":   "gogits",
+	"repo":   "gogs",
+	"repoID": "1",
 }
 
 func TestMain(m *testing.M) {
@@ -45,6 +45,7 @@ func TestMain(m *testing.M) {
 		IsUsernameMentionable: func(ctx context.Context, username string) bool {
 			return username == "r-lyeh"
 		},
+		RepoObjectsExist: objectsExist,
 	})
 	os.Exit(m.Run())
 }
@@ -1648,4 +1649,20 @@ func TestRender_DrawioImages(t *testing.T) {
 
 	setting.DrawioEnabled = false
 	assert.Contains(t, render("![x](a.drawio)", false), "<img ")
+}
+
+// objectsExist is markup.ProcessorHelper.RepoObjectsExist for the tests: the repository of the metas is user13/repo11.
+func objectsExist(ctx context.Context, repoID int64, ids []string) map[string]bool {
+	gitRepo, err := git.OpenRepository(ctx, "../../../tests/gitea-repositories-meta/user13/repo11.git/")
+	if err != nil {
+		return nil
+	}
+	defer gitRepo.Close()
+	exist := map[string]bool{}
+	for _, id := range ids {
+		if gitRepo.IsReferenceExist(id) {
+			exist[id] = true
+		}
+	}
+	return exist
 }

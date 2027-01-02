@@ -35,6 +35,9 @@ type ProcessorHelper struct {
 	// GetRepoFileBlob returns the content of a file for a preview, which the caller closes, after checking that the
 	// reader may see it; language, when not nil, is set to the language the repository gives the file.
 	GetRepoFileBlob func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error)
+	// RepoObjectsExist returns which of ids (words that can be commit IDs, full or abbreviated) the repository with
+	// the ID of the text's metas ("repoID") has, as the IDs it has. It is asked once for a text, with all its words.
+	RepoObjectsExist func(ctx context.Context, repoID int64, ids []string) map[string]bool
 
 	ElementDir string // the direction of the elements, eg: "ltr", "rtl", "auto", default to no direction attribute
 }
@@ -79,6 +82,7 @@ type RenderContext struct {
 	DefaultLink      string
 	GitRepo          *git.Repository
 	ShaExistCache    map[string]bool
+	hashWords        func() []string // the words of the text being rendered that can be commit IDs, until they are asked for
 	cancelFn         func()
 	SidebarTocNode   ast.Node
 	InStandalonePage bool // used by external render. the router "/org/repo/render/..." will output the rendered content in a standalone page

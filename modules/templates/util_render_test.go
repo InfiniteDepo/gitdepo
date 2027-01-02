@@ -43,10 +43,10 @@ mail@domain.com
 ` + "`code :+1: #123 code`\n"
 
 var testMetas = map[string]string{
-	"user":     "user13",
-	"repo":     "repo11",
-	"repoPath": "../../tests/gitea-repositories-meta/user13/repo11.git/",
-	"mode":     "comment",
+	"user":   "user13",
+	"repo":   "repo11",
+	"repoID": "1",
+	"mode":   "comment",
 }
 
 func TestApostrophesInMentions(t *testing.T) {

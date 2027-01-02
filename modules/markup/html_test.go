@@ -28,9 +28,9 @@ import (
 )
 
 var localMetas = map[string]string{
-	"user":     "gogits",
-	"repo":     "gogs",
-	"repoPath": "../../tests/gitea-repositories-meta/user13/repo11.git/",
+	"user":   "gogits",
+	"repo":   "gogs",
+	"repoID": "1",
 }
 
 func TestMain(m *testing.M) {
@@ -38,7 +38,24 @@ func TestMain(m *testing.M) {
 	if err := git.InitSimple(context.Background()); err != nil {
 		log.Fatal("git init failed, err: %v", err)
 	}
+	markup.Init(&markup.ProcessorHelper{RepoObjectsExist: objectsExist})
 	os.Exit(m.Run())
+}
+
+// objectsExist is markup.ProcessorHelper.RepoObjectsExist for the tests: the repository of the metas is user13/repo11.
+func objectsExist(ctx context.Context, repoID int64, ids []string) map[string]bool {
+	gitRepo, err := git.OpenRepository(ctx, "../../tests/gitea-repositories-meta/user13/repo11.git/")
+	if err != nil {
+		return nil
+	}
+	defer gitRepo.Close()
+	exist := map[string]bool{}
+	for _, id := range ids {
+		if gitRepo.IsReferenceExist(id) {
+			exist[id] = true
+		}
+	}
+	return exist
 }
 
 func TestRender_Commits(t *testing.T) {
@@ -878,6 +895,7 @@ func TestRender_FilePreview(t *testing.T) {
 
 	defer test.MockVariableValue(&setting.AppURL, markup.TestAppURL)()
 	markup.Init(&markup.ProcessorHelper{
+		RepoObjectsExist: objectsExist,
 		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			if ownerName == "sub" { // an app sub-URL prefix reads as owner/project/repo, which does not exist
 				return nil, errors.New("repository does not exist")
@@ -1513,7 +1531,7 @@ func TestRender_ProjectReferences(t *testing.T) {
 		require.NoError(t, err)
 		return strings.TrimSpace(buffer)
 	}
-	projectMetas := map[string]string{"user": "org", "group": "proj", "repo": "leaf", "repoPath": "/x", "mode": "comment"}
+	projectMetas := map[string]string{"user": "org", "group": "proj", "repo": "leaf", "mode": "comment"}
 
 	assert.Equal(t,
 		`<p><a href="`+util.URLJoin(markup.TestAppURL, "org", "proj", "leaf", "issues", "5")+`" class="ref-issue" rel="nofollow">org/proj/leaf#5</a></p>`,
@@ -1538,10 +1556,11 @@ func TestRender_FilePreviewProject(t *testing.T) {
 	defer test.MockVariableValue(&setting.Langs, []string{"en-US"})()
 	translation.InitLocales(t.Context())
 	defer test.MockVariableValue(&setting.AppURL, markup.TestAppURL)()
-	defer markup.Init(&markup.ProcessorHelper{})
+	defer markup.Init(&markup.ProcessorHelper{RepoObjectsExist: objectsExist})
 
 	var asked []string
 	markup.Init(&markup.ProcessorHelper{
+		RepoObjectsExist: objectsExist,
 		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			asked = append(asked, ownerName+"|"+groupName+"|"+repoName)
 			if groupName == "secret" { // the helper refuses a viewer who can't read the code

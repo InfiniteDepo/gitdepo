@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -946,6 +947,168 @@ func TestGitPodOps(t *testing.T) {
 			for link, c := range links {
 				if got := get(link); c.shows != "" {
 					assert.Contains(t, got, c.shows, "asleep: %s", link)
+				}
+			}
+			assert.Empty(t, kube.scaled(), "not woken")
+			assert.Empty(t, takeOps(), "read by the main instance")
+		})
+
+		t.Run("commit links and the LFS locks page", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.LFS.StartServer, true)()
+			token := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository, auth_model.AccessTokenScopeWriteIssue)
+			write := func(name, content, message string) {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+util.PathEscapeSegments(name), &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", Message: message},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
+				}).AddTokenAuth(token), http.StatusCreated)
+			}
+			first, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			write("locks/.gitattributes", "*.bin lockable\n", "attributes, after "+first)
+			write("locks/a.bin", "a\n", "a file to lock, see "+first[:10]+" and deadbeef00")
+			write("locks/b.txt", "b\n", "not lockable")
+			second, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			missing := strings.Repeat("abcdef0123", 4)
+
+			// an issue with 50 comments: each names commits, some of which the repository has
+			var issue api.Issue
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/issues", &api.CreateIssueOption{
+				Title: "Links to " + first[:12], Body: "See " + first + ", " + second[:8] + " and " + missing + ".",
+			}).AddTokenAuth(token), http.StatusCreated), &issue)
+			for i := range 50 {
+				body := fmt.Sprintf("Comment %d: %s, %s and %s%04x.", i, first[:7+i%20], second, missing[:10], i)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/issues/%d/comments", apiRepo, issue.Index), &api.CreateIssueCommentOption{Body: body}).AddTokenAuth(token), http.StatusCreated)
+			}
+			for _, path := range []string{"locks/a.bin", "locks/b.txt", "locks/gone.bin", "locks"} {
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", webRepo+"/settings/lfs/locks", map[string]string{"path": path}), http.StatusSeeOther)
+			}
+
+			commitLink := regexp.MustCompile(`/commit/[0-9a-f]+"`)
+			// what a page shows of what this is about: its commit links, or the rows of the locks
+			get := func(link string) string {
+				var resp *httptest.ResponseRecorder
+				if text, ok := strings.CutPrefix(link, "markup:"); ok {
+					resp = session.MakeRequest(t, NewRequestWithJSON(t, "POST", webRepo+"/markup", &api.MarkupOption{Text: text, Mode: "comment", Context: webRepo}), http.StatusOK)
+				} else {
+					resp = session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+				}
+				if strings.HasSuffix(link, "/settings/lfs/locks") {
+					rows := ""
+					NewHTMLParser(t, resp.Body).Find("table tbody tr td:first-child").Each(func(_ int, td *goquery.Selection) {
+						rows += fmt.Sprintln(strings.TrimSpace(td.Text()), td.Find("a").Length(), td.Find(".octicon-alert").Length())
+					})
+					return rows
+				}
+				return strings.Join(commitLink.FindAllString(resp.Body.String(), -1), " ")
+			}
+			noCache := func() { require.NoError(t, cache.GetCache().Flush()) }
+			taken := func() []string {
+				got := []string{}
+				for _, op := range takeOps() {
+					if op != "paths " {
+						got = append(got, op)
+					}
+				}
+				return got
+			}
+
+			issueLink := fmt.Sprintf("%s/issues/%d", webRepo, issue.Index)
+			many := "" // more words than one operation takes
+			for i := range 300 {
+				many += fmt.Sprintf("%s%04x ", missing[:8], i)
+			}
+			links := map[string]struct {
+				shows      []string
+				cold, warm []string
+			}{
+				issueLink:                        {[]string{"/commit/" + first + `"`, "/commit/" + second[:8] + `"`, "/commit/" + first[:7] + `"`}, []string{"objects "}, []string{}},
+				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"objects "}, []string{}},
+				"markup:" + first[:9] + " or " + missing + " twice " + first[:9]: {[]string{"/commit/" + first[:9] + `"`}, []string{"objects "}, []string{}},
+				"markup:" + many + first:        {[]string{"/commit/" + first + `"`}, []string{"objects ", "objects "}, []string{}},
+				"markup:no commit here":         {nil, []string{}, []string{}},
+				webRepo + "/settings/lfs/locks": {[]string{"locks/a.bin 1 0", "locks/b.txt 1 1", "locks/gone.bin 0 0", "locks 0 1"}, []string{"lockables "}, []string{"lockables "}},
+			}
+			takeOps()
+			for link, c := range links {
+				noCache()
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps(), link)
+				for _, shows := range c.shows {
+					assert.Contains(t, want, shows, link)
+				}
+				assert.NotContains(t, want, missing[:8], link)
+				assert.NotContains(t, want, "deadbeef00", link)
+
+				noCache()
+				assert.Equal(t, want, get(link), link)
+				assert.Equal(t, c.cold, taken(), "empty cache: %s", link)
+				assert.Equal(t, want, get(link), "again: %s", link)
+				assert.Equal(t, c.warm, taken(), "again: %s", link)
+
+				// no pod that answers, with and without the cache
+				restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				assert.Equal(t, want, get(link), "pod down, with the cache: %s", link)
+				noCache()
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				restore()
+
+				// a pod that dies midway, or answers something else
+				for _, after := range []int{0, 1, 3} {
+					dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if after == 0 {
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: after}, r)
+					}))
+					restore := test.MockVariableValue(&gitpod.Address, func(string) string { return dying.URL })
+					noCache()
+					assert.Equal(t, want, get(link), "pod dying after %d bytes: %s", after, link)
+					assert.Equal(t, want, get(link), "after a pod that died after %d bytes: %s", after, link)
+					restore()
+					dying.Close()
+				}
+				takeOps()
+			}
+
+			// permissions come first: nothing is asked for someone who can't see the page, with or without the cache
+			anonymous := emptyTestSession(t)
+			for _, fill := range []bool{true, false} {
+				noCache()
+				if fill {
+					get(issueLink)
+					takeOps()
+				}
+				for link := range links {
+					if text, ok := strings.CutPrefix(link, "markup:"); ok {
+						MakeRequest(t, NewRequestWithJSON(t, "POST", webRepo+"/markup", &api.MarkupOption{Text: text, Mode: "comment", Context: webRepo}), http.StatusNotFound)
+					} else {
+						anonymous.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+					}
+				}
+				// a text of another repository that names this one's commits asks about its own repository only
+				resp := loginUser(t, "user4").MakeRequest(t, NewRequestWithJSON(t, "POST", "/user2/repo1/markup", &api.MarkupOption{Text: first + " " + second[:10], Mode: "comment", Context: "/user2/repo1"}), http.StatusOK)
+				assert.NotContains(t, resp.Body.String(), "/commit/")
+				assert.Empty(t, takeOps(), "cache filled: %v", fill)
+			}
+
+			// a view never wakes a sleeping pod
+			kube := &scaleKube{}
+			defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+			_, err = repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+			require.NoError(t, err)
+			defer func() {
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+				require.NoError(t, err)
+			}()
+			noCache()
+			for link, c := range links {
+				got := get(link)
+				for _, shows := range c.shows {
+					assert.Contains(t, got, shows, "asleep: %s", link)
 				}
 			}
 			assert.Empty(t, kube.scaled(), "not woken")

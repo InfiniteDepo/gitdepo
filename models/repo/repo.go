@@ -603,10 +603,10 @@ func (repo *Repository) MustOwner(ctx context.Context) *user_model.User {
 func (repo *Repository) ComposeMetas(ctx context.Context) map[string]string {
 	if len(repo.RenderingMetas) == 0 {
 		metas := map[string]string{
-			"user":     repo.OwnerName,
-			"repo":     repo.Name,
-			"repoPath": repo.RepoPath(),
-			"mode":     "comment",
+			"user":   repo.OwnerName,
+			"repo":   repo.Name,
+			"repoID": strconv.FormatInt(repo.ID, 10),
+			"mode":   "comment",
 		}
 		if repo.GroupID != 0 {
 			metas["group"] = repo.groupSegment()

@@ -50,6 +50,10 @@ func TestOpValid(t *testing.T) {
 		{Name: OpTree, Commit: sha, Path: "a/--output=x", Files: true, Limit: 1},
 		{Name: OpTree, Commit: sha, Path: "a", Sorted: true, Skip: 1 << 40, Limit: 1},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpObjects, Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Paths: []string{sha, "0123456789abcdef", sha}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a/b.bin", "--output=x", "a&paths=b"}},
 		{Name: OpPaths, Commit: sha, Paths: []string{".github/FUNDING.yml", "--output=x", "", "a&paths=b", ""}, Exts: []string{".md", ".yaml"}, Fold: 1, Skip: 3, Limit: 8 << 20},
 		PathsOp(sha, git.PathQuery{Groups: [][]string{{"a", "b"}, {"c"}}, Exts: []string{".md"}, Limit: 5}, 0),
 	} {
@@ -113,6 +117,25 @@ func TestOpValid(t *testing.T) {
 		{Name: OpView, Commit: sha, Limit: 1},
 		{Name: OpBlob, Commit: sha, Skip: 1},
 		{Name: OpPaths, Commit: sha},
+		{Name: OpObjects},
+		{Name: OpObjects, Paths: []string{"abcdef"}},      // too short to be an ID
+		{Name: OpObjects, Paths: []string{"ABCDEF0"}},     // no ID
+		{Name: OpObjects, Paths: []string{"main"}},        // a ref
+		{Name: OpObjects, Paths: []string{"--all"}},       // an option
+		{Name: OpObjects, Paths: []string{"abcdef0", ""}}, // an empty one
+		{Name: OpObjects, Paths: make([]string, MaxObjects+1)},
+		{Name: OpObjects, Commit: sha, Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Path: "a", Paths: []string{"abcdef0"}},
+		{Name: OpObjects, Paths: []string{"abcdef0"}, Limit: 1},
+		{Name: OpLockables, Commit: sha},
+		{Name: OpLockables, Paths: []string{"a"}},
+		{Name: OpLockables, Commit: "main", Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"../a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a", ""}},
+		{Name: OpLockables, Commit: sha, Paths: make([]string, maxPaths+1)},
+		{Name: OpLockables, Commit: sha, Path: "a", Paths: []string{"a"}},
+		{Name: OpLockables, Commit: sha, Paths: []string{"a"}, Full: true},
+		{Name: OpBlob, Commit: sha, Paths: []string{"a"}},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a"}},         // a group without its end
 		{Name: OpPaths, Commit: sha, Paths: []string{"", "a", ""}}, // a group without a path
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", "", ""}}, // the same
@@ -411,6 +434,7 @@ func TestOpenClientGone(t *testing.T) {
 func TestOpenNoAnswer(t *testing.T) {
 	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
 	defer test.MockVariableValue(&opAnswerTimeout, 100*time.Millisecond)()
+	defer noAnswer.Clear()
 	release := make(chan struct{})
 	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select { // takes the request and never answers
@@ -428,6 +452,27 @@ func TestOpenNoAnswer(t *testing.T) {
 	_, err := Open(t.Context(), "p-1", "1.git", Op{Name: OpFile, Commit: sha, Path: "a", Detail: true})
 	require.ErrorIs(t, err, ErrUnavailable)
 	assert.Less(t, time.Since(start), 5*time.Second)
+
+	// for a while the next light operations don't ask the pod at all, so a text with many previews waits once
+	start = time.Now()
+	for range 20 {
+		_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha})
+		require.ErrorIs(t, err, ErrUnavailable)
+	}
+	assert.Less(t, time.Since(start), 90*time.Millisecond)
+	_, err = Open(t.Context(), "p-2", "1.git", Op{Name: OpBlob, Commit: sha}) // another share is asked
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	// and then the pod is asked again
+	defer test.MockVariableValue(&noAnswerPause, time.Duration(0))()
+	noAnswer.Clear()
+	start = time.Now()
+	_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha})
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 100*time.Millisecond)
+	_, err = Open(t.Context(), "p-1", "1.git", Op{Name: OpBlob, Commit: sha}) // a pause of 0 has ended
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.GreaterOrEqual(t, time.Since(start), 200*time.Millisecond)
 
 	// an archive may take its time: only the caller ends the wait
 	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)

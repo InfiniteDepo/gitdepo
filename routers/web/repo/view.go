@@ -822,6 +822,11 @@ func renderDirectoryFiles(ctx *context.Context, view *files_service.View) {
 	ctx.Data["Files"] = files
 
 	latestCommit := view.Commit(view.Latest)
+	listed := []*git.Commit{latestCommit}
+	for _, f := range files {
+		listed = append(listed, f.Commit)
+	}
+	prefetchCommitLinks(ctx, listed...)
 	if !loadLatestCommitData(ctx, latestCommit) {
 		return
 	}

@@ -17,9 +17,10 @@ import (
 	git_model "forgejo.org/models/git"
 	"forgejo.org/modules/base"
 	"forgejo.org/modules/charset"
-	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/git/pipeline"
+	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/log"
 	repo_module "forgejo.org/modules/repository"
@@ -28,6 +29,7 @@ import (
 	"forgejo.org/modules/typesniffer"
 	"forgejo.org/modules/util"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 )
 
 const (
@@ -102,85 +104,42 @@ func LFSLocks(ctx *context.Context) {
 		return
 	}
 
-	// Clone base repo.
-	tmpBasePath, err := repo_module.CreateTemporaryPath("locks")
-	if err != nil {
-		ctx.ServerError("LFSLocks", err)
-		return
-	}
-	defer func() {
-		if err := repo_module.RemoveTemporaryPath(tmpBasePath); err != nil {
-			log.Error("LFSLocks: RemoveTemporaryPath: %v", err)
+	// The default branch as it is now: the branch table has its head for a repository on a routed share, so that
+	// the page needs no repository on this instance.
+	repo := ctx.Repo.Repository
+	commitID := ""
+	if gitpod.Routed(repo.StorageShare) {
+		if branch, err := git_model.GetBranch(ctx, repo.ID, repo.DefaultBranch); err == nil && !branch.IsDeleted {
+			commitID = branch.CommitID
 		}
-	}()
-
-	if err := git.Clone(ctx, ctx.Repo.Repository.RepoPath(), tmpBasePath, git.CloneRepoOptions{
-		Bare:   true,
-		Shared: true,
-	}); err != nil {
-		ctx.ServerError("LFSLocks", fmt.Errorf("failed to clone repository: %s (%w)", ctx.Repo.Repository.FullName(), err))
-		return
 	}
-
-	gitRepo, err := git.OpenRepository(ctx, tmpBasePath)
-	if err != nil {
-		ctx.ServerError("LFSLocks", fmt.Errorf("failed to open new temporary repository in: %s %w", tmpBasePath, err))
-		return
+	if commitID == "" {
+		gitRepo, err := gitrepo.OpenRepository(ctx, repo)
+		if err != nil {
+			ctx.ServerError("LFSLocks", fmt.Errorf("failed to open repository: %s (%w)", repo.FullName(), err))
+			return
+		}
+		defer gitRepo.Close()
+		if commitID, err = gitRepo.GetBranchCommitID(repo.DefaultBranch); err != nil {
+			ctx.ServerError("LFSLocks", fmt.Errorf("unable to read the default branch: %s (%w)", repo.DefaultBranch, err))
+			return
+		}
 	}
-	defer gitRepo.Close()
 
 	filenames := make([]string, len(lfsLocks))
-
 	for i, lock := range lfsLocks {
 		filenames[i] = lock.Path
 	}
-
-	if err := gitRepo.ReadTreeToIndex(ctx.Repo.Repository.DefaultBranch); err != nil {
-		ctx.ServerError("LFSLocks", fmt.Errorf("unable to read the default branch to the index: %s (%w)", ctx.Repo.Repository.DefaultBranch, err))
-		return
-	}
-
-	ctx.Data["Lockables"], err = lockablesGitAttributes(gitRepo, lfsLocks)
+	linkable, lockables, err := files_service.Lockables(ctx, repo, nil, commitID, filenames)
 	if err != nil {
 		ctx.ServerError("LFSLocks", err)
 		return
 	}
-
-	filelist, err := gitRepo.LsFiles(filenames...)
-	if err != nil {
-		ctx.ServerError("LFSLocks", err)
-		return
-	}
-
-	fileset := make(container.Set[string], len(filelist))
-	fileset.AddMultiple(filelist...)
-
-	linkable := make([]bool, len(lfsLocks))
-	for i, lock := range lfsLocks {
-		linkable[i] = fileset.Contains(lock.Path)
-	}
+	ctx.Data["Lockables"] = lockables
 	ctx.Data["Linkable"] = linkable
 
 	ctx.Data["Page"] = pager
 	ctx.HTML(http.StatusOK, tplSettingsLFSLocks)
-}
-
-func lockablesGitAttributes(gitRepo *git.Repository, lfsLocks []*git_model.LFSLock) ([]bool, error) {
-	checker, err := gitRepo.GitAttributeChecker("", "lockable")
-	if err != nil {
-		return nil, fmt.Errorf("could not GitAttributeChecker: %w", err)
-	}
-	defer checker.Close()
-
-	lockables := make([]bool, len(lfsLocks))
-	for i, lock := range lfsLocks {
-		attrs, err := checker.CheckPath(lock.Path)
-		if err != nil {
-			return nil, fmt.Errorf("could not CheckPath(%s): %w", lock.Path, err)
-		}
-		lockables[i] = attrs["lockable"].Bool().ValueOrZeroValue()
-	}
-	return lockables, nil
 }
 
 // LFSLockFile locks a file
