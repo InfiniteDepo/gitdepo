@@ -22,9 +22,13 @@ import (
 // account, so a git request can wake its share's Git pods without waiting for the leader. Tests replace it.
 var Kube Client
 
-// idleTimeout is how long the share's Git pods run without git traffic: [git_pods] PERSONAL_IDLE_TIMEOUT for a
-// personal share, IDLE_TIMEOUT for the others (0: never scaled to zero).
-func idleTimeout(share string) time.Duration {
+// IdleTimeout is how long the share's Git pods run without git traffic: the project's own idle time for a project
+// share whose project has one (project may be nil), [git_pods] PERSONAL_IDLE_TIMEOUT for a personal share,
+// IDLE_TIMEOUT for the others (0: never scaled to zero).
+func IdleTimeout(share string, project *repo_model.RepoGroup) time.Duration {
+	if project != nil && project.GitPodIdleTimeout > 0 {
+		return time.Duration(project.GitPodIdleTimeout) * time.Second
+	}
 	if gitpod.ShareKind(share) == setting.GitPodSharePersonal {
 		return setting.GitPods.PersonalIdleTimeout
 	}
@@ -300,13 +304,15 @@ func scaleUp(ctx context.Context, share string) error {
 // it scales an idle share to zero (never a pinned one or one a move is on; requests in flight keep their share's
 // activity recent), wakes a pinned one, repairs replicas that differ from the state, records a waking share whose
 // pods are ready, and applies the share's HorizontalPodAutoscaler and PodDisruptionBudget. It returns whether the
-// share keeps them. stored is the share's Deployment as last applied.
-func scaleShare(ctx context.Context, c Client, share string, stored Object, warm bool) (hpaKept, pdbKept bool, err error) {
+// share keeps them. stored is the share's Deployment as last applied; project holds the Git pod settings of the
+// share's project, nil when it has none.
+func scaleShare(ctx context.Context, c Client, share string, stored Object, project *repo_model.RepoGroup) (hpaKept, pdbKept bool, err error) {
 	held, release, err := globallock.Lock(ctx, scaleLock(share))
 	if err != nil {
 		return false, false, err
 	}
 	defer release()
+	warm := project != nil && project.GitPodWarm
 	row, err := repo_model.GetGitPodShare(held, share)
 	if err != nil || row == nil || !repo_model.GitPodHasPods(row.State) {
 		return false, false, err
@@ -320,7 +326,7 @@ func scaleShare(ctx context.Context, c Client, share string, stored Object, warm
 		if _, err := repo_model.SetGitPodActivityKnown(held, share); err != nil {
 			return false, false, err
 		}
-	} else if idle := idleTimeout(share); idle > 0 && !warm && row.State != repo_model.GitPodScaledToZero {
+	} else if idle := IdleTimeout(share, project); idle > 0 && !warm && row.State != repo_model.GitPodScaledToZero {
 		// read under the lock: a move that started during the reconcile keeps the share running too
 		moving, err := repo_model.HasActiveRepoMoveOnShare(held, share)
 		if err != nil {

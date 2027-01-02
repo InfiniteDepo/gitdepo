@@ -60,6 +60,56 @@ func TestIdleUnknownActivity(t *testing.T) {
 	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "and idle only after IDLE_TIMEOUT from now")
 }
 
+// A project's own idle time replaces IDLE_TIMEOUT for its shares; a project without one follows IDLE_TIMEOUT, and
+// clearing it goes back to the site's.
+func TestProjectIdleTimeout(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	kube := newFakeKube()
+	mockScaleSettings(t, kube) // IDLE_TIMEOUT 2h
+	ctx := t.Context()
+	long := &repo_model.RepoGroup{ID: 1, OwnerID: 3, Name: "long", LowerName: "long"}
+	short := &repo_model.RepoGroup{ID: 2, OwnerID: 3, Name: "short", LowerName: "short"}
+	require.NoError(t, db.Insert(ctx, long, short))
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, long, 8*time.Hour))
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, short, 30*time.Minute))
+	require.Error(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, short, 5*time.Minute), "at least 10 minutes")
+	setShare(t, 1, "p-1")
+	setShare(t, 3, "p-2")
+	setShare(t, 4, "p-3")
+	require.NoError(t, Reconcile(ctx, kube))
+
+	for _, share := range []string{"p-1", "p-2", "p-3"} {
+		idleFor(t, share, time.Hour)
+	}
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, []string{"gitdepo-git-p-2=0"}, kube.scaled(), "30 minutes")
+
+	for _, share := range []string{"p-1", "p-3"} {
+		idleFor(t, share, 3*time.Hour)
+	}
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "8 hours")
+	assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-3"), "IDLE_TIMEOUT")
+
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, long, time.Hour))
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodScaledToZero, podState(t, "p-1"), "a shorter value takes effect in the next reconcile")
+
+	// cleared: IDLE_TIMEOUT again; "Keep running" wins over an idle time
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, long, 0))
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, short, 0))
+	require.NoError(t, repo_model.SetRepoGroupGitPodWarm(ctx, short, true))
+	_, err := db.GetEngine(ctx).Exec("UPDATE git_pod_share SET state = ? WHERE share IN (?, ?)", repo_model.GitPodReady, "p-1", "p-2")
+	require.NoError(t, err)
+	idleFor(t, "p-1", time.Hour)
+	idleFor(t, "p-2", time.Hour)
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-1"), "an hour is below IDLE_TIMEOUT")
+	require.NoError(t, repo_model.SetRepoGroupGitPodIdleTimeout(ctx, short, 30*time.Minute))
+	require.NoError(t, Reconcile(ctx, kube))
+	assert.Equal(t, repo_model.GitPodReady, podState(t, "p-2"), "kept running")
+}
+
 // A request waits for the activity write another request of the instance runs, and a failed write counts for
 // nothing: no request is routed before its share's activity is stored.
 func TestTouchWaitsForWrite(t *testing.T) {
