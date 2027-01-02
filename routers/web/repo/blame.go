@@ -14,7 +14,6 @@ import (
 	"forgejo.org/modules/charset"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/highlight"
-	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/templates"
 	"forgejo.org/modules/util"
@@ -50,18 +49,16 @@ func RefBlame(ctx *context.Context) {
 		paths = append(paths, strings.Join(treeNames[:i+1], "/"))
 	}
 
-	// Get current entry user currently looking at.
-	entry, err := ctx.Repo.Commit.GetTreeEntryByPath(ctx.Repo.TreePath)
+	b, err := files_service.Blame(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.Commit.ID.String(), ctx.Repo.TreePath,
+		git.BlameOptions{NoIgnoreRevs: ctx.FormBool("bypass-blame-ignore"), MaxSize: setting.UI.MaxDisplayFileSize})
 	if err != nil {
-		HandleGitError(ctx, "Repo.Commit.GetTreeEntryByPath", err)
+		HandleGitError(ctx, "Blame", err)
 		return
 	}
-	if entry.IsDir() {
+	if b.Mode == git.EntryModeTree {
 		ctx.NotFound("Cannot blame directory", nil)
 		return
 	}
-
-	blob := entry.Blob()
 
 	ctx.Data["PageIsViewCode"] = true
 	ctx.Data["IsBlame"] = true
@@ -71,150 +68,58 @@ func RefBlame(ctx *context.Context) {
 	ctx.Data["Paths"] = paths
 	ctx.Data["TreeNames"] = treeNames
 
-	ctx.Data["FileSize"] = blob.Size()
-	ctx.Data["FileName"] = blob.Name()
+	ctx.Data["FileSize"] = b.Size
+	ctx.Data["FileName"] = treeNames[len(treeNames)-1]
 
 	// Do not display a blame view if the size of the file is
 	// larger than what is configured as the maximum.
-	if blob.Size() >= setting.UI.MaxDisplayFileSize {
+	if b.Size >= setting.UI.MaxDisplayFileSize {
 		ctx.Data["IsFileTooLarge"] = true
 		ctx.HTML(http.StatusOK, tplRepoHome)
 		return
 	}
 
-	result, err := performBlame(ctx, ctx.Repo.Commit, ctx.Repo.TreePath, ctx.FormBool("bypass-blame-ignore"))
+	parts, err := b.Parts()
 	if err != nil {
-		ctx.ServerError("performBlame", err)
+		ctx.ServerError("Blame.Parts", err)
 		return
 	}
 
 	ctx.Data["NumLinesSet"] = true
 	numLines := 0
-	for _, p := range result.Parts {
+	for _, p := range parts {
 		numLines += len(p.Lines)
 	}
 	ctx.Data["NumLines"] = numLines
 
-	ctx.Data["UsesIgnoreRevs"] = result.UsesIgnoreRevs
-	ctx.Data["FaultyIgnoreRevsFile"] = result.FaultyIgnoreRevsFile
+	ctx.Data["UsesIgnoreRevs"] = b.UsesIgnoreRevs
+	ctx.Data["FaultyIgnoreRevsFile"] = b.FaultyIgnoreRevsFile
 
-	commitNames := processBlameParts(ctx, result.Parts)
+	commitNames := processBlameParts(ctx, b, parts)
 	if ctx.Written() {
 		return
 	}
 
-	renderBlame(ctx, result.Parts, commitNames)
+	renderBlame(ctx, parts, commitNames, b.Language)
 
 	ctx.HTML(http.StatusOK, tplRepoHome)
 }
 
-type blameResult struct {
-	Parts                []*git.BlamePart
-	UsesIgnoreRevs       bool
-	FaultyIgnoreRevsFile bool
-}
-
-func performBlame(ctx *context.Context, commit *git.Commit, file string, bypassBlameIgnore bool) (*blameResult, error) {
-	repoPath := ctx.Repo.Repository.RepoPath()
-	objectFormat := ctx.Repo.GetObjectFormat()
-
-	blameReader, err := git.CreateBlameReader(ctx, objectFormat, repoPath, commit, file, bypassBlameIgnore)
-	if err != nil {
-		return nil, err
-	}
-
-	r := &blameResult{}
-	if err := fillBlameResult(blameReader, r); err != nil {
-		_ = blameReader.Close()
-		return nil, err
-	}
-
-	err = blameReader.Close()
-	if err != nil {
-		if len(r.Parts) == 0 && r.UsesIgnoreRevs {
-			// try again without ignored revs
-
-			blameReader, err = git.CreateBlameReader(ctx, objectFormat, repoPath, commit, file, true)
-			if err != nil {
-				return nil, err
-			}
-
-			r := &blameResult{
-				FaultyIgnoreRevsFile: true,
-			}
-			if err := fillBlameResult(blameReader, r); err != nil {
-				_ = blameReader.Close()
-				return nil, err
-			}
-
-			return r, blameReader.Close()
-		}
-		return nil, err
-	}
-	return r, nil
-}
-
-func fillBlameResult(br *git.BlameReader, r *blameResult) error {
-	r.UsesIgnoreRevs = br.UsesIgnoreRevs()
-
-	previousHelper := make(map[string]*git.BlamePart)
-
-	r.Parts = make([]*git.BlamePart, 0, 5)
-	for {
-		blamePart, err := br.NextPart()
-		if err != nil {
-			return fmt.Errorf("BlameReader.NextPart failed: %w", err)
-		}
-		if blamePart == nil {
-			break
-		}
-
-		if prev, ok := previousHelper[blamePart.Sha]; ok {
-			if blamePart.PreviousSha == "" {
-				blamePart.PreviousSha = prev.PreviousSha
-				blamePart.PreviousPath = prev.PreviousPath
-			}
-		} else {
-			previousHelper[blamePart.Sha] = blamePart
-		}
-
-		r.Parts = append(r.Parts, blamePart)
-	}
-
-	return nil
-}
-
-func processBlameParts(ctx *context.Context, blameParts []*git.BlamePart) map[string]*user_model.UserCommit {
+func processBlameParts(ctx *context.Context, b *git.Blame, blameParts []*git.BlamePart) map[string]*user_model.UserCommit {
 	// store commit data by SHA to look up avatar info etc
 	commitNames := make(map[string]*user_model.UserCommit)
-	// and as blameParts can reference the same commits multiple
-	// times, we cache the lookup work locally
 	commits := make([]*git.Commit, 0, len(blameParts))
-	commitCache := map[string]*git.Commit{}
-	commitCache[ctx.Repo.Commit.ID.String()] = ctx.Repo.Commit
-
+	seen := make(map[string]bool, len(blameParts))
 	for _, part := range blameParts {
-		sha := part.Sha
-		if _, ok := commitNames[sha]; ok {
+		if seen[part.Sha] {
 			continue
 		}
-
-		// find the blamePart commit, to look up parent & email address for avatars
-		commit, ok := commitCache[sha]
-		var err error
-		if !ok {
-			commit, err = ctx.Repo.GitRepo.GetCommit(sha)
-			if err != nil {
-				if git.IsErrNotExist(err) {
-					ctx.NotFound("Repo.GitRepo.GetCommit", err)
-				} else {
-					ctx.ServerError("Repo.GitRepo.GetCommit", err)
-				}
-				return nil
-			}
-			commitCache[sha] = commit
+		seen[part.Sha] = true
+		commit := b.Commit(part.Sha)
+		if commit == nil {
+			ctx.NotFound("Blame.Commit", git.ErrNotExist{ID: part.Sha})
+			return nil
 		}
-
 		commits = append(commits, commit)
 	}
 
@@ -226,13 +131,8 @@ func processBlameParts(ctx *context.Context, blameParts []*git.BlamePart) map[st
 	return commitNames
 }
 
-func renderBlame(ctx *context.Context, blameParts []*git.BlamePart, commitNames map[string]*user_model.UserCommit) {
+func renderBlame(ctx *context.Context, blameParts []*git.BlamePart, commitNames map[string]*user_model.UserCommit, language string) {
 	repoLink := ctx.Repo.RepoLink
-
-	language, err := files_service.TryGetContentLanguage(ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath)
-	if err != nil {
-		log.Error("Unable to get file language for %-v:%s. Error: %v", ctx.Repo.Repository, ctx.Repo.TreePath, err)
-	}
 
 	lines := make([]string, 0)
 	rows := make([]*blameRow, 0)

@@ -538,6 +538,8 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 				return gitRepo.WriteObjects(op.Paths, w)
 			case gitpod.OpLockables:
 				return gitRepo.WriteLockables(op.Commit, op.Paths, w)
+			case gitpod.OpBlame:
+				return gitRepo.WriteBlame(ctx, op.Commit, op.Path, op.BlameOptions(), w)
 			}
 			return gitRepo.WriteFile(op.Commit, op.Path, op.Detail, w)
 		}))
