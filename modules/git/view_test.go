@@ -168,6 +168,25 @@ func TestView(t *testing.T) {
 		assert.Equal(t, head, view.Latest)
 		assert.Equal(t, "second\n\nwith a body\n", view.Commit(view.Latest).CommitMessage)
 
+		// the root comes with the number of commits, for the home page of a reader without the repository; no other
+		// view counts them
+		commit, err := repo.GetCommit(head)
+		require.NoError(t, err)
+		count, err := commit.CommitsCount()
+		require.NoError(t, err)
+		assert.Equal(t, count, view.Commits)
+		assert.Positive(t, count)
+		for _, other := range []struct {
+			path            string
+			detailed, light bool
+		}{{"docs", false, false}, {"", true, false}, {"", false, true}} {
+			var out bytes.Buffer
+			require.NoError(t, repo.WriteView(t.Context(), head, other.path, "", false, other.detailed, other.light, &out))
+			view, _, err := ReadView(repo, bufio.NewReader(&out))
+			require.NoError(t, err)
+			assert.Zero(t, view.Commits, other)
+		}
+
 		var names, icons []string
 		entries := map[string]*ViewEntry{}
 		for _, e := range view.Entries {
