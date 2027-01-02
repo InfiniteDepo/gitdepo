@@ -14,26 +14,39 @@ import (
 // from a cut one. One git process answers for all of them: an ID the repository lacks is an answer, not a failure of
 // the process.
 func (repo *Repository) WriteObjects(ids []string, w io.Writer) error {
+	found, err := repo.hasObjects(ids)
+	if err != nil {
+		return err
+	}
 	out := make([]byte, len(ids)+1)
-	if err := repo.WithCatFileBatchCheck(repo.Ctx, func(wr io.Writer, rd *bufio.Reader) error {
+	for i := range ids {
+		out[i] = '0'
+		if found[i] {
+			out[i] = '1'
+		}
+	}
+	out[len(ids)] = '\n'
+	_, err = w.Write(out)
+	return err
+}
+
+// hasObjects reports which of ids the repository has, as WriteObjects.
+func (repo *Repository) hasObjects(ids []string) ([]bool, error) {
+	found := make([]bool, len(ids))
+	return found, repo.WithCatFileBatchCheck(repo.Ctx, func(wr io.Writer, rd *bufio.Reader) error {
 		for i, id := range ids {
 			if _, err := wr.Write([]byte(id + "\n")); err != nil {
 				return err
 			}
-			out[i] = '1'
+			found[i] = true
 			if _, _, _, err := ReadBatchLine(rd); IsErrNotExist(err) {
-				out[i] = '0'
+				found[i] = false
 			} else if err != nil {
 				return err
 			}
 		}
 		return nil
-	}); err != nil {
-		return err
-	}
-	out[len(ids)] = '\n'
-	_, err := w.Write(out)
-	return err
+	})
 }
 
 // ReadObjects reads what WriteObjects wrote for n IDs.

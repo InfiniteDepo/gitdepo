@@ -88,6 +88,39 @@ func ParseCommitOptions(ctx *app_context.APIContext) ToCommitOptions {
 
 // ToCommit convert a git.Commit to api.Commit
 func ToCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commit *git.Commit, userCache map[string]*user_model.User, opts ToCommitOptions) (*api.Commit, error) {
+	var fileStatus *git.CommitFileStatus
+	var stat *git.CommitStat
+	if opts.Files {
+		var err error
+		if fileStatus, err = git.GetCommitFileStatus(gitRepo.Ctx, repo.RepoPath(), commit.ID.String()); err != nil {
+			return nil, err
+		}
+	}
+	if opts.Stat {
+		_, totalAdditions, totalDeletions, err := gitRepo.GetCommitShortStat(commit.ID.String())
+		if err != nil {
+			return nil, err
+		}
+		stat = &git.CommitStat{Additions: totalAdditions, Deletions: totalDeletions}
+	}
+	return toCommit(ctx, repo, commit, userCache, opts.Verification, fileStatus, stat)
+}
+
+// ToListedCommit is ToCommit for the commit i of list, with the files and the numbers of lines the list came with.
+func ToListedCommit(ctx context.Context, repo *repo_model.Repository, list *git.CommitList, i int, userCache map[string]*user_model.User, verification bool) (*api.Commit, error) {
+	var fileStatus *git.CommitFileStatus
+	var stat *git.CommitStat
+	if i < len(list.Files) {
+		fileStatus = list.Files[i]
+	}
+	if i < len(list.Stats) {
+		stat = &list.Stats[i]
+	}
+	return toCommit(ctx, repo, list.Commits()[i], userCache, verification, fileStatus, stat)
+}
+
+// toCommit converts commit, with the files it changed and the lines it added and removed when they are given.
+func toCommit(ctx context.Context, repo *repo_model.Repository, commit *git.Commit, userCache map[string]*user_model.User, verification bool, fileStatus *git.CommitFileStatus, stat *git.CommitStat) (*api.Commit, error) {
 	var apiAuthor, apiCommitter *api.User
 
 	// Retrieve author and committer information
@@ -183,17 +216,12 @@ func ToCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	}
 
 	// Retrieve verification for commit
-	if opts.Verification {
+	if verification {
 		res.RepoCommit.Verification = ToVerification(ctx, commit)
 	}
 
 	// Retrieve files affected by the commit
-	if opts.Files {
-		fileStatus, err := git.GetCommitFileStatus(gitRepo.Ctx, repo.RepoPath(), commit.ID.String())
-		if err != nil {
-			return nil, err
-		}
-
+	if fileStatus != nil {
 		affectedFileList := make([]*api.CommitAffectedFiles, 0, len(fileStatus.Added)+len(fileStatus.Removed)+len(fileStatus.Modified))
 		for filestatus, files := range map[string][]string{"added": fileStatus.Added, "removed": fileStatus.Removed, "modified": fileStatus.Modified} {
 			for _, filename := range files {
@@ -208,16 +236,11 @@ func ToCommit(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	}
 
 	// Get diff stats for commit
-	if opts.Stat {
-		_, totalAdditions, totalDeletions, err := gitRepo.GetCommitShortStat(commit.ID.String())
-		if err != nil {
-			return nil, err
-		}
-
+	if stat != nil {
 		res.Stats = &api.CommitStats{
-			Total:     totalAdditions + totalDeletions,
-			Additions: totalAdditions,
-			Deletions: totalDeletions,
+			Total:     stat.Additions + stat.Deletions,
+			Additions: stat.Additions,
+			Deletions: stat.Deletions,
 		}
 	}
 

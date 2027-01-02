@@ -265,7 +265,7 @@ func (r *Repository) OpenGitRepo(ctx context.Context) (err error) {
 // gitPodPages are the pages of a repository, by the start of their path in it, that a Git pod reads for a repository
 // on a routed share: they run without the repository open here (see "The main instances' git work" in
 // docs/git-pods.md).
-var gitPodPages = []string{"/src/", "/raw/", "/media/", "/render/", "/tree-list/", "/lastcommit/"}
+var gitPodPages = []string{"/src/", "/raw/", "/media/", "/render/", "/tree-list/", "/lastcommit/", "/commits/"}
 
 func isGitPodPage(ctx *Context) bool {
 	// an empty repository has nothing for a pod to read, and its home page asks git whether it still is empty

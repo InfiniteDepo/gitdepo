@@ -5,8 +5,11 @@
 package git
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"forgejo.org/modules/process"
 )
@@ -29,31 +32,61 @@ func (repo *Repository) GetDefaultPublicGPGKey(forceUpdate bool) (*GPGSettings, 
 	if repo.gpgSettings != nil && !forceUpdate {
 		return repo.gpgSettings, nil
 	}
+	gpgSettings, err := defaultPublicGPGKey(repo.Ctx, repo.Path)
+	if err != nil {
+		return nil, err
+	}
+	repo.gpgSettings = gpgSettings
+	return repo.gpgSettings, nil
+}
 
+var instanceGPGSettings struct {
+	sync.Mutex
+	settings *GPGSettings
+	read     time.Time
+}
+
+// InstanceDefaultPublicGPGKey returns the default public GPG settings of the instance's own git config, which are
+// those of every repository whose own config sets none: what a commit that came without its repository (from a Git
+// pod) is checked against. They are read again after a minute.
+func InstanceDefaultPublicGPGKey(ctx context.Context) (*GPGSettings, error) {
+	instanceGPGSettings.Lock()
+	defer instanceGPGSettings.Unlock()
+	if instanceGPGSettings.settings != nil && time.Since(instanceGPGSettings.read) < time.Minute {
+		return instanceGPGSettings.settings, nil
+	}
+	gpgSettings, err := defaultPublicGPGKey(ctx, HomeDir())
+	if err != nil {
+		return nil, err
+	}
+	instanceGPGSettings.settings, instanceGPGSettings.read = gpgSettings, time.Now()
+	return gpgSettings, nil
+}
+
+// defaultPublicGPGKey returns the default public GPG settings of the git config that applies in dir.
+func defaultPublicGPGKey(ctx context.Context, dir string) (*GPGSettings, error) {
 	gpgSettings := &GPGSettings{
 		Sign: true,
 	}
 
-	value, _, _ := NewCommand(repo.Ctx, "config", "--get", "commit.gpgsign").RunStdString(&RunOpts{Dir: repo.Path})
+	value, _, _ := NewCommand(ctx, "config", "--get", "commit.gpgsign").RunStdString(&RunOpts{Dir: dir})
 	sign, valid := ParseBool(strings.TrimSpace(value))
 	if !sign || !valid {
 		gpgSettings.Sign = false
-		repo.gpgSettings = gpgSettings
 		return gpgSettings, nil
 	}
 
-	signingKey, _, _ := NewCommand(repo.Ctx, "config", "--get", "user.signingkey").RunStdString(&RunOpts{Dir: repo.Path})
+	signingKey, _, _ := NewCommand(ctx, "config", "--get", "user.signingkey").RunStdString(&RunOpts{Dir: dir})
 	gpgSettings.KeyID = strings.TrimSpace(signingKey)
 
-	defaultEmail, _, _ := NewCommand(repo.Ctx, "config", "--get", "user.email").RunStdString(&RunOpts{Dir: repo.Path})
+	defaultEmail, _, _ := NewCommand(ctx, "config", "--get", "user.email").RunStdString(&RunOpts{Dir: dir})
 	gpgSettings.Email = strings.TrimSpace(defaultEmail)
 
-	defaultName, _, _ := NewCommand(repo.Ctx, "config", "--get", "user.name").RunStdString(&RunOpts{Dir: repo.Path})
+	defaultName, _, _ := NewCommand(ctx, "config", "--get", "user.name").RunStdString(&RunOpts{Dir: dir})
 	gpgSettings.Name = strings.TrimSpace(defaultName)
 
 	if err := gpgSettings.LoadPublicKeyContent(); err != nil {
 		return nil, err
 	}
-	repo.gpgSettings = gpgSettings
-	return repo.gpgSettings, nil
+	return gpgSettings, nil
 }
