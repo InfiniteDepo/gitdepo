@@ -76,6 +76,11 @@ func Milestones(ctx *context.Context) {
 			return
 		}
 	}
+	texts := make([]string, 0, len(miles)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, m := range miles {
+		texts = append(texts, m.Content)
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, texts...)
 	for _, m := range miles {
 		m.RenderedContent, err = markdown.RenderString(&markup.RenderContext{
 			Links: markup.Links{

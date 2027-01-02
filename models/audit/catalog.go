@@ -153,6 +153,7 @@ var Actions = map[string]string{
 	"admin.cron.run":                                CategoryAdmin,
 	"admin.git_pod.pinned":                          CategoryAdmin,
 	"admin.git_pod.unpinned":                        CategoryAdmin,
+	"admin.git_pod.idle_timeout_changed":            CategoryAdmin,
 	"admin.code_search.reindexed":                   CategoryAdmin,
 	"admin.code_search.orphans_purged":              CategoryAdmin,
 	"admin.code_search.set_rebuild_started":         CategoryAdmin,

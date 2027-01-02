@@ -4,20 +4,32 @@
 package git
 
 import (
+	"bufio"
 	"errors"
 	"io"
 )
 
 // WriteObjects writes to w, for ReadObjects, which of ids the repository has: for each in turn "1" if it names an
-// object (see IsReferenceExist: a full or an abbreviated ID), "0" if not, then a newline, which tells a whole answer
-// from a cut one.
+// object (as IsReferenceExist: a full or an abbreviated ID), "0" if not, then a newline, which tells a whole answer
+// from a cut one. One git process answers for all of them: an ID the repository lacks is an answer, not a failure of
+// the process.
 func (repo *Repository) WriteObjects(ids []string, w io.Writer) error {
 	out := make([]byte, len(ids)+1)
-	for i, id := range ids {
-		out[i] = '0'
-		if repo.IsReferenceExist(id) {
+	if err := repo.WithCatFileBatchCheck(repo.Ctx, func(wr io.Writer, rd *bufio.Reader) error {
+		for i, id := range ids {
+			if _, err := wr.Write([]byte(id + "\n")); err != nil {
+				return err
+			}
 			out[i] = '1'
+			if _, _, _, err := ReadBatchLine(rd); IsErrNotExist(err) {
+				out[i] = '0'
+			} else if err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	out[len(ids)] = '\n'
 	_, err := w.Write(out)

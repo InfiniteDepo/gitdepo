@@ -16,6 +16,7 @@ import (
 	activities_model "forgejo.org/models/activities"
 	issues_model "forgejo.org/models/issues"
 	repo_model "forgejo.org/models/repo"
+	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	"forgejo.org/modules/markup/markdown"
@@ -67,8 +68,9 @@ func renderMarkdown(ctx *context.Context, act *activities_model.Action, content 
 		Links: markup.Links{
 			Base: act.GetRepoLink(ctx),
 		},
-		Type:  markdown.MarkupName,
-		Metas: metas,
+		Type:           markdown.MarkupName,
+		Metas:          metas,
+		NoFilePreviews: true,
 	}
 	markdown, err := markdown.RenderString(markdownCtx, content)
 	if err != nil {
@@ -303,12 +305,42 @@ func GetFeedType(name string, req *http.Request) (bool, string, string) {
 	return false, name, ""
 }
 
+// PrefetchCommitLinks asks once for each repository which words of the feed's commit messages and titles are its
+// commits, so that rendering each entry asks nothing. It takes only the texts the feed renders with commit links
+// (see templates/user/dashboard/feeds.tmpl), never an action's raw content, which for a push holds every commit ID.
+func PrefetchCommitLinks(ctx *context.Context, actions activities_model.ActionList) {
+	texts := make(map[int64][]string)
+	for _, act := range actions {
+		switch act.OpType {
+		case activities_model.ActionCommitRepo, activities_model.ActionMirrorSyncPush:
+			var push struct{ Commits []struct{ Message string } }
+			if json.Unmarshal([]byte(act.Content), &push) == nil {
+				for _, c := range push.Commits {
+					texts[act.RepoID] = append(texts[act.RepoID], c.Message)
+				}
+			}
+		case activities_model.ActionCreateIssue, activities_model.ActionCreatePullRequest:
+			if infos := act.GetIssueInfos(); len(infos) > 1 {
+				texts[act.RepoID] = append(texts[act.RepoID], infos[1])
+			}
+		case activities_model.ActionCloseIssue, activities_model.ActionReopenIssue, activities_model.ActionClosePullRequest, activities_model.ActionReopenPullRequest:
+			texts[act.RepoID] = append(texts[act.RepoID], act.GetIssueTitle(ctx))
+		}
+	}
+	markup.PrefetchCommitLinksOfRepos(ctx, texts)
+}
+
 // feedActionsToFeedItems convert repository releases into feed items.
 func releasesToFeedItems(ctx *context.Context, releases repo_model.ReleaseList) (items []*feeds.Item, err error) {
 	if err := releases.LoadAttributes(ctx); err != nil {
 		return nil, err
 	}
 
+	notes := make(map[int64][]string)
+	for _, rel := range releases {
+		notes[rel.RepoID] = append(notes[rel.RepoID], rel.Note)
+	}
+	markup.PrefetchCommitLinksOfRepos(ctx, notes)
 	composeCache := make(map[int64]map[string]string)
 	for _, rel := range releases {
 		var title string
@@ -332,7 +364,8 @@ func releasesToFeedItems(ctx *context.Context, releases repo_model.ReleaseList) 
 			Links: markup.Links{
 				Base: rel.Repo.Link(),
 			},
-			Metas: metas,
+			Metas:          metas,
+			NoFilePreviews: true,
 		}, rel.Note)
 		if err != nil {
 			return nil, err

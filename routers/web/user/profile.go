@@ -241,6 +241,7 @@ func prepareUserProfileTabData(ctx *context.Context, showPrivate bool, profileDb
 			ctx.ServerError("GetFeeds", err)
 			return
 		}
+		feed.PrefetchCommitLinks(ctx, items)
 		ctx.Data["Feeds"] = items
 		ctx.Data["Date"] = date
 

@@ -615,6 +615,23 @@ func TestObjectsAndLockables(t *testing.T) {
 	exist, err := ReadObjects(&out, len(ids))
 	require.NoError(t, err)
 	assert.Equal(t, []bool{true, true, false, false, true, false}, exist)
+
+	// one git process answers for every ID: one the repository lacks doesn't end it
+	process := repo.check
+	require.NotNil(t, process)
+	many := []string{head}
+	for i := range 2000 {
+		many = append(many, fmt.Sprintf("%07d", 1000000+i))
+	}
+	many = append(many, blob)
+	out.Reset()
+	require.NoError(t, repo.WriteObjects(many, &out))
+	exist, err = ReadObjects(&out, len(many))
+	require.NoError(t, err)
+	assert.True(t, exist[0])
+	assert.True(t, exist[len(many)-1])
+	assert.NotContains(t, exist[1:len(many)-1], true)
+	assert.Same(t, process, repo.check)
 	for _, bad := range []string{"", "1", "10", "12\n", "1x\n", "111\n"[:3]} {
 		_, err = ReadObjects(strings.NewReader(bad), 2)
 		require.Error(t, err, "%q", bad)

@@ -515,6 +515,45 @@ func TestGitPodWake(t *testing.T) {
 				"project": strconv.FormatInt(group.ID, 10), "warm": "true",
 			}), http.StatusForbidden)
 		})
+
+		t.Run("idle time", func(t *testing.T) {
+			since := auditSinceID(t)
+			session := loginUser(t, "user1")
+			idleCell := func() string {
+				resp := session.MakeRequest(t, NewRequest(t, "GET", "/admin/storage"), http.StatusOK)
+				return NewHTMLParser(t, resp.Body).Find(`table.git-pods tr[data-share="` + share + `"] .git-pod-idle span`).Text()
+			}
+			setIdle := func(v string, status int) {
+				session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/idle-timeout", map[string]string{
+					"project": strconv.FormatInt(group.ID, 10), "idle_timeout": v,
+				}), status)
+			}
+			assert.Contains(t, idleCell(), setting.GitPods.IdleTimeout.String())
+			assert.Contains(t, idleCell(), "(site)")
+
+			setIdle("8h", http.StatusSeeOther)
+			assert.EqualValues(t, 8*3600, unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID}).GitPodIdleTimeout)
+			assert.Contains(t, idleCell(), "8h0m0s (project)")
+			e := adminOne(t, since, "admin.git_pod.idle_timeout_changed")
+			assert.Equal(t, group.ID, e.TargetID)
+			assert.Contains(t, e.Data, `"before":{"idle_timeout":0}`)
+			assert.Contains(t, e.Data, `"after":{"idle_timeout":28800}`)
+
+			for _, bad := range []string{"5m", "soon", "-1h"} {
+				setIdle(bad, http.StatusSeeOther)
+				assert.EqualValues(t, 8*3600, unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID}).GitPodIdleTimeout, bad)
+			}
+			setIdle("", http.StatusSeeOther)
+			assert.Zero(t, unittest.AssertExistsAndLoadBean(t, &repo_model.RepoGroup{ID: group.ID}).GitPodIdleTimeout)
+			assert.Contains(t, idleCell(), "(site)")
+
+			loginUser(t, "user2").MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/idle-timeout", map[string]string{
+				"project": strconv.FormatInt(group.ID, 10), "idle_timeout": "8h",
+			}), http.StatusForbidden)
+			session.MakeRequest(t, NewRequestWithValues(t, "POST", "/admin/storage/git-pods/idle-timeout", map[string]string{
+				"project": "999999", "idle_timeout": "8h",
+			}), http.StatusNotFound)
+		})
 	})
 }
 

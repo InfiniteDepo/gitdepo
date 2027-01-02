@@ -199,7 +199,7 @@ var Fields = map[string][]string{
 	"branch":             {"name", "from", "to", "commit", "default", "pull", "reason", "conflict_pull", "pull_failed", "via"},
 	"tag":                {"name", "commit", "from", "via"},
 	"snippet":            {"visibility", "from", "to", "service", "protocol", "bytes", "refs", "forced_count"},
-	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause"},
+	"project":            {"name", "counts", "owner_id", "owner_name", "share", "snapshot_id", "snapshot", "reason", "from_group_id", "writes_paused", "pause", "idle_timeout"},
 	"queue":              {"name"},
 	"quota_rule":         {"name", "limit", "subjects", "counts"},
 	"quota_group":        {"name", "rule_name", "user_id", "groups", "counts"},

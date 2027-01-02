@@ -115,6 +115,11 @@ func getReleaseInfos(ctx *context.Context, opts *repo_model.FindReleasesOptions)
 	canReadActions := ctx.Repo.CanRead(unit.TypeActions)
 
 	releaseInfos := make([]*ReleaseInfo, 0, len(releases))
+	notes := make([]string, 0, len(releases)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, r := range releases {
+		notes = append(notes, r.Note)
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, notes...)
 	for _, r := range releases {
 		if r.Publisher, ok = cacheUsers[r.PublisherID]; !ok {
 			r.Publisher, err = user_model.GetUserByID(ctx, r.PublisherID)

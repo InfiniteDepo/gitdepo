@@ -39,3 +39,13 @@
   margin-top: 0;
   border-radius: 0 0 0.28571429rem 0.28571429rem;
 }
+
+.markup .file-preview-toggle {
+  margin-inline-start: 0.5em;
+  vertical-align: baseline;
+}
+
+.markup .file-preview-error {
+  margin-inline-start: 0.5em;
+  color: var(--color-text-light-2);
+}

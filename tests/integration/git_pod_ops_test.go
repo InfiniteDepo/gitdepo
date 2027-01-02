@@ -16,9 +16,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
@@ -813,9 +815,21 @@ func TestGitPodOps(t *testing.T) {
 			previewLink := func(commit, file, lines string) string {
 				return setting.AppURL + org3.Name + "/opspod/api/src/commit/" + commit + "/" + file + "#" + lines
 			}
+			// what a reader gets who clicks "Show code" after a link
+			preview := func(s *TestSession, link string) string {
+				req := NewRequest(t, "GET", "/-/file-preview?link="+url.QueryEscape(link)+"&context="+url.QueryEscape(org3.Name+"/opspod/api"))
+				if s == nil {
+					s = emptyTestSession(t)
+				}
+				resp := s.MakeRequest(t, req, NoExpectedStatus)
+				return fmt.Sprint(resp.Code, resp.Body.String())
+			}
 			get := func(link string) string {
 				if text, ok := strings.CutPrefix(link, "markup:"); ok {
 					return markup(session, text)
+				}
+				if link, ok := strings.CutPrefix(link, "preview:"); ok {
+					return preview(session, link)
 				}
 				resp := session.MakeRequest(t, NewRequest(t, "GET", link), NoExpectedStatus)
 				if link != "/"+user2.Name || resp.Code != http.StatusOK {
@@ -842,20 +856,19 @@ func TestGitPodOps(t *testing.T) {
 				cold, warm []string // the operations with an empty cache, and for the next request (a missing file is kept for a minute)
 			}{
 				"/" + user2.Name: {"The profile of the test", []string{"view profile"}, []string{"blob profile"}},
-				webRepo + "/render/branch/main/docs/page.md":                                                                    {"A page of its own", []string{"file "}, []string{}},
-				webRepo + "/render/commit/" + head + "/code/sample.tpl":                                                         {"func Sample()", []string{"file "}, []string{}},
-				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"file "}, []string{}},
-				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"file "}, []string{}},
-				webRepo + "/render/branch/main/code/--output=x":                                                                 {"a name like an option", []string{"file "}, []string{}},
-				webRepo + "/tree-list/branch/main":                                                                              {`"code/sample.tpl"`, []string{"tree "}, []string{"tree "}},
-				"markup:" + previewLink(head, "code/sample.tpl", "L3-L4"):                                                       {"Sample", []string{"file "}, []string{}},
-				"markup:" + previewLink(head, "code/long.txt", "L1500-L1502"):                                                   {"line 1501 of the sample", []string{"file "}, []string{"file "}}, // too large to keep
-				"markup:" + previewLink(head, "code/none.txt", "L1"):                                                            {"", []string{"file "}, []string{}},
-				"markup:" + previewLink(head, "code", "L1"):                                                                     {"", []string{"file "}, []string{}},
-				"markup:" + previewLink(head, "code/--output=x", "L1"):                                                          {"a name like an option", []string{"file "}, []string{}},
-				"markup:" + previewLink(head[:10], "code/sample.tpl", "L3-L4"):                                                  {"Sample", []string{"file "}, []string{"file "}}, // an abbreviated commit ID: not kept
-				"markup:" + previewLink(strings.Repeat("0", 40), "a.txt", "L1"):                                                 {"", []string{"file "}, []string{}},
-				"markup:two " + previewLink(head, "code/sample.tpl", "L1") + " and " + previewLink(head, "code/long.txt", "L2"): {"line 2 of the sample", []string{"file ", "file "}, []string{"file "}},
+				webRepo + "/render/branch/main/docs/page.md":                     {"A page of its own", []string{"file "}, []string{}},
+				webRepo + "/render/commit/" + head + "/code/sample.tpl":          {"func Sample()", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/code":                             {"404", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/none.md":                          {"404", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/code/--output=x":                  {"a name like an option", []string{"file "}, []string{}},
+				webRepo + "/tree-list/branch/main":                               {`"code/sample.tpl"`, []string{"tree "}, []string{"tree "}},
+				"preview:" + previewLink(head, "code/sample.tpl", "L3-L4"):       {"Sample", []string{"file "}, []string{}},
+				"preview:" + previewLink(head, "code/long.txt", "L1500-L1502"):   {"line 1501 of the sample", []string{"file "}, []string{"file "}}, // too large to keep
+				"preview:" + previewLink(head, "code/none.txt", "L1"):            {"", []string{"file "}, []string{}},
+				"preview:" + previewLink(head, "code", "L1"):                     {"", []string{"file "}, []string{}},
+				"preview:" + previewLink(head, "code/--output=x", "L1"):          {"a name like an option", []string{"file "}, []string{}},
+				"preview:" + previewLink(head[:10], "code/sample.tpl", "L3-L4"):  {"Sample", []string{"file "}, []string{"file "}}, // an abbreviated commit ID: not kept
+				"preview:" + previewLink(strings.Repeat("0", 40), "a.txt", "L1"): {"", []string{"file "}, []string{}},
 			}
 			takeOps()
 			for link, c := range links {
@@ -913,22 +926,48 @@ func TestGitPodOps(t *testing.T) {
 			// permissions come first: nothing is read for someone who can't see the code, from the pod or the cache
 			anonymous := emptyTestSession(t)
 			for link := range links {
-				if text, ok := strings.CutPrefix(link, "markup:"); ok {
-					assert.Equal(t, "404", markup(nil, text), link)
+				if link, ok := strings.CutPrefix(link, "preview:"); ok {
+					assert.Equal(t, "404", preview(nil, link), link)
 				} else if link != "/"+user2.Name {
 					anonymous.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
 				}
 			}
 			assert.Empty(t, takeOps(), "with the cache")
-			// a reader of another repository who names this one's file in a text gets no preview of it
+			// a reader without access to the code gets the answer of a file that doesn't exist, whatever the cache has
 			other := loginUser(t, "user4")
-			req := NewRequestWithJSON(t, "POST", "/user2/repo1/markup", &api.MarkupOption{Text: previewLink(head, "code/sample.tpl", "L3-L4"), Mode: "comment", Context: "/user2/repo1"})
-			resp := other.MakeRequest(t, req, http.StatusOK)
-			assert.NotContains(t, resp.Body.String(), "Sample")
+			noFile := preview(session, previewLink(head, "code/none.txt", "L1"))
+			takeOps()
+			assert.Equal(t, "404", noFile)
+			for _, link := range []string{previewLink(head, "code/sample.tpl", "L3-L4"), previewLink(head, "code/none.txt", "L1"), setting.AppURL + "none/at/all/src/commit/" + head + "/a.txt#L1"} {
+				assert.Equal(t, noFile, preview(other, link), link)
+				assert.Equal(t, noFile, preview(nil, link), link)
+				noCache()
+				assert.Equal(t, noFile, preview(other, link), link)
+			}
+			assert.Empty(t, takeOps(), "with a filled and an empty cache")
+
+			// rendering a text asks nothing, however many links it has: each gets a button, the same for a file that
+			// exists, one that doesn't and a repository the reader can't see
 			noCache()
-			resp = other.MakeRequest(t, req, http.StatusOK)
-			assert.NotContains(t, resp.Body.String(), "Sample")
-			assert.Empty(t, takeOps(), "with an empty cache")
+			text := "see " + previewLink(head, "code/sample.tpl", "L3-L4") + " and " + previewLink(head, "code/none.txt", "L1") + " and " + previewLink(head, "code/long.txt", "L2") +
+				" and " + setting.AppURL + "none/at/all/src/commit/" + head + "/a.txt#L1"
+			for _, s := range []*TestSession{session, other} {
+				webRepo := webRepo
+				if s == other {
+					webRepo = "/user2/repo1"
+				}
+				resp := s.MakeRequest(t, NewRequestWithJSON(t, "POST", webRepo+"/markup", &api.MarkupOption{Text: text, Mode: "comment", Context: webRepo}), http.StatusOK)
+				assert.Equal(t, 4, strings.Count(resp.Body.String(), `class="file-preview-toggle`))
+				assert.Equal(t, 4, strings.Count(resp.Body.String(), `aria-expanded="false"`))
+				assert.NotContains(t, resp.Body.String(), "file-preview-box")
+				assert.NotContains(t, resp.Body.String(), "Sample")
+			}
+			assert.Empty(t, taken(), "rendering a text with links to lines")
+			// API output has the links only
+			apiResp := MakeRequest(t, NewRequestWithJSON(t, "POST", "/api/v1/markup", &api.MarkupOption{Text: text, Mode: "comment", Context: webRepo}).AddTokenAuth(writeToken), http.StatusOK)
+			assert.NotContains(t, apiResp.Body.String(), "<button")
+			assert.Contains(t, apiResp.Body.String(), "code/sample.tpl")
+			assert.Empty(t, takeOps())
 
 			// a view never wakes a sleeping pod
 			kube := &scaleKube{}
@@ -1018,10 +1057,18 @@ func TestGitPodOps(t *testing.T) {
 			for i := range 300 {
 				many += fmt.Sprintf("%s%04x ", missing[:8], i)
 			}
+			pasted := "" // a log, as pasted into a comment
+			for i := range 1200 {
+				pasted += fmt.Sprintf("%d request 17000%05d took 1234567 ms\n", i, i)
+			}
 			links := map[string]struct {
 				shows      []string
 				cold, warm []string
 			}{
+				// code is never linked, so nothing in it is asked for
+				"markup:```\n" + pasted + "```\n\nbroken since " + first + " and `" + second + "`": {[]string{"/commit/" + first + `"`}, []string{"objects "}, []string{}},
+				// more numbers than a question looks up: full IDs and words with a letter come before them
+				"markup:" + pasted + "\nbroken since " + first + " or " + second[:9]: {[]string{"/commit/" + first + `"`, "/commit/" + second[:9] + `"`}, []string{"objects "}, []string{"objects "}}, // the next request asks for more of the numbers
 				issueLink:                        {[]string{"/commit/" + first + `"`, "/commit/" + second[:8] + `"`, "/commit/" + first[:7] + `"`}, []string{"objects "}, []string{}},
 				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"objects "}, []string{}},
 				"markup:" + first[:9] + " or " + missing + " twice " + first[:9]: {[]string{"/commit/" + first[:9] + `"`}, []string{"objects "}, []string{}},
@@ -1073,6 +1120,62 @@ func TestGitPodOps(t *testing.T) {
 				}
 				takeOps()
 			}
+
+			// pages with several texts ask once for all of them
+			for i := range 4 {
+				body := fmt.Sprintf("Text %d names %s%04x and %s.", i, missing[:10], i, first[:8+i])
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/releases", &api.CreateReleaseOption{TagName: fmt.Sprintf("links-%d", i), Target: "main", Title: "r", Note: body}).AddTokenAuth(token), http.StatusCreated)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/milestones", &api.CreateMilestoneOption{Title: fmt.Sprintf("links %d", i), Description: body}).AddTokenAuth(token), http.StatusCreated)
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/review.txt", &api.CreateFileOptions{
+				FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: "links-review", Message: "for review, after " + first[:11]},
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("one\ntwo\nthree\nfour\n")),
+			}).AddTokenAuth(token), http.StatusCreated)
+			var pull api.PullRequest
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{Head: "links-review", Base: "main", Title: "Review of links"}).AddTokenAuth(token), http.StatusCreated), &pull)
+			var review []api.CreatePullReviewComment
+			for i := range 4 {
+				review = append(review, api.CreatePullReviewComment{Path: "review.txt", NewLineNum: int64(i + 1), Body: fmt.Sprintf("Line %d: as in %s, not %s%04x", i, first[:8+i], missing[:10], i)})
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/reviews", apiRepo, pull.Index), &api.CreatePullReviewOptions{Event: "COMMENT", Body: "see " + second[:9], Comments: review}).AddTokenAuth(token), http.StatusOK)
+			for _, link := range []string{
+				webRepo + "/releases", webRepo + "/milestones", webRepo + "/branches", webRepo + "/graph", "/?repo=none",
+				fmt.Sprintf("%s/pulls/%d", webRepo, pull.Index), fmt.Sprintf("%s/pulls/%d/files", webRepo, pull.Index), fmt.Sprintf("%s/pulls/%d/commits", webRepo, pull.Index),
+			} {
+				noCache()
+				takeOps()
+				got := get(link)
+				ops := taken()
+				assert.LessOrEqual(t, len(slices.DeleteFunc(slices.Clone(ops), func(op string) bool { return op != "objects " })), 1, "%s: %v", link, ops)
+				if !strings.HasSuffix(link, "/branches") && !strings.HasPrefix(link, "/?") {
+					assert.Contains(t, got, "/commit/"+first[:8], link)
+				}
+				assert.NotContains(t, got, missing[:8], link)
+			}
+
+			// a pull request with a push after it was opened and no commit ID in its texts asks nothing: the push
+			// comment's content is data with the pushed commits' IDs, not a text
+			for _, message := range []string{"a plain change", "one more plain change"} {
+				opts := &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: "links-plain", Message: message},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(message)),
+				}
+				if message != "a plain change" {
+					opts.BranchName, opts.NewBranchName = "links-plain", ""
+				}
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+url.PathEscape(message+".txt"), opts).AddTokenAuth(token), http.StatusCreated)
+				if message == "a plain change" {
+					DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{Head: "links-plain", Base: "main", Title: "Plain"}).AddTokenAuth(token), http.StatusCreated), &pull)
+				}
+			}
+			plain := fmt.Sprintf("%s/pulls/%d", webRepo, pull.Index)
+			require.Eventually(t, func() bool { // the push comment is written after the push
+				return strings.Contains(session.MakeRequest(t, NewRequest(t, "GET", plain), http.StatusOK).Body.String(), "one more plain change")
+			}, 10*time.Second, 100*time.Millisecond)
+			noCache()
+			takeOps()
+			assert.Empty(t, get(plain))
+			assert.NotContains(t, taken(), "objects ")
 
 			// permissions come first: nothing is asked for someone who can't see the page, with or without the cache
 			anonymous := emptyTestSession(t)

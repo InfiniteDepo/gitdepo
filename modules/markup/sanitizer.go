@@ -137,6 +137,12 @@ func createDefaultPolicy() *bluemonday.Policy {
 	policy.AllowAttrs("class").Matching(regexp.MustCompile("^lines-escape$")).OnElements("td")
 	policy.AllowAttrs("class").Matching(regexp.MustCompile("^toggle-escape-button btn interact-bg$")).OnElements("button")
 	policy.AllowAttrs("title").OnElements("button")
+	// ...and for the button that shows the code of such a link, which only asks this instance for the box of its link
+	policy.AllowAttrs("class").Matching(regexp.MustCompile("^file-preview-toggle ui mini basic button$")).OnElements("button")
+	policy.AllowAttrs("aria-expanded").Matching(regexp.MustCompile("^false$")).OnElements("button")
+	policy.AllowAttrs("data-link").Matching(regexp.MustCompile(`^https?://\S+$`)).OnElements("button")
+	policy.AllowAttrs("data-context").Matching(regexp.MustCompile(`^\S*$`)).OnElements("button")
+	policy.AllowAttrs("data-show-text", "data-hide-text", "data-error-text").OnElements("button")
 	policy.AllowAttrs("class").Matching(regexp.MustCompile("^ambiguous-code-point$")).OnElements("span")
 	policy.AllowAttrs("data-tooltip-content").OnElements("span")
 	policy.AllowAttrs("class").Matching(regexp.MustCompile("^muted|(text black)$")).OnElements("a")
