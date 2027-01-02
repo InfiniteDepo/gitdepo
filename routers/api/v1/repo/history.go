@@ -8,19 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"forgejo.org/models"
+	git_model "forgejo.org/models/git"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
-	"forgejo.org/modules/util"
 	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
@@ -409,23 +409,37 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	}
 	repo := ctx.Repo().Repository
 
-	// one deadline for the whole read: a repository of its own, so that every git command of it (cat-file, the
-	// last commit of each path) runs under it
+	// one deadline for the whole read, so that every read of it (a Git pod's, or git's own here) runs under it
 	gitCtx, cancel := stdctx.WithTimeout(ctx, git.HistoryTimeout)
 	defer cancel()
-	gitRepo, err := gitrepo.OpenRepository(gitCtx, repo)
-	if err != nil {
-		historyError(ctx, gitCtx, "OpenRepository", err)
-		return
-	}
-	defer gitRepo.Close()
-	gitCtx = stdctx.WithValue(gitCtx, gitrepo.RepositoryContextKey, gitRepo)
 
-	commit := historyCommit(ctx, gitRepo, ctx.FormTrim("ref"))
-	if commit == nil {
-		return
+	// the commit of a branch or a tag of a repository on a routed share comes from the database; anything else
+	// from the repository, which is opened for that lookup
+	ref, sha := ctx.FormTrim("ref"), ""
+	if ref == "" {
+		ref = repo.DefaultBranch
 	}
-	sha := commit.ID.String()
+	if gitpod.Routed(repo.StorageShare) {
+		// not an ID the request gave in full: the answer names the commit, and the ID may be an annotated tag's
+		if id, kind := git_model.RefCommitID(ctx, repo, ref); kind != git.ObjectCommit {
+			sha = id
+		}
+	}
+	if sha == "" {
+		gitRepo, err := gitrepo.OpenRepository(gitCtx, repo)
+		if err != nil {
+			historyError(ctx, gitCtx, "OpenRepository", err)
+			return
+		}
+		defer gitRepo.Close()
+		gitCtx = stdctx.WithValue(gitCtx, gitrepo.RepositoryContextKey, gitRepo)
+
+		commit := historyCommit(ctx, gitRepo, ref)
+		if commit == nil {
+			return
+		}
+		sha = commit.ID.String()
+	}
 
 	result := &api.FileContentsBatch{SHA: sha, Files: make([]*api.FileContentsItem, 0, len(paths))}
 	budget := setting.API.DefaultMaxBlobSize
@@ -444,74 +458,24 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 			item.Error = "invalid_path"
 			continue
 		}
-		entry, err := commit.GetTreeEntryByPath(treePath)
-		if git.IsErrNotExist(err) && gitCtx.Err() == nil {
-			item.Error = "not_found"
-			continue
-		} else if err != nil {
-			historyError(ctx, gitCtx, "GetTreeEntryByPath", err)
-			return
-		}
-		omit := false
-		if entry.IsRegular() || entry.IsExecutable() {
-			if entry.Size() > budget {
-				omit = true
-			} else {
-				budget -= entry.Size()
-			}
-		}
-		contents, err := files_service.GetContents(gitCtx, repo, treePath, sha, omit)
+		read, err := files_service.GetBatchContents(gitCtx, repo, treePath, sha, budget)
 		if err != nil {
-			if models.IsErrFilenameInvalid(err) {
+			switch {
+			case models.IsErrFilenameInvalid(err):
 				item.Error = "invalid_path"
-				continue
-			}
-			historyError(ctx, gitCtx, "GetContents", err)
-			return
-		}
-		item.Contents, item.ContentOmitted = contents, omit
-		if entry.IsDir() {
-			if item.Entries, item.EntriesTruncated, err = treeEntries(commit, repo.APIURL(), treePath); err != nil {
-				historyError(ctx, gitCtx, "treeEntries", err)
+			case git.IsErrNotExist(err) && gitCtx.Err() == nil:
+				item.Error = "not_found"
+			default:
+				historyError(ctx, gitCtx, "GetBatchContents", err)
 				return
 			}
+			continue
 		}
+		budget -= read.Charged
+		item.Contents, item.ContentOmitted = read.Contents, read.Omitted
+		item.Entries, item.EntriesTruncated = read.Entries, read.Truncated
 	}
 	ctx.JSON(http.StatusOK, result)
-}
-
-// treeEntries lists a directory's entries (paths from the repository root), at most DefaultGitTreesPerPage.
-func treeEntries(commit *git.Commit, apiURL, treePath string) ([]*api.GitEntry, bool, error) {
-	tree, err := commit.SubTree(treePath)
-	if err != nil {
-		return nil, false, err
-	}
-	entries, err := tree.ListEntries()
-	if err != nil {
-		return nil, false, err
-	}
-	truncated := len(entries) > setting.API.DefaultGitTreesPerPage
-	if truncated {
-		entries = entries[:setting.API.DefaultGitTreesPerPage]
-	}
-	result := make([]*api.GitEntry, 0, len(entries))
-	for _, e := range entries {
-		ge := &api.GitEntry{
-			Path: path.Join(treePath, e.Name()),
-			Mode: fmt.Sprintf("%06o", e.Mode()),
-			Type: e.Type(),
-			Size: e.Size(),
-			SHA:  e.ID.String(),
-		}
-		switch {
-		case e.IsDir():
-			ge.URL = apiURL + "/git/trees/" + util.PathEscapeSegments(ge.SHA)
-		case !e.IsSubmodule():
-			ge.URL = apiURL + "/git/blobs/" + util.PathEscapeSegments(ge.SHA)
-		}
-		result = append(result, ge)
-	}
-	return result, truncated, nil
 }
 
 // getFollowedCommits is GET /commits?path=&follow=true: the history of one file across renames. git can't count it
