@@ -60,7 +60,7 @@ func RefCommitID(ctx context.Context, repo *repo_model.Repository, ref string) (
 
 // RefCommitIDInPath is RefCommitID for a path that may start with the name of a branch, else of a tag, else with
 // HEAD, and is a path in the default branch otherwise: it returns the commit and the path in it, and "" for a path
-// that starts with a full commit ID.
+// whose first part is as long as a full commit ID.
 func RefCommitIDInPath(ctx context.Context, repo *repo_model.Repository, path string) (id, treePath string) {
 	parts := strings.Split(path, "/")
 	for _, commitID := range []func(context.Context, *repo_model.Repository, string) string{BranchCommitID, TagCommitID} {
@@ -70,8 +70,8 @@ func RefCommitIDInPath(ctx context.Context, repo *repo_model.Repository, path st
 			}
 		}
 	}
-	if fullCommitID(repo, parts[0]) {
-		return "", "" // only the repository knows whether a commit has it
+	if len(parts[0]) == git.ObjectFormatFromName(repo.ObjectFormatName).FullLength() {
+		return "", "" // anything as long as an ID, capitals too: only the repository knows whether a commit has it
 	}
 	if parts[0] == "HEAD" {
 		path = strings.Join(parts[1:], "/")

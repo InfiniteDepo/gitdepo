@@ -1687,6 +1687,7 @@ func TestGitPodOps(t *testing.T) {
 				"/file-contents?path=dir&ref=" + head, "/file-contents?path=none&path=nil&path=README.md&ref=" + head,
 				"/file-contents?path=README.md&ref=" + strings.Repeat("1", 40), "/raw/" + head + "/README.md",
 				"/raw/" + strings.Repeat("1", 40) + "/README.md",
+				"/raw/" + strings.ToUpper(head) + "/README.md", "/media/" + strings.ToUpper(head) + "/README.md",
 				"/raw/README.md?ref=" + head[:10], "/raw/README.md?ref=none", "/raw/README.md?ref=main~0", "/contents/README.md?ref=" + head[:10],
 				"/contents/README.md?ref=none", "/contents/README.md?ref=refs/heads/main", "/git/trees/" + head[:10], "/git/trees/none",
 				"/file-contents?path=README.md&ref=" + head[:10], "/file-contents?path=README.md&ref=none",
