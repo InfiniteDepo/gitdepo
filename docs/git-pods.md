@@ -79,7 +79,8 @@ Besides git over HTTP and SSH, the main instances run git themselves for every p
 | The settings files of a repository: the funding file behind the sponsor button, `.editorconfig`, the issue and pull request templates and the issue config (web and API) | low per request (`cat-file --batch`), on almost every page | no | **Git pod**, one operation for all of a kind, kept until the next push ([below](#settings-files)) |
 | Rendered files in a frame (`/render/`), the file list of "find a file", the code of a link to lines of a file ("Show code") and profile READMEs | low per request (`cat-file --batch`, `ls-tree`), many requests | no | **Git pod**, one operation each ([below](#rendered-files-file-lists-previews-and-profile-readmes)) |
 | Commit links in rendered text (which words of a comment, a description or a commit message are commits of the repository) and the LFS locks page | low per request (`cat-file --batch-check`, `check-attr`), many requests | no | **Git pod**, one operation per page ([below](#commit-links-and-the-lfs-locks-page)) |
-| Rendered diffs (commit, compare, pull request files), blame | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
+| Rendered diffs (commit, compare, pull request files) | high: the diff engine reads every file; the parsing and highlighting are CPU in the main instance either way | no | main instance until [#813](https://github.com/InfiniteDepo/gitdepo/issues/813) |
+| Blame (the page and `GET /blame/{path}` of the API) | medium to high: `git blame` walks the history of the file | no | **Git pod**, one operation per request ([below](#blame); finding the commit a branch or tag names, the users, highlighting and HTML are still the main instance's) |
 | Commit lists, history of a file, branch and tag lists, release notes, signature checks | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#812](https://github.com/InfiniteDepo/gitdepo/issues/812) |
 | What pull requests read: merge base, changed files, code owners, rules files, review staleness, commit statuses | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#814](https://github.com/InfiniteDepo/gitdepo/issues/814) |
 | Language stats, code search and its indexing, secret, dependency and code scans, Actions workflow files | medium to high (`git log`/`rev-list` over long histories) | no | main instance until [#815](https://github.com/InfiniteDepo/gitdepo/issues/815) |
@@ -364,6 +365,21 @@ Whole requests, p50 / p95 in ms, before → after, with 2 ms added to each call 
 | 60,000 commits: find-file list (30,100 files) | 616 / 637 → 628 / 636 | 344 / 353 → 346 / 362 | 642 / 657 → 342 / 358 | 2 | 622 / 642 → 337 / 347 | 1 | 352 / 367 → 332 / 353 | 1 |
 
 No page is slower, with pods or without. With a warm pod a page saves what opening the repository took, 6 to 16 ms. With an empty cache a file, raw file or file list no longer waits about 300 ms for the main instance to count the commits of the page's commit, which only the home page shows; the home page's count moved into the pod's one call. The second call with an empty cache is the page's call for the settings files, as before. A blob by its ID was read by the main instance before and is one call now.
+
+### Blame
+
+The blame page of a file and the blame API are one `blame` operation each (`files_service.Blame`, `git.Repository.GetBlame`): its arguments are a commit ID, the path, whether to leave out `.git-blame-ignore-revs`, the size from which a file isn't blamed (`[ui] MAX_DISPLAY_FILE_SIZE`, sent with the request so a file that is too large is never blamed) and, for the API, the range of lines. The pod answers what the path is (mode and size), the output of `git blame --porcelain`, whether `.git-blame-ignore-revs` was used or made git fail (then the pod blames again without it and says so), and for the page the file's language attribute and each commit it names, once, as git stores it; for the API the number of lines of the file. The answer is binary (names and messages as git has them, also those that aren't UTF-8) behind a line with its length, so an answer that was cut off is noticed and the main instance blames the file itself. The main instance finds the commit of a branch or tag, checks permissions first, and keeps the users and avatars, the highlighting and the HTML. Nothing is cached. A page never wakes a sleeping share; without a ready pod, or with Git pods off, the main instance runs the same function.
+
+Measured as the pages above (one machine, the pod in the same process, 2 ms added to each call; whole requests, p50 / p95 in ms, two runs each; the settings files kept). "Before" blamed on the main instance, also with a pod.
+
+| Request | Before: pods off | Before: warm pod | Now: pods off | Now: warm pod | Calls to the pod |
+| --- | --- | --- | --- | --- | --- |
+| A README of one commit: page (100 requests) | 7 / 8, 7 / 8 | 7 / 8, 7 / 7 | 7 / 8, 7 / 10 | 12 / 12, 12 / 16 | 0 → 1 |
+| 3,000 lines, 1,500 commits: page (60 requests) | 386 / 455, 384 / 397 | 384 / 435, 383 / 395 | 379 / 388, 383 / 405 | 385 / 399, 388 / 402 | 0 → 1 |
+| A README of one commit: API (100 requests) | 4 / 14, 4 / 5 | 4 / 10, 4 / 5 | 5 / 5, 4 / 5 | 9 / 10, 9 / 10 | 0 → 1 |
+| 3,000 lines, 1,500 commits: API, lines 1 to 1,000 (60 requests) | 213 / 267, 208 / 219 | 212 / 276, 209 / 224 | 209 / 265, 208 / 267 | 215 / 311, 216 / 266 | 0 → 1 |
+
+With a warm pod a blame takes 5 to 8 ms more at p50 (the 2 ms delay, the token and the encoding), and at most 42 ms more at p95 against the same run before (the API of the large file, whose p95 varies by about 50 ms from run to run, with pods off too). With Git pods off the times are those of before, and the page and the API answer the same as before.
 
 ### File APIs without the repository open
 

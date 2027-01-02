@@ -39,6 +39,7 @@ const (
 	OpObjects   = "objects"   // git.Repository.WriteObjects: which of the object IDs in Paths the repository has
 	OpLockables = "lockables" // git.Repository.WriteLockables: of each of Paths in Commit, whether it is a file and lockable
 	OpPullDiff  = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
+	OpBlame     = "blame"     // git.Repository.WriteBlame of Path in Commit
 )
 
 // Op is one typed operation on a repository folder of a share.
@@ -63,6 +64,20 @@ type Op struct {
 	Exts   []string // OpPaths: the entries of a folder found whose names end in one of these come too
 	Fold   int      // OpPaths: in the first Fold groups the last name of a path matches in any case
 	Prefix bool     // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
+
+	NoIgnoreRevs bool  // OpBlame: without .git-blame-ignore-revs
+	MaxSize      int64 // OpBlame: the size from which a file isn't blamed
+	From, To     int   // OpBlame: the lines to blame, 0 for all
+}
+
+// BlameOp is the operation that blames treePath in commit.
+func BlameOp(commit, treePath string, opts git.BlameOptions) Op {
+	return Op{Name: OpBlame, Commit: commit, Path: treePath, NoIgnoreRevs: opts.NoIgnoreRevs, MaxSize: opts.MaxSize, From: opts.From, To: opts.To}
+}
+
+// BlameOptions are the options of an OpBlame.
+func (op Op) BlameOptions() git.BlameOptions {
+	return git.BlameOptions{NoIgnoreRevs: op.NoIgnoreRevs, MaxSize: op.MaxSize, From: op.From, To: op.To}
 }
 
 // MaxObjects is how many object IDs one operation checks at most.
@@ -172,6 +187,18 @@ func (op Op) encode() string {
 	if op.Prefix {
 		v.Set("prefix", "1")
 	}
+	if op.NoIgnoreRevs {
+		v.Set("noignorerevs", "1")
+	}
+	if op.MaxSize != 0 {
+		v.Set("maxsize", strconv.FormatInt(op.MaxSize, 10))
+	}
+	if op.From != 0 {
+		v.Set("from", strconv.Itoa(op.From))
+	}
+	if op.To != 0 {
+		v.Set("to", strconv.Itoa(op.To))
+	}
 	return v.Encode()
 }
 
@@ -194,7 +221,8 @@ var (
 
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
-	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree || (op.Files || op.Sorted) && op.Name != OpTree {
+	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree && op.Name != OpBlame || (op.Files || op.Sorted) && op.Name != OpTree ||
+		(op.NoIgnoreRevs || op.MaxSize != 0 || op.From != 0 || op.To != 0) && op.Name != OpBlame {
 		return false
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree || op.Light && (op.Name != OpView || op.Full || op.Detail) ||
@@ -240,6 +268,9 @@ func (op Op) Valid() bool {
 	case OpRawDiff:
 		return commitID.MatchString(op.Commit) && (op.Type == string(git.RawDiffNormal) || op.Type == string(git.RawDiffPatch)) &&
 			op.Base == "" && op.Pull == 0 && op.Format == "" && !op.Prefix
+	case OpBlame:
+		return commitID.MatchString(op.Commit) && validPath(op.Path) && op.MaxSize > 0 && op.From >= 0 && op.To >= 0 && (op.From > 0 || op.To == 0) &&
+			op.Base == "" && op.Pull == 0 && op.Format == "" && op.Type == "" && !op.Prefix
 	case OpPullDiff:
 		return commitID.MatchString(op.Base) && op.Pull > 0 && (op.Type == "diff" || op.Type == "binary" || op.Type == "patch") &&
 			op.Commit == "" && op.Format == "" && !op.Prefix
@@ -258,16 +289,19 @@ func decodeOp(encoded string) (Op, error) {
 		}
 	}
 	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Light: v.Get("light") == "1", Count: v.Get("count") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
-	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold} {
+	op.NoIgnoreRevs = v.Get("noignorerevs") == "1"
+	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold, "from": &op.From, "to": &op.To} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
 				return Op{}, err
 			}
 		}
 	}
-	if p := v.Get("pull"); p != "" {
-		if op.Pull, err = strconv.ParseInt(p, 10, 64); err != nil {
-			return Op{}, err
+	for k, n := range map[string]*int64{"pull": &op.Pull, "maxsize": &op.MaxSize} {
+		if s := v.Get(k); s != "" {
+			if *n, err = strconv.ParseInt(s, 10, 64); err != nil {
+				return Op{}, err
+			}
 		}
 	}
 	if !op.Valid() || op.encode() != encoded {
@@ -540,6 +574,8 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.WriteObjects(op.Paths, w)
 	case OpLockables:
 		return repo.WriteLockables(op.Commit, op.Paths, w)
+	case OpBlame:
+		return repo.WriteBlame(ctx, op.Commit, op.Path, op.BlameOptions(), w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}

@@ -110,7 +110,6 @@ routers/api/v1/repo.EditBranchProtection	2	#816
 routers/api/v1/repo.EditGitHook	1	#816
 routers/api/v1/repo.GetAllCommits	9	#812
 routers/api/v1/repo.GetAnnotatedTag	2	#812
-routers/api/v1/repo.GetBlame	4	#813
 routers/api/v1/repo.GetBranch	2	#812
 routers/api/v1/repo.GetCommitAncestry	1	#812
 routers/api/v1/repo.GetFileContentsBatch	1	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
@@ -128,7 +127,6 @@ routers/api/v1/repo.MergePull	1	#801
 routers/api/v1/repo.RemoveNote	1	#817
 routers/api/v1/repo.SetNote	1	#817
 routers/api/v1/repo.SubmitPullReview	1	#814
-routers/api/v1/repo.countLines	1	#812
 routers/api/v1/repo.findEntryForFile	2	#818	a wiki page by name
 routers/api/v1/repo.findWikiRepoCommit	2	#818
 routers/api/v1/repo.getCommit	1	#812
@@ -187,7 +185,6 @@ routers/web/repo.PrepareMergedViewPullInfo	2	#814
 routers/web/repo.PrepareViewPullInfo	13	#814
 routers/web/repo.RawDiff	1	#813
 routers/web/repo.RawDiff[fallback]	1	#804
-routers/web/repo.RefBlame	3	#813
 routers/web/repo.RenderNewCodeCommentForm	1	#814
 routers/web/repo.Search	1	#815
 routers/web/repo.SearchCommits	1	#812
@@ -209,9 +206,7 @@ routers/web/repo.getBranchesAndTagsForRepo	2	#812
 routers/web/repo.getExcerptLines	2	#813
 routers/web/repo.listWikiFolderPages	2	#818
 routers/web/repo.openWikiFolder	3	#818
-routers/web/repo.performBlame	3	#813
 routers/web/repo.prepareGitCmdWithAllowedService	2	#804	git over HTTP of a repository without a ready pod
-routers/web/repo.processBlameParts	1	#813
 routers/web/repo.readBlobPrefix	1	#818	pages of a wiki kept in a folder
 routers/web/repo.recordSnippetPush	3	#818
 routers/web/repo.removeCommitNotes	1	#817
@@ -587,7 +582,6 @@ services/repository/files.TemporaryUploadRepository.RefreshIndex	2	#817
 services/repository/files.TemporaryUploadRepository.RemoveFilesFromIndex	3	#817
 services/repository/files.TemporaryUploadRepository.SetDefaultIndex	2	#817
 services/repository/files.TemporaryUploadRepository.WriteTree	2	#817
-services/repository/files.TryGetContentLanguage	1	#813	the language of a blamed file
 services/repository/files.VerifyBranchProtection	2	#817
 services/repository/files.copyUploadedLFSFilesIntoRepository	1	#817
 services/repository/files.handleCheckErrors	3	#817
@@ -596,7 +590,7 @@ services/repository/files.localRepo	1	#804	opens the repository for a caller wit
 services/repository/files.objectID	1	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 services/repository/files.openContents	4	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 services/repository/files.openView	1	#804	a folder or file of a repository without a ready pod, or whose pod failed midway
-services/repository/files.startFileOp[fallback]	7	#804
+services/repository/files.startFileOp[fallback]	8	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
 services/repository/gitgraph.Graph.LoadAndProcessCommits	1	#812
 services/secretpurge.Purge	1	#803

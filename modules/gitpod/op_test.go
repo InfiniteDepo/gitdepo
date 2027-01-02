@@ -58,6 +58,9 @@ func TestOpValid(t *testing.T) {
 		{Name: OpLockables, Commit: sha, Paths: []string{"a/b.bin", "--output=x", "a&paths=b"}},
 		{Name: OpPaths, Commit: sha, Paths: []string{".github/FUNDING.yml", "--output=x", "", "a&paths=b", ""}, Exts: []string{".md", ".yaml"}, Fold: 1, Skip: 3, Limit: 8 << 20},
 		PathsOp(sha, git.PathQuery{Groups: [][]string{{"a", "b"}, {"c"}}, Exts: []string{".md"}, Limit: 5}, 0),
+		BlameOp(sha, "a/--output=x", git.BlameOptions{MaxSize: 8 << 20}),
+		BlameOp(sha, "a", git.BlameOptions{NoIgnoreRevs: true, MaxSize: 1, From: 3, To: 1002}),
+		BlameOp(sha, "a", git.BlameOptions{NoIgnoreRevs: true, MaxSize: 1, From: 1}), // only what the path is
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -161,12 +164,28 @@ func TestOpValid(t *testing.T) {
 		{Name: OpFile, Commit: sha, Path: "a", Fold: 1},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Fold: -1},
 		{Name: OpPaths, Commit: sha, Paths: []string{"a", ""}, Fold: 3},
+		BlameOp(sha, "a", git.BlameOptions{}),                            // no size limit
+		BlameOp(sha, "a", git.BlameOptions{MaxSize: -1}),                 // the same
+		BlameOp(sha, "", git.BlameOptions{MaxSize: 1}),                   // no path
+		BlameOp(sha, "../a", git.BlameOptions{MaxSize: 1}),               // no path of a tree
+		BlameOp("main", "a", git.BlameOptions{MaxSize: 1}),               // no commit ID
+		BlameOp("-L1,2", "a", git.BlameOptions{MaxSize: 1}),              // the same
+		BlameOp(sha, "a", git.BlameOptions{MaxSize: 1, From: -1}),        // no line
+		BlameOp(sha, "a", git.BlameOptions{MaxSize: 1, From: 1, To: -1}), // the same
+		BlameOp(sha, "a", git.BlameOptions{MaxSize: 1, To: 5}),           // an end without a start
+		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Full: true},  // no argument of another operation
+		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Lang: "en"},  // the same
+		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Limit: 1},    // the same
+		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Paths: []string{"a", ""}},
+		{Name: OpFile, Commit: sha, Path: "a", NoIgnoreRevs: true}, // no argument of blame elsewhere
+		{Name: OpView, Commit: sha, MaxSize: 1},
+		{Name: OpTree, Commit: sha, Limit: 1, From: 1, To: 2},
 	} {
 		assert.False(t, op.Valid(), "%+v", op)
 		_, err := decodeOp(op.encode())
 		require.Error(t, err, "%+v", op)
 	}
-	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff", "op=tree&commit=aaaa&limit=01", "op=tree&commit=aaaa&limit=1&skip=x", "commit=aaaa&op=paths&paths=a&paths=&paths=", "commit=aaaa&op=paths&paths=a", "commit=aaaa&fold=1&fold=1&op=paths&paths=a&paths=", "commit=aaaa&fold=01&op=paths&paths=a&paths="} {
+	for _, encoded := range []string{"op=bundle&commit=aaaa&commit=bbbb", "op=bundle&commit=aaaa&extra=1", "op=bundle&commit=aaaa", "op=pull-diff&base=aaaa&pull=01&type=diff", "op=tree&commit=aaaa&limit=01", "op=tree&commit=aaaa&limit=1&skip=x", "commit=aaaa&op=paths&paths=a&paths=&paths=", "commit=aaaa&op=paths&paths=a", "commit=aaaa&fold=1&fold=1&op=paths&paths=a&paths=", "commit=aaaa&fold=01&op=paths&paths=a&paths=", "commit=aaaa&maxsize=1&op=blame&path=a&to=01&from=1", "commit=aaaa&maxsize=x&op=blame&path=a", "commit=aaaa&maxsize=1&noignorerevs=true&op=blame&path=a"} {
 		_, err := decodeOp(encoded)
 		require.Error(t, err, encoded)
 	}
@@ -267,6 +286,8 @@ func TestOpenSameOutput(t *testing.T) {
 		{Name: OpBlob, Commit: "5626abf0f72e58d7a153368ba57db4c673c0e171", Detail: true},
 		{Name: OpTree, Commit: second, Limit: 10},
 		{Name: OpTree, Commit: second, Full: true, Skip: 1, Limit: 1},
+		BlameOp(second, "a.txt", git.BlameOptions{MaxSize: 1 << 20}),
+		BlameOp(second, "a.txt", git.BlameOptions{NoIgnoreRevs: true, MaxSize: 1 << 20, From: 1, To: 1000}),
 	} {
 		var want bytes.Buffer
 		require.NoError(t, runOp(t.Context(), gitRepo, op, &want))
@@ -346,6 +367,31 @@ func TestOpenTruncated(t *testing.T) {
 	got, err := io.ReadAll(rc)
 	require.ErrorContains(t, err, "git failed")
 	assert.Equal(t, "partial", string(got))
+
+	t.Run("a blame", func(t *testing.T) {
+		dir, _, second := newOpRepo(t)
+		gitRepo, err := git.OpenRepository(t.Context(), dir)
+		require.NoError(t, err)
+		defer gitRepo.Close()
+		op := BlameOp(second, "a.txt", git.BlameOptions{MaxSize: 1 << 20})
+		var whole bytes.Buffer
+		require.NoError(t, runOp(t.Context(), gitRepo, op, &whole))
+		for _, cut := range []int{0, 1, whole.Len() / 2, whole.Len() - 1, whole.Len()} {
+			pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Trailer", errorTrailer)
+				_, _ = w.Write(whole.Bytes()[:cut])
+				w.Header().Set(errorTrailer, "git failed")
+			}))
+			restore := test.MockVariableValue(&Address, func(string) string { return pod.URL })
+			rc, err := Open(t.Context(), "p-1", "10.git", op)
+			require.NoError(t, err)
+			_, err = git.ReadBlame(gitRepo, rc)
+			rc.Close()
+			require.Error(t, err, "cut after %d of %d bytes", cut, whole.Len())
+			restore()
+			pod.Close()
+		}
+	})
 }
 
 // Before any output, only a 404 is the operation's own answer (a missing commit); a refused token, a busy pod and a

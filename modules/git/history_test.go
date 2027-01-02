@@ -180,7 +180,10 @@ func TestHistoryQueries(t *testing.T) {
 	})
 
 	t.Run("blame", func(t *testing.T) {
-		lines, commits, err := BlameLines(t.Context(), repo.Path, main, "blame.txt", 2, 4)
+		b, err := repo.GetBlame(t.Context(), main, "blame.txt", BlameOptions{NoIgnoreRevs: true, MaxSize: 1 << 20, From: 2, To: 4})
+		require.NoError(t, err)
+		assert.Equal(t, 5, b.TotalLines)
+		lines, commits, err := b.Lines()
 		require.NoError(t, err)
 		assert.Equal(t, []BlameLine{
 			{SHA: ids[1], Line: 2, Content: "two"},
@@ -200,8 +203,9 @@ func TestHistoryQueries(t *testing.T) {
 		assert.Equal(t, ids[1499], commits[1].PreviousSHA)
 		assert.Equal(t, "blame.txt", commits[1].PreviousPath)
 
-		_, _, err = BlameLines(t.Context(), repo.Path, main, "blame.txt", 6, 7)
-		require.Error(t, err, "past the end")
+		b, err = repo.GetBlame(t.Context(), main, "blame.txt", BlameOptions{NoIgnoreRevs: true, MaxSize: 1 << 20, From: 6, To: 7})
+		require.NoError(t, err)
+		assert.Nil(t, b.Porcelain, "past the end")
 	})
 }
 
