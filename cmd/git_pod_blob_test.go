@@ -223,6 +223,9 @@ func (b *blobPods) start(p *blobPod) {
 		"GITEA__REPOSITORY__STORAGE_SHARES_ROOT=" + filepath.Join(p.dir, "shares"),
 		"GITEA__GIT_PODS__MAIN_URL=" + b.mainURL + "/",
 		gitpod.ShareKeyEnv + "=" + key,
+		// git's keepalives (after 5 s) begin the answer of a push that is storing, and a push that then loses its ref
+		// update ends it cut short, which leaves the client waiting: tests that hold a push back would hang
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=receive.keepAlive", "GIT_CONFIG_VALUE_0=600",
 	}
 	require.NoError(b.t, p.cmd.Start())
 	require.Eventually(b.t, func() bool {
@@ -670,7 +673,7 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	commitFile(t, w, "one", "1")
 	pushed := make(chan string, 1)
 	go func() {
-		out, err := tryGit(w, "push", "-q", "origin", "HEAD:main") // -q: progress before git dies cuts the answer short
+		out, err := tryGit(w, "push", "-q", "origin", "HEAD:main")
 		pushed <- fmt.Sprintf("%v: %s", err, out)
 	}()
 	select {
@@ -678,6 +681,7 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	case <-time.After(time.Minute):
 		t.Fatal("pod 1 never uploaded the push's pack")
 	}
+	heldAt := time.Now()
 
 	b.only.Store(2)
 	commitFile(t, w2, "two", "2")
@@ -688,6 +692,7 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second, "the clone waits for no lock")
 	assert.Equal(t, runGit(t, w2, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
 
+	time.Sleep(time.Until(heldAt.Add(6 * time.Second))) // past git's default receive.keepAlive, which start raises
 	releaseOnce()
 	select {
 	case result := <-pushed:
