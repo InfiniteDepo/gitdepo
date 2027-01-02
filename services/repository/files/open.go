@@ -160,6 +160,27 @@ func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	return f, nil
 }
 
+// OpenBlob returns the blob whose ID is id as a file called name, git.ErrNotExist when the repository has no such
+// blob. The caller has checked permissions. For a repository on a routed share its Git pod reads it with one
+// operation; one that fails before the blob's size came makes the main instance read it.
+func OpenBlob(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, id, name string) (*File, error) {
+	op := gitpod.Op{Name: gitpod.OpBlob, Commit: id, Detail: true}
+	for _, inPod := range []bool{true, false} {
+		body := startFileOp(ctx, repo, gitRepo, op, inPod)
+		f := &File{Name: name, body: body}
+		_, err := fmt.Fscanf(body.r, "%s %d\n", &f.ID, &f.Size)
+		if err == nil {
+			return f, nil
+		}
+		_ = body.Close()
+		if git.IsErrNotExist(err) || !inPod || ctx.Err() != nil || !gitpod.Routed(repo.StorageShare) || !op.Valid() {
+			return nil, err
+		}
+		log.Error("The blob %s of %-v is read here, its Git pod failed: %v", id, repo, err)
+	}
+	return nil, nil // not reached
+}
+
 // maxCachedPreview is the size up to which the file of a preview is kept in the cache, with its content.
 const maxCachedPreview = 32 << 10
 

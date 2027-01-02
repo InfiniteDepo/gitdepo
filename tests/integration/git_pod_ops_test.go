@@ -74,6 +74,7 @@ func TestGitPodOps(t *testing.T) {
 		var mu sync.Mutex
 		var ops []string
 		handler := gitpod.Handler(share)
+		inPod := func(serve func()) { serve() } // replaced to give the pod a repository the main instance doesn't have
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/op" {
 				v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
@@ -81,7 +82,7 @@ func TestGitPodOps(t *testing.T) {
 				ops = append(ops, v.Get("op")+" "+v.Get("format")+v.Get("type"))
 				mu.Unlock()
 			}
-			handler.ServeHTTP(w, r)
+			inPod(func() { handler.ServeHTTP(w, r) })
 		}))
 		defer pod.Close()
 		defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
@@ -1495,6 +1496,59 @@ func TestGitPodOps(t *testing.T) {
 			assert.Contains(t, get(webRepo+"/issues/new/choose"), "Added later")
 			assert.Empty(t, kube.scaled(), "not woken")
 			assert.Empty(t, takeOps(), "read in the main instance")
+		})
+
+		t.Run("file pages without the repository on the main instance", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/tags", &api.CreateTagOption{TagName: "v1/final", Target: "main"}).AddTokenAuth(writeToken), http.StatusCreated)
+			head, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			var readme api.ContentsResponse
+			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", apiRepo+"/contents/README.md").AddTokenAuth(token), http.StatusOK), &readme)
+
+			pages := []string{
+				webRepo, webRepo + "/src/branch/main", webRepo + "/src/branch/main/dir", webRepo + "/src/branch/main/README.md",
+				webRepo + "/src/tag/v1/final/README.md", webRepo + "/src/commit/" + head + "/README.md",
+				webRepo + "/raw/branch/main/README.md", webRepo + "/raw/tag/v1/final/README.md", webRepo + "/raw/commit/" + head + "/README.md",
+				webRepo + "/media/branch/main/README.md", webRepo + "/raw/blob/" + readme.SHA, webRepo + "/media/blob/" + readme.SHA,
+				webRepo + "/render/branch/main/README.md", webRepo + "/tree-list/branch/main", webRepo + "/lastcommit/" + head + "/dir",
+			}
+			// what a page shows apart from what differs between two requests for it
+			perRequest := regexp.MustCompile(`(?s)<footer.*|csrf[^\n]*|data-(?:url|id|seconds)="[^"]*"`)
+			view := func(link string) string {
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+				return perRequest.ReplaceAllString(resp.Body.String(), "")
+			}
+			with := map[string]string{}
+			for _, link := range pages {
+				with[link] = view(link) // this also keeps the number of commits, which the main instance counts (#812)
+			}
+
+			// the pod has the repository only while it answers, the main instance never
+			away := repo.RepoPath() + ".pod"
+			require.NoError(t, os.Rename(repo.RepoPath(), away))
+			inPod = func(serve func()) {
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+				defer func() { require.NoError(t, os.Rename(repo.RepoPath(), away)) }()
+				serve()
+			}
+			defer func() {
+				inPod = func(serve func()) { serve() }
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+			}()
+			for _, fill := range []bool{true, false} {
+				if !fill {
+					require.NoError(t, cache.GetCache().Flush())
+				}
+				for _, link := range pages {
+					takeOps()
+					assert.Equal(t, with[link], view(link), "%s (filled cache: %v)", link, fill)
+					assert.LessOrEqual(t, len(takeOps()), 2, link) // the page, and the settings files once they are no longer kept
+				}
+			}
+
+			// what the database doesn't know is found in the repository: without it, there is no such page
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

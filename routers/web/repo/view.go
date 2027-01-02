@@ -726,6 +726,10 @@ func Home(ctx *context.Context) {
 	if setting.Other.EnableFeed {
 		isFeed, _, showFeedType := feed.GetFeedType(ctx.Params(":reponame"), ctx.Req)
 		if isFeed {
+			if err := ctx.Repo.OpenGitRepo(ctx); err != nil { // a feed reads the history (#812)
+				ctx.ServerError("OpenGitRepo", err)
+				return
+			}
 			if ctx.Link == fmt.Sprintf("%s.%s", ctx.Repo.RepoLink, showFeedType) {
 				feed.ShowRepoFeed(ctx, ctx.Repo.Repository, showFeedType)
 				return
@@ -962,6 +966,17 @@ func renderHomeCode(ctx *context.Context) {
 	}
 	defer view.Close()
 
+	if ctx.Repo.NoGitRepo && ctx.Repo.TreePath == "" && ctx.Repo.CommitsCount == 0 {
+		// the page runs without the repository, so its Git pod counted the commits with the view
+		if ctx.Repo.CommitsCount = view.Commits; ctx.Repo.CommitsCount == 0 { // a view read here, or kept from before views had the number
+			if ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount(ctx); err != nil {
+				ctx.ServerError("GetCommitsCount", err)
+				return
+			}
+		}
+		ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
+	}
+
 	checkOutdatedBranch(ctx)
 
 	if ctx.Repo.TreePath == "" {
@@ -1124,6 +1139,10 @@ PostRecentBranchCheck:
 func checkOutdatedBranch(ctx *context.Context) {
 	if !(ctx.Repo.IsAdmin() || ctx.Repo.IsOwner()) {
 		return
+	}
+
+	if ctx.Repo.GitRepo == nil {
+		return // the page took the branch's commit from the database, so there is nothing to compare
 	}
 
 	// get the head commit of the branch since ctx.Repo.CommitID is not always the head commit of `ctx.Repo.BranchName`

@@ -41,6 +41,7 @@ type View struct {
 	URL      string        // of a submodule
 	File     *ViewFileInfo // of a file
 	Self     *ViewEntry    // of a detailed view: the entry of the path itself, with the last commit that changed it
+	Commits  int64         // of the root as WriteView writes it: how many commits the history of the commit has, 0 when not counted
 	// Raw has the commits by ID, as git stores them: the one of Latest whole, of those of the entries what a list
 	// shows (the committer with the date and the first line of the message). Set by WriteView for ReadView.
 	Raw map[string][]byte
@@ -314,6 +315,11 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 	view, err := repo.GetView(ctx, commitID, treePath, full, detailed, light)
 	if err != nil {
 		return err
+	}
+	if treePath == "" && !detailed && !light { // the home page shows the number, and its reader may have no repository to count in
+		if view.Commits, err = CommitsCount(ctx, CommitsCountOptions{RepoPath: repo.Path, Revision: []string{commitID}}); err != nil {
+			return err
+		}
 	}
 	if len(view.commits) > 0 {
 		view.Raw = make(map[string][]byte, len(view.commits))
