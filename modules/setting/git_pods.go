@@ -20,6 +20,10 @@ const (
 	GitPodSharePersonal  = "personal"
 )
 
+// GitPodMinIdleTimeout is the shortest idle time of a share (IDLE_TIMEOUT, PERSONAL_IDLE_TIMEOUT, a project's own):
+// git requests in flight record their activity about once a minute.
+const GitPodMinIdleTimeout = 10 * time.Minute
+
 // GitPods is the [git_pods] section: Git pods on Kubernetes (docs/git-pods.md). With ENABLED, the main instances run
 // git over HTTP for repositories on a share of one of SHARE_KINDS (project shares by default) in that share's Git
 // pods, and one of them (the leader) keeps a PVC, a Deployment and a Service per such share in NAMESPACE.
@@ -145,8 +149,8 @@ func loadGitPodsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[git_pods] PORT must be a port and RECONCILE_INTERVAL at least 1s")
 	case len(GitPods.ShareKinds) == 0:
 		return errors.New("[git_pods] SHARE_KINDS must name at least one kind of share")
-	case GitPods.IdleTimeout != 0 && GitPods.IdleTimeout < 10*time.Minute,
-		GitPods.PersonalIdleTimeout != 0 && GitPods.PersonalIdleTimeout < 10*time.Minute:
+	case GitPods.IdleTimeout != 0 && GitPods.IdleTimeout < GitPodMinIdleTimeout,
+		GitPods.PersonalIdleTimeout != 0 && GitPods.PersonalIdleTimeout < GitPodMinIdleTimeout:
 		// git requests in flight touch their share about once a minute: the idle timeout must be well above that
 		return errors.New("[git_pods] IDLE_TIMEOUT and PERSONAL_IDLE_TIMEOUT must be 0 (never) or at least 10m")
 	case GitPods.WakeTimeout < time.Second || GitPods.WakeTimeout > 10*time.Minute:

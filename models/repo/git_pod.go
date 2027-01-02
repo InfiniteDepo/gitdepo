@@ -7,9 +7,12 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"time"
 
 	"forgejo.org/models/db"
+	"forgejo.org/modules/setting"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 
 	"xorm.io/builder"
 )
@@ -177,17 +180,12 @@ func ShareOwnerID(share string) int64 {
 	return id
 }
 
-// GitPodWarmProjects returns the IDs of the projects whose Git pods are kept running when idle.
-func GitPodWarmProjects(ctx context.Context) (map[int64]bool, error) {
-	var ids []int64
-	if err := db.GetEngine(ctx).Table("repo_group").Where(builder.Eq{"git_pod_warm": true}).Cols("id").Find(&ids); err != nil {
-		return nil, err
-	}
-	warm := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		warm[id] = true
-	}
-	return warm, nil
+// GitPodProjects returns the projects with Git pod settings of their own (pinned or an idle time), by ID, with only
+// those settings loaded.
+func GitPodProjects(ctx context.Context) (map[int64]*RepoGroup, error) {
+	projects := map[int64]*RepoGroup{}
+	return projects, db.GetEngine(ctx).Where(builder.Eq{"git_pod_warm": true}.Or(builder.Neq{"git_pod_idle_timeout": 0})).
+		Cols("id", "git_pod_warm", "git_pod_idle_timeout").Find(&projects)
 }
 
 // SetRepoGroupGitPodWarm keeps (or no longer keeps) the Git pods of the project's shares running when idle, and
@@ -205,5 +203,31 @@ func SetRepoGroupGitPodWarm(ctx context.Context, group *RepoGroup, warm bool) er
 			action = "admin.git_pod.pinned"
 		}
 		return RecordProject(ctx, action, group, map[string]any{"name": group.Name, "share": group.StorageShare()})
+	})
+}
+
+// SetRepoGroupGitPodIdleTimeout sets how long the project's shares may go without git traffic before their Git pods
+// are scaled to zero (0: the site's IDLE_TIMEOUT; else at least setting.GitPodMinIdleTimeout), and records it; an
+// unchanged value records nothing.
+func SetRepoGroupGitPodIdleTimeout(ctx context.Context, group *RepoGroup, idle time.Duration) error {
+	if idle != 0 && idle < setting.GitPodMinIdleTimeout {
+		return util.NewInvalidArgumentErrorf("idle time below %s", setting.GitPodMinIdleTimeout)
+	}
+	secs := int64(idle / time.Second)
+	return db.WithTx(ctx, func(ctx context.Context) error {
+		var before int64
+		if _, err := db.GetEngine(ctx).Table("repo_group").Where(builder.Eq{"id": group.ID}).Cols("git_pod_idle_timeout").Get(&before); err != nil {
+			return err
+		}
+		n, err := db.GetEngine(ctx).ID(group.ID).Where(builder.Neq{"git_pod_idle_timeout": secs}).Cols("git_pod_idle_timeout").NoAutoTime().
+			Update(&RepoGroup{GitPodIdleTimeout: secs})
+		if err != nil || n == 0 {
+			return err
+		}
+		group.GitPodIdleTimeout = secs
+		return RecordProject(ctx, "admin.git_pod.idle_timeout_changed", group, map[string]any{
+			"name": group.Name, "share": group.StorageShare(),
+			"before": map[string]any{"idle_timeout": before}, "after": map[string]any{"idle_timeout": secs},
+		})
 	})
 }

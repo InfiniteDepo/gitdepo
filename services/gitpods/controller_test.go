@@ -562,7 +562,9 @@ func TestReconcileWarmProjectsError(t *testing.T) {
 	require.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
 	require.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
 
-	t.Cleanup(test.MockVariableValue(&warmProjects, func(context.Context) (map[int64]bool, error) { return nil, errors.New("database gone") }))
+	t.Cleanup(test.MockVariableValue(&gitPodProjects, func(context.Context) (map[int64]*repo_model.RepoGroup, error) {
+		return nil, errors.New("database gone")
+	}))
 	require.ErrorContains(t, Reconcile(ctx, kube), "database gone")
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(HPAs))
 	assert.Equal(t, []string{"gitdepo-git-p-1"}, kube.names(PDBs))
