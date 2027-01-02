@@ -199,7 +199,7 @@ func GetAllCommits(ctx *context.APIContext) {
 		switch {
 		case path != "":
 			if baseCommit, err = gitRepo.GetCommit(refs[0]); err != nil {
-				ctx.Error(http.StatusInternalServerError, "FileCommitsCount", err)
+				ctx.NotFoundOrServerError("GetCommit", git.IsErrNotExist, err)
 				return
 			}
 		case sha == "":
@@ -219,7 +219,8 @@ func GetAllCommits(ctx *context.APIContext) {
 			}
 		}
 		ids[0] = baseCommit.ID.String()
-		if not != "" {
+		// a full ID goes to git as it is, as it always did: git leaves one that is no commit's out of nothing
+		if ids[1] = not; not != "" && !git.ObjectFormatFromName(ctx.Repo().Repository.ObjectFormatName).IsValid(not) {
 			notCommit, err := gitRepo.GetCommit(not)
 			if err != nil {
 				if path != "" {
@@ -239,11 +240,7 @@ func GetAllCommits(ctx *context.APIContext) {
 		Stat: toCommitOpts.Stat, Files: toCommitOpts.Files,
 	})
 	if err != nil {
-		if path == "" { // not found: a full commit ID that no commit has
-			ctx.NotFoundOrServerError("GetCommit", git.IsErrNotExist, err)
-		} else {
-			ctx.Error(http.StatusInternalServerError, "CommitList", err)
-		}
+		ctx.NotFoundOrServerError("CommitList", git.IsErrNotExist, err) // not found: a full ID that no commit has
 		return
 	}
 	commitsCountTotal, commits := list.Total, list.Commits()

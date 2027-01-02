@@ -1071,6 +1071,10 @@ func TestGitPodOps(t *testing.T) {
 			for i := range 1200 {
 				pasted += fmt.Sprintf("%d request 17000%05d took 1234567 ms\n", i, i)
 			}
+			secondWord := second[:9] // with a letter: a word of digits only waits behind the numbers of the log
+			for n := 10; !strings.ContainsAny(secondWord, "abcdef"); n++ {
+				secondWord = second[:n]
+			}
 			links := map[string]struct {
 				shows      []string
 				cold, warm []string
@@ -1078,7 +1082,7 @@ func TestGitPodOps(t *testing.T) {
 				// code is never linked, so nothing in it is asked for
 				"markup:```\n" + pasted + "```\n\nbroken since " + first + " and `" + second + "`": {[]string{"/commit/" + first + `"`}, []string{"objects "}, []string{}},
 				// more numbers than a question looks up: full IDs and words with a letter come before them
-				"markup:" + pasted + "\nbroken since " + first + " or " + second[:9]: {[]string{"/commit/" + first + `"`, "/commit/" + second[:9] + `"`}, []string{"objects "}, []string{"objects "}}, // the next request asks for more of the numbers
+				"markup:" + pasted + "\nbroken since " + first + " or " + secondWord: {[]string{"/commit/" + first + `"`, "/commit/" + secondWord + `"`}, []string{"objects "}, []string{"objects "}}, // the next request asks for more of the numbers
 				issueLink:                        {[]string{"/commit/" + first + `"`, "/commit/" + second[:8] + `"`, "/commit/" + first[:7] + `"`}, []string{"objects "}, []string{}},
 				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"commits "}, []string{"commits "}}, // listed with what its messages name
 				"markup:" + first[:9] + " or " + missing + " twice " + first[:9]: {[]string{"/commit/" + first[:9] + `"`}, []string{"objects "}, []string{}},
@@ -2119,6 +2123,10 @@ func TestGitPodOps(t *testing.T) {
 				web("branch/nope", ""): 0, web("tag/nope", ""): 0, apiCommits("sha=nope"): 0, apiCommits("sha=nope&path=c.txt"): 0,
 				apiCommits("sha=hist&not=nope"): 0, apiCommits("sha=hist&path=c.txt&follow=true&not=main"): 0, apiCommits("sha=nope&path=c.txt&follow=true"): 0,
 				apiCommits("sha=" + tree): 1, apiCommits("sha=" + blob): 1,
+				// the ID of a tree or a blob: no commit with a path, left out of nothing as `not`
+				apiCommits("sha=" + tree + "&path=c.txt"): 1, apiCommits("sha=" + blob + "&path=c.txt"): 1,
+				apiCommits("sha=hist&not=" + tree): 1, apiCommits("sha=hist&not=" + blob): 1, apiCommits("sha=hist&path=c.txt&not=" + tree): 1,
+				apiCommits("sha=hist&not=" + strings.Repeat("1", 40)): 1,
 				// what no operation takes is listed here: a path that isn't clean, a page of more than 1000 commits
 				// and a path with pathspec magic; one with a wildcard is a pathspec as before
 				apiCommits("sha=hist&path=dir/"): 0, web("branch/hist", "?limit=1001"): 0, apiCommits("sha=hist&path=:(glob)**/b.txt"): 0,
@@ -2236,6 +2244,10 @@ func TestGitPodOps(t *testing.T) {
 				apiCommits("sha=hist&path=c.txt&follow=true"):                    `"message":"first: add files as in`,
 				apiCommits("sha=hist&not=" + h4):                                 "200 3 ",
 				apiCommits("sha=hist&path=none"):                                 "404",
+				apiCommits("sha=" + tree + "&path=c.txt"):                        "404",
+				apiCommits("sha=" + blob + "&path=c.txt"):                        "404",
+				apiCommits("sha=hist&not=" + tree):                               "200 7 ",
+				apiCommits("sha=hist&not=" + blob):                               "200 7 ",
 				apiCommits("sha=" + strings.Repeat("1", 40)):                     "404 null",
 				apiCommits("sha=hist"):                                           `{"filename":"dir/b.txt","status":"modified"}`,
 				apiCommits("sha=hist&stat=false&files=false&verification=false"): `"files":null`,
