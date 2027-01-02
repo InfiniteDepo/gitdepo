@@ -112,6 +112,10 @@ forgejo.org/modules/git
 	openRepositoryWithDefaultContext
 	ToEntryMode
 
+forgejo.org/modules/gitblob
+	ContainerName
+	Create
+
 forgejo.org/modules/gitrepo
 	GetWikiDefaultBranch
 
