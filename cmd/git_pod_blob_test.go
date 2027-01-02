@@ -436,6 +436,7 @@ func TestBlobPodsConcurrentPushes(t *testing.T) {
 
 	var stored, retries atomic.Int64
 	var wg sync.WaitGroup
+	defer wg.Wait() // also when the test stops early: an agent's assert must not outlive it
 	for i := range agents {
 		dir := b.clone(remote)
 		wg.Go(func() { assert.NoError(t, agent(dir, i, rounds, &stored, &retries)) })
