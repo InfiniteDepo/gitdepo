@@ -27,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	"forgejo.org/modules/gitblob"
 	"forgejo.org/modules/private"
 	"forgejo.org/modules/repostorage"
 	"forgejo.org/modules/setting"
@@ -279,19 +280,141 @@ func Run(ctx context.Context, share, folder, service string, advertise bool, env
 	if advertise {
 		q.Set("advertise", "1")
 	}
+	// a push to blob storage can fail after git's keepalives began the answer: then it is ended here (pushAnswer.end)
+	var head *pushRequest
+	var answer *pushAnswer
+	if BlobContainer != nil && service == "receive-pack" && !advertise && stdin != nil {
+		head, answer = &pushRequest{r: stdin}, &pushAnswer{w: stdout}
+		stdin, stdout = head, answer
+	}
 	resp, err := post(ctx, share, "/git", service, q, env, stdin)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if _, err := io.Copy(stdout, resp.Body); err != nil {
-		return err
-	}
+	_, err = io.Copy(stdout, resp.Body)
 	// the pod sends the result of git after the output, as a trailer
-	if e := resp.Trailer.Get(errorTrailer); e != "" {
-		return fmt.Errorf("git %s in pod %s: %s", service, share, e)
+	e := resp.Trailer.Get(errorTrailer)
+	if err == nil && e != "" {
+		err = fmt.Errorf("git %s in pod %s: %s", service, share, e)
 	}
-	return nil
+	if err != nil && answer != nil {
+		msg := "the push was interrupted and may not be stored: fetch, then push again"
+		if e == gitblob.ErrRefMoved.Error() {
+			msg = e
+		}
+		answer.end(head.sideband(), msg)
+	}
+	return err
+}
+
+// maxPktLine is the longest pkt-line of git's protocol, with its length.
+const maxPktLine = 65520
+
+// pushRequest passes a push's request on and keeps its first pkt-line: the first command, with the client's
+// capabilities.
+type pushRequest struct {
+	r  io.Reader
+	mu sync.Mutex // the transport reads the request while Run reads the answer
+	b  []byte
+}
+
+func (p *pushRequest) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.mu.Lock()
+	if k := min(n, maxPktLine-len(p.b)); k > 0 {
+		p.b = append(p.b, b[:k]...)
+	}
+	p.mu.Unlock()
+	return n, err
+}
+
+// sideband reports whether the client asked for git's side band: then receive-pack's whole answer is in it.
+func (p *pushRequest) sideband() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.b) < 4 {
+		return false
+	}
+	n, err := strconv.ParseUint(string(p.b[:4]), 16, 16)
+	if err != nil || n < 4 || int(n) > len(p.b) {
+		return false
+	}
+	_, caps, _ := strings.Cut(string(p.b[4:n]), "\x00")
+	for c := range strings.FieldsSeq(caps) {
+		if c == "side-band-64k" || c == "side-band" {
+			return true
+		}
+	}
+	return false
+}
+
+// pushAnswer passes git's answer to a push on and follows its pkt-lines. receive-pack ends a complete answer with a
+// flush; one that ends otherwise leaves the client waiting for the rest, until end ends it.
+type pushAnswer struct {
+	w      io.Writer
+	hdr    []byte // what came of the length of the packet being written
+	left   int    // bytes of the packet still to come after its length
+	band   bool   // the next of them is the packet's first: the band, in the side band
+	flush  bool   // the last packet was a flush
+	broken bool   // not pkt-lines
+}
+
+func (a *pushAnswer) Write(p []byte) (int, error) {
+	n, err := a.w.Write(p)
+	for b := p[:n]; len(b) > 0 && !a.broken; {
+		if a.left > 0 {
+			k := min(a.left, len(b))
+			a.left, a.band, b = a.left-k, false, b[k:]
+			continue
+		}
+		k := min(4-len(a.hdr), len(b))
+		a.hdr, b = append(a.hdr, b[:k]...), b[k:]
+		if len(a.hdr) < 4 {
+			break
+		}
+		l, err := strconv.ParseUint(string(a.hdr), 16, 16)
+		a.hdr = a.hdr[:0]
+		switch {
+		case err != nil || l == 3 || l > maxPktLine:
+			a.broken = true
+		case l < 4: // flush, delimiter, end of response
+			a.flush = l == 0
+		default:
+			a.flush, a.left, a.band = false, int(l)-4, true
+		}
+	}
+	return n, err
+}
+
+// end ends an answer that git cut short with msg for the client, as an error in the side band or an ERR line,
+// and a flush. A packet that git died in the middle of is filled up first, with a length that is no flush.
+func (a *pushAnswer) end(sideband bool, msg string) {
+	if a.broken || a.flush && a.left == 0 && len(a.hdr) == 0 {
+		return // complete: the client has git's report
+	}
+	var b []byte
+	if len(a.hdr) > 0 {
+		h := string(a.hdr) + strings.Repeat("0", 4-len(a.hdr))
+		if strings.Trim(string(a.hdr), "0") == "" {
+			h = string(a.hdr) + strings.Repeat("0", 3-len(a.hdr)) + "5"
+		}
+		l, err := strconv.ParseUint(h, 16, 16)
+		if err != nil {
+			return // not pkt-lines
+		}
+		b, a.left, a.band = append(b, h[len(a.hdr):]...), int(l)-4, true
+	}
+	if sideband && a.band && a.left > 0 {
+		b, a.left = append(b, 2), a.left-1 // progress
+	}
+	b = append(b, strings.Repeat(" ", a.left)...)
+	line := "ERR " + msg + "\n"
+	if sideband {
+		line = "\x03" + msg + "\n"
+	}
+	b = fmt.Appendf(b, "%04x%s0000", len(line)+4, line)
+	_, _ = a.w.Write(b)
 }
 
 // SSHServices are the git services StartSSH runs: what an SSH client may ask for (cmd/serv's git verbs).
