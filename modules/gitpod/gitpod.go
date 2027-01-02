@@ -355,6 +355,7 @@ type pushAnswer struct {
 	w      io.Writer
 	hdr    []byte // what came of the length of the packet being written
 	left   int    // bytes of the packet still to come after its length
+	band   bool   // the next of them is the packet's first: the band, in the side band
 	flush  bool   // the last packet was a flush
 	broken bool   // not pkt-lines
 }
@@ -364,7 +365,7 @@ func (a *pushAnswer) Write(p []byte) (int, error) {
 	for b := p[:n]; len(b) > 0 && !a.broken; {
 		if a.left > 0 {
 			k := min(a.left, len(b))
-			a.left, b = a.left-k, b[k:]
+			a.left, a.band, b = a.left-k, false, b[k:]
 			continue
 		}
 		k := min(4-len(a.hdr), len(b))
@@ -380,7 +381,7 @@ func (a *pushAnswer) Write(p []byte) (int, error) {
 		case l < 4: // flush, delimiter, end of response
 			a.flush = l == 0
 		default:
-			a.flush, a.left = false, int(l)-4
+			a.flush, a.left, a.band = false, int(l)-4, true
 		}
 	}
 	return n, err
@@ -398,11 +399,14 @@ func (a *pushAnswer) end(sideband bool, msg string) {
 		if strings.Trim(string(a.hdr), "0") == "" {
 			h = string(a.hdr) + strings.Repeat("0", 3-len(a.hdr)) + "5"
 		}
-		l, _ := strconv.ParseUint(h, 16, 16)
-		b, a.left = append(b, h[len(a.hdr):]...), int(l)-4
-		if sideband {
-			b, a.left = append(b, 2), a.left-1 // progress
+		l, err := strconv.ParseUint(h, 16, 16)
+		if err != nil {
+			return // not pkt-lines
 		}
+		b, a.left, a.band = append(b, h[len(a.hdr):]...), int(l)-4, true
+	}
+	if sideband && a.band && a.left > 0 {
+		b, a.left = append(b, 2), a.left-1 // progress
 	}
 	b = append(b, strings.Repeat(" ", a.left)...)
 	line := "ERR " + msg + "\n"
