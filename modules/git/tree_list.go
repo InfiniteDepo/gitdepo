@@ -16,6 +16,7 @@ import (
 // TreeList is a part of the entries of a tree, in git's order.
 type TreeList struct {
 	ID      string // of the tree
+	OfTree  bool   // the ID asked for is a tree's own, not a commit's
 	Total   int    // how many entries the tree has
 	Entries []TreeListEntry
 	Entry   *TreeListEntry // of a path that isn't a folder; then nothing else is set
@@ -55,7 +56,7 @@ func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly, d
 		treeID = tree.ID
 	}
 	if filesOnly {
-		list := &TreeList{ID: treeID.String()}
+		list := &TreeList{ID: treeID.String(), OfTree: treePath == "" && tree.ID.String() == id}
 		list.Entries, err = repo.filePaths(tree.ID.String(), max(skip, 0), max(limit, 0))
 		return list, err
 	}
@@ -72,7 +73,7 @@ func (repo *Repository) GetTreeList(id, treePath string, recursive, filesOnly, d
 		entries = slices.Clone(entries) // the tree keeps its own
 		entries.Sort()
 	}
-	list := &TreeList{ID: treeID.String(), Total: len(entries)}
+	list := &TreeList{ID: treeID.String(), OfTree: treePath == "" && tree.ID.String() == id, Total: len(entries)}
 	start := min(max(skip, 0), len(entries))
 	for _, e := range entries[start : start+min(max(limit, 0), len(entries)-start)] {
 		list.Entries = append(list.Entries, TreeListEntry{Path: e.Name(), Mode: e.Mode(), ID: e.ID.String(), Size: e.Size()})

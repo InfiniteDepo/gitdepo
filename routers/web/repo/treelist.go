@@ -23,7 +23,8 @@ func TreeList(ctx *context.Context) {
 	files := []string{}
 	for skip := 0; ; skip += treeListPage {
 		list, _, err := files_service.OpenTree(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, "", true, false, false, skip, treeListPage)
-		if git.IsErrNotExist(err) { // a full commit ID of a page without the repository, which no commit has
+		// a full commit ID of a page without the repository, which no commit has, or which is the ID of a tree
+		if git.IsErrNotExist(err) || err == nil && ctx.Repo.NoGitRepo && list.OfTree {
 			ctx.NotFound("OpenTree", err)
 			return
 		} else if err != nil {
