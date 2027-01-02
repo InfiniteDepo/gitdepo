@@ -205,6 +205,11 @@ func findCodeComments(ctx context.Context, opts FindCommentsOptions, issue *Issu
 		return nil, err
 	}
 
+	texts := make([]string, 0, len(readyComments)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, comment := range readyComments {
+		texts = append(texts, comment.Content)
+	}
+	markup.PrefetchCommitLinks(ctx, issue.RepoID, texts...)
 	for _, comment := range readyComments {
 		var err error
 		if comment.RenderedContent, err = markdown.RenderString(&markup.RenderContext{

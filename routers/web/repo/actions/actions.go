@@ -21,6 +21,7 @@ import (
 	"forgejo.org/modules/container"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/log"
+	"forgejo.org/modules/markup"
 	"forgejo.org/modules/optional"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/util"
@@ -250,6 +251,11 @@ func List(ctx *context.Context) {
 		log.Error("LoadIsRefDeleted", err)
 	}
 
+	titles := make([]string, 0, len(runs)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, run := range runs {
+		titles = append(titles, run.Title)
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, titles...)
 	ctx.Data["Runs"] = runs
 
 	ctx.Data["Repo"] = ctx.Repo

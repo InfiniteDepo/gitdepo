@@ -32,7 +32,6 @@ import (
 	"forgejo.org/services/context"
 	"forgejo.org/services/forms"
 	"forgejo.org/services/gitdiff"
-	markup_service "forgejo.org/services/markup"
 	repo_service "forgejo.org/services/repository"
 	"forgejo.org/services/repository/gitgraph"
 )
@@ -172,6 +171,11 @@ func Graph(ctx *context.Context) {
 		return
 	}
 
+	subjects := make([]string, 0, len(graph.Commits)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, c := range graph.Commits {
+		subjects = append(subjects, c.Subject)
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, subjects...)
 	ctx.Data["Graph"] = graph
 
 	gitRefs, err := ctx.Repo.GitRepo.GetRefs()
@@ -535,5 +539,5 @@ func prefetchCommitLinks(ctx *context.Context, commits ...*git.Commit) {
 			texts = append(texts, c.CommitMessage)
 		}
 	}
-	markup_service.PrefetchCommitLinks(ctx, ctx.Repo.Repository, texts...)
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, texts...)
 }

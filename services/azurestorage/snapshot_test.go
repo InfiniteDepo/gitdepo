@@ -5,6 +5,7 @@ package azurestorage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 	"forgejo.org/modules/timeutil"
+	"forgejo.org/modules/util"
 	"forgejo.org/services/projectsnapshot"
 	"forgejo.org/services/repobundle"
 	repo_service "forgejo.org/services/repository"
@@ -561,8 +563,14 @@ func TestProjectSnapshotRaces(t *testing.T) {
 		defer release()
 		taken := make(chan error, 1)
 		go func() {
-			_, err := projectsnapshot.Take(context.Background(), group, "manual")
-			taken <- err
+			// held() below probes the project's lock by taking it for a moment, and Take only tries that lock: a Take
+			// that lost to the probe starts again
+			for {
+				if _, err := projectsnapshot.Take(context.Background(), group, "manual"); !errors.Is(err, util.ErrAlreadyExist) {
+					taken <- err
+					return
+				}
+			}
 		}()
 		// Take holds the project's lock once it runs, and waits for the share's after it
 		require.Eventually(t, func() bool { return held(fmt.Sprintf("project_snapshot_%d", group.ID)) }, 10*time.Second, time.Millisecond)

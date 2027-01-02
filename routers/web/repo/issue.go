@@ -59,7 +59,6 @@ import (
 	"forgejo.org/services/convert"
 	"forgejo.org/services/forms"
 	issue_service "forgejo.org/services/issue"
-	markup_service "forgejo.org/services/markup"
 	"forgejo.org/services/mergeforward"
 	"forgejo.org/services/mergequeue"
 	pull_service "forgejo.org/services/pull"
@@ -1587,9 +1586,11 @@ func ViewIssue(ctx *context.Context) {
 	// one question for all texts of the page, so that rendering each of them asks nothing
 	texts := []string{issue.Title, issue.Content}
 	for _, c := range issue.Comments {
-		texts = append(texts, c.Content)
+		if c.Type == issues_model.CommentTypeComment || c.Type.HasContentSupport() { // the others hold data, not a text
+			texts = append(texts, c.Content)
+		}
 	}
-	markup_service.PrefetchCommitLinks(ctx, ctx.Repo.Repository, texts...)
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, texts...)
 	issue.RenderedContent, err = markdown.RenderString(&markup.RenderContext{
 		Links: markup.Links{
 			Base: ctx.Repo.RepoLink,
@@ -1759,6 +1760,7 @@ func ViewIssue(ctx *context.Context) {
 		return
 	}
 
+	var pushed []string // the messages of the commits the push comments list
 	for commentIdx, comment = range issue.Comments {
 		comment.Issue = issue
 		metas := ctx.Repo.Repository.ComposeMetas(ctx)
@@ -1905,6 +1907,11 @@ func ViewIssue(ctx *context.Context) {
 				ctx.ServerError("LoadPushCommits", err)
 				return
 			}
+			for _, commits := range [][]*git_model.SignCommitWithStatuses{comment.Commits, comment.AddedCommits, comment.RemovedCommits} {
+				for _, c := range commits {
+					pushed = append(pushed, c.CommitMessage)
+				}
+			}
 		} else if comment.Type == issues_model.CommentTypeAddTimeManual ||
 			comment.Type == issues_model.CommentTypeStopTracking ||
 			comment.Type == issues_model.CommentTypeDeleteTimeManual {
@@ -1930,6 +1937,7 @@ func ViewIssue(ctx *context.Context) {
 			latestCloseCommentID = comment.ID
 		}
 	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, pushed...)
 
 	ctx.Data["LatestCloseCommentID"] = latestCloseCommentID
 

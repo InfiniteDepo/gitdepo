@@ -7,8 +7,10 @@ package markup_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1599,4 +1601,37 @@ func TestRender_FilePreviewProject(t *testing.T) {
 	asked = nil
 	assert.NotContains(t, render("org3/a/b/c"), "file-preview-box")
 	assert.Empty(t, asked, "four segments never reach the helper")
+}
+
+// Only the words that can become a link are asked for: not those in code and links, and once for the text.
+func TestCommitLinkWords(t *testing.T) {
+	var asked [][]string
+	markup.Init(&markup.ProcessorHelper{RepoObjectsExist: func(ctx context.Context, repoID int64, ids []string) map[string]bool {
+		asked = append(asked, slices.Clone(ids))
+		return objectsExist(ctx, repoID, ids)
+	}})
+	defer markup.Init(&markup.ProcessorHelper{RepoObjectsExist: objectsExist})
+
+	sha := "65f1bf27bc3bf70f64657658635e66094edbcb4d"
+	var log strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&log, "%d request 1700000%03d took 12345678 ms\n", i, i)
+	}
+	text := "```\n" + log.String() + "```\n\n`1234567` and https://example.com/commit/abcdef0123 and [7654321](https://example.com/1111111)\n\n" +
+		"fixed in " + sha + ", not in 1234567890.\n"
+	render := func() string {
+		out, err := markdown.RenderString(&markup.RenderContext{Ctx: git.DefaultContext, Metas: localMetas, Links: markup.Links{Base: markup.TestRepoURL}}, text)
+		require.NoError(t, err)
+		return string(out)
+	}
+	out := render()
+	assert.Contains(t, out, "/commit/"+sha+`"`)
+	require.Len(t, asked, 1)
+	assert.ElementsMatch(t, []string{sha, "1234567890"}, slices.Compact(slices.Sorted(slices.Values(asked[0]))))
+
+	// a page that asks first for its texts as written leaves out code and URLs (the text of a link it can't tell)
+	asked = nil
+	markup.PrefetchCommitLinks(git.DefaultContext, 1, text, "also "+sha[:10])
+	require.Len(t, asked, 1)
+	assert.ElementsMatch(t, []string{sha, "1234567890", "7654321", sha[:10]}, asked[0])
 }
