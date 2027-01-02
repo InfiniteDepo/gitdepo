@@ -636,6 +636,9 @@ func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 						break
 					}
 				}
+				if pre != nil && tmp == pre.tmp { // git may change a push's refs one by one: the next ones find it in the copy
+					pre.added = pack{}
+				}
 			}
 			return nil
 		}

@@ -694,13 +694,17 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 
 	time.Sleep(time.Until(heldAt.Add(6 * time.Second))) // past git's default receive.keepAlive, which start raises
 	releaseOnce()
+	var result string
 	select {
-	case result := <-pushed:
+	case result = <-pushed:
 		assert.NotContains(t, result, "<nil>", "the push lost to pod 2's")
 	case <-time.After(2 * time.Minute):
 		t.Fatal("pod 1's push never ended")
 	}
-	assert.Contains(t, b.pods[0].logs(), gitblob.ErrRefMoved.Error())
+	// the clone moved the branch in pod 1's copy: some versions of git see that before they run the hook
+	if !strings.Contains(result, "cannot lock ref") {
+		assert.Contains(t, b.pods[0].logs(), gitblob.ErrRefMoved.Error())
+	}
 	runGit(t, w, "pull", "-q", "--rebase", "origin", "main")
 	runGit(t, w, "push", "-q", "origin", "HEAD:main")
 	for i := range b.pods {
@@ -743,6 +747,12 @@ func TestBlobPodsRefusedPush(t *testing.T) {
 	uploads = b.packs.Load()
 	runGit(t, w, "push", "-q", "origin", "HEAD:main")
 	assert.Equal(t, uploads+1, b.packs.Load(), "one pack per push")
+	// git may change the refs of one push one by one: they share the pack
+	commitFile(t, w, "three", "3")
+	runGit(t, w, "branch", "other", "HEAD~1")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main", "HEAD:refs/heads/three", "other")
+	assert.Equal(t, uploads+2, b.packs.Load(), "one pack for all refs of a push")
+	assert.NotContains(t, b.pods[0].logs(), "keep the pushed pack")
 	assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, b.clone(remote), "rev-parse", "HEAD"))
 	b.checkCopies()
 }

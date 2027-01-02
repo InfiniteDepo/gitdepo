@@ -93,6 +93,9 @@ a pod whose `emptyDir` outgrows its `sizeLimit`.
 - Changing the default branch (git runs no hook for it).
 - Merging small packs: each push adds one, so a busy repository gets slower until something repacks it, and nothing
   removes unused packs.
+- A push that takes longer than git's `receive.keepAlive` (5 seconds) to store and then loses to another pod's push is
+  refused, but its client can wait forever: the answer has begun and then ends cut short. This has to be solved before a
+  site uses blob storage.
 - A SAS must outlive the request that carries it: a long push needs one that is valid long enough.
 - Tests against Azure itself, and any measurement of speed.
 
