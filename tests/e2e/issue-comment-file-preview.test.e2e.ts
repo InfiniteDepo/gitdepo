@@ -4,6 +4,8 @@
 // @watch start
 // modules/markup/**
 // web_src/js/features/repo-unicode-escape.js
+// web_src/js/markup/filepreview.js
+// routers/web/misc/markup.go
 // @watch end
 
 import {expect} from '@playwright/test';
@@ -25,6 +27,26 @@ test('Escape button in file preview', async ({page}) => {
   await page.getByRole('button', {name: 'Create issue'}).click();
 
   await expect(page).toHaveURL(/\/user2\/repo1\/issues\/\d+$/);
+
+  // the page shows the link and a button; the code is asked for only on a click, once
+  let asked = 0;
+  page.on('request', (request) => {
+    if (request.url().includes('/-/file-preview')) asked++;
+  });
+  await expect(page.locator('.file-preview-box')).toHaveCount(0);
+  const show = page.getByRole('button', {name: 'Show code', exact: true});
+  await expect(show).toHaveAttribute('aria-expanded', 'false');
+  await show.focus();
+  await page.keyboard.press('Enter');
+  const box = page.locator('.file-preview-box');
+  await expect(box).toBeVisible();
+  const hide = page.getByRole('button', {name: 'Hide code', exact: true});
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await hide.click();
+  await expect(box).toBeHidden();
+  await page.getByRole('button', {name: 'Show code', exact: true}).click();
+  await expect(box).toBeVisible();
+  expect(asked).toBe(1);
 
   await expect(page.locator('table.file-preview.unicode-escaped')).toHaveCount(0);
   await expect(async () => {
