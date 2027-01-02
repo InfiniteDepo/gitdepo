@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
@@ -92,7 +93,8 @@ func ParseFileName(uri string) (ext string, tp git.ArchiveType, err error) {
 // NewRequest creates an archival request, based on the URI.  The
 // resulting ArchiveRequest is suitable for being passed to Await()
 // if it's determined that the request still needs to be satisfied.
-func NewRequest(ctx context.Context, repoID int64, repo *git.Repository, refName string, fileType git.ArchiveType) (*ArchiveRequest, error) {
+func NewRequest(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, refName string, fileType git.ArchiveType) (*ArchiveRequest, error) {
+	repoID := repo.ID
 	if fileType < git.ZIP || fileType > git.BUNDLE {
 		return nil, UnknownArchiveFormatError{RequestFormat: fileType.String()}
 	}
@@ -103,13 +105,27 @@ func NewRequest(ctx context.Context, repoID int64, repo *git.Repository, refName
 		Type:    fileType,
 	}
 
-	// Get corresponding commit.
-	commitID, err := repo.ConvertToGitID(r.refName)
-	if err != nil {
-		return nil, RepoRefNotFoundError{RefName: r.refName}
+	// Get corresponding commit: of a branch or a tag of a repository on a routed share that isn't open, from the
+	// database; else from the repository, which also tells whether a commit ID exists
+	if gitRepo == nil && gitpod.Routed(repo.StorageShare) {
+		if id, kind := git_model.RefCommitID(ctx, repo, r.refName); kind != git.ObjectCommit {
+			r.CommitID = id
+		}
 	}
-
-	r.CommitID = commitID.String()
+	if r.CommitID == "" {
+		if gitRepo == nil {
+			var err error
+			if gitRepo, err = gitrepo.OpenRepository(ctx, repo); err != nil {
+				return nil, err
+			}
+			defer gitRepo.Close()
+		}
+		commitID, err := gitRepo.ConvertToGitID(r.refName)
+		if err != nil {
+			return nil, RepoRefNotFoundError{RefName: r.refName}
+		}
+		r.CommitID = commitID.String()
+	}
 
 	release, err := repo_model.GetRelease(ctx, repoID, r.refName)
 	if err != nil {

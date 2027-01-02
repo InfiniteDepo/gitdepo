@@ -44,47 +44,47 @@ func TestArchive_Basic(t *testing.T) {
 	contexttest.LoadGitRepo(t, ctx)
 	defer ctx.Repo.GitRepo.Close()
 
-	bogusReq, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, git.ZIP)
+	bogusReq, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, git.ZIP)
 	require.NoError(t, err)
 	assert.NotNil(t, bogusReq)
 	assert.Equal(t, firstCommit+".zip", bogusReq.GetArchiveName())
 
 	// Check a series of bogus requests.
 	// Step 1, valid commit with a bad extension.
-	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, 100)
+	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, 100)
 	require.Error(t, err)
 	assert.Nil(t, bogusReq)
 
 	// Step 2, missing commit.
-	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "dbffff", git.ZIP)
+	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "dbffff", git.ZIP)
 	require.Error(t, err)
 	assert.Nil(t, bogusReq)
 
 	// Step 3, doesn't look like branch/tag/commit.
-	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "db", git.ZIP)
+	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "db", git.ZIP)
 	require.Error(t, err)
 	assert.Nil(t, bogusReq)
 
-	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "master", git.ZIP)
+	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "master", git.ZIP)
 	require.NoError(t, err)
 	assert.NotNil(t, bogusReq)
 	assert.Equal(t, "master.zip", bogusReq.GetArchiveName())
 
-	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "test/archive", git.ZIP)
+	bogusReq, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "test/archive", git.ZIP)
 	require.NoError(t, err)
 	assert.NotNil(t, bogusReq)
 	assert.Equal(t, "test-archive.zip", bogusReq.GetArchiveName())
 
 	// Now two valid requests, firstCommit with valid extensions.
-	zipReq, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, git.ZIP)
+	zipReq, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, git.ZIP)
 	require.NoError(t, err)
 	assert.NotNil(t, zipReq)
 
-	tgzReq, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, git.TARGZ)
+	tgzReq, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, git.TARGZ)
 	require.NoError(t, err)
 	assert.NotNil(t, tgzReq)
 
-	secondReq, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, secondCommit, git.ZIP)
+	secondReq, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, secondCommit, git.ZIP)
 	require.NoError(t, err)
 	assert.NotNil(t, secondReq)
 
@@ -104,7 +104,7 @@ func TestArchive_Basic(t *testing.T) {
 	// Sleep two seconds to make sure the queue doesn't change.
 	time.Sleep(2 * time.Second)
 
-	zipReq2, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, git.ZIP)
+	zipReq2, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, git.ZIP)
 	require.NoError(t, err)
 	// This zipReq should match what's sitting in the queue, as we haven't
 	// let it release yet.  From the consumer's point of view, this looks like
@@ -119,12 +119,12 @@ func TestArchive_Basic(t *testing.T) {
 	// Now we'll submit a request and TimedWaitForCompletion twice, before and
 	// after we release it.  We should trigger both the timeout and non-timeout
 	// cases.
-	timedReq, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, secondCommit, git.TARGZ)
+	timedReq, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, secondCommit, git.TARGZ)
 	require.NoError(t, err)
 	assert.NotNil(t, timedReq)
 	doArchive(db.DefaultContext, timedReq)
 
-	zipReq2, err = NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, firstCommit, git.ZIP)
+	zipReq2, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, firstCommit, git.ZIP)
 	require.NoError(t, err)
 	// Now, we're guaranteed to have released the original zipReq from the queue.
 	// Ensure that we don't get handed back the released entry somehow, but they
@@ -150,7 +150,7 @@ func TestArchiveStaleGeneratingTakeover(t *testing.T) {
 	contexttest.LoadGitRepo(t, ctx)
 	defer ctx.Repo.GitRepo.Close()
 
-	req, err := NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	req, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
 	require.NoError(t, err)
 	row := &repo_model.RepoArchiver{RepoID: req.RepoID, Type: req.Type, CommitID: req.CommitID, Status: repo_model.ArchiverGenerating}
 	require.NoError(t, db.Insert(db.DefaultContext, row)) // the process generating it dies here
@@ -230,7 +230,7 @@ func TestArchiveInGitPod(t *testing.T) {
 	defer pod.Close()
 	defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
 
-	req, err := NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
+	req, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
 	require.NoError(t, err)
 	_, err = doArchive(db.DefaultContext, req)
 	require.ErrorContains(t, err, "git failed")
@@ -241,7 +241,7 @@ func TestArchiveInGitPod(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist, "a cut-off archive is never stored")
 
 	status = http.StatusServiceUnavailable
-	req, err = NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	req, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
 	require.NoError(t, err)
 	req.Wake = true
 	got, err := doArchive(db.DefaultContext, req)
@@ -295,7 +295,7 @@ func TestArchiveShareKindNotRouted(t *testing.T) {
 	defer pod.Close()
 	defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
 
-	req, err := NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
+	req, err := NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "51f84af23134", git.ZIP)
 	require.NoError(t, err)
 	req.Wake = true
 	got, err := doArchive(db.DefaultContext, req)
@@ -305,7 +305,7 @@ func TestArchiveShareKindNotRouted(t *testing.T) {
 	assert.Zero(t, calls, "nor is a pod called")
 
 	setting.GitPods.ShareKinds[setting.GitPodSharePersonal] = true
-	req, err = NewRequest(ctx, 49, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
+	req, err = NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, "51f84af23134", git.TARGZ)
 	require.NoError(t, err)
 	_, err = doArchive(db.DefaultContext, req)
 	require.NoError(t, err)
