@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/cache"
@@ -20,9 +22,23 @@ import (
 const (
 	objectExistsTTL  = 10 * 60
 	objectMissingTTL = 60
-	// maxObjectCalls is how many operations one ObjectsExist makes at most: IDs past that count as missing.
-	maxObjectCalls = 4
+	// maxObjectIDs is how many IDs of one repository a request looks up at most, with Git pods on or off (four
+	// operations of a pod): the IDs past that count as missing.
+	maxObjectIDs = 4 * gitpod.MaxObjects
+	// maxObjectNumbers is how many of the IDs of one question may be plain numbers.
+	maxObjectNumbers = gitpod.MaxObjects / 2
 )
+
+// objectRank puts the IDs most likely to be commits first: full IDs, then words with a letter, then numbers.
+func objectRank(id string) int {
+	switch {
+	case len(id) == 40 || len(id) == 64:
+		return 0
+	case strings.ContainsAny(id, "abcdef"):
+		return 1
+	}
+	return 2
+}
 
 type objectKey struct {
 	repoID int64
@@ -33,8 +49,9 @@ type objectKey struct {
 // IDs it has are in the result. The caller has checked that the reader may read the repository's code. An answer is
 // kept for the rest of the request, so a page asks once for all its texts and rendering them asks nothing. For a
 // repository on a routed share its Git pod answers, gitpod.MaxObjects IDs an operation, and the answers are kept in
-// the cache; a pod that fails makes the main instance look itself. One call makes maxObjectCalls operations at most:
-// the IDs past them count as missing for the rest of the request.
+// the cache; a pod that fails makes the main instance look itself. A request looks up maxObjectIDs IDs of a
+// repository at most, the likeliest first (objectRank), and maxObjectNumbers plain numbers of one question: the IDs past
+// them count as missing for the rest of the request.
 func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, ids []string) map[string]bool {
 	exist := make(map[string]bool, len(ids))
 	routed := gitpod.Routed(repo.StorageShare)
@@ -62,7 +79,18 @@ func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 		}
 		ask = append(ask, id)
 	}
-	for calls := 0; len(ask) > 0 && (!routed || calls < maxObjectCalls); calls++ {
+	slices.SortStableFunc(ask, func(a, b string) int { return objectRank(a) - objectRank(b) })
+	asked, _ := cache.GetContextData(ctx, "object_exists", objectKey{repoID: repo.ID}).(int)
+	keep := min(len(ask), max(0, maxObjectIDs-asked))
+	if numbers := slices.IndexFunc(ask, func(id string) bool { return objectRank(id) == 2 }); numbers >= 0 {
+		keep = min(keep, numbers+maxObjectNumbers) // a pasted log or table is mostly numbers, and hardly any is a commit
+	}
+	over := ask[keep:]
+	ask = ask[:keep]
+	if len(ask) > 0 {
+		cache.SetContextData(ctx, "object_exists", objectKey{repoID: repo.ID}, asked+len(ask))
+	}
+	for len(ask) > 0 {
 		chunk := ask
 		if routed && len(chunk) > gitpod.MaxObjects {
 			chunk = chunk[:gitpod.MaxObjects]
@@ -91,8 +119,8 @@ func ObjectsExist(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 			}
 		}
 	}
-	if routed && ctx.Err() == nil {
-		for _, id := range ask { // past the operations of one request: not linked, and not asked again by the next text
+	if ctx.Err() == nil {
+		for _, id := range append(ask, over...) { // not looked up: not linked, and not asked again by the next text
 			cache.SetContextData(ctx, "object_exists", objectKey{repo.ID, id}, false)
 		}
 	}

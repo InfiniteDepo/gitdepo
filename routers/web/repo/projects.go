@@ -101,6 +101,11 @@ func Projects(ctx *context.Context) {
 		return
 	}
 	log.Trace("Found %v projects", len(projects))
+	texts := make([]string, 0, len(projects)) // one question for all texts of the page, so that rendering each of them asks nothing
+	for _, p := range projects {
+		texts = append(texts, p.Description)
+	}
+	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, texts...)
 	for i := range projects {
 		projects[i].RenderedContent, err = markdown.RenderString(&markup.RenderContext{
 			Links: markup.Links{

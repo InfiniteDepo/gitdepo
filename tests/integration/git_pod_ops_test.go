@@ -16,9 +16,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
@@ -1018,10 +1020,18 @@ func TestGitPodOps(t *testing.T) {
 			for i := range 300 {
 				many += fmt.Sprintf("%s%04x ", missing[:8], i)
 			}
+			pasted := "" // a log, as pasted into a comment
+			for i := range 1200 {
+				pasted += fmt.Sprintf("%d request 17000%05d took 1234567 ms\n", i, i)
+			}
 			links := map[string]struct {
 				shows      []string
 				cold, warm []string
 			}{
+				// code is never linked, so nothing in it is asked for
+				"markup:```\n" + pasted + "```\n\nbroken since " + first + " and `" + second + "`": {[]string{"/commit/" + first + `"`}, []string{"objects "}, []string{}},
+				// more numbers than a question looks up: full IDs and words with a letter come before them
+				"markup:" + pasted + "\nbroken since " + first + " or " + second[:9]: {[]string{"/commit/" + first + `"`, "/commit/" + second[:9] + `"`}, []string{"objects "}, []string{"objects "}}, // the next request asks for more of the numbers
 				issueLink:                        {[]string{"/commit/" + first + `"`, "/commit/" + second[:8] + `"`, "/commit/" + first[:7] + `"`}, []string{"objects "}, []string{}},
 				webRepo + "/commits/branch/main": {[]string{"/commit/" + first + `"`, "/commit/" + first[:10] + `"`}, []string{"objects "}, []string{}},
 				"markup:" + first[:9] + " or " + missing + " twice " + first[:9]: {[]string{"/commit/" + first[:9] + `"`}, []string{"objects "}, []string{}},
@@ -1073,6 +1083,62 @@ func TestGitPodOps(t *testing.T) {
 				}
 				takeOps()
 			}
+
+			// pages with several texts ask once for all of them
+			for i := range 4 {
+				body := fmt.Sprintf("Text %d names %s%04x and %s.", i, missing[:10], i, first[:8+i])
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/releases", &api.CreateReleaseOption{TagName: fmt.Sprintf("links-%d", i), Target: "main", Title: "r", Note: body}).AddTokenAuth(token), http.StatusCreated)
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/milestones", &api.CreateMilestoneOption{Title: fmt.Sprintf("links %d", i), Description: body}).AddTokenAuth(token), http.StatusCreated)
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/review.txt", &api.CreateFileOptions{
+				FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: "links-review", Message: "for review, after " + first[:11]},
+				ContentBase64: base64.StdEncoding.EncodeToString([]byte("one\ntwo\nthree\nfour\n")),
+			}).AddTokenAuth(token), http.StatusCreated)
+			var pull api.PullRequest
+			DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{Head: "links-review", Base: "main", Title: "Review of links"}).AddTokenAuth(token), http.StatusCreated), &pull)
+			var review []api.CreatePullReviewComment
+			for i := range 4 {
+				review = append(review, api.CreatePullReviewComment{Path: "review.txt", NewLineNum: int64(i + 1), Body: fmt.Sprintf("Line %d: as in %s, not %s%04x", i, first[:8+i], missing[:10], i)})
+			}
+			MakeRequest(t, NewRequestWithJSON(t, "POST", fmt.Sprintf("%s/pulls/%d/reviews", apiRepo, pull.Index), &api.CreatePullReviewOptions{Event: "COMMENT", Body: "see " + second[:9], Comments: review}).AddTokenAuth(token), http.StatusOK)
+			for _, link := range []string{
+				webRepo + "/releases", webRepo + "/milestones", webRepo + "/branches", webRepo + "/graph", "/?repo=none",
+				fmt.Sprintf("%s/pulls/%d", webRepo, pull.Index), fmt.Sprintf("%s/pulls/%d/files", webRepo, pull.Index), fmt.Sprintf("%s/pulls/%d/commits", webRepo, pull.Index),
+			} {
+				noCache()
+				takeOps()
+				got := get(link)
+				ops := taken()
+				assert.LessOrEqual(t, len(slices.DeleteFunc(slices.Clone(ops), func(op string) bool { return op != "objects " })), 1, "%s: %v", link, ops)
+				if !strings.HasSuffix(link, "/branches") && !strings.HasPrefix(link, "/?") {
+					assert.Contains(t, got, "/commit/"+first[:8], link)
+				}
+				assert.NotContains(t, got, missing[:8], link)
+			}
+
+			// a pull request with a push after it was opened and no commit ID in its texts asks nothing: the push
+			// comment's content is data with the pushed commits' IDs, not a text
+			for _, message := range []string{"a plain change", "one more plain change"} {
+				opts := &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: "links-plain", Message: message},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(message)),
+				}
+				if message != "a plain change" {
+					opts.BranchName, opts.NewBranchName = "links-plain", ""
+				}
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+url.PathEscape(message+".txt"), opts).AddTokenAuth(token), http.StatusCreated)
+				if message == "a plain change" {
+					DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{Head: "links-plain", Base: "main", Title: "Plain"}).AddTokenAuth(token), http.StatusCreated), &pull)
+				}
+			}
+			plain := fmt.Sprintf("%s/pulls/%d", webRepo, pull.Index)
+			require.Eventually(t, func() bool { // the push comment is written after the push
+				return strings.Contains(session.MakeRequest(t, NewRequest(t, "GET", plain), http.StatusOK).Body.String(), "one more plain change")
+			}, 10*time.Second, 100*time.Millisecond)
+			noCache()
+			takeOps()
+			assert.Empty(t, get(plain))
+			assert.NotContains(t, taken(), "objects ")
 
 			// permissions come first: nothing is asked for someone who can't see the page, with or without the cache
 			anonymous := emptyTestSession(t)
