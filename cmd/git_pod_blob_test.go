@@ -572,3 +572,20 @@ func TestBlobPodsCutOff(t *testing.T) {
 	assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, w2, "rev-parse", "HEAD"))
 	b.checkCopies()
 }
+
+// A pod's copy removed from outside, in the middle of the pod's work, is made again at the next request.
+func TestBlobPodsCopyRemoved(t *testing.T) {
+	b := newBlobPods(t, 1)
+	remote := b.repo("7.git")
+	w := b.clone(remote)
+	commitFile(t, w, "README.md", "hello")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	require.NoError(t, os.RemoveAll(filepath.Join(b.pods[0].copies(), "7.git")))
+	w2 := b.clone(remote)
+	assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, w2, "rev-parse", "HEAD"))
+	commitFile(t, w2, "two", "2")
+	runGit(t, w2, "push", "-q", "origin", "HEAD:main")
+	runGit(t, w, "pull", "-q", "origin", "main")
+	runGit(t, w, "fsck", "--full")
+	b.checkCopies()
+}

@@ -287,6 +287,9 @@ const copyConfig = `[receive]
 func (s *Store) sync(ctx context.Context, l *localCopy, dir string, c *container.Client) error {
 	l.Lock()
 	defer l.Unlock()
+	if _, err := os.Stat(filepath.Join(dir, "objects", "pack")); l.etag != "" && err != nil { // removed from outside
+		l.etag = ""
+	}
 	st, etag, err := load(ctx, c, l.etag)
 	if errors.Is(err, errUnchanged) {
 		return nil
@@ -300,6 +303,9 @@ func (s *Store) sync(ctx context.Context, l *localCopy, dir string, c *container
 		if err := os.RemoveAll(dir); err != nil { // what an earlier try left
 			return err
 		}
+		s.mu.Lock()
+		l.size = 0 // the downloads reserve it again
+		s.mu.Unlock()
 		if err := git.InitRepository(ctx, dir, true, objectFormat(st)); err != nil {
 			return err
 		}
