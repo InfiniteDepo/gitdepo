@@ -14,12 +14,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +47,8 @@ type blobPods struct {
 	next    atomic.Int64
 	only    atomic.Int64 // index+1 of the pod that takes every request, 0 for all
 	front   *httptest.Server
+	storage *httptest.Server // between the pods and Azurite
+	hook    atomic.Pointer[storageHook]
 	mainURL string
 	prefix  string // of the containers' names, unique per test
 
@@ -104,7 +109,65 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	}))
 	b.front = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.front.Close)
+	azurite := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: endpoint})
+	b.storage = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := b.hook.Load(); h != nil && h.match(r) && b.hook.CompareAndSwap(h, nil) {
+			if h.before != nil {
+				h.before()
+				panic(http.ErrAbortHandler) // the pod gets a dropped connection
+			}
+			w = &hookedWriter{ResponseWriter: w, h: h}
+		}
+		azurite.ServeHTTP(w, r)
+	}))
+	t.Cleanup(b.storage.Close)
 	return b
+}
+
+// storageHook acts once at the first request to Azurite that matches: before sends nothing, after runs once Azurite
+// answered, and the pod then gets a dropped connection, after cut bytes of the answer's body.
+type storageHook struct {
+	match         func(r *http.Request) bool
+	before, after func()
+	cut           int
+}
+
+type hookedWriter struct {
+	http.ResponseWriter
+	h       *storageHook
+	written int
+}
+
+func (w *hookedWriter) WriteHeader(code int) {
+	if w.h.after != nil {
+		w.h.after()
+	}
+	if w.h.cut == 0 {
+		panic(http.ErrAbortHandler)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *hookedWriter) Write(p []byte) (int, error) {
+	if left := w.h.cut - w.written; len(p) >= left {
+		_, _ = w.ResponseWriter.Write(p[:left])
+		w.ResponseWriter.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	w.written += len(p)
+	return w.ResponseWriter.Write(p)
+}
+
+func uploadOf(suffix string) func(r *http.Request) bool {
+	return func(r *http.Request) bool { return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, suffix) }
+}
+
+func packUpload(r *http.Request) bool {
+	return r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/packs/pack-") && strings.HasSuffix(r.URL.Path, ".pack")
+}
+
+func packDownload(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/packs/pack-") && strings.HasSuffix(r.URL.Path, ".pack")
 }
 
 func freeAddr(t *testing.T) string {
@@ -123,6 +186,7 @@ func (b *blobPods) start(p *blobPod) {
 	require.NoError(b.t, err)
 	p.cmd = exec.Command(os.Args[0], append([]string{"git-pod", "--share", blobShare, "--listen", p.addr, "--blob"}, p.args...)...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
+	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so kill takes git and the hooks with it
 	p.cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir, "TMPDIR=" + p.dir, testAppEnv + "=1",
 		"GITEA_I_AM_BEING_UNSAFE_RUNNING_AS_ROOT=true", "GITEA_WORK_DIR=" + p.dir,
@@ -149,9 +213,9 @@ func (p *blobPod) logs() string {
 	return string(content)
 }
 
-// kill is a pod that is gone at once, as when its node fails.
+// kill is a pod that is gone at once with the git it runs, as when its node fails.
 func (p *blobPod) kill() {
-	_ = p.cmd.Process.Kill()
+	_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 	_ = p.cmd.Wait()
 	_ = p.log.Close()
 }
@@ -172,6 +236,7 @@ func (b *blobPods) repo(folder string) string {
 	require.NoError(b.t, err)
 	require.NoError(b.t, gitblob.Create(b.t.Context(), containerURL, "refs/heads/main"))
 	require.Error(b.t, gitblob.Create(b.t.Context(), containerURL, "refs/heads/main"), "never over an existing repository")
+	containerURL = b.storage.URL + strings.TrimPrefix(containerURL, "http://"+os.Getenv("TEST_AZURITE_URL")) // the pods go through the proxy
 	b.mu.Lock()
 	b.urls[folder] = containerURL
 	b.mu.Unlock()
@@ -419,4 +484,91 @@ func TestPrepareBlobShareRefusesOtherFiles(t *testing.T) {
 	require.NoError(t, os.MkdirAll(repo, 0o700))
 	require.ErrorContains(t, prepareBlobShare(blobShare), "aren't a cache")
 	assert.DirExists(t, repo)
+}
+
+// A pod killed at each step of storing a push: before its pack is uploaded, after the upload but before the state is
+// replaced, and after that but before the client got its answer. Each time the other pod serves the repository with
+// every push the client was told about, and pushing again works, through both pods.
+func TestBlobPodsKilledDuringPush(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hook   func(kill func()) *storageHook
+		stored bool
+	}{
+		{"before the pack is uploaded", func(kill func()) *storageHook { return &storageHook{match: packUpload, before: kill} }, false},
+		{"before the state is replaced", func(kill func()) *storageHook {
+			return &storageHook{match: uploadOf("/state.json"), before: kill}
+		}, false},
+		{"before the client is answered", func(kill func()) *storageHook {
+			return &storageHook{match: uploadOf("/state.json"), after: kill}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBlobPods(t, 2)
+			remote := b.repo("7.git")
+			b.only.Store(1)
+			w := b.clone(remote)
+			commitFile(t, w, "README.md", "hello")
+			runGit(t, w, "push", "-q", "origin", "HEAD:main")
+			told := runGit(t, w, "rev-parse", "HEAD")
+
+			commitFile(t, w, "two", "2")
+			b.hook.Store(tc.hook(b.pods[0].kill))
+			out, err := tryGit(w, "push", "-q", "origin", "HEAD:main")
+			require.Error(t, err, "the client is never told about a push its pod didn't answer: %s", out)
+			require.Nil(t, b.hook.Load(), "the pod was killed at that step")
+
+			b.only.Store(2)
+			w2 := b.clone(remote)
+			runGit(t, w2, "fsck", "--full")
+			if tc.stored {
+				assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, w2, "rev-parse", "HEAD"), "stored, although the client saw an error")
+			} else {
+				assert.Equal(t, told, runGit(t, w2, "rev-parse", "HEAD"))
+			}
+
+			runGit(t, w, "push", "-q", "origin", "HEAD:main")
+			commitFile(t, w, "three", "3")
+			runGit(t, w, "push", "-q", "origin", "HEAD:main")
+			b.start(b.pods[0])
+			b.only.Store(1)
+			commitFile(t, w, "four", "4")
+			runGit(t, w, "push", "-q", "origin", "HEAD:main")
+			for i := range b.pods {
+				b.only.Store(int64(i + 1))
+				clone := b.clone(remote)
+				runGit(t, clone, "fsck", "--full")
+				assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
+				assert.Equal(t, "4", runGit(t, clone, "rev-list", "--count", "HEAD"))
+			}
+			b.checkCopies()
+		})
+	}
+}
+
+// A download cut off in the middle of a pack leaves no damaged copy, and a push whose upload or whose answer to the
+// new state is cut off is stored once the SDK sent it again.
+func TestBlobPodsCutOff(t *testing.T) {
+	b := newBlobPods(t, 2)
+	remote := b.repo("7.git")
+	b.only.Store(1)
+	w := b.clone(remote)
+	commitFile(t, w, "data", randomText(256<<10))
+
+	b.hook.Store(&storageHook{match: packUpload})
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	require.Nil(t, b.hook.Load())
+	commitFile(t, w, "two", "2")
+	b.hook.Store(&storageHook{match: uploadOf("/state.json")})
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	require.Nil(t, b.hook.Load())
+
+	b.only.Store(2)
+	b.hook.Store(&storageHook{match: packDownload, cut: 100 << 10})
+	_, _ = tryGit("", "clone", "-q", remote, filepath.Join(t.TempDir(), "cut")) // may fail: the front tries only twice
+	require.Nil(t, b.hook.Load())
+	w2 := b.clone(remote)
+	runGit(t, w2, "fsck", "--full")
+	assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, w2, "rev-parse", "HEAD"))
+	b.checkCopies()
 }
