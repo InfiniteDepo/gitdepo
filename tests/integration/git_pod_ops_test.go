@@ -1524,6 +1524,57 @@ func TestGitPodOps(t *testing.T) {
 				with[link] = view(link) // this also keeps the number of commits, which the main instance counts (#812)
 			}
 
+			// the refs the database doesn't have are found in the repository
+			short := view(webRepo + "/src/commit/" + head[:10] + "/README.md")
+			assert.Contains(t, short, "README.md")
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusNotFound)
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/tag/none/README.md"), http.StatusNotFound)
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/raw/blob/"+strings.Repeat("0", 40)), http.StatusNotFound)
+			// a feed reads the history, in the repository
+			for _, link := range []string{webRepo + "/src/branch/main", webRepo + "/src/branch/main/README.md"} {
+				feed := session.MakeRequest(t, NewRequest(t, "GET", link).SetHeader("Accept", "application/rss+xml"), http.StatusOK)
+				assert.Contains(t, feed.Body.String(), "<rss", link)
+			}
+
+			// no pod that answers, a pod that dies midway, a pod that sleeps and pods off: the same pages
+			kube := &scaleKube{}
+			restoreKube := test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))
+			for name, set := range map[string]func() func(){
+				"pod down": func() func() {
+					return test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				},
+				"pod dies": func() func() {
+					dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: 30}, r)
+					}))
+					restore := test.MockVariableValue(&gitpod.Address, func(string) string { return dying.URL })
+					return func() { restore(); dying.Close() }
+				},
+				"pod sleeps": func() func() {
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+					require.NoError(t, err)
+					return func() {
+						_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+						require.NoError(t, err)
+					}
+				},
+				"pods off": func() func() { return test.MockVariableValue(&setting.GitPods.Enabled, false) },
+			} {
+				restore := set()
+				require.NoError(t, cache.GetCache().Flush())
+				takeOps()
+				for _, link := range pages {
+					assert.Equal(t, with[link], view(link), "%s: %s", name, link)
+				}
+				if name == "pod sleeps" || name == "pods off" {
+					assert.Empty(t, takeOps(), name)
+				}
+				restore()
+			}
+			assert.Empty(t, kube.scaled(), "not woken")
+			restoreKube()
+			takeOps()
+
 			// the pod has the repository only while it answers, the main instance never
 			away := repo.RepoPath() + ".pod"
 			require.NoError(t, os.Rename(repo.RepoPath(), away))
