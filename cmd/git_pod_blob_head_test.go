@@ -62,7 +62,7 @@ func TestBlobPodsDefaultBranch(t *testing.T) {
 	require.Equal(t, "main", b.checkedOut(remote, 2), "pod 2 has a copy too")
 
 	b.only.Store(1)
-	require.NoError(t, gitrepo.SetDefaultBranch(t.Context(), blobRepo{blobShare, "7.git", ""}, "dev"))
+	require.NoError(t, gitrepo.SetDefaultBranch(t.Context(), blobRepo{b.share, "7.git", ""}, "dev"))
 	assert.Equal(t, "dev", b.checkedOut(remote, 1))
 	assert.Equal(t, "dev", b.checkedOut(remote, 2))
 
@@ -72,7 +72,7 @@ func TestBlobPodsDefaultBranch(t *testing.T) {
 		w := b.clone(remote)
 		commitFile(t, w, "README.md", "hello")
 		runGit(t, w, "push", "-q", "origin", "HEAD:main")
-		require.NoError(t, gitrepo.SetDefaultBranch(t.Context(), blobRepo{blobShare, "8.git", ""}, "next"))
+		require.NoError(t, gitrepo.SetDefaultBranch(t.Context(), blobRepo{b.share, "8.git", ""}, "next"))
 		runGit(t, w, "push", "-q", "origin", "HEAD:next")
 		assert.Equal(t, "next", b.checkedOut(remote, 2))
 		assert.Equal(t, "next", b.checkedOut(remote, 1))
@@ -89,6 +89,7 @@ func TestBlobPodsDefaultBranch(t *testing.T) {
 // 8 clients push to main through both pods while the default branch changes 20 times: every push and every change
 // is kept.
 func TestBlobPodsDefaultBranchWithPushes(t *testing.T) {
+	t.Parallel()
 	const agents, rounds, changes = 8, 3, 20
 	b := newBlobPods(t, 2)
 	remote := b.repo("7.git")
@@ -109,7 +110,7 @@ func TestBlobPodsDefaultBranchWithPushes(t *testing.T) {
 	}
 	for i := range changes {
 		branch := fmt.Sprintf("b%d", i)
-		require.NoError(t, gitpod.SetHead(t.Context(), blobShare, "7.git", branch))
+		require.NoError(t, gitpod.SetHead(t.Context(), b.share, "7.git", branch))
 		assert.Equal(t, branch, b.headOf(remote, 0), "stored once SetHead returned")
 	}
 	wg.Wait()
@@ -143,22 +144,24 @@ func TestBlobPodsDefaultBranchFailures(t *testing.T) {
 		return b, remote
 	}
 	t.Run("storage answer lost after the write", func(t *testing.T) {
+		t.Parallel()
 		b, remote := setup(t)
 		b.only.Store(1)
 		b.hook.Store(&storageHook{match: uploadOf("/state.json")})
-		require.NoError(t, gitpod.SetHead(t.Context(), blobShare, "7.git", "dev"))
+		require.NoError(t, gitpod.SetHead(t.Context(), b.share, "7.git", "dev"))
 		require.Nil(t, b.hook.Load())
 		assert.Equal(t, "dev", b.checkedOut(remote, 1))
 		assert.Equal(t, "dev", b.checkedOut(remote, 2))
 		b.checkCopies()
 	})
 	t.Run("storage fails", func(t *testing.T) {
+		t.Parallel()
 		b, remote := setup(t)
 		b.mu.Lock()
 		good := b.urls["7.git"]
 		b.urls["7.git"] = "http://127.0.0.1:1" + strings.TrimPrefix(good, b.storage.URL)
 		b.mu.Unlock()
-		err := gitpod.SetHead(t.Context(), blobShare, "7.git", "dev")
+		err := gitpod.SetHead(t.Context(), b.share, "7.git", "dev")
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "sig=")
 		assert.NotContains(t, err.Error(), "127.0.0.1:1")
@@ -170,27 +173,29 @@ func TestBlobPodsDefaultBranchFailures(t *testing.T) {
 		b.checkCopies()
 	})
 	t.Run("pod killed before the write", func(t *testing.T) {
+		t.Parallel()
 		b, remote := setup(t)
 		b.only.Store(1)
 		b.hook.Store(&storageHook{match: uploadOf("/state.json"), before: b.pods[0].kill})
-		require.Error(t, gitpod.SetHead(t.Context(), blobShare, "7.git", "dev"), "only the killed pod is asked")
+		require.Error(t, gitpod.SetHead(t.Context(), b.share, "7.git", "dev"), "only the killed pod is asked")
 		require.Nil(t, b.hook.Load())
 		assert.Equal(t, "main", b.checkedOut(remote, 2))
 		b.start(b.pods[0])
 		assert.Equal(t, "main", b.checkedOut(remote, 1))
 		b.only.Store(1)
-		require.NoError(t, gitpod.SetHead(t.Context(), blobShare, "7.git", "dev"))
+		require.NoError(t, gitpod.SetHead(t.Context(), b.share, "7.git", "dev"))
 		assert.Equal(t, "dev", b.checkedOut(remote, 2))
 		b.checkCopies()
 	})
 	t.Run("pod killed after the write", func(t *testing.T) {
+		t.Parallel()
 		b, remote := setup(t)
 		b.only.Store(1)
 		b.hook.Store(&storageHook{match: uploadOf("/state.json"), after: func() {
 			b.pods[0].kill()
 			b.only.Store(2) // the next try goes to the other pod, as the Service sends it
 		}})
-		require.NoError(t, gitpod.SetHead(t.Context(), blobShare, "7.git", "dev"), "stored: not an error")
+		require.NoError(t, gitpod.SetHead(t.Context(), b.share, "7.git", "dev"), "stored: not an error")
 		require.Nil(t, b.hook.Load())
 		assert.Equal(t, "dev", b.checkedOut(remote, 2))
 		b.start(b.pods[0])
