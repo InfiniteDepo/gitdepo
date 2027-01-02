@@ -27,6 +27,9 @@ import (
 const testAppEnv = "GITDEPO_TEST_APP"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(blobSSHEnv) != "" {
+		os.Exit(blobSSH(os.Args))
+	}
 	if os.Getenv(testAppEnv) != "" {
 		if err := RunMainApp(NewMainApp("dev", ""), os.Args...); err != nil {
 			os.Exit(1)

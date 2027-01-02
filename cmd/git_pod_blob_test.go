@@ -43,6 +43,11 @@ import (
 
 const blobShare = "p-1"
 
+var blobTokenKey = strings.Repeat("k", 32)
+
+// blobEnv is git's environment for the repository in the tests' pods, as the main instance sends it.
+var blobEnv = []string{"GITEA_REPO_ID=7", "GITEA_REPO_USER_NAME=org", "GITEA_REPO_NAME=repo", "GITEA_PUSHER_ID=1", "GITEA_PUSHER_NAME=a", "SSH_ORIGINAL_COMMAND=gitea-internal"}
+
 // blobPods are Git pods of one share as in a cluster: processes of their own, each with its own disk, behind a front
 // that speaks git's HTTP protocol and sends each request to the next pod that answers. The containers are in Azurite.
 type blobPods struct {
@@ -74,7 +79,7 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	if endpoint == "" {
 		t.Skip("TEST_AZURITE_URL not set")
 	}
-	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32)))
+	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, blobTokenKey))
 	b := &blobPods{t: t, urls: map[string]string{}, prefix: fmt.Sprintf("t%d-", time.Now().UnixNano())}
 	// the main instance: allows every push, unless refuse is set
 	mainInstance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -128,17 +133,19 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 			b.packs.Add(1)
 		}
 		if h := b.hook.Load(); h != nil && h.match(r) && b.hook.CompareAndSwap(h, nil) {
+			if h.wait != nil {
+				h.wait()
+			}
 			switch {
 			case h.status != 0:
 				http.Error(w, "refused by the test", h.status)
 				return
-			case h.wait != nil:
-				h.wait()
-				azurite.ServeHTTP(w, r)
-				return
 			case h.before != nil:
 				h.before()
 				panic(http.ErrAbortHandler) // the pod gets a dropped connection
+			case h.wait != nil:
+				azurite.ServeHTTP(w, r)
+				return
 			}
 			w = &hookedWriter{ResponseWriter: w, h: h}
 		}
@@ -148,9 +155,10 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	return b
 }
 
-// storageHook acts once at the first request to Azurite that matches: status answers it with that status, wait runs
-// before the request goes on unchanged; else before sends nothing, after runs once Azurite answered, and the pod then
-// gets a dropped connection, after cut bytes of the answer's body.
+// storageHook acts once at the first request to Azurite that matches: wait runs first, then status answers it with
+// that status, or before runs and the pod gets a dropped connection; else a request with wait goes on unchanged, and
+// one without: after runs once Azurite answered, and the pod then gets a dropped connection, after cut bytes of the
+// answer's body.
 type storageHook struct {
 	match         func(r *http.Request) bool
 	status        int
@@ -223,9 +231,6 @@ func (b *blobPods) start(p *blobPod) {
 		"GITEA__REPOSITORY__STORAGE_SHARES_ROOT=" + filepath.Join(p.dir, "shares"),
 		"GITEA__GIT_PODS__MAIN_URL=" + b.mainURL + "/",
 		gitpod.ShareKeyEnv + "=" + key,
-		// git's keepalives (after 5 s) begin the answer of a push that is storing, and a push that then loses its ref
-		// update ends it cut short, which leaves the client waiting: tests that hold a push back would hang
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=receive.keepAlive", "GIT_CONFIG_VALUE_0=600",
 	}
 	require.NoError(b.t, p.cmd.Start())
 	require.Eventually(b.t, func() bool {
@@ -321,19 +326,24 @@ func (b *blobPods) serve(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	env := []string{"GITEA_REPO_ID=7", "GITEA_REPO_USER_NAME=org", "GITEA_REPO_NAME=repo", "GITEA_PUSHER_ID=1", "GITEA_PUSHER_NAME=a", "SSH_ORIGINAL_COMMAND=gitea-internal"}
+	env := blobEnv
 	if v := r.Header.Get("Git-Protocol"); v != "" {
-		env = append(env, "GIT_PROTOCOL="+v)
+		env = append(slices.Clone(env), "GIT_PROTOCOL="+v)
 	}
 	var out bytes.Buffer
 	for range b.pods {
 		out.Reset()
-		if err = gitpod.Run(r.Context(), blobShare, folder, service, advertise, env, bytes.NewReader(in), &out); err == nil || !errors.Is(err, gitpod.ErrUnavailable) {
+		// another pod only for a request that no pod took; a push is never sent again, as by the main instance
+		if err = gitpod.Run(r.Context(), blobShare, folder, service, advertise, env, bytes.NewReader(in), &out); !errors.Is(err, gitpod.ErrUnavailable) || service == "receive-pack" && !advertise {
 			break
 		}
 	}
 	if err != nil && out.Len() == 0 { // git's own report of a refused push goes to the client, as from the main instance
 		b.t.Logf("front: %s %s: %v", service, folder, err)
+		if errors.Is(err, gitpod.ErrUnavailable) {
+			http.Error(w, gitpod.UnavailableMessage, http.StatusServiceUnavailable)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -350,7 +360,9 @@ func (b *blobPods) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func tryGit(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-c", "protocol.version=2", "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute) // a client left waiting fails the test
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "protocol.version=2", "-c", "protocol.ext.allow=always", "-c", "user.name=a", "-c", "user.email=a@example.com"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
@@ -692,7 +704,7 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second, "the clone waits for no lock")
 	assert.Equal(t, runGit(t, w2, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
 
-	time.Sleep(time.Until(heldAt.Add(6 * time.Second))) // past git's default receive.keepAlive, which start raises
+	time.Sleep(time.Until(heldAt.Add(6 * time.Second))) // past git's receive.keepAlive: the answer has begun
 	releaseOnce()
 	var result string
 	select {
@@ -715,6 +727,197 @@ func TestBlobPodsUploadBeforeLock(t *testing.T) {
 		assert.Equal(t, "3", runGit(t, clone, "rev-list", "--count", "HEAD"))
 	}
 	b.checkCopies()
+}
+
+// A push that takes longer than git's receive.keepAlive (5 s) to store, so that git's keepalives began its answer,
+// ends soon after it fails, over HTTP and SSH: it lost to another pod's push, its upload or the storage failed, or
+// its pod was killed. It is never reported as stored, and goes in when pushed again (after a rebase, if it lost).
+func TestBlobPodsSlowPushFails(t *testing.T) {
+	interrupted := "the push was interrupted and may not be stored: fetch, then push again"
+	type variant struct{ transport, protocol, quiet string }
+	for _, tc := range []struct {
+		name     string
+		hook     func(b *blobPods, hold func()) *storageHook
+		lost     bool              // pod 2 moves the branch meanwhile
+		want     map[string]string // what the client is told, by transport
+		variants []variant
+	}{
+		{
+			name: "lost to another push",
+			hook: func(_ *blobPods, hold func()) *storageHook { return &storageHook{match: packUpload, wait: hold} },
+			lost: true,
+			want: map[string]string{"http": gitblob.ErrRefMoved.Error(), "ssh": gitblob.ErrRefMoved.Error()},
+			variants: []variant{
+				{"http", "2", "-q"},
+				{"http", "2", "-v"},
+				{"http", "0", "-q"},
+				{"http", "0", "-v"},
+				{"ssh", "2", "-q"},
+				{"ssh", "0", "-v"},
+			},
+		},
+		{
+			name: "upload failed",
+			hook: func(_ *blobPods, hold func()) *storageHook {
+				return &storageHook{match: packUpload, wait: hold, status: http.StatusForbidden}
+			},
+			want:     map[string]string{"http": "The push could not be stored, try again", "ssh": "The push could not be stored, try again"},
+			variants: []variant{{"http", "2", "-q"}, {"ssh", "0", "-v"}},
+		},
+		{
+			name: "storage failed",
+			hook: func(b *blobPods, hold func()) *storageHook {
+				return &storageHook{match: packUpload, wait: func() {
+					hold()
+					b.hook.Store(&storageHook{match: func(r *http.Request) bool {
+						return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/state.json")
+					}, status: http.StatusForbidden}) // the SDK sends a 500 again
+				}}
+			},
+			want:     map[string]string{"http": interrupted, "ssh": "The push could not be stored, try again"},
+			variants: []variant{{"http", "2", "-q"}, {"ssh", "0", "-v"}},
+		},
+		{
+			name: "pod killed",
+			hook: func(b *blobPods, hold func()) *storageHook {
+				return &storageHook{match: packUpload, wait: hold, before: b.pods[0].kill}
+			},
+			// the pod's answer hadn't begun (it holds git's few bytes back): the main instance answers as for a pod
+			// that can't be reached
+			want:     map[string]string{"http": "503", "ssh": "Internal Server Connection Error"},
+			variants: []variant{{"http", "2", "-q"}, {"ssh", "0", "-v"}},
+		},
+	} {
+		for _, v := range tc.variants {
+			t.Run(fmt.Sprintf("%s/%s protocol %s %s", tc.name, v.transport, v.protocol, v.quiet), func(t *testing.T) {
+				b := newBlobPods(t, 2)
+				remote := b.repo("7.git")
+				b.only.Store(1)
+				w := b.clone(remote)
+				commitFile(t, w, "README.md", "hello")
+				runGit(t, w, "push", "-q", "origin", "HEAD:main")
+				told := runGit(t, w, "rev-parse", "HEAD")
+				w2 := b.clone(remote)
+				if v.transport == "ssh" {
+					runGit(t, w, "remote", "set-url", "origin", b.sshRemote(0, "7.git"))
+				}
+
+				held, release := make(chan struct{}), make(chan struct{})
+				releaseOnce := sync.OnceFunc(func() { close(release) })
+				defer releaseOnce()
+				b.hook.Store(tc.hook(b, func() { close(held); <-release }))
+				commitFile(t, w, "one", "1")
+				type result struct {
+					out string
+					err error
+					at  time.Time
+				}
+				pushed := make(chan result, 1)
+				go func() {
+					out, err := tryGit(w, "-c", "protocol.version="+v.protocol, "push", v.quiet, "origin", "HEAD:main")
+					pushed <- result{out, err, time.Now()}
+				}()
+				select {
+				case <-held:
+				case <-time.After(time.Minute):
+					t.Fatal("pod 1 never uploaded the push's pack")
+				}
+				heldAt := time.Now()
+				b.only.Store(2) // no clone from pod 1 meanwhile: git would see the moved branch and refuse by itself
+				if tc.lost {
+					commitFile(t, w2, "two", "2")
+					runGit(t, w2, "push", "-q", "origin", "HEAD:main")
+					told = runGit(t, w2, "rev-parse", "HEAD")
+				}
+				time.Sleep(time.Until(heldAt.Add(8 * time.Second))) // past git's receive.keepAlive: the answer has begun
+				releasedAt := time.Now()
+				releaseOnce()
+				var r result
+				select {
+				case r = <-pushed:
+				case <-time.After(3 * time.Minute):
+					t.Fatal("pod 1's push never ended")
+				}
+				require.Error(t, r.err, r.out)
+				assert.Less(t, r.at.Sub(releasedAt), 5*time.Second, "the client ends soon after the failure")
+				assert.Contains(t, r.out, tc.want[v.transport], "the client is told why")
+				assert.NotContains(t, r.out, strings.TrimPrefix(b.storage.URL, "http://"))
+				assert.NotContains(t, r.out, "sig=")
+				assert.NotContains(t, r.out, b.pods[0].dir)
+				if tc.lost && v.transport == "http" { // over SSH, git's stderr goes to the client
+					assert.Contains(t, b.pods[0].logs(), gitblob.ErrRefMoved.Error())
+				}
+				require.Nil(t, b.hook.Load(), "the hook acted")
+
+				w3 := b.clone(remote)
+				assert.Equal(t, told, runGit(t, w3, "rev-parse", "HEAD"), "not stored")
+				if b.pods[0].cmd.ProcessState != nil {
+					b.start(b.pods[0])
+				}
+				b.only.Store(1)
+				if tc.lost {
+					runGit(t, w, "pull", "-q", "--rebase", "origin", "main")
+				}
+				runGit(t, w, "push", "-q", "origin", "HEAD:main")
+				count := "2"
+				if tc.lost {
+					count = "3"
+				}
+				for i := range b.pods {
+					b.only.Store(int64(i + 1))
+					clone := b.clone(remote)
+					runGit(t, clone, "fsck", "--full")
+					assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
+					assert.Equal(t, count, runGit(t, clone, "rev-list", "--count", "HEAD"))
+				}
+				b.checkCopies()
+			})
+		}
+	}
+}
+
+// blobSSHEnv makes the test binary run a git service in a Git pod as serv does over SSH (ServGitPod): sshRemote's
+// `ext::` remotes run it.
+const blobSSHEnv = "GITDEPO_TEST_BLOB_SSH"
+
+// sshRemote is a remote that reaches the repository in folder through pod i as over SSH.
+func (b *blobPods) sshRemote(i int, folder string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	// in a file: git shows the remote, and the client must see no address of the pods or the storage
+	file := filepath.Join(b.t.TempDir(), "ssh")
+	require.NoError(b.t, os.WriteFile(file, []byte(b.pods[i].addr+"\n"+folder+"\n"+b.urls[folder]), 0o600))
+	return fmt.Sprintf("ext::env %s=%s %s %%S", blobSSHEnv, file, os.Args[0])
+}
+
+// blobSSH runs the git service args[1] in the pod, on the folder and container of sshRemote's file, on the process's
+// stdin and stdout, writes the end of git's stderr, and returns git's exit code, as serv does.
+func blobSSH(args []string) int {
+	data, err := os.ReadFile(os.Getenv(blobSSHEnv))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	remote := strings.SplitN(string(data), "\n", 3)
+	setting.GitPods.TokenKey = blobTokenKey
+	gitpod.Address = func(string) string { return "http://" + remote[0] }
+	gitpod.BlobContainer = func(context.Context, string, string) (string, error) { return remote[2], nil }
+	env := blobEnv
+	if v := os.Getenv("GIT_PROTOCOL"); v != "" {
+		env = append(slices.Clone(env), "GIT_PROTOCOL="+v)
+	}
+	session, err := gitpod.StartSSH(context.Background(), blobShare, remote[1], strings.TrimPrefix(args[1], "git-"), env, os.Stdin)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	exit, stderr, err := session.Wait(os.Stdout)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Internal Server Connection Error")
+		return 1
+	}
+	fmt.Fprint(os.Stderr, stderr)
+	return exit
 }
 
 // A push that the main instance refuses uploads nothing; one whose upload fails is refused and changes no ref. Both
