@@ -159,6 +159,20 @@ func HookPreReceive(ctx context.Context, repoID int64, opts HookOptions) Respons
 
 var errPushFactTooLarge = errors.New("push too large")
 
+// EnvBlobPush names, to the reference-transaction hook, a push to a repository in blob storage (modules/gitblob).
+const EnvBlobPush = "GITDEPO_BLOB_PUSH"
+
+// HookBlobCommitRoute is where a Git pod takes HookBlobCommit on its own socket.
+const HookBlobCommitRoute = "POST /api/internal/git-blob/{push}"
+
+// HookBlobCommit stores the ref updates of a push (lines of "<old> <new> <ref>") and its objects in blob storage.
+func HookBlobCommit(ctx context.Context, push string, updates []string) ResponseExtra {
+	req := newInternalRequest(ctx, "/api/internal/git-blob/"+url.PathEscape(push), "POST", updates)
+	req.SetReadWriteTimeout(time.Hour) // the upload of a large push
+	_, extra := requestJSONResp(req, &Response{})
+	return extra
+}
+
 // HookPostReceive updates services and users
 func HookPostReceive(ctx context.Context, repoID int64, opts HookOptions) (*HookPostReceiveResult, ResponseExtra) {
 	reqURL := fmt.Sprintf("/api/internal/hook/post-receive/%d", repoID)

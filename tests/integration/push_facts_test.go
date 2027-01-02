@@ -211,7 +211,7 @@ func TestGitPodPushFacts(t *testing.T) {
 		// the pod: the git it runs can be killed, as when the pod goes away
 		var mu sync.Mutex
 		var kill context.CancelFunc // of the push that runs
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx, cancel := context.WithCancel(r.Context())
 			defer cancel()

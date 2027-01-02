@@ -38,7 +38,7 @@ var wrappers = []string{"modules/git", "modules/gitrepo"}
 // skipped are the packages that are not the main instances' own git work.
 var skipped = []string{
 	"modules/git", "modules/gitrepo", "modules/repostorage", // the wrappers and the path functions themselves
-	"modules/gitpod", "cmd/hook", "cmd/gitdepo-hook", // run next to git, in the Git pod
+	"modules/gitpod", "modules/gitblob", "cmd/hook", "cmd/gitdepo-hook", // run next to git, in the Git pod
 	"build", "tests", "models/unittest", "services/contexttest", "routers/api/v1/permissions/tests", // tools and test helpers
 	"models/gitea_migrations", "models/forgejo_migrations", "models/forgejo_migrations_legacy", // run once, on old data
 }

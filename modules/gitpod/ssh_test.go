@@ -96,7 +96,7 @@ func newSSHPod(t *testing.T) *sshPod {
 	gitRun(t, work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-m", "first")
 	gitRun(t, work, "push", p.dir, "main")
 
-	handler := Handler(p.share)
+	handler := Handler(p.share, nil)
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/ssh" {
 			p.running.Add(1)

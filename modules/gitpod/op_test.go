@@ -237,7 +237,7 @@ func TestOpenSameOutput(t *testing.T) {
 	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
 	dir, first, second := newOpRepo(t)
 	calls := 0
-	handler := Handler("p-1")
+	handler := Handler("p-1", nil)
 	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; handler.ServeHTTP(w, r) }))
 	defer pod.Close()
 	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()

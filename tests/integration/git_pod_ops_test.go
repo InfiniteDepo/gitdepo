@@ -74,7 +74,7 @@ func TestGitPodOps(t *testing.T) {
 		var mu sync.Mutex
 		var ops []string
 		var counts int // views asked with the number of commits
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		inPod := func(serve func()) { serve() } // replaced to give the pod a repository the main instance doesn't have
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/op" {
@@ -764,7 +764,7 @@ func TestGitPodOps(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEqual(t, share, profile.StorageShare)
 			defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, gitpod.ShareKind(profile.StorageShare): true})()
-			profileHandler := gitpod.Handler(profile.StorageShare)
+			profileHandler := gitpod.Handler(profile.StorageShare, nil)
 			profilePod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/op" {
 					v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))

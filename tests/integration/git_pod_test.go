@@ -60,7 +60,7 @@ func TestGitPodRouting(t *testing.T) {
 		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
 		var mu sync.Mutex
 		var served []string
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			served = append(served, r.URL.Query().Get("service")+" "+r.URL.Query().Get("advertise"))
@@ -216,7 +216,7 @@ func TestGitPodOwnerShares(t *testing.T) {
 		pods := map[string]string{}
 		for _, repo := range []*repo_model.Repository{orgRepo, userRepo} {
 			share := repo.StorageShare
-			handler := gitpod.Handler(share)
+			handler := gitpod.Handler(share, nil)
 			pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				served[share] = append(served[share], r.URL.Query().Get("service")+" "+r.URL.Query().Get("advertise"))
@@ -383,7 +383,7 @@ func TestGitPodWake(t *testing.T) {
 		var started atomic.Bool
 		var mu sync.Mutex
 		var served []string
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !started.Load() {
 				http.Error(w, "no endpoints", http.StatusServiceUnavailable) // the Service has no ready pod
@@ -581,7 +581,7 @@ func TestGitPodSSHRouting(t *testing.T) {
 		started.Store(true)
 		var mu sync.Mutex
 		var served []string
-		handler := gitpod.Handler(share)
+		handler := gitpod.Handler(share, nil)
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !started.Load() {
 				http.Error(w, "no endpoints", http.StatusServiceUnavailable)

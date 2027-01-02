@@ -6,6 +6,7 @@
 # repository on disk. "[fallback]" are the uses inside gitpod.RunOp that only run when no Git pod does the operation.
 cmd.dumpData	2	#803
 cmd.dumpRepos	3	#803
+cmd.prepareBlobShare	2	keep	the Git pod's own cache of blob storage
 cmd.runDump	1	#803
 cmd.runDumpRepository	1	#803
 cmd.runGitCachePurge	1	keep	the pack cache of this machine, not a repository

@@ -254,6 +254,14 @@ var forwardedEnv = map[string]bool{
 	private.EnvAuditCredential: true, private.EnvAuditIP: true, private.EnvAuditRequestID: true, private.EnvAuditSudoBy: true,
 }
 
+// BlobContainer returns the URL, with a SAS for that container only, of a repository in blob storage, for Git pods
+// started with --blob (modules/gitblob). Nil: the Git pods mount the share. The main instances don't set it yet: their
+// own git work and their hook checks still read the share (docs/git-blob-storage.md).
+var BlobContainer func(ctx context.Context, share, folder string) (string, error)
+
+// blobContainerVar carries it along with the forwarded variables, so the token covers it; it never reaches git.
+const blobContainerVar = "GITDEPO_BLOB_CONTAINER"
+
 // envHeader carries the forwarded variables, URL-encoded.
 const envHeader = private.GitPodEnvHeader
 
@@ -373,6 +381,13 @@ func DecodeEnv(encoded string) []string {
 // forwarded variables of env, and returns its answer once it is 200.
 func post(ctx context.Context, share, path, tokenService string, q url.Values, env []string, stdin io.Reader) (*http.Response, error) {
 	encoded := EncodeEnv(env)
+	if BlobContainer != nil {
+		containerURL, err := BlobContainer(ctx, share, q.Get("folder"))
+		if err != nil {
+			return nil, err
+		}
+		encoded += "&" + url.Values{blobContainerVar: {containerURL}}.Encode()
+	}
 	token, err := NewToken(share, q.Get("folder"), tokenService, encoded, time.Now())
 	if err != nil {
 		return nil, err
