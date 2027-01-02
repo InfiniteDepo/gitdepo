@@ -754,7 +754,7 @@ func TestGitPodOps(t *testing.T) {
 			require.NoError(t, err)
 			require.NotEqual(t, share, profile.StorageShare)
 			defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, gitpod.ShareKind(profile.StorageShare): true})()
-			profileHandler := gitpod.Handler(profile.StorageShare)
+			profileHandler := gitpod.Handler(profile.StorageShare, nil)
 			profilePod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/op" {
 					v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
