@@ -402,7 +402,7 @@ func TestDependencyGraphSettingsAdmin(t *testing.T) {
 			post(admin, page+"/settings", values, http.StatusSeeOther)
 			assert.Contains(t, bwFlash(admin), "Nothing changed.")
 			assert.Equal(t, before, stored())
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 
 			// one form: the switch is saved with the settings
 			t.Cleanup(func() {
@@ -471,7 +471,7 @@ func TestDependencyGraphSettingsAdmin(t *testing.T) {
 				assert.Contains(t, resp.Header().Get("Location"), "/user/login")
 			}
 			assert.Equal(t, before, stored())
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 		})
 	})
 }

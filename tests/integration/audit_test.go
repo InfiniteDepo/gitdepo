@@ -55,6 +55,14 @@ func auditOne(t *testing.T, since int64, action string) *audit_model.Entry {
 	return entries[0]
 }
 
+// auditNone checks that nothing was written after the id since, apart from what auditOne leaves out.
+func auditNone(t *testing.T, since int64, msgAndArgs ...any) {
+	t.Helper()
+	var actions []string
+	require.NoError(t, db.GetEngine(t.Context()).Table("audit_event").Where("id > ? AND category NOT IN (?, ?) AND action <> ?", since, audit_model.CategoryAuth, audit_model.CategoryActivity, "audit.chain.started").Cols("action").Find(&actions))
+	assert.Empty(t, actions, msgAndArgs...)
+}
+
 func auditData(t *testing.T, e *audit_model.Entry) map[string]any {
 	t.Helper()
 	data := map[string]any{}
