@@ -36,12 +36,14 @@ func TestOpValid(t *testing.T) {
 		{Name: OpRawDiff, Commit: sha, Type: "patch"},
 		{Name: OpPullDiff, Base: sha, Pull: 3, Type: "binary"},
 		{Name: OpFile, Commit: sha, Path: "a/b c.txt"},
-		{Name: OpFile, Commit: sha, Path: "--output=x"}, // a file can be called that: it is never an argument of its own
+		{Name: OpFile, Commit: sha, Path: "a/b c.txt", Detail: true}, // for a preview
+		{Name: OpFile, Commit: sha, Path: "--output=x"},              // a file can be called that: it is never an argument of its own
 		{Name: OpFile, Commit: sha, Path: ":(glob)**&op=blob\xff"},
 		{Name: OpBlob, Commit: sha},
 		{Name: OpView, Commit: sha},
 		{Name: OpView, Commit: sha, Path: "docs/--output=x", Lang: "pt-BR", Full: true},
 		{Name: OpView, Commit: sha, Path: "docs", Full: true, Detail: true},
+		{Name: OpView, Commit: sha, Lang: "en-US", Light: true},
 		{Name: OpBlob, Commit: sha, Detail: true},
 		{Name: OpTree, Commit: sha, Limit: 1},
 		{Name: OpTree, Commit: sha, Full: true, Skip: 2000, Limit: 1000},
@@ -83,6 +85,9 @@ func TestOpValid(t *testing.T) {
 		{Name: OpBlob, Commit: sha, Full: true},
 		{Name: OpFile, Commit: sha, Path: "a", Lang: "en"},
 		{Name: OpView, Commit: "main"},
+		{Name: OpView, Commit: sha, Light: true, Full: true},
+		{Name: OpView, Commit: sha, Light: true, Detail: true},
+		{Name: OpFile, Commit: sha, Path: "a", Light: true},
 		{Name: OpView, Commit: sha, Path: "a/../b"},
 		{Name: OpView, Commit: sha, Path: "/"},
 		{Name: OpView, Commit: sha, Lang: "en US"},
@@ -90,7 +95,6 @@ func TestOpValid(t *testing.T) {
 		{Name: OpView, Commit: sha, Lang: "en/../x"},
 		{Name: OpView, Commit: sha, Format: "zip"},
 		{Name: OpArchive, Commit: sha, Format: "zip", Path: "a"},
-		{Name: OpFile, Commit: sha, Path: "a", Detail: true},
 		{Name: OpBundle, Commit: sha, Detail: true},
 		{Name: OpTree, Commit: sha},
 		{Name: OpTree, Commit: "main", Limit: 1},
@@ -402,4 +406,32 @@ func TestOpenClientGone(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the pod's request wasn't cancelled")
 	}
+}
+
+func TestOpenNoAnswer(t *testing.T) {
+	defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32))()
+	defer test.MockVariableValue(&opAnswerTimeout, 100*time.Millisecond)()
+	release := make(chan struct{})
+	pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select { // takes the request and never answers
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer pod.Close()
+	defer close(release)
+	defer test.MockVariableValue(&Address, func(string) string { return pod.URL })()
+	sha := strings.Repeat("a", 40)
+
+	// a light operation gives up, so that the main instance reads here
+	start := time.Now()
+	_, err := Open(t.Context(), "p-1", "1.git", Op{Name: OpFile, Commit: sha, Path: "a", Detail: true})
+	require.ErrorIs(t, err, ErrUnavailable)
+	assert.Less(t, time.Since(start), 5*time.Second)
+
+	// an archive may take its time: only the caller ends the wait
+	ctx, cancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer cancel()
+	_, err = Open(ctx, "p-1", "1.git", Op{Name: OpArchive, Commit: sha, Format: "zip"})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 }

@@ -130,8 +130,10 @@ func (v *View) Commit(id string) *Commit { return v.commits[id] }
 // GetView returns the view of treePath ("" for the root) in a commit, and ErrNotExist when the commit has no such
 // path. Unless full, the last commits of the entries are only looked for during viewCommitsTimeout. A detailed view
 // is what the API shows of a path: it is full, has Self and the size and link target of every entry, and leaves out
-// what only a page shows (a folder's READMEs, a file's attributes).
-func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, full, detailed bool) (*View, error) {
+// what only a page shows (a folder's READMEs, a file's attributes). A light view of a folder has no last commits at
+// all (it is never Complete), so reading it doesn't depend on the length of the history: for a reader that only wants
+// the folder's README, such as a profile page.
+func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, full, detailed, light bool) (*View, error) {
 	commit, err := repo.GetCommit(commitID)
 	if err != nil {
 		return nil, err
@@ -182,8 +184,14 @@ func (repo *Repository) GetView(ctx context.Context, commitID, treePath string, 
 		infoCtx, cancel = context.WithTimeout(ctx, viewCommitsTimeout)
 		defer cancel()
 	}
-	infos, latest, err := entries.GetCommitsInfo(infoCtx, commit, treePath)
-	if err != nil {
+	var infos []CommitInfo
+	var latest *Commit
+	if light && !detailed {
+		infos = make([]CommitInfo, len(entries))
+		for i, e := range entries {
+			infos[i].Entry = e
+		}
+	} else if infos, latest, err = entries.GetCommitsInfo(infoCtx, commit, treePath); err != nil {
 		return nil, err
 	}
 
@@ -302,8 +310,8 @@ func (v *View) Readme(lang string) *ViewReadme {
 // WriteView writes the view of treePath in a commit to w: the length of the encoded View on a line, the View (see
 // DecodeView), then the content of the file, or of a folder's README for a reader of language lang if it has one. Names and messages are
 // kept as git has them, also those that aren't UTF-8.
-func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full, detailed bool, w io.Writer) error {
-	view, err := repo.GetView(ctx, commitID, treePath, full, detailed)
+func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full, detailed, light bool, w io.Writer) error {
+	view, err := repo.GetView(ctx, commitID, treePath, full, detailed, light)
 	if err != nil {
 		return err
 	}
@@ -449,31 +457,11 @@ func localizedExtensions(ext, languageCode string) (localizedExts []string) {
 	return []string{lowerLangCode + ext, ext}
 }
 
-// FindReadme locates the README among the entries of a tree, with the extensions exts in the order to prefer them.
-// With tryWellKnownDirs, for the root of a repository, it falls back to one in docs/, .forgejo/, .gitea/ or .github/,
-// whose name it returns first.
-func FindReadme(entries Entries, exts []string, tryWellKnownDirs, root bool) (string, *TreeEntry, error) {
-	readmes, err := findReadmes(entries, tryWellKnownDirs, root)
-	if err != nil {
-		return "", nil, err
-	}
-	var dir string
-	var entry *TreeEntry
-	if readme := pickReadme(readmes, exts); readme != nil {
-		dir, entry = readme.dir, readme.TreeEntry
-	}
-	return dir, entry, nil
-}
-
 // readme is an entry that can be the README of a tree, by its name.
 type readme struct {
 	*TreeEntry
 	dir    string     // the well-known folder it is in, "" for the tree itself
 	target *TreeEntry // the file: the entry or what the symbolic link leads to, nil for a link that leads to no file
-}
-
-func (r *readme) readmeName() (dir, name string, usable bool) {
-	return r.dir, r.Name(), r.target != nil
 }
 
 func (r *ViewReadme) readmeName() (dir, name string, usable bool) { return r.Dir, r.Name, !r.Broken }

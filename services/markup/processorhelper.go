@@ -6,14 +6,12 @@ package markup
 import (
 	"context"
 	"errors"
+	"io"
 
 	"forgejo.org/models/perm/access"
 	"forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/models/user"
-	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
-	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
 	app_context "forgejo.org/services/context"
 	file_service "forgejo.org/services/repository/files"
@@ -37,7 +35,7 @@ func ProcessorHelper() *markup.ProcessorHelper {
 			// when using gitea context (web context), use user's visibility and user's permission to check
 			return user.IsUserVisibleToViewer(giteaCtx, mentionedUser, giteaCtx.Doer)
 		},
-		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (*git.Blob, error) {
+		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			repo, err := repo.GetRepositoryByRef(ctx, ownerName, groupName, repoName)
 			if err != nil {
 				return nil, err
@@ -58,30 +56,30 @@ func ProcessorHelper() *markup.ProcessorHelper {
 				return nil, errors.New("cannot access repository code")
 			}
 
-			gitRepo, err := gitrepo.OpenRepository(ctx, repo)
+			file, err := file_service.OpenPreview(ctx, repo, nil, commitSha, filePath)
 			if err != nil {
 				return nil, err
 			}
-			defer gitRepo.Close()
-
-			commit, err := gitRepo.GetCommit(commitSha)
-			if err != nil {
-				return nil, err
-			}
-
 			if language != nil {
-				*language, err = file_service.TryGetContentLanguage(gitRepo, commitSha, filePath)
-				if err != nil {
-					log.Error("Unable to get file language for %-v:%s. Error: %v", repo, filePath, err)
-				}
+				*language = file.Language
 			}
-
-			blob, err := commit.GetBlobByPath(filePath)
+			content, err := file.Open()
 			if err != nil {
+				file.Close()
 				return nil, err
 			}
-
-			return blob, nil
+			return previewContent{content, file}, nil
 		},
 	}
+}
+
+// previewContent is the content of a file, which ends the use of the file when closed.
+type previewContent struct {
+	io.Reader
+	file *file_service.File
+}
+
+func (c previewContent) Close() error {
+	c.file.Close()
+	return nil
 }

@@ -30,7 +30,7 @@ const (
 	OpArchive  = "archive"   // git archive of Commit in Format (zip, tar.gz), with the prefix when Prefix
 	OpBundle   = "bundle"    // a bundle of the history of Commit (git.Repository.CreateBundle)
 	OpRawDiff  = "raw-diff"  // git.GetRawDiff of Commit, Type diff or patch
-	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details, then its content
+	OpFile     = "file"      // git.Repository.WriteFile of Path in Commit: its details (with Detail: those of a preview), then its content
 	OpBlob     = "blob"      // git.Repository.WriteBlob: the content of the blob whose ID is Commit; with Detail its size first
 	OpView     = "view"      // git.Repository.WriteView of Path in Commit: what its page (with Detail: the API) shows, then its content
 	OpTree     = "tree"      // git.Repository.WriteTreeList: Limit entries after Skip of the tree (or the commit's tree) Commit, or of Path in the commit; for a file, what it is and its content
@@ -51,6 +51,7 @@ type Op struct {
 	Full   bool     // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
 	Sorted bool     // OpTree: folders first, then files, each by name, instead of git's order
 	Files  bool     // OpTree: only the paths of the files below it, at any depth
+	Light  bool     // OpView: a light view (git.Repository.GetView), without the last commits of a folder's entries
 	Detail bool     // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int      // OpTree: how many entries to leave out at the start; OpPaths: how many paths found
 	Limit  int      // OpTree: how many entries at most; OpPaths: the size up to which a file comes with its content, 0 for any
@@ -125,6 +126,9 @@ func (op Op) encode() string {
 	if op.Full {
 		v.Set("full", "1")
 	}
+	if op.Light {
+		v.Set("light", "1")
+	}
 	if op.Detail {
 		v.Set("detail", "1")
 	}
@@ -158,13 +162,23 @@ func (op Op) encode() string {
 	return v.Encode()
 }
 
+// light reports whether op is a read that git answers at once or within about a second: it takes a file slot in the
+// pod, and the main instance waits only opAnswerTimeout for its first byte.
+func (op Op) light() bool {
+	return op.Name == OpFile || op.Name == OpBlob || op.Name == OpPaths || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail
+}
+
+// opAnswerTimeout is how long Open waits for the answer to a light operation, which comes with its first byte of
+// output: a pod that takes the connection and never answers must not hold a page, which reads here instead.
+var opAnswerTimeout = 10 * time.Second
+
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
 	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree || (op.Files || op.Sorted) && op.Name != OpTree {
 		return false
 	}
-	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree ||
-		op.Detail && op.Name != OpView && op.Name != OpBlob || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
+	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree || op.Light && (op.Name != OpView || op.Full || op.Detail) ||
+		op.Detail && op.Name != OpView && op.Name != OpBlob && op.Name != OpFile || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
 		(len(op.Paths) > 0 || len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths {
 		return false
 	}
@@ -216,7 +230,7 @@ func decodeOp(encoded string) (Op, error) {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Light: v.Get("light") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
 	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
@@ -310,22 +324,36 @@ func Open(ctx context.Context, share, folder string, op Op) (io.ReadCloser, erro
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, Address(share)+"/op?"+url.Values{"folder": {folder}}.Encode(), http.NoBody)
+	callCtx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(opAnswerTimeout, cancel)
+	if !op.light() {
+		timer.Stop()
+	}
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, Address(share)+"/op?"+url.Values{"folder": {folder}}.Encode(), http.NoBody)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set(opHeader, op.encode())
 	resp, err := transport.RoundTrip(req)
+	if op.light() && !timer.Stop() && ctx.Err() == nil { // the timeout cancelled the call, also one answered at that moment
+		if err == nil {
+			resp.Body.Close()
+		}
+		return nil, fmt.Errorf("%w: no answer within %s", ErrUnavailable, opAnswerTimeout)
+	}
 	if err != nil {
+		cancel()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	if resp.StatusCode == http.StatusOK {
-		return &opReader{body: resp.Body, resp: resp, op: op.Name, share: share}, nil
+		return &opReader{body: resp.Body, resp: resp, op: op.Name, share: share, cancel: cancel}, nil
 	}
+	defer cancel()
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 	switch {
@@ -347,6 +375,7 @@ type opReader struct {
 	body      io.ReadCloser
 	resp      *http.Response
 	op, share string
+	cancel    context.CancelFunc
 }
 
 func (r *opReader) Read(p []byte) (int, error) {
@@ -360,7 +389,10 @@ func (r *opReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (r *opReader) Close() error { return r.body.Close() }
+func (r *opReader) Close() error {
+	defer r.cancel()
+	return r.body.Close()
+}
 
 // lazyWriter answers 200 only with the first byte of output, so an error before it can still get its own status.
 type lazyWriter struct {
@@ -399,7 +431,7 @@ func serveOp(w http.ResponseWriter, r *http.Request, share string, used *usedTok
 		return
 	}
 	slots := limits.heavy
-	if op.Name == OpFile || op.Name == OpBlob || op.Name == OpPaths || (op.Name == OpView || op.Name == OpTree) && !op.Full && !op.Detail {
+	if op.light() {
 		slots = limits.files
 	}
 	select {
@@ -458,14 +490,14 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 	case OpRawDiff:
 		return git.GetRawDiff(repo, op.Commit, git.RawDiffType(op.Type), w)
 	case OpFile:
-		return repo.WriteFile(op.Commit, op.Path, w)
+		return repo.WriteFile(op.Commit, op.Path, op.Detail, w)
 	case OpBlob:
 		if op.Detail {
 			return repo.WriteSizedBlob(op.Commit, w)
 		}
 		return repo.WriteBlob(op.Commit, w)
 	case OpView:
-		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
+		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
 	case OpTree:
 		return repo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 	case OpPaths:

@@ -8,6 +8,7 @@ import (
 	"net/url"
 
 	"forgejo.org/models/db"
+	git_model "forgejo.org/models/git"
 	"forgejo.org/models/organization"
 	packages_model "forgejo.org/models/packages"
 	access_model "forgejo.org/models/perm/access"
@@ -17,6 +18,7 @@ import (
 	"forgejo.org/models/unit"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/markup"
@@ -24,9 +26,9 @@ import (
 	"forgejo.org/modules/optional"
 	project_module "forgejo.org/modules/project"
 	"forgejo.org/modules/setting"
-	"forgejo.org/routers/web/repo"
 	"forgejo.org/services/context"
 	funding_service "forgejo.org/services/funding"
+	files_service "forgejo.org/services/repository/files"
 )
 
 // prepareContextForCommonProfile store some common data into context data for user's profile related pages (including the nav menu)
@@ -97,60 +99,76 @@ func PrepareContextForProfileBigAvatar(ctx *context.Context) {
 	}
 }
 
-func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profileDbRepo *repo_model.Repository, profileGitRepo *git.Repository, profileReadmeBlob *git.Blob, profileFunding *funding_service.RepoFunding, profileClose func()) {
+// FindUserProfileReadme returns the .profile repository of the context user when doer may read its code, with the
+// view of its default branch when that has a README (see files_service.View.Readme) and its funding config. profileClose
+// ends the use of the view. On a routed share the Git pod reads it, with one operation for a README not in the cache.
+func FindUserProfileReadme(ctx *context.Context, doer *user_model.User) (profileDbRepo *repo_model.Repository, profileReadme *files_service.View, profileFunding *funding_service.RepoFunding, profileClose func()) {
+	profileClose = func() {}
 	profileDbRepo, err := repo_model.GetRepositoryByName(ctx, ctx.ContextUser.ID, context.OwnerProfileRepositoryName)
-	if err == nil {
-		// Don't show profile content if .profile repository is a fork or private
-		if profileDbRepo.IsFork || profileDbRepo.IsPrivate {
-			return nil, nil, nil, nil, func() {}
+	if err != nil {
+		if !repo_model.IsErrRepoNotExist(err) {
+			log.Error("FindUserProfileReadme failed to GetRepositoryByName: %v", err)
 		}
-		perm, err := access_model.GetUserRepoPermission(ctx, profileDbRepo, doer)
-		if err == nil && !profileDbRepo.IsEmpty && perm.CanRead(unit.TypeCode) {
-			if profileGitRepo, err = gitrepo.OpenRepository(ctx, profileDbRepo); err != nil {
-				log.Error("FindUserProfileReadme failed to OpenRepository: %v", err)
-			} else {
-				profileFunding, err = funding_service.GetFundingFromDefaultBranch(ctx, profileDbRepo, profileGitRepo)
-				if err != nil && !funding_service.IsNotExistError(err) {
-					log.Error("FindUserProfileReadme failed to GetFundingFromDefaultBranch: %v", err)
-				}
-				if commit, err := profileGitRepo.GetBranchCommit(profileDbRepo.DefaultBranch); err != nil {
-					log.Error("FindUserProfileReadme failed to GetBranchCommit: %v", err)
-				} else {
-					tree, err := commit.SubTree("")
-					if err != nil {
-						log.Error("FindUserProfileReadme failed to get SubTree: %v", err)
-					} else {
-						entries, err := tree.ListEntries()
-						if err != nil {
-							log.Error("FindUserProfileReadme failed to list entries: %v", err)
-						} else {
-							_, readmeEntry, err := repo.FindReadmeFileInEntries(ctx, entries, true)
-							if err != nil {
-								log.Error("FindUserProfileReadme failed to find readme in entries: %v", err)
-							} else if readmeEntry != nil {
-								profileReadmeBlob = readmeEntry.Blob()
-							}
-						}
-					}
-				}
-			}
-		}
-	} else if !repo_model.IsErrRepoNotExist(err) {
-		log.Error("FindUserProfileReadme failed to GetRepositoryByName: %v", err)
+		return profileDbRepo, nil, nil, profileClose
 	}
-	return profileDbRepo, profileGitRepo, profileReadmeBlob, profileFunding, func() {
-		if profileGitRepo != nil {
-			_ = profileGitRepo.Close()
+	// Don't show profile content if .profile repository is a fork or private
+	if profileDbRepo.IsFork || profileDbRepo.IsPrivate {
+		return nil, nil, nil, profileClose
+	}
+	perm, err := access_model.GetUserRepoPermission(ctx, profileDbRepo, doer)
+	if err != nil || profileDbRepo.IsEmpty || !perm.CanRead(unit.TypeCode) {
+		return profileDbRepo, nil, nil, profileClose
+	}
+
+	// The head of the default branch: the branch table has it for a repository on a routed share, so that its page
+	// needs no repository on this instance.
+	var gitRepo *git.Repository
+	commitID := ""
+	if gitpod.Routed(profileDbRepo.StorageShare) {
+		if branch, err := git_model.GetBranch(ctx, profileDbRepo.ID, profileDbRepo.DefaultBranch); err == nil && !branch.IsDeleted {
+			commitID = branch.CommitID
 		}
+	}
+	if commitID == "" {
+		if gitRepo, err = gitrepo.OpenRepository(ctx, profileDbRepo); err != nil {
+			log.Error("FindUserProfileReadme failed to OpenRepository: %v", err)
+			return profileDbRepo, nil, nil, profileClose
+		}
+		// open until the caller has read the README: every read opens git's batch processes again otherwise
+		profileClose = func() { gitRepo.Close() }
+		if commitID, err = gitRepo.GetBranchCommitID(profileDbRepo.DefaultBranch); err != nil {
+			log.Error("FindUserProfileReadme failed to GetBranchCommitID: %v", err)
+			return profileDbRepo, nil, nil, profileClose
+		}
+	}
+
+	profileFunding, err = funding_service.GetFundingFromDefaultBranch(ctx, profileDbRepo, gitRepo)
+	if err != nil && !funding_service.IsNotExistError(err) {
+		log.Error("FindUserProfileReadme failed to GetFundingFromDefaultBranch: %v", err)
+	}
+	// a light view: a profile shows no commits, and its time must not grow with the history
+	view, err := files_service.OpenLightView(ctx, profileDbRepo, gitRepo, commitID, "", ctx.Locale.Language())
+	if err != nil {
+		log.Error("FindUserProfileReadme failed to OpenView: %v", err)
+		return profileDbRepo, nil, profileFunding, profileClose
+	}
+	if view.Readme == nil {
+		view.Close()
+		return profileDbRepo, nil, profileFunding, profileClose
+	}
+	closeRepo := profileClose
+	return profileDbRepo, view, profileFunding, func() {
+		view.Close()
+		closeRepo()
 	}
 }
 
 func RenderUserHeader(ctx *context.Context) {
 	prepareContextForCommonProfile(ctx)
 
-	_, _, profileReadmeBlob, _, profileClose := FindUserProfileReadme(ctx, ctx.Doer)
+	_, profileReadme, _, profileClose := FindUserProfileReadme(ctx, ctx.Doer)
 	defer profileClose()
-	ctx.Data["HasProfileReadme"] = profileReadmeBlob != nil
+	ctx.Data["HasProfileReadme"] = profileReadme != nil
 }
 
 func LoadHeaderCount(ctx *context.Context) error {

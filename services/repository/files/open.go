@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"strings"
 	"time"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/json"
 	"forgejo.org/modules/log"
 	"forgejo.org/modules/setting"
@@ -30,6 +32,49 @@ type File struct {
 
 	open func() (io.ReadCloser, error)
 	body io.ReadCloser
+}
+
+// localRepo returns gitRepo, the repository the caller has open. A caller without one passes nil: the repository is
+// then opened for this read, and done closes it.
+func localRepo(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository) (_ *git.Repository, done func(), err error) {
+	if gitRepo != nil {
+		return gitRepo, func() {}, nil
+	}
+	gitRepo, err = gitrepo.OpenRepository(ctx, repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	return gitRepo, func() { _ = gitRepo.Close() }, nil
+}
+
+// localBlob returns the content of a blob read here; closing it ends the use of a repository opened for it.
+func localBlob(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, id string) (io.ReadCloser, error) {
+	from, done, err := localRepo(ctx, repo, gitRepo)
+	if err != nil {
+		return nil, err
+	}
+	blob, err := from.GetBlob(id)
+	if err != nil {
+		done()
+		return nil, err
+	}
+	content, err := blob.DataAsync()
+	if err != nil {
+		done()
+		return nil, err
+	}
+	return &closing{ReadCloser: content, done: done}, nil
+}
+
+type closing struct {
+	io.ReadCloser
+	done func()
+}
+
+func (c *closing) Close() error {
+	err := c.ReadCloser.Close()
+	c.done()
+	return err
 }
 
 // Open returns the content. It can be read once and is closed by Close.
@@ -68,9 +113,17 @@ func BlobFile(blob *git.Blob, lastModified *time.Time) *File {
 // search the history again, and one for a file the client already has needs no call to the pod.
 func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*File, error) {
 	if !gitpod.Routed(repo.StorageShare) {
-		info, blob, err := gitRepo.GetFile(commitID, treePath)
+		from, done, err := localRepo(ctx, repo, gitRepo)
 		if err != nil {
 			return nil, err
+		}
+		defer done()
+		info, blob, err := from.GetFile(commitID, treePath, false)
+		if err != nil {
+			return nil, err
+		}
+		if gitRepo == nil {
+			return &File{FileInfo: *info, Name: blob.Name(), open: func() (io.ReadCloser, error) { return localBlob(ctx, repo, nil, info.ID) }}, nil
 		}
 		return &File{FileInfo: *info, Name: blob.Name(), open: blob.DataAsync}, nil
 	}
@@ -102,6 +155,85 @@ func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	if conn != nil && setting.CacheService.LastCommit.TTL > 0 {
 		if err := conn.Put(key, line, setting.LastCommitCacheTTLSeconds()); err != nil {
 			log.Error("Unable to cache the details of a file of %-v: %v", repo, err)
+		}
+	}
+	return f, nil
+}
+
+// maxCachedPreview is the size up to which the file of a preview is kept in the cache, with its content.
+const maxCachedPreview = 32 << 10
+
+// previewNotFound is what the cache holds, for a minute, for a preview of a path its commit doesn't have.
+const previewNotFound = "-"
+
+// OpenPreview returns the file at treePath in the commit commitID for a preview of some of its lines in a rendered
+// text, with the language to highlight it in: see git.Repository.GetFile. It is git.ErrNotExist when there is none or it
+// is a directory or a submodule. The page that renders a file on its own (/render/) reads it the same way. The caller
+// has checked that the reader may read the code of repo; gitRepo is nil when the caller has it not open. For a repository on a routed share its Git pod reads the file with one operation, and a small file is kept in
+// the cache for the next reader, unless the link has an abbreviated commit ID, which can come to name another commit; a
+// pod that fails makes the main instance read the file. That a commit has no such file is kept for a minute.
+func OpenPreview(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*File, error) {
+	op := gitpod.Op{Name: gitpod.OpFile, Commit: commitID, Path: treePath, Detail: true}
+	f := &File{Name: path.Base(treePath)}
+	routed := gitpod.Routed(repo.StorageShare) && op.Valid()
+	key := fmt.Sprintf("preview:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
+	ttl := int64(min(viewCacheTTL, setting.CacheService.LastCommit.TTL).Seconds())
+	conn := cache.GetCache()
+	if !routed || ttl <= 0 || len(commitID) != 40 && len(commitID) != 64 {
+		conn = nil
+	}
+	if conn != nil {
+		if cached, ok := conn.Get(key).(string); ok {
+			if cached == previewNotFound {
+				return nil, git.ErrNotExist{RelPath: treePath}
+			}
+			if line, content, found := strings.Cut(cached, "\n"); found && json.Unmarshal([]byte(line), &f.FileInfo) == nil && int64(len(content)) == f.Size {
+				f.body = io.NopCloser(strings.NewReader(content))
+				return f, nil
+			}
+		}
+	}
+
+	var body *fileOp
+	var line string
+	var err error
+	for _, inPod := range []bool{true, false} {
+		body = startFileOp(ctx, repo, gitRepo, op, inPod)
+		if line, err = body.r.ReadString('\n'); err == nil {
+			err = json.Unmarshal([]byte(line), &f.FileInfo)
+		} else if errors.Is(err, io.EOF) {
+			err = io.ErrUnexpectedEOF
+		}
+		if err == nil || git.IsErrNotExist(err) || !inPod || !routed || ctx.Err() != nil {
+			break
+		}
+		_ = body.Close()
+		log.Error("The preview of %s in %-v is read here, its Git pod failed: %v", treePath, repo, err)
+	}
+	if err != nil {
+		_ = body.Close()
+		if conn != nil && git.IsErrNotExist(err) {
+			// a dead link in a text is asked for on every view of it
+			if err := conn.Put(key, previewNotFound, 60); err != nil {
+				log.Error("Unable to cache the preview of a file of %-v: %v", repo, err)
+			}
+		}
+		return nil, err
+	}
+	f.body = &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) {
+		return localBlob(ctx, repo, gitRepo, f.ID)
+	}}
+	if conn != nil && f.Size <= maxCachedPreview {
+		content, err := io.ReadAll(f.body)
+		_ = f.body.Close()
+		if err != nil {
+			return nil, err
+		}
+		f.body = io.NopCloser(bytes.NewReader(content))
+		if int64(len(content)) == f.Size {
+			if err := conn.Put(key, line+string(content), ttl); err != nil {
+				log.Error("Unable to cache the preview of a file of %-v: %v", repo, err)
+			}
 		}
 	}
 	return f, nil
@@ -154,30 +286,35 @@ const (
 // kept in the cache, for readers of every language, so the next request for it only asks the pod for that content. A
 // pod that fails midway makes the main instance read the rest, or all of it, itself.
 func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full bool) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false)
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false, false)
+}
+
+// OpenLightView is OpenView for a light view (see git.Repository.GetView): a folder's entries and README without the
+// last commit of any entry, which costs the same whatever the length of the history.
+func OpenLightView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string) (*View, error) {
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, false, false, true)
 }
 
 // openDetailedView is OpenView for a detailed view (see git.Repository.GetView), which is what the API shows of a path.
 func openDetailedView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true)
+	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true, false)
 }
 
-func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed bool) (*View, error) {
+func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed, light bool) (*View, error) {
 	if !gitpod.ValidLanguage(lang) {
 		lang = ""
 	}
-	blob := func(v *View) (io.ReadCloser, error) {
-		blob, err := gitRepo.GetBlob(v.contentID)
-		if err != nil {
-			return nil, err
-		}
-		return blob.DataAsync()
-	}
+	blob := func(v *View) (io.ReadCloser, error) { return localBlob(ctx, repo, gitRepo, v.contentID) }
 	newView := func(view *git.View) *View {
 		return &View{View: view, Readme: view.Readme(lang), contentID: view.ContentID(lang)}
 	}
 	local := func() (*View, error) {
-		view, err := gitRepo.GetView(ctx, commitID, treePath, full, detailed)
+		from, done, err := localRepo(ctx, repo, gitRepo)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+		view, err := from.GetView(ctx, commitID, treePath, full, detailed, light)
 		if err != nil {
 			return nil, err
 		}
@@ -195,6 +332,8 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	key := fmt.Sprintf("view:%d:%s:%x", repo.ID, commitID, sha256.Sum256([]byte(treePath)))
 	if detailed {
 		key = "detailed_" + key
+	} else if light {
+		key = "light_" + key
 	}
 	// an answer without what this reader is about to use is one it can't use
 	usable := func(view *git.View) bool { return !detailed || view.Self != nil }
@@ -211,7 +350,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		}
 	}
 
-	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed})
+	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed, Light: light})
 	view, encoded, err := git.ReadView(gitRepo, body.r)
 	if err == nil && !usable(view) {
 		err = errors.New("a view without the details asked for")
@@ -233,7 +372,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	} else {
 		_ = body.Close()
 	}
-	if conn != nil && view.Complete && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
+	if conn != nil && (view.Complete || light) && len(encoded) <= maxCachedView && setting.CacheService.LastCommit.TTL > 0 {
 		if err := conn.Put(key, string(encoded), int64(min(viewCacheTTL, setting.CacheService.LastCommit.TTL).Seconds())); err != nil {
 			log.Error("Unable to cache the view of a path of %-v: %v", repo, err)
 		}
@@ -263,11 +402,7 @@ func OpenTree(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		return list, nil, err
 	}
 	return list, &resumedReader{ctx: ctx, r: body, name: treePath + " of " + repo.FullName(), local: func() (io.ReadCloser, error) {
-		blob, err := gitRepo.GetBlob(list.Entry.ID)
-		if err != nil {
-			return nil, err
-		}
-		return blob.DataAsync()
+		return localBlob(ctx, repo, gitRepo, list.Entry.ID)
 	}}, nil
 }
 
@@ -356,6 +491,11 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 			share = "" // no share without a name is routed
 		}
 		_ = w.CloseWithError(gitpod.RunOp(ctx, share, repo.StorageFolder, false, op, false, w, func() error {
+			gitRepo, done, err := localRepo(ctx, repo, gitRepo)
+			if err != nil {
+				return err
+			}
+			defer done()
 			switch op.Name {
 			case gitpod.OpBlob:
 				if op.Detail {
@@ -363,11 +503,11 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 				}
 				return gitRepo.WriteBlob(op.Commit, w)
 			case gitpod.OpView:
-				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, w)
+				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
 			case gitpod.OpTree:
 				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 			}
-			return gitRepo.WriteFile(op.Commit, op.Path, w)
+			return gitRepo.WriteFile(op.Commit, op.Path, op.Detail, w)
 		}))
 	}()
 	return &fileOp{r: bufio.NewReader(r), stop: func() {

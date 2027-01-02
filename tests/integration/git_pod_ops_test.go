@@ -740,6 +740,218 @@ func TestGitPodOps(t *testing.T) {
 			})
 		})
 
+		t.Run("profile, rendered file, file list and previews", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			write := func(apiRepo, name, content string) {
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+util.PathEscapeSegments(name), &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", Message: name},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(content)),
+				}).AddTokenAuth(writeToken), http.StatusCreated)
+			}
+			// the profile repository of a user is on a share of its own, with a pod of its own
+			profile, err := repo_service.CreateRepository(ctx, user2, user2, repo_service.CreateRepoOptions{Name: ".profile", Readme: "Default", AutoInit: true, DefaultBranch: "main"})
+			require.NoError(t, err)
+			require.NotEqual(t, share, profile.StorageShare)
+			defer test.MockVariableValue(&setting.GitPods.ShareKinds, map[string]bool{setting.GitPodShareProject: true, gitpod.ShareKind(profile.StorageShare): true})()
+			profileHandler := gitpod.Handler(profile.StorageShare)
+			profilePod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/op" {
+					v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
+					mu.Lock()
+					ops = append(ops, v.Get("op")+" profile")
+					mu.Unlock()
+				}
+				profileHandler.ServeHTTP(w, r)
+			}))
+			defer profilePod.Close()
+			address := func(to string) func(string) string {
+				return func(s string) string {
+					if s == profile.StorageShare && to == "" {
+						return profilePod.URL
+					} else if to == "" {
+						return pod.URL
+					}
+					return to
+				}
+			}
+			defer test.MockVariableValue(&gitpod.Address, address(""))()
+			_, err = repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady, profile.StorageShare: repo_model.GitPodReady})
+			require.NoError(t, err)
+			defer func() {
+				_, err := repo_model.SetGitPodShares(ctx, map[string]string{share: repo_model.GitPodReady})
+				require.NoError(t, err)
+			}()
+
+			write("/api/v1/repos/"+user2.Name+"/.profile", "README.en.md", "# Hello\n\nThe profile of the test, "+strings.Repeat("with many words ", 400)+"\n")
+			write("/api/v1/repos/"+user2.Name+"/.profile", "docs/README.md", "never this one\n")
+			lines := ""
+			for i := 1; i <= 2000; i++ {
+				lines += fmt.Sprintf("line %d of the sample\n", i)
+			}
+			for name, content := range map[string]string{
+				".gitattributes":   "*.tpl linguist-language=Go\n",
+				"code/sample.tpl":  "package sample\n\nfunc Sample() string {\n\treturn \"preview\"\n}\n",
+				"code/long.txt":    lines,
+				"docs/page.md":     "# Rendered\n\nA page of its own, " + strings.Repeat("with many words ", 400) + "\n",
+				"vendor/x/skip.go": "package x\n",
+				"code/--output=x":  "a name like an option\n",
+			} {
+				write(apiRepo, name, content)
+			}
+			head, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+
+			markup := func(s *TestSession, text string) string {
+				req := NewRequestWithJSON(t, "POST", webRepo+"/markup", &api.MarkupOption{Text: text, Mode: "comment", Context: webRepo})
+				if s == nil {
+					return fmt.Sprint(MakeRequest(t, req, NoExpectedStatus).Code)
+				}
+				resp := s.MakeRequest(t, req, NoExpectedStatus)
+				return fmt.Sprint(resp.Code, resp.Body.String())
+			}
+			previewLink := func(commit, file, lines string) string {
+				return setting.AppURL + org3.Name + "/opspod/api/src/commit/" + commit + "/" + file + "#" + lines
+			}
+			get := func(link string) string {
+				if text, ok := strings.CutPrefix(link, "markup:"); ok {
+					return markup(session, text)
+				}
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), NoExpectedStatus)
+				if link != "/"+user2.Name || resp.Code != http.StatusOK {
+					return fmt.Sprint(resp.Code, resp.Body.String())
+				}
+				html, err := goquery.OuterHtml(NewHTMLParser(t, resp.Body).Find("#readme_profile"))
+				require.NoError(t, err)
+				return html
+			}
+			noCache := func() { require.NoError(t, cache.GetCache().Flush()) }
+			// the operations a request made, without those for the settings files of the page's repository
+			taken := func() []string {
+				got := []string{}
+				for _, op := range takeOps() {
+					if op != "paths " && op != "paths profile" {
+						got = append(got, op)
+					}
+				}
+				return got
+			}
+
+			links := map[string]struct {
+				shows      string
+				cold, warm []string // the operations with an empty cache, and for the next request (a missing file is kept for a minute)
+			}{
+				"/" + user2.Name: {"The profile of the test", []string{"view profile"}, []string{"blob profile"}},
+				webRepo + "/render/branch/main/docs/page.md":                                                                    {"A page of its own", []string{"file "}, []string{}},
+				webRepo + "/render/commit/" + head + "/code/sample.tpl":                                                         {"func Sample()", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/code":                                                                            {"404", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/none.md":                                                                         {"404", []string{"file "}, []string{}},
+				webRepo + "/render/branch/main/code/--output=x":                                                                 {"a name like an option", []string{"file "}, []string{}},
+				webRepo + "/tree-list/branch/main":                                                                              {`"code/sample.tpl"`, []string{"tree "}, []string{"tree "}},
+				"markup:" + previewLink(head, "code/sample.tpl", "L3-L4"):                                                       {"Sample", []string{"file "}, []string{}},
+				"markup:" + previewLink(head, "code/long.txt", "L1500-L1502"):                                                   {"line 1501 of the sample", []string{"file "}, []string{"file "}}, // too large to keep
+				"markup:" + previewLink(head, "code/none.txt", "L1"):                                                            {"", []string{"file "}, []string{}},
+				"markup:" + previewLink(head, "code", "L1"):                                                                     {"", []string{"file "}, []string{}},
+				"markup:" + previewLink(head, "code/--output=x", "L1"):                                                          {"a name like an option", []string{"file "}, []string{}},
+				"markup:" + previewLink(head[:10], "code/sample.tpl", "L3-L4"):                                                  {"Sample", []string{"file "}, []string{"file "}}, // an abbreviated commit ID: not kept
+				"markup:" + previewLink(strings.Repeat("0", 40), "a.txt", "L1"):                                                 {"", []string{"file "}, []string{}},
+				"markup:two " + previewLink(head, "code/sample.tpl", "L1") + " and " + previewLink(head, "code/long.txt", "L2"): {"line 2 of the sample", []string{"file ", "file "}, []string{"file "}},
+			}
+			takeOps()
+			for link, c := range links {
+				noCache()
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps(), link)
+				if c.shows != "" {
+					assert.Contains(t, want, c.shows, link)
+				}
+				assert.NotContains(t, want, "never this one", link)
+				assert.NotContains(t, want, "skip.go", link)
+
+				assert.Equal(t, want, get(link), link)
+				assert.Equal(t, c.cold, taken(), "empty cache: %s", link)
+				assert.Equal(t, want, get(link), "again: %s", link)
+				assert.Equal(t, c.warm, taken(), "again: %s", link)
+
+				// no pod that answers, with and without the cache
+				restore = test.MockVariableValue(&gitpod.Address, address("http://127.0.0.1:1"))
+				assert.Equal(t, want, get(link), "pod down, with the cache: %s", link)
+				noCache()
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				restore()
+
+				// a pod that dies midway, or answers something else
+				for _, after := range []int{0, 3, 90, 700, 5000} {
+					dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if after == 0 {
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						rec := httptest.NewRecorder()
+						handler.ServeHTTP(rec, r)
+						body := rec.Body.Bytes()
+						w.WriteHeader(rec.Code)
+						_, _ = w.Write(body[:min(after, len(body))])
+						if after < len(body) {
+							panic(http.ErrAbortHandler)
+						}
+					}))
+					restore := test.MockVariableValue(&gitpod.Address, address(dying.URL))
+					if link != "/"+user2.Name { // the dying pod serves the page's share only
+						noCache()
+						assert.Equal(t, want, get(link), "pod dying after %d bytes: %s", after, link)
+						assert.Equal(t, want, get(link), "after a pod that died after %d bytes: %s", after, link)
+					}
+					restore()
+					dying.Close()
+				}
+				takeOps()
+			}
+
+			// permissions come first: nothing is read for someone who can't see the code, from the pod or the cache
+			anonymous := emptyTestSession(t)
+			for link := range links {
+				if text, ok := strings.CutPrefix(link, "markup:"); ok {
+					assert.Equal(t, "404", markup(nil, text), link)
+				} else if link != "/"+user2.Name {
+					anonymous.MakeRequest(t, NewRequest(t, "GET", link), http.StatusNotFound)
+				}
+			}
+			assert.Empty(t, takeOps(), "with the cache")
+			// a reader of another repository who names this one's file in a text gets no preview of it
+			other := loginUser(t, "user4")
+			req := NewRequestWithJSON(t, "POST", "/user2/repo1/markup", &api.MarkupOption{Text: previewLink(head, "code/sample.tpl", "L3-L4"), Mode: "comment", Context: "/user2/repo1"})
+			resp := other.MakeRequest(t, req, http.StatusOK)
+			assert.NotContains(t, resp.Body.String(), "Sample")
+			noCache()
+			resp = other.MakeRequest(t, req, http.StatusOK)
+			assert.NotContains(t, resp.Body.String(), "Sample")
+			assert.Empty(t, takeOps(), "with an empty cache")
+
+			// a view never wakes a sleeping pod
+			kube := &scaleKube{}
+			defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+			for _, s := range []string{share, profile.StorageShare} {
+				_, err = repo_model.SetGitPodState(ctx, s, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+				require.NoError(t, err)
+			}
+			defer func() {
+				for _, s := range []string{share, profile.StorageShare} {
+					_, err := repo_model.SetGitPodState(ctx, s, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+					require.NoError(t, err)
+				}
+			}()
+			noCache()
+			for link, c := range links {
+				if got := get(link); c.shows != "" {
+					assert.Contains(t, got, c.shows, "asleep: %s", link)
+				}
+			}
+			assert.Empty(t, kube.scaled(), "not woken")
+			assert.Empty(t, takeOps(), "read by the main instance")
+		})
+
 		t.Run("settings files", func(t *testing.T) {
 			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
 			issueToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeReadRepository, auth_model.AccessTokenScopeReadIssue)

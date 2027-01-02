@@ -17,21 +17,30 @@ import (
 	"forgejo.org/modules/markup/drawio"
 	"forgejo.org/modules/setting"
 	"forgejo.org/services/context"
+	files_service "forgejo.org/services/repository/files"
 )
 
 // RenderFile renders a file by repos path
 func RenderFile(ctx *context.Context) {
-	blob, err := ctx.Repo.Commit.GetBlobByPath(ctx.Repo.TreePath)
+	// the file as a preview reads it: without the search of the history for its last change, which the page doesn't show
+	file, err := files_service.OpenPreview(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath)
 	if err != nil {
 		if git.IsErrNotExist(err) {
-			ctx.NotFound("GetBlobByPath", err)
+			ctx.NotFound("OpenPreview", err)
 		} else {
-			ctx.ServerError("GetBlobByPath", err)
+			ctx.ServerError("OpenPreview", err)
 		}
 		return
 	}
+	defer file.Close()
+	content, err := file.Open()
+	if err != nil {
+		ctx.ServerError("Open", err)
+		return
+	}
 
-	buf, dataRc, fInfo, err := getFileReader(ctx, ctx.Repo.Repository.ID, blob)
+	// the file closes its content; sniffFile closes what it is given when it puts an LFS object in its place
+	buf, dataRc, fInfo, err := sniffFile(ctx, ctx.Repo.Repository.ID, io.NopCloser(content), file.Name, file.Size)
 	if err != nil {
 		ctx.ServerError("getFileReader", err)
 		return
@@ -41,7 +50,7 @@ func RenderFile(ctx *context.Context) {
 	rd := charset.ToUTF8WithFallbackReader(io.MultiReader(bytes.NewReader(buf), dataRc), charset.ConvertOpts{})
 	ctx.Resp.Header().Add("Content-Security-Policy", "frame-src 'self'; sandbox allow-scripts")
 
-	markupType := markup.Type(blob.Name())
+	markupType := markup.Type(path.Base(ctx.Repo.TreePath))
 	if markupType == (drawio.Renderer{}).Name() {
 		// keep the draw.io viewer from fetching anything outside Forgejo
 		scriptSrc := "'self' 'unsafe-inline'"
