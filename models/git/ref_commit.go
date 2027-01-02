@@ -5,6 +5,7 @@ package git
 
 import (
 	"context"
+	"strings"
 
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
@@ -34,4 +35,45 @@ func TagCommitID(ctx context.Context, repo *repo_model.Repository, name string) 
 func fullCommitID(repo *repo_model.Repository, id string) bool {
 	format := git.ObjectFormatFromName(repo.ObjectFormatName)
 	return len(id) == format.FullLength() && format.IsValid(id)
+}
+
+// RefCommitID returns the commit a name stands for, as git reads a name (a full commit ID, else a tag, else a
+// branch), and what the name is (git.ObjectTag before git.ObjectBranch before git.ObjectCommit, as
+// git.Repository.GetRefType), from the database alone; "" when the database doesn't know: an abbreviated ID, HEAD,
+// a full ref name, an expression such as main~1, or a branch or tag it doesn't have.
+func RefCommitID(ctx context.Context, repo *repo_model.Repository, ref string) (string, git.ObjectType) {
+	tag, branch := TagCommitID(ctx, repo, ref), BranchCommitID(ctx, repo, ref)
+	kind := git.ObjectCommit
+	if tag != "" {
+		kind = git.ObjectTag
+	} else if branch != "" {
+		kind = git.ObjectBranch
+	}
+	switch {
+	case fullCommitID(repo, ref):
+		return ref, kind
+	case tag != "":
+		return tag, kind
+	}
+	return branch, kind
+}
+
+// RefCommitIDInPath is RefCommitID for a path that may start with the name of a branch, else of a tag, else with a
+// full commit ID or HEAD, and is a path in the default branch otherwise: it returns the commit and the path in it.
+func RefCommitIDInPath(ctx context.Context, repo *repo_model.Repository, path string) (id, treePath string) {
+	parts := strings.Split(path, "/")
+	for _, commitID := range []func(context.Context, *repo_model.Repository, string) string{BranchCommitID, TagCommitID} {
+		for i := range parts {
+			if id := commitID(ctx, repo, strings.Join(parts[:i+1], "/")); id != "" {
+				return id, strings.Join(parts[i+1:], "/")
+			}
+		}
+	}
+	if fullCommitID(repo, parts[0]) {
+		return parts[0], strings.Join(parts[1:], "/")
+	}
+	if parts[0] == "HEAD" {
+		path = strings.Join(parts[1:], "/")
+	}
+	return BranchCommitID(ctx, repo, repo.DefaultBranch), path
 }

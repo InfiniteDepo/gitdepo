@@ -10,12 +10,37 @@ import (
 	"net/url"
 
 	"forgejo.org/models"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/setting"
 	api "forgejo.org/modules/structs"
 )
+
+// objectID returns the full ID of the object a name stands for. For a repository on a routed share that isn't open
+// (gitRepo is nil) a full ID is taken as it is, and the commit of a branch or a tag comes from the database; the
+// repository is opened for anything else.
+func objectID(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, name string) (string, error) {
+	if gitRepo == nil && gitpod.Routed(repo.StorageShare) {
+		if format := git.ObjectFormatFromName(repo.ObjectFormatName); len(name) == format.FullLength() && format.IsValid(name) {
+			return name, nil
+		}
+		if id, _ := git_model.RefCommitID(ctx, repo, name); id != "" {
+			return id, nil
+		}
+	}
+	gitRepo, done, err := localRepo(ctx, repo, gitRepo)
+	if err != nil {
+		return "", err
+	}
+	defer done()
+	id, err := gitRepo.ConvertToGitID(name)
+	if err != nil {
+		return "", err
+	}
+	return id.String(), nil
+}
 
 // GetTreeBySHA get the GitTreeResponse of a repository using a sha hash. The caller has checked permissions. For a
 // repository on a routed share its Git pod lists the tree with one operation.
@@ -27,7 +52,7 @@ func GetTreeBySHA(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 		page = 1
 	}
 	// an operation takes an ID only; sha may also name a branch or a tag
-	id, err := gitRepo.ConvertToGitID(sha)
+	id, err := objectID(ctx, repo, gitRepo, sha)
 	if err != nil {
 		return nil, models.ErrSHANotFound{SHA: sha}
 	}
@@ -35,7 +60,7 @@ func GetTreeBySHA(ctx context.Context, repo *repo_model.Repository, gitRepo *git
 	if page-1 <= math.MaxInt/perPage {
 		skip = perPage * (page - 1)
 	}
-	list, err := readOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpTree, Commit: id.String(), Full: recursive, Skip: skip, Limit: perPage}, git.ReadTreeList)
+	list, err := readOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpTree, Commit: id, Full: recursive, Skip: skip, Limit: perPage}, git.ReadTreeList)
 	if err != nil {
 		if git.IsErrNotExist(err) {
 			return nil, models.ErrSHANotFound{SHA: sha}

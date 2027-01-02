@@ -946,10 +946,11 @@ func Routes() *web.Route {
 				// history and graph queries (#472): read the code, heavy class
 				m.Group("", func() {
 					m.Get("/blame/*", repo.GetBlame)
-					m.Get("/file-contents", repo.GetFileContentsBatch)
 					m.Get("/git/is-ancestor", repo.GetCommitAncestry)
 					m.Get("/git/merge-base", repo.GetMergeBase)
 				}, reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(true))
+				// a Git pod reads it, or the handler in a repository it opens itself
+				m.Get("/file-contents", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, repo.GetFileContentsBatch)
 
 				m.Combo("").Get(reqAnyRepoReader(), repo.Get).
 					Patch(reqToken(), reqAdmin(), bind(api.EditRepoOption{}), repo.Edit)
@@ -1052,8 +1053,8 @@ func Routes() *web.Route {
 						Put(reqAdmin(), repo.AddTeam).
 						Delete(reqAdmin(), repo.DeleteTeam)
 				}, reqToken())
-				m.Get("/raw/*", context.ReferencesGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFile)
-				m.Get("/media/*", context.ReferencesGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFileOrLFS)
+				m.Get("/raw/*", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFile)
+				m.Get("/media/*", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFileOrLFS)
 				m.Get("/archive/*", reqRepoReader(unit.TypeCode), repo.GetArchive)
 				if !setting.Repository.DisableForks {
 					m.Combo("/forks").Get(repo.ListForks).
@@ -1219,7 +1220,7 @@ func Routes() *web.Route {
 						Get(repo.GetPushMirrorByName)
 				}, reqAdmin(), reqToken())
 
-				m.Get("/editorconfig/{filename}", context.ReferencesGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetEditorconfig)
+				m.Get("/editorconfig/{filename}", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetEditorconfig)
 				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(), repo.SearchCode)
 				m.Get("/merge-queue/*", reqRepoReader(unit.TypePullRequests), repo.ListMergeQueue)
 				m.Group("/pulls", func() {
@@ -1301,9 +1302,6 @@ func Routes() *web.Route {
 					m.Get("/refs", repo.GetGitAllRefs)
 					m.Get("/refs/*", repo.GetGitRefs)
 					m.Patch("/refs/*", reqToken(), reqRepoWriter(unit.TypeCode), mustNotBeArchived(), bind(api.UpdateGitRefOption{}), repo.UpdateGitRef)
-					m.Get("/trees/{sha}", repo.GetTree)
-					m.Get("/blobs", repo.GetBlobs)
-					m.Get("/blobs/{sha}", repo.GetBlob)
 					m.Get("/tags/{sha}", repo.GetAnnotatedTag)
 					m.Group("/notes/{sha}", func() {
 						m.Get("", repo.GetNote)
@@ -1311,6 +1309,11 @@ func Routes() *web.Route {
 						m.Delete("", reqToken(), reqRepoWriter(unit.TypeCode), repo.RemoveNote)
 					})
 				}, context.ReferencesGitRepo(true), reqRepoReader(unit.TypeCode))
+				m.Group("/git", func() { // a Git pod reads these
+					m.Get("/trees/{sha}", repo.GetTree)
+					m.Get("/blobs", repo.GetBlobs)
+					m.Get("/blobs/{sha}", repo.GetBlob)
+				}, context.ReadsGitRepo(true), reqRepoReader(unit.TypeCode))
 				m.Post("/diffpatch", reqRepoWriter(unit.TypeCode), reqToken(), bind(api.ApplyDiffPatchFileOptions{}), mustNotBeArchived(), context.EnforceQuotaAPI(quota_model.LimitSubjectSizeReposAll, context.QuotaTargetRepo), repo.ApplyDiffPatch)
 				m.Group("/contents", func() {
 					m.Get("", repo.GetContentsList)

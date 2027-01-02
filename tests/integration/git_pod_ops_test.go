@@ -579,7 +579,7 @@ func TestGitPodOps(t *testing.T) {
 					"/git/trees/main?per_page=3&page=3074457345618258603": "tree ",
 					"/git/trees/main?per_page=3&page=6148914691236517206": "tree ",
 					"/git/trees/main?per_page=3&page=9223372036854775807": "tree ",
-					"/git/trees/" + none:    "", // no such object: the main instance finds that when it looks up the ID
+					"/git/trees/" + none:    "tree ", // no such object: a full ID is taken as it is
 					"/raw/pages/--output=x": "file ",
 				} {
 					noCache()
@@ -1644,6 +1644,150 @@ func TestGitPodOps(t *testing.T) {
 
 			// what the database doesn't know is found in the repository: without it, there is no such page
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
+			takeOps()
+		})
+
+		t.Run("file APIs without the repository on the main instance", func(t *testing.T) {
+			head, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			var readme api.ContentsResponse
+			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", apiRepo+"/contents/README.md").AddTokenAuth(token), http.StatusOK), &readme)
+			get := func(link string) string {
+				resp := MakeRequest(t, NewRequest(t, "GET", apiRepo+link).AddTokenAuth(token), NoExpectedStatus)
+				return fmt.Sprintf("%d %s", resp.Code, resp.Body.String())
+			}
+			mcpRepo := strings.TrimPrefix(webRepo, "/")
+			tools := func() string {
+				s := mcpSession(t, "Bearer "+token)
+				list, errText := mcpCall(t, s, "git_tree_list", map[string]any{"repo": mcpRepo, "path": "dir", "ref": "main"})
+				require.Empty(t, errText)
+				file, errText := mcpCall(t, s, "git_file_read", map[string]any{"repo": mcpRepo, "path": "README.md"})
+				require.Empty(t, errText)
+				return fmt.Sprint(list, file)
+			}
+
+			// the requests whose commit the database knows, with the operations of each
+			calls := map[string]int{
+				"/raw/README.md": 1, "/raw/README.md?ref=main": 1, "/raw/README.md?ref=v1/final": 1, "/raw/README.md?ref=" + head: 1,
+				"/raw/main/README.md": 1, "/raw/v1/final/README.md": 1, "/raw/" + head + "/README.md": 1, "/raw/HEAD/README.md": 1,
+				"/raw/dir/none.txt": 1, "/media/README.md?ref=main": 1, "/editorconfig/tabs.go?ref=main": 1,
+				"/contents": 1, "/contents/README.md?ref=main": 1, "/contents/dir?ref=v1/final": 1, "/contents/README.md?ref=" + head: 1,
+				"/git/trees/main?recursive=true": 1, "/git/trees/" + head: 1, "/git/blobs/" + readme.SHA: 1, "/git/blobs?shas=" + readme.SHA: 1,
+				"/file-contents?path=README.md&path=dir&path=none": 3, "/file-contents?path=README.md&ref=v1/final": 1,
+				"/file-contents?path=dir&ref=" + head: 1,
+				// a full commit ID is taken as it is: the pod says that no commit has it
+				"/raw/README.md?ref=" + strings.Repeat("1", 40): 1, "/contents/README.md?ref=" + strings.Repeat("1", 40): 2,
+				"/git/trees/" + strings.Repeat("1", 40): 1, "/file-contents?path=README.md&ref=" + strings.Repeat("1", 40): 2,
+				"/editorconfig/tabs.go?ref=" + strings.Repeat("1", 40): 1,
+				// a path that isn't in a commit given by its ID: one more operation tells that the commit exists
+				"/contents/none?ref=" + head: 2, "/file-contents?path=none&path=nil&path=README.md&ref=" + head: 4,
+			}
+			// the refs the database doesn't have are found in the repository
+			unknown := []string{
+				"/raw/README.md?ref=" + head[:10], "/raw/README.md?ref=none", "/raw/README.md?ref=main~0", "/contents/README.md?ref=" + head[:10],
+				"/contents/README.md?ref=none", "/contents/README.md?ref=refs/heads/main", "/git/trees/" + head[:10], "/git/trees/none",
+				"/file-contents?path=README.md&ref=" + head[:10], "/file-contents?path=README.md&ref=none",
+			}
+			with := map[string]string{}
+			for link := range calls {
+				with[link] = get(link)
+			}
+			for _, link := range unknown {
+				with[link] = get(link)
+			}
+			for link, status := range map[string]string{
+				"/raw/README.md": "200", "/raw/HEAD/README.md": "200", "/raw/v1/final/README.md": "200", "/raw/dir/none.txt": "404",
+				"/contents/dir?ref=v1/final": "200", "/git/trees/" + head: "200", "/file-contents?path=dir&ref=" + head: "200",
+				"/raw/README.md?ref=" + strings.Repeat("1", 40): "404", "/contents/README.md?ref=" + strings.Repeat("1", 40): "404",
+				"/git/trees/" + strings.Repeat("1", 40): "400", "/file-contents?path=README.md&ref=" + strings.Repeat("1", 40): "404",
+				"/raw/README.md?ref=" + head[:10]: "200", "/raw/README.md?ref=none": "404", "/contents/README.md?ref=refs/heads/main": "200",
+				"/git/trees/none": "400", "/file-contents?path=README.md&ref=" + head[:10]: "200",
+			} {
+				assert.Equal(t, status, with[link][:3], link)
+			}
+			withTools := tools()
+			archives := map[string]string{}
+			for _, link := range []string{"/archive/main.zip", "/archive/v1/final.tar.gz", "/archive/" + head[:10] + ".zip", "/zipball/main"} {
+				archives[link] = get(link)
+				assert.Equal(t, "200", archives[link][:3], link)
+			}
+
+			// no pod that answers, a pod that dies midway, a pod that sleeps and pods off: the same answers
+			kube := &scaleKube{}
+			restoreKube := test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))
+			for name, set := range map[string]func() func(){
+				"pod down": func() func() {
+					return test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				},
+				"pod dies": func() func() {
+					dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: 30}, r)
+					}))
+					restore := test.MockVariableValue(&gitpod.Address, func(string) string { return dying.URL })
+					return func() { restore(); dying.Close() }
+				},
+				"pod sleeps": func() func() {
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+					require.NoError(t, err)
+					return func() {
+						_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+						require.NoError(t, err)
+					}
+				},
+				"pods off": func() func() { return test.MockVariableValue(&setting.GitPods.Enabled, false) },
+			} {
+				restore := set()
+				require.NoError(t, cache.GetCache().Flush())
+				takeOps()
+				for link, answer := range with {
+					assert.Equal(t, answer, get(link), "%s: %s", name, link)
+				}
+				assert.Equal(t, withTools, tools(), name)
+				if name == "pod sleeps" || name == "pods off" {
+					assert.Empty(t, takeOps(), name)
+				}
+				restore()
+			}
+			assert.Empty(t, kube.scaled(), "not woken")
+			restoreKube()
+			takeOps()
+
+			// the pod has the repository only while it answers, the main instance never
+			away := repo.RepoPath() + ".pod"
+			require.NoError(t, os.Rename(repo.RepoPath(), away))
+			inPod = func(serve func()) {
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+				defer func() { require.NoError(t, os.Rename(repo.RepoPath(), away)) }()
+				serve()
+			}
+			defer func() {
+				inPod = func(serve func()) { serve() }
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+			}()
+			for _, fill := range []bool{true, false} {
+				if !fill {
+					require.NoError(t, cache.GetCache().Flush())
+				}
+				for link, n := range calls {
+					takeOps()
+					assert.Equal(t, with[link], get(link), "%s (filled cache: %v)", link, fill)
+					assert.LessOrEqual(t, len(takeOps()), n, link)
+				}
+				assert.Equal(t, withTools, tools())
+			}
+			// an archive that is built already is found by the commit of its branch or tag
+			for _, link := range []string{"/archive/main.zip", "/archive/v1/final.tar.gz", "/zipball/main"} {
+				assert.Equal(t, archives[link], get(link), link)
+			}
+			// what the database doesn't know is found in the repository: without it, there is no answer
+			for _, link := range unknown {
+				status := "500"
+				if strings.HasPrefix(link, "/git/trees/") {
+					status = "400" // its answer to any lookup that fails
+				}
+				assert.Equal(t, status, get(link)[:3], link)
+			}
+			assert.Equal(t, "500", get("/archive/" + head[:10] + ".zip")[:3])
 			takeOps()
 		})
 
