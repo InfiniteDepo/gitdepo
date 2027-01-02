@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/routers/common"
 	"forgejo.org/services/context"
 	archiver_service "forgejo.org/services/repository/archiver"
@@ -28,17 +27,7 @@ func DownloadArchive(ctx *context.APIContext) {
 		return
 	}
 
-	if ctx.Repo().GitRepo == nil {
-		gitRepo, err := gitrepo.OpenRepository(ctx, ctx.Repo().Repository)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "OpenRepository", err)
-			return
-		}
-		ctx.Repo().GitRepo = gitRepo
-		defer gitRepo.Close()
-	}
-
-	r, err := archiver_service.NewRequest(ctx, ctx.Repo().Repository.ID, ctx.Repo().GitRepo, ctx.Params("*"), tp)
+	r, err := archiver_service.NewRequest(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, ctx.Params("*"), tp)
 	if err != nil {
 		ctx.ServerError("NewRequest", err)
 		return

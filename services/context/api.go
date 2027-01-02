@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	auth_model "forgejo.org/models/auth"
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	org_model "forgejo.org/models/organization"
 	"forgejo.org/models/perm"
@@ -24,6 +25,7 @@ import (
 	user_model "forgejo.org/models/user"
 	mc "forgejo.org/modules/cache"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/log"
@@ -573,6 +575,27 @@ func ReferencesGitRepo(allowEmpty ...bool) func(ctx *APIContext) (cancel context
 	}
 }
 
+// ReadsGitRepo is ReferencesGitRepo for the routes whose reads a Git pod does (see "The main instances' git work" in
+// docs/git-pods.md): a GET or HEAD of a repository on a routed share runs without the repository open
+// (Repository.NoGitRepo), and a handler behind it opens it with Repository.OpenGitRepo for what neither the
+// database nor the pod answers.
+func ReadsGitRepo(allowEmpty ...bool) func(ctx *APIContext) (cancel context.CancelFunc) {
+	open := ReferencesGitRepo(allowEmpty...)
+	return func(ctx *APIContext) (cancel context.CancelFunc) {
+		repo := ctx.Repo()
+		if repo.GitRepo != nil || !gitpod.Routed(repo.Repository.StorageShare) || repo.Repository.IsEmpty ||
+			ctx.Req.Method != http.MethodGet && ctx.Req.Method != http.MethodHead {
+			return open(ctx)
+		}
+		repo.NoGitRepo = true
+		return func() {
+			if repo.GitRepo != nil {
+				_ = repo.GitRepo.Close()
+			}
+		}
+	}
+}
+
 // RepoRefForAPI handles repository reference names when the ref name is not explicitly given
 func RepoRefForAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -581,6 +604,25 @@ func RepoRefForAPI(next http.Handler) http.Handler {
 		if ctx.Repo().Repository.IsEmpty {
 			ctx.NotFound(errors.New("repository is empty"))
 			return
+		}
+
+		if repo := ctx.Repo(); repo.NoGitRepo && repo.GitRepo == nil {
+			// the commit from the database; what it doesn't know is found in the repository, as before
+			id, treePath := "", ctx.Params("*")
+			if ref := ctx.FormTrim("ref"); ref != "" {
+				id, _ = git_model.RefCommitID(ctx, repo.Repository, ref)
+			} else {
+				id, treePath = git_model.RefCommitIDInPath(ctx, repo.Repository, treePath)
+			}
+			if id != "" {
+				repo.Commit, repo.CommitID, repo.TreePath = &git.Commit{ID: git.MustIDFromString(id)}, id, treePath
+				next.ServeHTTP(w, req)
+				return
+			}
+			if err := repo.OpenGitRepo(ctx); err != nil {
+				ctx.InternalServerError(err)
+				return
+			}
 		}
 
 		if ctx.Repo().GitRepo == nil {

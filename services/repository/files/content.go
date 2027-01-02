@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"forgejo.org/models"
+	git_model "forgejo.org/models/git"
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/gitpod"
@@ -50,7 +51,7 @@ func GetContentsOrList(ctx context.Context, repo *repo_model.Repository, treePat
 	if repo.IsEmpty {
 		return make([]any, 0), nil
 	}
-	c, err := openContents(ctx, repo, treePath, ref, true)
+	c, err := openContents(ctx, repo, treePath, ref, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -58,18 +59,9 @@ func GetContentsOrList(ctx context.Context, repo *repo_model.Repository, treePat
 		return c.response(c.view.Self, c.treePath, true)
 	}
 
-	// We are in a directory, so we return a list of FileContentResponse objects, in git's order: by name, a
-	// directory as if its name ended in a slash
-	entries := slices.Clone(c.view.Entries)
-	gitName := func(e *git.ViewEntry) string {
-		if e.IsDir() {
-			return e.Name + "/"
-		}
-		return e.Name
-	}
-	slices.SortFunc(entries, func(a, b *git.ViewEntry) int { return strings.Compare(gitName(a), gitName(b)) })
+	// We are in a directory, so we return a list of FileContentResponse objects
 	var fileList []*api.ContentsResponse
-	for _, e := range entries {
+	for _, e := range c.entries() {
 		fileContentResponse, err := c.response(e, path.Join(c.treePath, e.Name), false)
 		if err != nil {
 			return nil, err
@@ -79,9 +71,70 @@ func GetContentsOrList(ctx context.Context, repo *repo_model.Repository, treePat
 	return fileList, nil
 }
 
+// entries returns the entries of the view's folder in git's order: by name, a directory as if its name ended in a
+// slash.
+func (c *contents) entries() []*git.ViewEntry {
+	entries := slices.Clone(c.view.Entries)
+	gitName := func(e *git.ViewEntry) string {
+		if e.IsDir() {
+			return e.Name + "/"
+		}
+		return e.Name
+	}
+	slices.SortFunc(entries, func(a, b *git.ViewEntry) int { return strings.Compare(gitName(a), gitName(b)) })
+	return entries
+}
+
+// BatchContents is one path of a batch of paths read at a commit.
+type BatchContents struct {
+	Contents  *api.ContentsResponse
+	Omitted   bool            // a file larger than the budget: it comes without its content
+	Charged   int64           // what a file's content takes of the budget
+	Entries   []*api.GitEntry // of a folder (paths from the repository root), at most DefaultGitTreesPerPage
+	Truncated bool            // the folder has more entries
+}
+
+// GetBatchContents reads treePath at a commit for a batch: as GetContents, with the content of a file only if its
+// size is at most budget, and with the entries of a folder; found tells that the caller looked the commit up, which
+// an ID that a request gave in full isn't. The caller has checked permissions. For a repository
+// on a routed share its Git pod reads the path with one operation.
+func GetBatchContents(ctx context.Context, repo *repo_model.Repository, treePath, commitID string, found bool, budget int64) (*BatchContents, error) {
+	c, err := openContents(ctx, repo, treePath, commitID, found, true)
+	if err != nil {
+		return nil, err
+	}
+	b := &BatchContents{}
+	if self := c.view.Self; c.view.Kind == git.ViewFile && (self.Mode == git.EntryModeBlob || self.Mode == git.EntryModeExec) {
+		if b.Omitted = self.Size > budget; !b.Omitted {
+			b.Charged = self.Size
+		}
+	}
+	if b.Contents, err = c.response(c.view.Self, c.treePath, !b.Omitted); err != nil || c.view.Kind != git.ViewTree {
+		return b, err
+	}
+	entries, apiURL := c.entries(), repo.APIURL()
+	if b.Truncated = len(entries) > setting.API.DefaultGitTreesPerPage; b.Truncated {
+		entries = entries[:setting.API.DefaultGitTreesPerPage]
+	}
+	b.Entries = make([]*api.GitEntry, 0, len(entries))
+	for _, e := range entries {
+		ge := &api.GitEntry{Path: path.Join(c.treePath, e.Name), Mode: fmt.Sprintf("%06o", e.Mode), Type: "blob", Size: e.Size, SHA: e.ID}
+		switch {
+		case e.IsDir():
+			ge.Type, ge.URL = "tree", apiURL+"/git/trees/"+ge.SHA
+		case e.Mode == git.EntryModeCommit:
+			ge.Type = "commit"
+		default:
+			ge.URL = apiURL + "/git/blobs/" + ge.SHA
+		}
+		b.Entries = append(b.Entries, ge)
+	}
+	return b, nil
+}
+
 // GetContents gets the meta data on a file's contents. Ref can be a branch, commit or tag
 func GetContents(ctx context.Context, repo *repo_model.Repository, treePath, ref string, forList bool) (*api.ContentsResponse, error) {
-	c, err := openContents(ctx, repo, treePath, ref, !forList)
+	c, err := openContents(ctx, repo, treePath, ref, false, !forList)
 	if err != nil {
 		return nil, err
 	}
@@ -100,8 +153,9 @@ type contents struct {
 }
 
 // openContents reads the detailed view of treePath in ref, and the content of a file when withContent, for a
-// repository on a routed share with one operation in its Git pod. The caller has checked permissions.
-func openContents(ctx context.Context, repo *repo_model.Repository, treePath, ref string, withContent bool) (*contents, error) {
+// repository on a routed share with one operation in its Git pod; found tells that ref is the ID of a commit the
+// caller looked up. The caller has checked permissions.
+func openContents(ctx context.Context, repo *repo_model.Repository, treePath, ref string, found, withContent bool) (*contents, error) {
 	if ref == "" {
 		ref = repo.DefaultBranch
 	}
@@ -115,30 +169,46 @@ func openContents(ctx context.Context, repo *repo_model.Repository, treePath, re
 		}
 	}
 
-	gitRepo, closer, err := gitrepo.RepositoryFromContextOrOpen(ctx, repo)
-	if err != nil {
-		return nil, err
+	// the commit of the ref: for a repository on a routed share from the database, which knows the branches, the
+	// tags and that a full ID is one; from the repository for what it doesn't know
+	var gitRepo *git.Repository
+	commitID := ""
+	if gitpod.Routed(repo.StorageShare) {
+		commitID, c.refType = git_model.RefCommitID(ctx, repo, ref)
+		c.ref = ref
 	}
-	defer closer.Close()
+	if commitID == "" {
+		var closer io.Closer
+		var err error
+		gitRepo, closer, err = gitrepo.RepositoryFromContextOrOpen(ctx, repo)
+		if err != nil {
+			return nil, err
+		}
+		defer closer.Close()
 
-	// Get the commit object for the ref
-	commit, err := gitRepo.GetCommit(ref)
-	if err != nil {
-		return nil, err
-	}
-	commitID := commit.ID.String()
-	if len(ref) >= 4 && strings.HasPrefix(commitID, ref) {
-		ref = commitID
-	}
-	c.ref = ref
-	if c.refType = gitRepo.GetRefType(ref); c.refType == "invalid" {
-		return nil, fmt.Errorf("no commit found for the ref [ref: %s]", ref)
-	}
-	if err := gitRepo.AddLastCommitCache(repo.GetCommitsCountCacheKey(ref, c.refType != git.ObjectCommit), repo.FullName(), commitID); err != nil {
-		return nil, err
+		// Get the commit object for the ref
+		commit, err := gitRepo.GetCommit(ref)
+		if err != nil {
+			return nil, err
+		}
+		commitID = commit.ID.String()
+		if len(ref) >= 4 && strings.HasPrefix(commitID, ref) {
+			ref = commitID
+		}
+		c.ref = ref
+		if c.refType = gitRepo.GetRefType(ref); c.refType == "invalid" {
+			return nil, fmt.Errorf("no commit found for the ref [ref: %s]", ref)
+		}
+		if err := gitRepo.AddLastCommitCache(repo.GetCommitsCountCacheKey(ref, c.refType != git.ObjectCommit), repo.FullName(), commitID); err != nil {
+			return nil, err
+		}
 	}
 	view, err := openDetailedView(ctx, repo, gitRepo, commitID, c.treePath)
 	if err != nil {
+		// nobody looked up an ID the request gave in full: the answer is the one of the lookup when no commit has it
+		if gitRepo == nil && !found && c.refType == git.ObjectCommit && git.IsErrNotExist(err) && (c.treePath == "" || commitMissing(ctx, repo, commitID)) {
+			return nil, git.ErrNotExist{ID: ref}
+		}
 		return nil, err
 	}
 	defer view.Close()
@@ -155,6 +225,16 @@ func openContents(ctx context.Context, repo *repo_model.Repository, treePath, re
 		c.content = base64.StdEncoding.EncodeToString(content)
 	}
 	return c, nil
+}
+
+// commitMissing reports whether the repository has no commit with this ID, with one operation (the light view of
+// its root, which is kept): for a reader whose path in a commit nobody looked up wasn't found.
+func commitMissing(ctx context.Context, repo *repo_model.Repository, commitID string) bool {
+	view, err := OpenLightView(ctx, repo, nil, commitID, "", "")
+	if err == nil {
+		view.Close()
+	}
+	return git.IsErrNotExist(err)
 }
 
 // response returns what the API shows of an entry of the view at treePath, with the content of the view's file when

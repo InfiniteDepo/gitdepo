@@ -573,7 +573,7 @@ func Download(ctx *context.Context) {
 		ctx.NotFound("ParseFileName", err)
 		return
 	}
-	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, strings.TrimSuffix(uri, ext), tp)
+	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, strings.TrimSuffix(uri, ext), tp)
 	if err != nil {
 		if archiver_service.IsUnknownArchiveFormatError(err) {
 			// Unreachable because archiver_service.ParseFileName performs the same check
@@ -671,7 +671,7 @@ func InitiateDownload(ctx *context.Context) {
 		ctx.NotFound("ParseFileName", err)
 		return
 	}
-	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo.Repository.ID, ctx.Repo.GitRepo, strings.TrimSuffix(uri, ext), tp)
+	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, strings.TrimSuffix(uri, ext), tp)
 	if err != nil {
 		ctx.ServerError("archiver_service.NewRequest", err)
 		return
