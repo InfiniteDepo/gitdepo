@@ -77,8 +77,8 @@ Not built yet; the rules the provisioning is to follow:
 
 The copies take at most `--blob-cache-size` (default 50 GiB). Before a download, and after each request, the pod removes
 the copies that were unused for longest until the rest fits. One that a request uses is never removed. A removed
-repository is downloaded again when it is next used. When the copies in use leave no room, or a repository is larger
-than the cache, the request gets a 503 and the pod goes on.
+repository is downloaded again when it is next used, also one removed from outside the pod. When the copies in use
+leave no room, or a repository is larger than the cache, the request gets a 503 and the pod goes on.
 
 Set it below the size of the volume: running pushes write their objects before they are counted, and the kubelet evicts
 a pod whose `emptyDir` outgrows its `sizeLimit`.
@@ -101,7 +101,10 @@ LFS isn't affected: its objects are in the `[lfs]` storage, which can be Azure B
 ## Tests
 
 `cmd/git_pod_blob_test.go` runs Git pods as processes of their own, each on its own directory, against
-[Azurite](https://github.com/Azure/Azurite) (skipped without `TEST_AZURITE_URL`):
+[Azurite](https://github.com/Azure/Azurite) (skipped without `TEST_AZURITE_URL`). The pods reach Azurite through a
+proxy of the test, which kills a pod (with its git and hooks) at a chosen request: before its pack is uploaded, before
+`state.json` is replaced, and after that but before the client is answered. It also cuts downloads and answers off.
+`modules/gitblob` has unit tests that need no Azurite.
 
 ```sh
 npx -y -p azurite@3.37.0 azurite-blob --inMemoryPersistence --skipApiVersionCheck --blobHost 127.0.0.1 &
