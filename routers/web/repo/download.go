@@ -114,18 +114,28 @@ func SingleDownloadOrLFS(ctx *context.Context) {
 	common.RecordDownload(ctx.Base, ctx.Repo.Repository, "raw", ctx.Repo.TreePath)
 }
 
+// openBlob returns the blob the request names by its ID, or nil once it has answered that there is none. The caller
+// closes it.
+func openBlob(ctx *context.Context) *files_service.File {
+	file, err := files_service.OpenBlob(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Params("sha"), "")
+	if git.IsErrNotExist(err) {
+		ctx.NotFound("OpenBlob", nil)
+		return nil
+	} else if err != nil {
+		ctx.ServerError("OpenBlob", err)
+		return nil
+	}
+	return file
+}
+
 // DownloadByID download a file by sha1 ID
 func DownloadByID(ctx *context.Context) {
-	blob, err := ctx.Repo.GitRepo.GetBlob(ctx.Params("sha"))
-	if err != nil {
-		if git.IsErrNotExist(err) {
-			ctx.NotFound("GetBlob", nil)
-		} else {
-			ctx.ServerError("GetBlob", err)
-		}
+	file := openBlob(ctx)
+	if file == nil {
 		return
 	}
-	if err = common.ServeBlob(ctx.Base, ctx.Repo.TreePath, blob, nil); err != nil {
+	defer file.Close()
+	if err := common.ServeFile(ctx.Base, ctx.Repo.TreePath, file); err != nil {
 		ctx.ServerError("ServeBlob", err)
 		return
 	}
@@ -134,18 +144,12 @@ func DownloadByID(ctx *context.Context) {
 
 // DownloadByIDOrLFS download a file by sha1 ID taking account of LFS
 func DownloadByIDOrLFS(ctx *context.Context) {
-	blob, err := ctx.Repo.GitRepo.GetBlob(ctx.Params("sha"))
-	if err != nil {
-		if git.IsErrNotExist(err) {
-			ctx.NotFound("GetBlob", nil)
-		} else {
-			ctx.ServerError("GetBlob", err)
-		}
+	file := openBlob(ctx)
+	if file == nil {
 		return
 	}
-	file := files_service.BlobFile(blob, nil)
 	defer file.Close()
-	if err = serveFileOrLFS(ctx, file); err != nil {
+	if err := serveFileOrLFS(ctx, file); err != nil {
 		ctx.ServerError("ServeBlob", err)
 		return
 	}

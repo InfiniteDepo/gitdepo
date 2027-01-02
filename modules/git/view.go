@@ -41,6 +41,7 @@ type View struct {
 	URL      string        // of a submodule
 	File     *ViewFileInfo // of a file
 	Self     *ViewEntry    // of a detailed view: the entry of the path itself, with the last commit that changed it
+	Commits  int64         // how many commits the history of the commit has, when WriteView was asked to count them
 	// Raw has the commits by ID, as git stores them: the one of Latest whole, of those of the entries what a list
 	// shows (the committer with the date and the first line of the message). Set by WriteView for ReadView.
 	Raw map[string][]byte
@@ -310,10 +311,17 @@ func (v *View) Readme(lang string) *ViewReadme {
 // WriteView writes the view of treePath in a commit to w: the length of the encoded View on a line, the View (see
 // DecodeView), then the content of the file, or of a folder's README for a reader of language lang if it has one. Names and messages are
 // kept as git has them, also those that aren't UTF-8.
-func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full, detailed, light bool, w io.Writer) error {
+// With count it also counts the commits in the history of the commit (View.Commits), which the home page shows and
+// whose reader may have no repository to count in.
+func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang string, full, detailed, light, count bool, w io.Writer) error {
 	view, err := repo.GetView(ctx, commitID, treePath, full, detailed, light)
 	if err != nil {
 		return err
+	}
+	if count {
+		if view.Commits, err = CommitsCount(ctx, CommitsCountOptions{RepoPath: repo.Path, Revision: []string{commitID}}); err != nil {
+			return err
+		}
 	}
 	if len(view.commits) > 0 {
 		view.Raw = make(map[string][]byte, len(view.commits))

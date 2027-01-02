@@ -726,6 +726,10 @@ func Home(ctx *context.Context) {
 	if setting.Other.EnableFeed {
 		isFeed, _, showFeedType := feed.GetFeedType(ctx.Params(":reponame"), ctx.Req)
 		if isFeed {
+			if err := ctx.Repo.OpenGitRepo(ctx); err != nil { // a feed reads the history (#812)
+				ctx.ServerError("OpenGitRepo", err)
+				return
+			}
 			if ctx.Link == fmt.Sprintf("%s.%s", ctx.Repo.RepoLink, showFeedType) {
 				feed.ShowRepoFeed(ctx, ctx.Repo.Repository, showFeedType)
 				return
@@ -955,12 +959,36 @@ func renderHomeCode(ctx *context.Context) {
 	}
 
 	// What the page shows of the path the user is looking at.
-	view, err := files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), false)
+	// The root shows the number of commits, and a page that runs without the repository has nobody here to count
+	// them: it is the number kept since the last push, or the Git pod counts it with the view.
+	counted, kept := ctx.Repo.NoGitRepo && ctx.Repo.TreePath == "", false
+	if counted {
+		ctx.Repo.CommitsCount, kept = ctx.Repo.KeptCommitsCount()
+	}
+	var view *files_service.View
+	var err error
+	if counted && !kept {
+		view, err = files_service.OpenCountedView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Locale.Language())
+	} else {
+		view, err = files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), false)
+	}
 	if err != nil {
 		HandleGitError(ctx, "OpenView", err)
 		return
 	}
 	defer view.Close()
+
+	if counted && !kept {
+		if ctx.Repo.CommitsCount = view.Commits; view.Commits > 0 {
+			ctx.Repo.KeepCommitsCount(view.Commits)
+		} else if ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount(ctx); err != nil { // the view was read here
+			ctx.ServerError("GetCommitsCount", err)
+			return
+		}
+	}
+	if counted {
+		ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
+	}
 
 	checkOutdatedBranch(ctx)
 
@@ -1124,6 +1152,10 @@ PostRecentBranchCheck:
 func checkOutdatedBranch(ctx *context.Context) {
 	if !(ctx.Repo.IsAdmin() || ctx.Repo.IsOwner()) {
 		return
+	}
+
+	if ctx.Repo.GitRepo == nil {
+		return // the page took the branch's commit from the database, so there is nothing to compare
 	}
 
 	// get the head commit of the branch since ctx.Repo.CommitID is not always the head commit of `ctx.Repo.BranchName`

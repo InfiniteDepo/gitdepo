@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 
 	"forgejo.org/models"
@@ -34,6 +35,7 @@ import (
 	"forgejo.org/modules/cache"
 	"forgejo.org/modules/card"
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 	"forgejo.org/modules/gitrepo"
 	code_indexer "forgejo.org/modules/indexer/code"
 	"forgejo.org/modules/log"
@@ -75,6 +77,9 @@ type Repository struct {
 	Commit       *git.Commit
 	Tag          *git.Tag
 	GitRepo      *git.Repository
+	// NoGitRepo: GitRepo is nil on purpose. The request is a file page of a repository on a routed share, which its
+	// Git pod reads, so nothing opens the repository before a reader needs it here (OpenGitRepo).
+	NoGitRepo    bool
 	RefName      string
 	BranchName   string
 	TagName      string
@@ -201,10 +206,19 @@ func (r *Repository) CanCreateIssueDependencies(ctx context.Context, user *user_
 }
 
 // GetCommitsCount returns cached commit count for current view
-func (r *Repository) GetCommitsCount() (int64, error) {
+func (r *Repository) GetCommitsCount(ctx context.Context) (int64, error) {
 	if r.Commit == nil {
 		return 0, nil
 	}
+	return cache.GetInt64(r.commitsCountKey(), func() (int64, error) {
+		if err := r.OpenGitRepo(ctx); err != nil { // a count that isn't kept is read here
+			return 0, err
+		}
+		return r.Commit.CommitsCount()
+	})
+}
+
+func (r *Repository) commitsCountKey() string {
 	var contextName string
 	if r.IsViewBranch {
 		contextName = r.BranchName
@@ -213,9 +227,54 @@ func (r *Repository) GetCommitsCount() (int64, error) {
 	} else {
 		contextName = r.CommitID
 	}
-	return cache.GetInt64(r.Repository.GetCommitsCountCacheKey(contextName, r.IsViewBranch || r.IsViewTag), func() (int64, error) {
-		return r.Commit.CommitsCount()
-	})
+	return r.Repository.GetCommitsCountCacheKey(contextName, r.IsViewBranch || r.IsViewTag)
+}
+
+var errCountNotKept = errors.New("the number of commits isn't kept")
+
+// KeptCommitsCount returns the commit count of the current view if the cache has it, which it does from a push on
+// for as long as GetCommitsCount keeps it: a page without the repository then needs nobody to count.
+func (r *Repository) KeptCommitsCount() (int64, bool) {
+	n, err := cache.GetInt64(r.commitsCountKey(), func() (int64, error) { return 0, errCountNotKept })
+	return n, err == nil
+}
+
+// KeepCommitsCount keeps n, which a Git pod counted, as the commit count of the current view, as GetCommitsCount
+// does with its own.
+func (r *Repository) KeepCommitsCount(n int64) {
+	if _, err := cache.GetInt64(r.commitsCountKey(), func() (int64, error) { return n, nil }); err != nil {
+		log.Error("Unable to keep the number of commits of %-v: %v", r.Repository, err)
+	}
+}
+
+// OpenGitRepo opens the repository for a request that was left without it (NoGitRepo) and loads the commit in view
+// from it; it does nothing for any other request. RepoAssignment's cancel closes the repository.
+func (r *Repository) OpenGitRepo(ctx context.Context) (err error) {
+	if !r.NoGitRepo || r.GitRepo != nil {
+		return nil
+	}
+	if r.GitRepo, err = gitrepo.OpenRepository(ctx, r.Repository); err != nil {
+		return err
+	}
+	if r.Commit != nil {
+		r.Commit, err = r.GitRepo.GetCommit(r.CommitID)
+	}
+	return err
+}
+
+// gitPodPages are the pages of a repository, by the start of their path in it, that a Git pod reads for a repository
+// on a routed share: they run without the repository open here (see "The main instances' git work" in
+// docs/git-pods.md).
+var gitPodPages = []string{"/src/", "/raw/", "/media/", "/render/", "/tree-list/", "/lastcommit/"}
+
+func isGitPodPage(ctx *Context) bool {
+	// an empty repository has nothing for a pod to read, and its home page asks git whether it still is empty
+	if !gitpod.Routed(ctx.Repo.Repository.StorageShare) || ctx.Repo.Repository.IsEmpty ||
+		ctx.Req.Method != http.MethodGet && ctx.Req.Method != http.MethodHead {
+		return false
+	}
+	rest, ok := strings.CutPrefix(ctx.Link, ctx.Repo.RepoLink)
+	return ok && (rest == "" || slices.ContainsFunc(gitPodPages, func(page string) bool { return strings.HasPrefix(rest, page) }))
 }
 
 // GetCommitGraphsCount returns cached commit count for current view
@@ -252,7 +311,7 @@ func (r *Repository) BranchNameSubURL() string {
 // GetEditorconfig returns the .editorconfig definition if found in the
 // HEAD of the default repo branch, or in the given commit.
 func (r *Repository) GetEditorconfig(ctx context.Context, optCommit ...*git.Commit) (cfg *editorconfig.Editorconfig, warning, err error) {
-	if r.GitRepo == nil {
+	if r.GitRepo == nil && !r.NoGitRepo {
 		return nil, nil, nil
 	}
 	commitID := "" // the head of the default branch
@@ -791,7 +850,10 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 		return nil
 	}
 
-	gitRepo, err := gitrepo.OpenRepository(ctx, repo)
+	var gitRepo *git.Repository
+	if ctx.Repo.NoGitRepo = isGitPodPage(ctx); !ctx.Repo.NoGitRepo {
+		gitRepo, err = gitrepo.OpenRepository(ctx, repo)
+	}
 	if err != nil {
 		if strings.Contains(err.Error(), "repository does not exist") || strings.Contains(err.Error(), "no such file or directory") {
 			log.Error("Repository %-v has a broken repository on the file system: %s Error: %v", ctx.Repo.Repository, ctx.Repo.Repository.RepoPath(), err)
@@ -865,7 +927,8 @@ func RepoAssignment(ctx *Context) context.CancelFunc {
 
 	// If no branch is set in the request URL, try to guess a default one.
 	if len(ctx.Repo.BranchName) == 0 {
-		if len(ctx.Repo.Repository.DefaultBranch) > 0 && gitRepo.IsBranchExist(ctx.Repo.Repository.DefaultBranch) {
+		if len(ctx.Repo.Repository.DefaultBranch) > 0 && (gitRepo.IsBranchExist(ctx.Repo.Repository.DefaultBranch) ||
+			ctx.Repo.NoGitRepo && git_model.BranchCommitID(ctx, ctx.Repo.Repository, ctx.Repo.Repository.DefaultBranch) != "") {
 			ctx.Repo.BranchName = ctx.Repo.Repository.DefaultBranch
 		} else {
 			ctx.Repo.BranchName, _ = gitrepo.GetDefaultBranch(ctx, ctx.Repo.Repository)
@@ -1072,6 +1135,52 @@ func getRefName(ctx *Base, repo *Repository, pathType RepoRefType) string {
 	return ""
 }
 
+// refFromDatabase sets the ref of the request and its commit from what the database knows of the repository's
+// branches and tags, and reports whether it did: the request is then served without opening the repository.
+func refFromDatabase(ctx *Context, refType RepoRefType) bool {
+	repo, path := ctx.Repo.Repository, ctx.Params("*")
+	var name, id, treePath string
+	named := func(commitID func(context.Context, *repo_model.Repository, string) string) {
+		parts := strings.Split(path, "/")
+		for i := range parts {
+			name = strings.Join(parts[:i+1], "/")
+			if id = commitID(ctx, repo, name); id != "" {
+				treePath = strings.Join(parts[i+1:], "/")
+				return
+			}
+		}
+	}
+	switch {
+	case path == "":
+		name = repo.DefaultBranch
+		id = git_model.BranchCommitID(ctx, repo, name)
+		ctx.Repo.IsViewBranch = id != ""
+	case refType == RepoRefBranch:
+		named(git_model.BranchCommitID)
+		ctx.Repo.IsViewBranch = id != ""
+	case refType == RepoRefTag:
+		named(git_model.TagCommitID)
+		ctx.Repo.IsViewTag = id != ""
+	case refType == RepoRefCommit:
+		name, treePath, _ = strings.Cut(path, "/")
+		if format := ctx.Repo.GetObjectFormat(); len(name) == format.FullLength() && format.IsValid(name) {
+			id = name
+			ctx.Repo.IsViewCommit = true
+		}
+	}
+	if id == "" {
+		return false
+	}
+	ctx.Repo.RefName, ctx.Repo.TreePath, ctx.Repo.CommitID = name, treePath, id
+	ctx.Repo.Commit = &git.Commit{ID: git.MustIDFromString(id)} // its ID is all a page without the repository reads
+	if ctx.Repo.IsViewBranch {
+		ctx.Repo.BranchName = name
+	} else if ctx.Repo.IsViewTag {
+		ctx.Repo.TagName = name
+	}
+	return true
+}
+
 // RepoRefByType handles repository reference name for a specific type
 // of repository reference
 func RepoRefByType(refType RepoRefType, ignoreNotExistErr ...bool) func(*Context) context.CancelFunc {
@@ -1093,7 +1202,10 @@ func RepoRefByType(refType RepoRefType, ignoreNotExistErr ...bool) func(*Context
 			err     error
 		)
 
-		if ctx.Repo.GitRepo == nil {
+		// A page that runs without the repository takes its commit from the database; what that doesn't know
+		// (a short commit ID, a tag it hasn't learned of yet, a renamed branch) is found in the repository.
+		known := ctx.Repo.NoGitRepo && ctx.Repo.GitRepo == nil && refFromDatabase(ctx, refType)
+		if ctx.Repo.GitRepo == nil && !known {
 			ctx.Repo.GitRepo, err = gitrepo.OpenRepository(ctx, ctx.Repo.Repository)
 			if err != nil {
 				ctx.ServerError(fmt.Sprintf("Open Repository %v failed", ctx.Repo.Repository.FullName()), err)
@@ -1109,7 +1221,8 @@ func RepoRefByType(refType RepoRefType, ignoreNotExistErr ...bool) func(*Context
 		}
 
 		// Get default branch.
-		if len(ctx.Params("*")) == 0 {
+		if known {
+		} else if len(ctx.Params("*")) == 0 {
 			refName = ctx.Repo.Repository.DefaultBranch
 			if !ctx.Repo.GitRepo.IsBranchExist(refName) {
 				brs, _, err := ctx.Repo.GitRepo.GetBranches(0, 1)
@@ -1220,13 +1333,18 @@ func RepoRefByType(refType RepoRefType, ignoreNotExistErr ...bool) func(*Context
 		ctx.Data["IsViewCommit"] = ctx.Repo.IsViewCommit
 		ctx.Data["CanCreateBranch"] = ctx.Repo.CanCreateBranch() && !ctx.Repo.WritesLocked()
 
-		ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount()
+		if known {
+			return cancel // the home page, which alone shows the number of commits, has it with its view
+		}
+		ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount(ctx)
 		if err != nil {
 			ctx.ServerError("GetCommitsCount", err)
 			return cancel
 		}
 		ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
-		ctx.Repo.GitRepo.LastCommitCache = git.NewLastCommitCache(ctx.Repo.CommitsCount, ctx.Repo.Repository.FullName(), ctx.Repo.GitRepo, cache.GetCache())
+		if ctx.Repo.GitRepo != nil {
+			ctx.Repo.GitRepo.LastCommitCache = git.NewLastCommitCache(ctx.Repo.CommitsCount, ctx.Repo.Repository.FullName(), ctx.Repo.GitRepo, cache.GetCache())
+		}
 
 		return cancel
 	}

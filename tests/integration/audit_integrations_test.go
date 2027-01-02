@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	actions_model "forgejo.org/models/actions"
 	audit_model "forgejo.org/models/audit"
@@ -102,10 +103,18 @@ func TestAuditPushMirrors(t *testing.T) {
 	assert.Equal(t, map[string]any{"interval": "8h0m0s", "branch_filter": "main"}, auditData(t, repoOne(t, since, "repo.push_mirror.updated", repo))["after"])
 	since = auditMaxID(t)
 	session.MakeRequest(t, NewRequestWithValues(t, "POST", "/user2/repo1/settings", update), http.StatusSeeOther)
-	m = unittest.AssertExistsAndLoadBean(t, &repo_model.PushMirror{ID: m.ID})
-	stored, err := repo_model.UpdatePushMirrorSyncResult(asActor(t, 2, "user2"), m, m.LastUpdateUnix)
-	require.NoError(t, err)
-	assert.True(t, stored)
+	mirrorID := m.ID
+	// the syncs the saves queued run in the background and store their own result: one that does so between the
+	// load and the write here makes the write miss, so it is tried again on the row as it is then
+	actor := asActor(t, 2, "user2")
+	require.Eventually(t, func() bool {
+		m := new(repo_model.PushMirror)
+		if has, err := db.GetEngine(db.DefaultContext).ID(mirrorID).Get(m); err != nil || !has {
+			return false
+		}
+		stored, err := repo_model.UpdatePushMirrorSyncResult(actor, m, m.LastUpdateUnix)
+		return err == nil && stored
+	}, 10*time.Second, 50*time.Millisecond)
 	assert.Empty(t, auditActions(t, since, "repo.push_mirror.updated"))
 
 	// sync now, on the web and the API
