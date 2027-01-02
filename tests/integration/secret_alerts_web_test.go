@@ -156,7 +156,7 @@ func TestSecretAlertsWeb(t *testing.T) {
 				assert.NotEmpty(t, flashMessage(t, owner), v)
 				assert.Equal(t, secretscan_model.StateOpen, secretAlertRow(t, root.ID, 1).State, v)
 			}
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 
 			secretPost(t, owner, one+"/close", url.Values{"reason": {"wont_fix"}, "comment": {"Accepted: internal test host, SEC-7."}}, http.StatusSeeOther)
 			assert.Contains(t, flashMessage(t, owner), "was closed")
@@ -204,7 +204,7 @@ func TestSecretAlertsWeb(t *testing.T) {
 			assert.NotEmpty(t, flashMessage(t, owner))
 			secretPost(t, owner, list+"/close", url.Values{"index": {"1", "2", "2", "99", "x"}}, http.StatusSeeOther) // no reason
 			assert.NotEmpty(t, flashMessage(t, owner))
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 			secretPost(t, owner, list+"/close", url.Values{"index": {"1", "2", "2", "99", "x"}, "reason": {"used_in_tests"}, "comment": {"fixtures\r\nsecond line\tend\rthird"}}, http.StatusSeeOther)
 			flash := flashMessage(t, owner)
 			assert.Contains(t, flash, "2 alerts were closed")
@@ -481,7 +481,7 @@ func TestSecretAlertsRescanAndSettings(t *testing.T) {
 			since := auditMaxID(t)
 			secretPost(t, owner, list+"/rescan", url.Values{}, http.StatusSeeOther)
 			assert.Contains(t, flashMessage(t, owner), "new scan was queued")
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 			scans, err := secretscan_model.FindScans(t.Context(), repo.ID)
 			require.NoError(t, err)
 			assert.NotEmpty(t, scans) // the queue is immediate: the scan ran
@@ -530,7 +530,7 @@ func TestSecretAlertsRescanAndSettings(t *testing.T) {
 			// nothing recorded for a save that changes nothing; on again
 			since = auditMaxID(t)
 			secretPost(t, owner, settings+"/secret_scanning", url.Values{}, http.StatusSeeOther)
-			assert.Equal(t, since, auditMaxID(t))
+			auditNone(t, since)
 			secretPost(t, owner, settings+"/secret_scanning", url.Values{"enabled": {"on"}}, http.StatusSeeOther)
 			assert.False(t, unittest.AssertExistsAndLoadBean(t, &repo_model.Repository{ID: repo.ID}).SecretScanningDisabled)
 

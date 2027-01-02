@@ -30,6 +30,8 @@ import (
 
 	"forgejo.org/modules/gitblob"
 	"forgejo.org/modules/gitpod"
+	"forgejo.org/modules/json"
+	"forgejo.org/modules/private"
 	"forgejo.org/modules/setting"
 	"forgejo.org/modules/test"
 
@@ -51,6 +53,8 @@ type blobPods struct {
 	front   *httptest.Server
 	storage *httptest.Server // between the pods and Azurite
 	hook    atomic.Pointer[storageHook]
+	refuse  atomic.Bool  // the main instance refuses every push
+	packs   atomic.Int64 // pack uploads that reached the proxy
 	mainURL string
 	prefix  string // of the containers' names, unique per test
 
@@ -72,9 +76,15 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	}
 	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("k", 32)))
 	b := &blobPods{t: t, urls: map[string]string{}, prefix: fmt.Sprintf("t%d-", time.Now().UnixNano())}
-	// the main instance: allows every push
+	// the main instance: allows every push, unless refuse is set
 	mainInstance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		if strings.Contains(r.URL.Path, "/hook/pre-receive/") && b.refuse.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"err":"refused","user_msg":"refused by the test"}`))
+			return
+		}
 		if strings.Contains(r.URL.Path, "/hook/pre-receive/") {
 			_, _ = w.Write([]byte("ok"))
 			return
@@ -114,8 +124,19 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	t.Cleanup(b.front.Close)
 	azurite := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: endpoint})
 	b.storage = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if packUpload(r) {
+			b.packs.Add(1)
+		}
 		if h := b.hook.Load(); h != nil && h.match(r) && b.hook.CompareAndSwap(h, nil) {
-			if h.before != nil {
+			switch {
+			case h.status != 0:
+				http.Error(w, "refused by the test", h.status)
+				return
+			case h.wait != nil:
+				h.wait()
+				azurite.ServeHTTP(w, r)
+				return
+			case h.before != nil:
 				h.before()
 				panic(http.ErrAbortHandler) // the pod gets a dropped connection
 			}
@@ -127,10 +148,13 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	return b
 }
 
-// storageHook acts once at the first request to Azurite that matches: before sends nothing, after runs once Azurite
-// answered, and the pod then gets a dropped connection, after cut bytes of the answer's body.
+// storageHook acts once at the first request to Azurite that matches: status answers it with that status, wait runs
+// before the request goes on unchanged; else before sends nothing, after runs once Azurite answered, and the pod then
+// gets a dropped connection, after cut bytes of the answer's body.
 type storageHook struct {
 	match         func(r *http.Request) bool
+	status        int
+	wait          func()
 	before, after func()
 	cut           int
 }
@@ -199,6 +223,9 @@ func (b *blobPods) start(p *blobPod) {
 		"GITEA__REPOSITORY__STORAGE_SHARES_ROOT=" + filepath.Join(p.dir, "shares"),
 		"GITEA__GIT_PODS__MAIN_URL=" + b.mainURL + "/",
 		gitpod.ShareKeyEnv + "=" + key,
+		// git's keepalives (after 5 s) begin the answer of a push that is storing, and a push that then loses its ref
+		// update ends it cut short, which leaves the client waiting: tests that hold a push back would hang
+		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=receive.keepAlive", "GIT_CONFIG_VALUE_0=600",
 	}
 	require.NoError(b.t, p.cmd.Start())
 	require.Eventually(b.t, func() bool {
@@ -351,10 +378,15 @@ func (b *blobPods) clone(remote string) string {
 	return dir
 }
 
-// checkCopies checks that no pod's copy is damaged and no pod logged a container's SAS.
+// checkCopies checks that no pod's copy is damaged or keeps a push's temporary files, and no pod logged a container's
+// SAS.
 func (b *blobPods) checkCopies() {
 	b.t.Helper()
 	for _, p := range b.pods {
+		assert.Eventually(b.t, func() bool { // a request ends just after its answer
+			tmp, _ := filepath.Glob(filepath.Join(p.copies(), "*.git", "blob-push-*"))
+			return len(tmp) == 0
+		}, 10*time.Second, 20*time.Millisecond)
 		dirs, err := filepath.Glob(filepath.Join(p.copies(), "*.git"))
 		require.NoError(b.t, err)
 		for _, dir := range dirs {
@@ -621,4 +653,187 @@ func TestBlobPodsCopyRemoved(t *testing.T) {
 	runGit(t, w, "pull", "-q", "origin", "main")
 	runGit(t, w, "fsck", "--full")
 	b.checkCopies()
+}
+
+// A push's objects are uploaded before git locks its branch: while pod 1's upload is held back, pod 2 moves the
+// branch and pod 1 serves a clone at once, with pod 2's push. Pod 1's push then loses, and goes in after a rebase.
+func TestBlobPodsUploadBeforeLock(t *testing.T) {
+	b := newBlobPods(t, 2)
+	remote := b.repo("7.git")
+	b.only.Store(1)
+	w := b.clone(remote)
+	commitFile(t, w, "README.md", "hello")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	w2 := b.clone(remote)
+
+	held, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	defer releaseOnce()
+	b.hook.Store(&storageHook{match: packUpload, wait: func() { close(held); <-release }})
+	commitFile(t, w, "one", "1")
+	pushed := make(chan string, 1)
+	go func() {
+		out, err := tryGit(w, "push", "-q", "origin", "HEAD:main")
+		pushed <- fmt.Sprintf("%v: %s", err, out)
+	}()
+	select {
+	case <-held:
+	case <-time.After(time.Minute):
+		t.Fatal("pod 1 never uploaded the push's pack")
+	}
+	heldAt := time.Now()
+
+	b.only.Store(2)
+	commitFile(t, w2, "two", "2")
+	runGit(t, w2, "push", "-q", "origin", "HEAD:main")
+	b.only.Store(1)
+	start := time.Now()
+	clone := b.clone(remote)
+	assert.Less(t, time.Since(start), 5*time.Second, "the clone waits for no lock")
+	assert.Equal(t, runGit(t, w2, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
+
+	time.Sleep(time.Until(heldAt.Add(6 * time.Second))) // past git's default receive.keepAlive, which start raises
+	releaseOnce()
+	var result string
+	select {
+	case result = <-pushed:
+		assert.NotContains(t, result, "<nil>", "the push lost to pod 2's")
+	case <-time.After(2 * time.Minute):
+		t.Fatal("pod 1's push never ended")
+	}
+	// the clone moved the branch in pod 1's copy: some versions of git see that before they run the hook
+	if !strings.Contains(result, "cannot lock ref") {
+		assert.Contains(t, b.pods[0].logs(), gitblob.ErrRefMoved.Error())
+	}
+	runGit(t, w, "pull", "-q", "--rebase", "origin", "main")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	for i := range b.pods {
+		b.only.Store(int64(i + 1))
+		clone := b.clone(remote)
+		runGit(t, clone, "fsck", "--full")
+		assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, clone, "rev-parse", "HEAD"))
+		assert.Equal(t, "3", runGit(t, clone, "rev-list", "--count", "HEAD"))
+	}
+	b.checkCopies()
+}
+
+// A push that the main instance refuses uploads nothing; one whose upload fails is refused and changes no ref. Both
+// go in when pushed again.
+func TestBlobPodsRefusedPush(t *testing.T) {
+	b := newBlobPods(t, 1)
+	remote := b.repo("7.git")
+	w := b.clone(remote)
+	commitFile(t, w, "README.md", "hello")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	told := runGit(t, w, "rev-parse", "HEAD")
+	commitFile(t, w, "two", "2")
+	uploads := b.packs.Load()
+
+	b.refuse.Store(true)
+	out, err := tryGit(w, "push", "origin", "HEAD:main")
+	require.Error(t, err)
+	assert.Contains(t, out, "refused by the test")
+	assert.Equal(t, uploads, b.packs.Load(), "no pack of a refused push")
+	b.refuse.Store(false)
+
+	b.hook.Store(&storageHook{match: packUpload, status: http.StatusForbidden})
+	out, err = tryGit(w, "push", "origin", "HEAD:main")
+	require.Error(t, err)
+	assert.Contains(t, out, "The push could not be stored, try again")
+	require.Nil(t, b.hook.Load())
+	assert.Equal(t, told+"\trefs/heads/main", runGit(t, "", "ls-remote", remote, "main"))
+	assert.Equal(t, told, runGit(t, filepath.Join(b.pods[0].copies(), "7.git"), "rev-parse", "main"), "the pod's copy too")
+
+	uploads = b.packs.Load()
+	runGit(t, w, "push", "-q", "origin", "HEAD:main")
+	assert.Equal(t, uploads+1, b.packs.Load(), "one pack per push")
+	// git may change the refs of one push one by one: they share the pack
+	commitFile(t, w, "three", "3")
+	runGit(t, w, "branch", "other", "HEAD~1")
+	runGit(t, w, "push", "-q", "origin", "HEAD:main", "HEAD:refs/heads/three", "other")
+	assert.Equal(t, uploads+2, b.packs.Load(), "one pack for all refs of a push")
+	assert.NotContains(t, b.pods[0].logs(), "keep the pushed pack")
+	assert.Equal(t, runGit(t, w, "rev-parse", "HEAD"), runGit(t, b.clone(remote), "rev-parse", "HEAD"))
+	b.checkCopies()
+}
+
+// storePush opens the copy of the repository in folder in a store of the test's own process, as a pod does for a
+// push, and returns the push's ID.
+func storePush(t *testing.T, b *blobPods, s *gitblob.Store, dir, folder string) (string, func()) {
+	b.mu.Lock()
+	containerURL := b.urls[folder]
+	b.mu.Unlock()
+	env, done, err := s.Open(t.Context(), dir, containerURL)
+	require.NoError(t, err)
+	return strings.TrimPrefix(env, private.EnvBlobPush+"="), done
+}
+
+// callStore calls a handler of the store for a push, as the pod's socket does.
+func callStore(h http.HandlerFunc, push string, body any) *httptest.ResponseRecorder {
+	data, _ := json.Marshal(body)
+	r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(data))
+	r.SetPathValue("push", push)
+	rec := httptest.NewRecorder()
+	h(rec, r)
+	return rec
+}
+
+// A commit with a ref update that pre-receive didn't see (as from proc-receive) makes and uploads its own pack.
+func TestBlobPodsPrepareNotCovering(t *testing.T) {
+	b := newBlobPods(t, 1)
+	b.repo("7.git")
+	w := filepath.Join(t.TempDir(), "w")
+	runGit(t, "", "init", "-q", "-b", "main", w)
+	commitFile(t, w, "README.md", "hello")
+	runGit(t, w, "switch", "-q", "-c", "other")
+	commitFile(t, w, "two", "2")
+	a, o := runGit(t, w, "rev-parse", "main"), runGit(t, w, "rev-parse", "other")
+
+	s := gitblob.NewStore(1 << 30)
+	dir := filepath.Join(t.TempDir(), "7.git")
+	push, done := storePush(t, b, s, dir, "7.git")
+	runGit(t, dir, "fetch", "-q", w, "main", "other") // the objects, as git has them at the commit
+	zero := strings.Repeat("0", 40)
+	uploads := b.packs.Load()
+	rec := callStore(s.ServePrepare, push, private.HookBlobPrepareOptions{Updates: []string{zero + " " + a + " refs/heads/main"}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = callStore(s.ServeHook, push, []string{zero + " " + a + " refs/heads/main", zero + " " + o + " refs/heads/other"})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, uploads+2, b.packs.Load(), "the prepared pack, and one for the commit")
+	done()
+	tmp, _ := filepath.Glob(filepath.Join(dir, "blob-push-*"))
+	assert.Empty(t, tmp)
+
+	// a copy made from the state has everything
+	dir2 := filepath.Join(t.TempDir(), "7.git")
+	_, done = storePush(t, b, s, dir2, "7.git")
+	defer done()
+	runGit(t, dir2, "fsck", "--full")
+	assert.Equal(t, a+"\n"+o, runGit(t, dir2, "rev-parse", "main", "other"))
+}
+
+// The pod takes only a quarantine directory directly inside the push's copy, also after resolving symlinks.
+func TestBlobPodsPrepareQuarantine(t *testing.T) {
+	b := newBlobPods(t, 1)
+	b.repo("7.git")
+	s := gitblob.NewStore(1 << 30)
+	dir := filepath.Join(t.TempDir(), "7.git")
+	push, done := storePush(t, b, s, dir, "7.git")
+	defer done()
+	outside := filepath.Join(t.TempDir(), "tmp_objdir-incoming-x")
+	require.NoError(t, os.Mkdir(outside, 0o700))
+	link := filepath.Join(dir, "objects", "tmp_objdir-incoming-link")
+	require.NoError(t, os.Symlink(outside, link))
+	inside := filepath.Join(dir, "objects", "tmp_objdir-incoming-ok")
+	require.NoError(t, os.Mkdir(inside, 0o700))
+	for path, code := range map[string]int{
+		outside:                           http.StatusConflict,
+		link:                              http.StatusConflict,
+		filepath.Join(dir, "objects"):     http.StatusConflict,
+		filepath.Join(inside, "..", ".."): http.StatusConflict,
+		inside:                            http.StatusOK,
+	} {
+		rec := callStore(s.ServePrepare, push, private.HookBlobPrepareOptions{Quarantine: path})
+		assert.Equal(t, code, rec.Code, "%s: %s", path, rec.Body.String())
+	}
 }

@@ -173,6 +173,15 @@ type push struct {
 	dir string
 	l   *localCopy
 	c   *container.Client
+
+	prepared *prepared // under the store's lock
+}
+
+// prepared is a push's pack, uploaded by the pre-receive hook before git locks any ref (ServePrepare).
+type prepared struct {
+	tmp    string          // holds the pack until commit moves it into the copy
+	added  pack            // without a name if the push brings no objects
+	covers map[string]bool // the new object IDs of the updates it was made for
 }
 
 // NewStore returns a store without copies.
@@ -181,8 +190,8 @@ func NewStore(maxSize int64) *Store {
 }
 
 // Open brings the copy at dir up to the repository's current state, makes it when the pod has none, and keeps it until
-// done. git receive-pack on the copy needs the variable env: with it, the reference-transaction hook commits the push
-// to the container (ServeHook).
+// done. git receive-pack on the copy needs the variable env: with it, the pre-receive hook uploads the push's objects
+// (ServePrepare) and the reference-transaction hook commits the push to the container (ServeHook).
 func (s *Store) Open(ctx context.Context, dir, containerURL string) (env string, done func(), err error) {
 	c, err := open(containerURL)
 	if err != nil {
@@ -202,6 +211,9 @@ func (s *Store) Open(ctx context.Context, dir, containerURL string) (env string,
 		size := diskUsage(filepath.Join(dir, "objects"))
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if pre := s.pushes[id].prepared; pre != nil { // a push that ends in any way
+			_ = os.RemoveAll(pre.tmp)
+		}
 		delete(s.pushes, id)
 		l.users--
 		l.lastUsed = time.Now()
@@ -454,6 +466,27 @@ func (s *Store) ServeHook(w http.ResponseWriter, r *http.Request) {
 			err = s.commit(r.Context(), p, lines)
 		}
 	}
+	answer(w, err)
+}
+
+// ServePrepare takes the pre-receive hook's call on the pod's own socket (private.HookBlobPrepare): the main instance
+// accepted the push, whose objects are still in git's quarantine, and git locks no ref before the answer is 200.
+func (s *Store) ServePrepare(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("push")
+	s.mu.Lock()
+	p := s.pushes[id]
+	s.mu.Unlock()
+	var opts private.HookBlobPrepareOptions
+	err := errors.New("unknown push")
+	if p != nil {
+		if err = json.NewDecoder(r.Body).Decode(&opts); err == nil {
+			err = s.prepare(r.Context(), id, p, opts)
+		}
+	}
+	answer(w, err)
+}
+
+func answer(w http.ResponseWriter, err error) {
 	resp := private.Response{}
 	if err != nil {
 		resp.Err, resp.UserMsg = err.Error(), "The push could not be stored, try again"
@@ -490,19 +523,79 @@ func parseUpdates(lines []string) ([]refUpdate, error) {
 	return updates, nil
 }
 
+// quarantineDir is the quarantine directory that git made for the push in the copy at dir, the hook sends its path.
+func quarantineDir(dir, path string) (string, error) {
+	objects, err := filepath.EvalSymlinks(filepath.Join(dir, "objects"))
+	if err != nil {
+		return "", err
+	}
+	q, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.Dir(q) != objects || !strings.HasPrefix(filepath.Base(q), "tmp_objdir-incoming-") {
+		return "", fmt.Errorf("invalid quarantine directory %q", path)
+	}
+	return q, nil
+}
+
+func (s *Store) prepare(ctx context.Context, id string, p *push, opts private.HookBlobPrepareOptions) error {
+	updates, err := parseUpdates(opts.Updates)
+	if err != nil {
+		return err
+	}
+	var env []string
+	if opts.Quarantine != "" { // none for a push without objects
+		q, err := quarantineDir(p.dir, opts.Quarantine)
+		if err != nil {
+			return err
+		}
+		env = append(os.Environ(), private.GitObjectDirectory+"="+q, private.GitAlternativeObjectDirectories+"="+filepath.Join(p.dir, "objects"))
+	}
+	pre := &prepared{covers: map[string]bool{}}
+	for _, u := range updates {
+		if u.new != "" {
+			pre.covers[u.new] = true
+		}
+	}
+	if pre.tmp, err = os.MkdirTemp(p.dir, "blob-push-"); err != nil {
+		return err
+	}
+	pre.added, err = uploadPack(ctx, p, pre.tmp, updates, env)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err == nil && s.pushes[id] != p {
+		err = errors.New("the push ended")
+	}
+	if err != nil {
+		_ = os.RemoveAll(pre.tmp)
+		return err
+	}
+	if p.prepared != nil {
+		_ = os.RemoveAll(p.prepared.tmp)
+	}
+	p.prepared = pre
+	return nil
+}
+
 func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 	updates, err := parseUpdates(lines)
 	if err != nil || len(updates) == 0 {
 		return err
 	}
-	tmp, err := os.MkdirTemp(p.dir, "blob-push-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(tmp)
-	added, err := uploadPack(ctx, p, tmp, updates)
-	if err != nil {
-		return err
+	s.mu.Lock()
+	pre := p.prepared
+	s.mu.Unlock()
+	var tmp string
+	var added pack
+	// what pre-receive didn't see (proc-receive, say) is made and uploaded now
+	if pre != nil && !slices.ContainsFunc(updates, func(u refUpdate) bool { return u.new != "" && !pre.covers[u.new] }) {
+		tmp, added = pre.tmp, pre.added
+	} else {
+		if tmp, err = os.MkdirTemp(p.dir, "blob-push-"); err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmp)
+		if added, err = uploadPack(ctx, p, tmp, updates, nil); err != nil {
+			return err
+		}
 	}
 	p.l.Lock()
 	defer p.l.Unlock()
@@ -543,6 +636,9 @@ func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 						break
 					}
 				}
+				if pre != nil && tmp == pre.tmp { // git may change a push's refs one by one: the next ones find it in the copy
+					pre.added = pack{}
+				}
 			}
 			return nil
 		}
@@ -555,7 +651,8 @@ func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 
 // uploadPack uploads one pack of the objects the updates bring, made in tmp, and returns it (without a name if they bring none). What
 // the copy's refs reach is left out: those refs were in the state, and no pack is ever taken out of it.
-func uploadPack(ctx context.Context, p *push, tmp string, updates []refUpdate) (added pack, err error) {
+// env is git's, with the quarantine of a push that pre-receive checks (nil: the pod's).
+func uploadPack(ctx context.Context, p *push, tmp string, updates []refUpdate, env []string) (added pack, err error) {
 	have, err := localRefs(ctx, p.dir)
 	if err != nil {
 		return added, err
@@ -580,7 +677,7 @@ func uploadPack(ctx context.Context, p *push, tmp string, updates []refUpdate) (
 	}
 	out, _, err := git.NewCommand(ctx, "pack-objects", "--revs", "--non-empty", "--delta-base-offset", "-q").
 		AddDynamicArguments(filepath.Join(tmp, "pack")).
-		RunStdString(&git.RunOpts{Dir: p.dir, Stdin: strings.NewReader(revs.String()), UseContextTimeout: true})
+		RunStdString(&git.RunOpts{Dir: p.dir, Env: env, Stdin: strings.NewReader(revs.String()), UseContextTimeout: true})
 	if err != nil {
 		return added, err
 	}

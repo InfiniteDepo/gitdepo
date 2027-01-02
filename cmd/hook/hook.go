@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -260,12 +261,40 @@ func hookRepoID() (int64, error) {
 }
 
 func runHookPreReceive(ctx context.Context, c *cli.Command) error {
+	push := os.Getenv(private.EnvBlobPush)
+	if push == "" {
+		return hookPreReceive(ctx, c, os.Stdin)
+	}
+	// a Git pod with blob storage: once the push is accepted, its objects are uploaded before git locks any ref
+	in, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return Fail(ctx, "The push could not be stored, try again", "read the ref updates: %v", err)
+	}
+	if err := hookPreReceive(ctx, c, bytes.NewReader(in)); err != nil {
+		return err
+	}
+	ctx, cancel := InstallSignals(ctx)
+	defer cancel()
+	Setup(ctx, false, false)
+	opts := private.HookBlobPrepareOptions{Updates: strings.FieldsFunc(string(in), func(r rune) bool { return r == '\n' })}
+	if q := os.Getenv(private.GitQuarantinePath); q != "" {
+		if opts.Quarantine, err = filepath.Abs(q); err != nil { // relative to the repository, where git runs hooks
+			return Fail(ctx, "The push could not be stored, try again", "quarantine: %v", err)
+		}
+	}
+	if extra := private.HookBlobPrepare(ctx, push, opts); extra.HasError() {
+		return Fail(ctx, extra.UserMsg, "HookBlobPrepare: %v", extra.Error)
+	}
+	return nil
+}
+
+func hookPreReceive(ctx context.Context, c *cli.Command, stdin io.Reader) error {
 	// decided by where the repository is, never by the environment, which a client may set for a repository push
 	if inSnippetRepo() {
 		ctx, cancel := InstallSignals(ctx)
 		defer cancel()
 		Setup(ctx, c.Bool("debug"), true)
-		return snippetPreReceive(ctx, os.Getenv(private.EnvSnippetLimits), os.Stdin)
+		return snippetPreReceive(ctx, os.Getenv(private.EnvSnippetLimits), stdin)
 	}
 	// the server sets the limits only for a snippet: a snippet that isn't found where it should be is refused,
 	// never pushed without its checks (a snippet push is an internal push, which returns below)
@@ -319,7 +348,7 @@ Forgejo or set your environment appropriately.`, "")
 	}
 	setHookAudit(&hookOptions)
 
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(stdin)
 
 	oldCommitIDs := make([]string, hookBatchSize)
 	newCommitIDs := make([]string, hookBatchSize)

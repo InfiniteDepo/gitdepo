@@ -63,10 +63,12 @@ Not built yet; the rules the provisioning is to follow:
 - **Every request** first reads `state.json` with the ETag the pod's copy has. Unchanged: git runs on the copy.
   Changed: the pod downloads the packs it doesn't have and sets the refs. So a clone or fetch always sees every push
   that was stored before it started, whichever pod took it.
-- **A push** runs git as usual, up to the moment git is about to change its refs (the `reference-transaction` hook, state
-  `prepared`). The hook has the pod upload the push's objects as one pack and then replace `state.json` on the
-  condition that its ETag hasn't changed. If it has, the pod reads it again: a push to another branch goes on, a push to
-  the same branch is refused and the client fetches first. Only then does git change the pod's copy and tell the client.
+- **A push** runs git as usual. Once the main instance has accepted all of it, and before git locks any ref, the
+  `pre-receive` hook has the pod upload the push's objects as one pack; a refused push uploads nothing, and a failed
+  upload refuses the push. When git is about to change its refs (the `reference-transaction` hook, state `prepared`),
+  the pod replaces `state.json` on the condition that its ETag hasn't changed. If it has, the pod reads it again: a push
+  to another branch goes on, a push to the same branch is refused and the client fetches first. Only then does git
+  change the pod's copy and tell the client. A ref update that `pre-receive` didn't see gets its pack uploaded then.
 - **A pod that dies** before `state.json` is replaced has changed nothing; an unused pack may stay in the container. One
   that dies after has stored the push, although its client saw an error: fetching shows it. A starting pod empties its
   directory, since a killed git leaves lock files.
@@ -91,8 +93,9 @@ a pod whose `emptyDir` outgrows its `sizeLimit`.
 - Changing the default branch (git runs no hook for it).
 - Merging small packs: each push adds one, so a busy repository gets slower until something repacks it, and nothing
   removes unused packs.
-- A push's pack is uploaded while its branch is locked in that pod. A very large push delays that pod's other requests
-  for the repository if another pod changes the same branch meanwhile (at most 10 seconds, then a 503).
+- A push that takes longer than git's `receive.keepAlive` (5 seconds) to store and then loses to another pod's push is
+  refused, but its client can wait forever: the answer has begun and then ends cut short. This has to be solved before a
+  site uses blob storage.
 - A SAS must outlive the request that carries it: a long push needs one that is valid long enough.
 - Tests against Azure itself, and any measurement of speed.
 
@@ -103,7 +106,8 @@ LFS isn't affected: its objects are in the `[lfs]` storage, which can be Azure B
 `cmd/git_pod_blob_test.go` runs Git pods as processes of their own, each on its own directory, against
 [Azurite](https://github.com/Azure/Azurite) (skipped without `TEST_AZURITE_URL`). The pods reach Azurite through a
 proxy of the test, which kills a pod (with its git and hooks) at a chosen request: before its pack is uploaded, before
-`state.json` is replaced, and after that but before the client is answered. It also cuts downloads and answers off.
+`state.json` is replaced, and after that but before the client is answered. It also cuts downloads and answers off,
+and holds a pack upload back or fails it.
 `modules/gitblob` has unit tests that need no Azurite.
 
 ```sh

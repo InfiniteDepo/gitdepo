@@ -85,7 +85,7 @@ func TestSecretScanningOrgSettings(t *testing.T) {
 		anon.MakeRequest(t, NewRequest(t, "GET", pageURL), http.StatusSeeOther)
 		anon.MakeRequest(t, NewRequestWithValues(t, "POST", post, map[string]string{}), http.StatusSeeOther)
 		assert.True(t, secretRepoEnabled(t, 3))
-		assert.Equal(t, since, auditMaxID(t), "refused requests record nothing")
+		auditNone(t, since, "refused requests record nothing")
 
 		doc := NewHTMLParser(t, owner.MakeRequest(t, NewRequest(t, "GET", pageURL), http.StatusOK).Body)
 		doc.AssertElement(t, "#secret-scanning-enabled[checked]", true)
@@ -201,7 +201,7 @@ func TestSecretScanningOrgSettings(t *testing.T) {
 		owner.MakeRequest(t, NewRequestWithValues(t, "POST", post, map[string]string{}), http.StatusSeeOther)
 		assertMaintenanceFlash(t, owner)
 		assert.True(t, secretRepoEnabled(t, 3))
-		assert.Equal(t, since, auditMaxID(t))
+		auditNone(t, since)
 	})
 }
 
@@ -269,7 +269,7 @@ func TestSecretScanningAdminSettings(t *testing.T) {
 		// saving what is in force writes nothing
 		since = auditMaxID(t)
 		admin.MakeRequest(t, NewRequestWithValues(t, "POST", switches, map[string]string{"generic": "on"}), http.StatusSeeOther)
-		assert.Equal(t, since, auditMaxID(t))
+		auditNone(t, since)
 		assert.Contains(t, bwFlash(admin), "Nothing changed")
 
 		admin.MakeRequest(t, NewRequestWithValues(t, "POST", switches, map[string]string{"enabled": "on"}), http.StatusSeeOther)
@@ -342,7 +342,7 @@ func TestSecretScanningAdminSettings(t *testing.T) {
 				assert.Equal(t, text, valueOf(doc, "#secret-limit-"+field), name+": every typed value stays")
 			}
 		}
-		assert.Equal(t, since, auditMaxID(t), "no refused save wrote anything")
+		auditNone(t, since, "no refused save wrote anything")
 		// padding is trimmed, and a plain number is read as before
 		admin.MakeRequest(t, NewRequestWithValues(t, "POST", limits, map[string]string{"max_scan_blobs": " 1000 ", "max_blob_size": "0.0625"}), http.StatusSeeOther)
 		bumpSettingsRevision(t)
@@ -351,7 +351,7 @@ func TestSecretScanningAdminSettings(t *testing.T) {
 		admin.MakeRequest(t, NewRequestWithValues(t, "POST", limits, map[string]string{"max_scan_blobs": "2000000", "max_blob_size": "1"}), http.StatusSeeOther)
 		bumpSettingsRevision(t)
 		since = auditMaxID(t)
-		assert.Equal(t, since, auditMaxID(t))
+		auditNone(t, since)
 		assert.EqualValues(t, 1<<20, effective().MaxBlobSize)
 		assert.Equal(t, 300*time.Second, effective().ScanTimeout)
 		resp := admin.MakeRequest(t, NewRequestWithValues(t, "POST", limits, map[string]string{"max_blob_size": "101"}), http.StatusUnprocessableEntity)
@@ -370,7 +370,7 @@ func TestSecretScanningAdminSettings(t *testing.T) {
 		assertMaintenanceFlash(t, admin)
 		admin.MakeRequest(t, NewRequestWithValues(t, "POST", limits, map[string]string{"max_blob_size": "2"}), http.StatusSeeOther)
 		assertMaintenanceFlash(t, admin)
-		assert.Equal(t, since, auditMaxID(t))
+		auditNone(t, since)
 		assert.True(t, secretscan_service.SiteEnabled(t.Context()))
 	})
 }
