@@ -1712,6 +1712,16 @@ func TestGitPodOps(t *testing.T) {
 				assert.Equal(t, "200", archives[link][:3], link)
 			}
 
+			// permissions before the database's commit, the pod and the cache, which the requests above filled: nobody
+			// without the code gets an answer, whatever the ref is
+			readerToken := getTokenForLoggedInUser(t, loginUser(t, "user5"), auth_model.AccessTokenScopeReadRepository)
+			takeOps()
+			for link := range with {
+				MakeRequest(t, NewRequest(t, "GET", apiRepo+link), http.StatusNotFound)
+				MakeRequest(t, NewRequest(t, "GET", apiRepo+link).AddTokenAuth(readerToken), http.StatusForbidden) // reads only the issues
+			}
+			assert.Empty(t, takeOps())
+
 			// no pod that answers, a pod that dies midway, a pod that sleeps and pods off: the same answers
 			kube := &scaleKube{}
 			restoreKube := test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))

@@ -1053,8 +1053,8 @@ func Routes() *web.Route {
 						Put(reqAdmin(), repo.AddTeam).
 						Delete(reqAdmin(), repo.DeleteTeam)
 				}, reqToken())
-				m.Get("/raw/*", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFile)
-				m.Get("/media/*", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetRawFileOrLFS)
+				m.Get("/raw/*", reqRepoReader(unit.TypeCode), context.ReadsGitRepo(), context.RepoRefForAPI, repo.GetRawFile)
+				m.Get("/media/*", reqRepoReader(unit.TypeCode), context.ReadsGitRepo(), context.RepoRefForAPI, repo.GetRawFileOrLFS)
 				m.Get("/archive/*", reqRepoReader(unit.TypeCode), repo.GetArchive)
 				if !setting.Repository.DisableForks {
 					m.Combo("/forks").Get(repo.ListForks).
@@ -1220,7 +1220,7 @@ func Routes() *web.Route {
 						Get(repo.GetPushMirrorByName)
 				}, reqAdmin(), reqToken())
 
-				m.Get("/editorconfig/{filename}", context.ReadsGitRepo(), context.RepoRefForAPI, reqRepoReader(unit.TypeCode), repo.GetEditorconfig)
+				m.Get("/editorconfig/{filename}", reqRepoReader(unit.TypeCode), context.ReadsGitRepo(), context.RepoRefForAPI, repo.GetEditorconfig)
 				m.Get("/search/code", reqRepoReader(unit.TypeCode), common.RateLimitAPIHeavy, context.ReferencesGitRepo(), repo.SearchCode)
 				m.Get("/merge-queue/*", reqRepoReader(unit.TypePullRequests), repo.ListMergeQueue)
 				m.Group("/pulls", func() {
