@@ -55,3 +55,16 @@ func TestSetRefsOutlivesTheRequest(t *testing.T) {
 	locks, _ := filepath.Glob(filepath.Join(dir, "refs", "*", "*.lock"))
 	assert.Empty(t, locks)
 }
+
+// A push to the default branch holds HEAD's lock while it is stored: bringing the copy up to a state with the same
+// HEAD doesn't wait for it, and a HEAD that did change is an errSetRefs, which Open waits out.
+func TestSetRefsHeadLocked(t *testing.T) {
+	dir, oid := newCopy(t)
+	st := &state{Head: "refs/heads/main", Refs: map[string]string{"refs/heads/main": oid}}
+	require.NoError(t, setRefs(t.Context(), dir, st))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "HEAD.lock"), nil, 0o600))
+	st.Refs["refs/heads/other"] = oid
+	require.NoError(t, setRefs(t.Context(), dir, st))
+	st.Head = "refs/heads/other"
+	require.ErrorIs(t, setRefs(t.Context(), dir, st), errSetRefs)
+}

@@ -425,7 +425,14 @@ func setRefs(ctx context.Context, dir string, st *state) error {
 			return fmt.Errorf("%w: %w", errSetRefs, err)
 		}
 	}
-	return git.NewCommand(ctx, "symbolic-ref", "HEAD").AddDynamicArguments(st.Head).Run(&git.RunOpts{Dir: dir})
+	// only when it changed: a push to the default branch holds HEAD's lock too
+	if head, err := os.ReadFile(filepath.Join(dir, "HEAD")); err == nil && string(head) == "ref: "+st.Head+"\n" {
+		return nil
+	}
+	if err := git.NewCommand(ctx, "symbolic-ref", "HEAD").AddDynamicArguments(st.Head).Run(&git.RunOpts{Dir: dir}); err != nil {
+		return fmt.Errorf("%w: %w", errSetRefs, err)
+	}
+	return nil
 }
 
 // ServeHook takes the reference-transaction hook's call on the pod's own socket (private.HookBlobCommit): git has the
