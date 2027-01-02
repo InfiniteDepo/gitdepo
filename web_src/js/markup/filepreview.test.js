@@ -53,3 +53,14 @@ test('a refusal and a failed request show the same short text, as text', async (
     expect(GET).toHaveBeenCalledTimes(1);
   }
 });
+
+test('a button written by hand only ever asks this instance', async () => {
+  GET.mockReset();
+  GET.mockResolvedValue({ok: false, text: () => Promise.resolve('')});
+  const button = setup();
+  button.setAttribute('data-link', 'https://other.example/-/file-preview?x=1#L1');
+
+  await toggleFilePreview(button);
+  expect(GET).toHaveBeenCalledTimes(1);
+  expect(GET.mock.calls[0][0]).toMatch(/^\/-\/file-preview\?link=https%3A%2F%2Fother\.example%2F/);
+});
