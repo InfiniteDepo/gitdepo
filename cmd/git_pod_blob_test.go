@@ -68,6 +68,10 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	// the main instance: allows every push
 	mainInstance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
+		if strings.Contains(r.URL.Path, "/hook/pre-receive/") {
+			_, _ = w.Write([]byte("ok"))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("{}"))
 	}))
