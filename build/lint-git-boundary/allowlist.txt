@@ -104,17 +104,15 @@ routers/api/v1/repo.CreateBranchProtection	2	#816
 routers/api/v1/repo.CreatePullReview	1	#814
 routers/api/v1/repo.CreateTag	2	#816
 routers/api/v1/repo.DeleteGitHook	1	#816
-routers/api/v1/repo.DownloadArchive	1	#798	finds the commit of a ref; the last part of #798 moves that
 routers/api/v1/repo.DownloadCommitDiffOrPatch[fallback]	1	#804
 routers/api/v1/repo.EditBranchProtection	2	#816
 routers/api/v1/repo.EditGitHook	1	#816
 routers/api/v1/repo.GetAllCommits	9	#812
 routers/api/v1/repo.GetAnnotatedTag	2	#812
-routers/api/v1/repo.GetArchive	1	#798	finds the commit of a ref; the last part of #798 moves that
 routers/api/v1/repo.GetBlame	4	#813
 routers/api/v1/repo.GetBranch	2	#812
 routers/api/v1/repo.GetCommitAncestry	1	#812
-routers/api/v1/repo.GetFileContentsBatch	4	#798	opens the repository and finds the commit of a ref; the last part of #798 moves that
+routers/api/v1/repo.GetFileContentsBatch	1	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 routers/api/v1/repo.GetGitHook	1	#816
 routers/api/v1/repo.GetMergeBase	1	#814
 routers/api/v1/repo.GetPullRequestCommits	5	#814
@@ -139,7 +137,6 @@ routers/api/v1/repo.getWikiPage	2	#818
 routers/api/v1/repo.grepSearchCode	2	#815
 routers/api/v1/repo.historyCommit	1	#812
 routers/api/v1/repo.parseCompareInfo	10	#813
-routers/api/v1/repo.treeEntries	3	#798	a folder of the batch API, read on the repository it opened; the last part of #798
 routers/api/v1/repo.updateBasicProperties	2	#816
 routers/api/v1/repo.wikiContentsByEntry	1	#818
 routers/api/v1/utils.ConvertToObjectID	2	#812
@@ -281,7 +278,7 @@ services/azurestorage.provider.SnapshotPath	1	#803
 services/codescan.Upload	1	#815
 services/codescan.checkCommitOnRef	4	#815
 services/context.ReferencesGitRepo	1	#804	opens the repository for the handlers behind it
-services/context.RepoAssignment	4	#804	opens the repository for the handlers behind it; #798 makes it optional for its pages first
+services/context.RepoAssignment	4	#804	opens the repository for the handlers behind it; not for the file pages (#798)
 services/context.RepoRefByType	10	#812
 services/context.RepoRefForAPI	6	#812
 services/context.Repository.CanCommitToBranch	2	#801	the signing key
@@ -561,7 +558,7 @@ services/repository.pushUpdates	8	#800	post-receive
 services/repository.readMergedBranches	1	#812
 services/repository.refValue	3	#812
 services/repository.transferOwnership	10	#819
-services/repository/archiver.NewRequest	1	#812
+services/repository/archiver.NewRequest	2	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository, and a commit ID, to know that it exists
 services/repository/archiver.doArchive	1	#812
 services/repository/archiver.doArchive[fallback]	2	#804
 services/repository/commitstatus.CreateCommitStatus	4	#814
@@ -573,7 +570,6 @@ services/repository/files.ChangeRepoFiles	5	#817
 services/repository/files.CherryPick	1	#817
 services/repository/files.CountDivergingCommits	2	#812
 services/repository/files.CreateOrUpdateFile	1	#817
-services/repository/files.GetTreeBySHA	1	#798	finds the commit of a ref; the last part of #798 moves that
 services/repository/files.OpenFile	2	#804
 services/repository/files.RevertPullRequest	1	#801
 services/repository/files.TemporaryUploadRepository.AddObjectToIndex	2	#817
@@ -596,7 +592,8 @@ services/repository/files.copyUploadedLFSFilesIntoRepository	1	#817
 services/repository/files.handleCheckErrors	3	#817
 services/repository/files.localBlob	1	#804	the content of a file of a repository without a ready pod, or whose pod failed midway
 services/repository/files.localRepo	1	#804	opens the repository for a caller without one, only for a read without a ready pod
-services/repository/files.openContents	4	#798	finds the commit of a ref; the last part of #798 moves that
+services/repository/files.objectID	1	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
+services/repository/files.openContents	4	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 services/repository/files.openView	1	#804	a folder or file of a repository without a ready pod, or whose pod failed midway
 services/repository/files.startFileOp[fallback]	7	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
