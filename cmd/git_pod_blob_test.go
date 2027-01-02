@@ -41,6 +41,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// blobShare is the share of tests that run no pods (newBlobPods gives each of its tests a share of its own).
 const blobShare = "p-1"
 
 var blobTokenKey = strings.Repeat("k", 32)
@@ -52,6 +53,7 @@ var blobEnv = []string{"GITEA_REPO_ID=7", "GITEA_REPO_USER_NAME=org", "GITEA_REP
 // that speaks git's HTTP protocol and sends each request to the next pod that answers. The containers are in Azurite.
 type blobPods struct {
 	t       *testing.T
+	share   string
 	pods    []*blobPod
 	next    atomic.Int64
 	only    atomic.Int64 // index+1 of the pod that takes every request, 0 for all
@@ -68,10 +70,70 @@ type blobPods struct {
 }
 
 type blobPod struct {
+	share     string
 	dir, addr string
 	args      []string
 	cmd       *exec.Cmd
 	log       *os.File
+}
+
+// blobTests are the running tests' pods by share. What the main instance asks for a share goes to its test, so tests
+// can run at the same time.
+var blobTests struct {
+	sync.Mutex
+	last     int
+	running  map[string]*blobPods
+	restores []func()
+}
+
+// register gives b a share of its own until the test ends.
+func (b *blobPods) register() {
+	blobTests.Lock()
+	defer blobTests.Unlock()
+	if len(blobTests.running) == 0 {
+		blobTests.running = map[string]*blobPods{}
+		of := func(share string) *blobPods {
+			blobTests.Lock()
+			defer blobTests.Unlock()
+			return blobTests.running[share]
+		}
+		blobTests.restores = []func(){
+			test.MockVariableValue(&setting.GitPods.TokenKey, blobTokenKey),
+			test.MockVariableValue(&gitpod.BlobContainer, func(_ context.Context, share, folder string) (string, error) {
+				b := of(share)
+				if b == nil {
+					return "", errors.New("the test ended")
+				}
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				return b.urls[folder], nil
+			}),
+			test.MockVariableValue(&gitpod.Address, func(share string) string {
+				b := of(share)
+				if b == nil {
+					return "http://127.0.0.1:1"
+				}
+				i := int(b.next.Add(1)) % len(b.pods)
+				if only := b.only.Load(); only > 0 {
+					i = int(only - 1)
+				}
+				return "http://" + b.pods[i].addr
+			}),
+		}
+	}
+	blobTests.last++
+	b.share = fmt.Sprintf("p-%d", blobTests.last)
+	blobTests.running[b.share] = b
+	b.t.Cleanup(func() {
+		blobTests.Lock()
+		defer blobTests.Unlock()
+		delete(blobTests.running, b.share)
+		if len(blobTests.running) == 0 {
+			for _, restore := range blobTests.restores {
+				restore()
+			}
+		}
+	})
 }
 
 func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
@@ -79,8 +141,9 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	if endpoint == "" {
 		t.Skip("TEST_AZURITE_URL not set")
 	}
-	t.Cleanup(test.MockVariableValue(&setting.GitPods.TokenKey, blobTokenKey))
 	b := &blobPods{t: t, urls: map[string]string{}, prefix: fmt.Sprintf("t%d-", time.Now().UnixNano())}
+	b.register()
+	b.prefix += b.share + "-"
 	// the main instance: allows every push, unless refuse is set
 	mainInstance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -100,7 +163,7 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 	t.Cleanup(mainInstance.Close)
 	b.mainURL = mainInstance.URL
 	for range n {
-		p := &blobPod{dir: t.TempDir(), addr: freeAddr(t), args: args}
+		p := &blobPod{share: b.share, dir: t.TempDir(), addr: freeAddr(t), args: args}
 		b.pods = append(b.pods, p)
 		b.start(p)
 	}
@@ -113,18 +176,6 @@ func newBlobPods(t *testing.T, n int, args ...string) *blobPods {
 			}
 		}
 	})
-	t.Cleanup(test.MockVariableValue(&gitpod.BlobContainer, func(_ context.Context, _, folder string) (string, error) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return b.urls[folder], nil
-	}))
-	t.Cleanup(test.MockVariableValue(&gitpod.Address, func(string) string {
-		i := int(b.next.Add(1)) % len(b.pods)
-		if only := b.only.Load(); only > 0 {
-			i = int(only - 1)
-		}
-		return "http://" + b.pods[i].addr
-	}))
 	b.front = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.front.Close)
 	azurite := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: endpoint})
@@ -218,9 +269,9 @@ func (b *blobPods) start(p *blobPod) {
 	var err error
 	p.log, err = os.OpenFile(filepath.Join(p.dir, "log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(b.t, err)
-	key, err := gitpod.ShareKey(blobShare)
+	key, err := gitpod.ShareKey(b.share)
 	require.NoError(b.t, err)
-	p.cmd = exec.Command(os.Args[0], append([]string{"git-pod", "--share", blobShare, "--listen", p.addr, "--blob"}, p.args...)...)
+	p.cmd = exec.Command(os.Args[0], append([]string{"git-pod", "--share", b.share, "--listen", p.addr, "--blob"}, p.args...)...)
 	p.cmd.Stdout, p.cmd.Stderr = p.log, p.log
 	p.cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + p.dir, "TMPDIR=" + p.dir, testAppEnv + "=1", p.marker(),
@@ -284,7 +335,7 @@ func (p *blobPod) processes() (pids []int) {
 	return pids
 }
 
-func (p *blobPod) copies() string { return filepath.Join(p.dir, "shares", blobShare) }
+func (p *blobPod) copies() string { return filepath.Join(p.dir, "shares", p.share) }
 
 // repo creates an empty repository with a container of its own, and returns its clone URL.
 func (b *blobPods) repo(folder string) string {
@@ -334,7 +385,7 @@ func (b *blobPods) serve(w http.ResponseWriter, r *http.Request) {
 	for range b.pods {
 		out.Reset()
 		// another pod only for a request that no pod took; a push is never sent again, as by the main instance
-		if err = gitpod.Run(r.Context(), blobShare, folder, service, advertise, env, bytes.NewReader(in), &out); !errors.Is(err, gitpod.ErrUnavailable) || service == "receive-pack" && !advertise {
+		if err = gitpod.Run(r.Context(), b.share, folder, service, advertise, env, bytes.NewReader(in), &out); !errors.Is(err, gitpod.ErrUnavailable) || service == "receive-pack" && !advertise {
 			break
 		}
 	}
@@ -471,6 +522,7 @@ func agent(dir string, i, rounds int, stored, retries *atomic.Int64) error {
 // Agents push to the same branch through two pods at once: one wins each time, the others fetch, rebase and push
 // again, and no commit that a push reported as stored is lost. With a killed pod in the middle too.
 func TestBlobPodsConcurrentPushes(t *testing.T) {
+	t.Parallel()
 	const agents, rounds = 8, 3
 	b := newBlobPods(t, 2)
 	remote := b.repo("7.git")
@@ -790,6 +842,7 @@ func TestBlobPodsSlowPushFails(t *testing.T) {
 	} {
 		for _, v := range tc.variants {
 			t.Run(fmt.Sprintf("%s/%s protocol %s %s", tc.name, v.transport, v.protocol, v.quiet), func(t *testing.T) {
+				t.Parallel()
 				b := newBlobPods(t, 2)
 				remote := b.repo("7.git")
 				b.only.Store(1)
@@ -886,7 +939,7 @@ func (b *blobPods) sshRemote(i int, folder string) string {
 	defer b.mu.Unlock()
 	// in a file: git shows the remote, and the client must see no address of the pods or the storage
 	file := filepath.Join(b.t.TempDir(), "ssh")
-	require.NoError(b.t, os.WriteFile(file, []byte(b.pods[i].addr+"\n"+folder+"\n"+b.urls[folder]), 0o600))
+	require.NoError(b.t, os.WriteFile(file, []byte(b.pods[i].addr+"\n"+folder+"\n"+b.urls[folder]+"\n"+b.share), 0o600))
 	return fmt.Sprintf("ext::env %s=%s %s %%S", blobSSHEnv, file, os.Args[0])
 }
 
@@ -898,7 +951,7 @@ func blobSSH(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	remote := strings.SplitN(string(data), "\n", 3)
+	remote := strings.SplitN(string(data), "\n", 4)
 	setting.GitPods.TokenKey = blobTokenKey
 	gitpod.Address = func(string) string { return "http://" + remote[0] }
 	gitpod.BlobContainer = func(context.Context, string, string) (string, error) { return remote[2], nil }
@@ -906,7 +959,7 @@ func blobSSH(args []string) int {
 	if v := os.Getenv("GIT_PROTOCOL"); v != "" {
 		env = append(slices.Clone(env), "GIT_PROTOCOL="+v)
 	}
-	session, err := gitpod.StartSSH(context.Background(), blobShare, remote[1], strings.TrimPrefix(args[1], "git-"), env, os.Stdin)
+	session, err := gitpod.StartSSH(context.Background(), remote[3], remote[1], strings.TrimPrefix(args[1], "git-"), env, os.Stdin)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1

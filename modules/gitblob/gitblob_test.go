@@ -5,6 +5,8 @@ package gitblob
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,8 @@ import (
 	"forgejo.org/modules/git"
 	"forgejo.org/modules/setting"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -67,4 +71,36 @@ func TestSetRefsHeadLocked(t *testing.T) {
 	require.NoError(t, setRefs(t.Context(), dir, st))
 	st.Head = "refs/heads/other"
 	require.ErrorIs(t, setRefs(t.Context(), dir, st), errSetRefs)
+}
+
+// A copy follows the state's head, also to a branch that doesn't exist yet.
+func TestSetRefsNewHead(t *testing.T) {
+	dir, oid := newCopy(t)
+	require.NoError(t, setRefs(t.Context(), dir, &state{Head: "refs/heads/next", Refs: map[string]string{"refs/heads/main": oid}}))
+	head, err := os.ReadFile(filepath.Join(dir, "HEAD"))
+	require.NoError(t, err)
+	assert.Equal(t, "ref: refs/heads/next\n", string(head))
+}
+
+func TestValidBranch(t *testing.T) {
+	for _, name := range []string{"main", "release/1.0", "feature-x", "a.b"} {
+		assert.True(t, ValidBranch(name), name)
+	}
+	for _, name := range []string{"", "-f", "--upload-pack=x", "a\nb", "a b", "../x", "/abs", "a//b", "a..b", ".hidden", "x.lock", "HEAD", "refs/heads/main", "a:b", "a~1", "a@{1}", "x/"} {
+		assert.False(t, ValidBranch(name), "%q", name)
+	}
+	require.Error(t, SetHead(t.Context(), "http://127.0.0.1:1/c?sig=secret", "-f"), "checked before the storage is asked")
+}
+
+// A storage error says its status and code, not the storage's address or its answer.
+func TestCleanStorageError(t *testing.T) {
+	req, err := http.NewRequest(http.MethodPut, "https://account.blob.core.windows.net/repo-7/state.json?sig=secret", nil)
+	require.NoError(t, err)
+	resp := &http.Response{
+		StatusCode: http.StatusPreconditionFailed, Status: "412", Request: req, Header: http.Header{"X-Ms-Error-Code": {"ConditionNotMet"}},
+		Body: io.NopCloser(strings.NewReader("<Error>account.blob.core.windows.net</Error>")),
+	}
+	err = clean(runtime.NewResponseError(resp))
+	assert.Equal(t, "blob storage: status 412 ConditionNotMet", err.Error())
+	assert.True(t, bloberror.HasCode(err, bloberror.ConditionNotMet))
 }

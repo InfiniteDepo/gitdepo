@@ -7,6 +7,7 @@ import (
 	"context"
 
 	"forgejo.org/modules/git"
+	"forgejo.org/modules/gitpod"
 )
 
 // GetBranchesByPath returns a branch by its path
@@ -31,8 +32,19 @@ func GetBranchCommitID(ctx context.Context, repo Repository, branch string) (str
 	return gitRepo.GetBranchCommitID(branch)
 }
 
-// SetDefaultBranch sets default branch of repository.
+// storageLocated is a repository that knows its share and folder (repo_model.Repository).
+type storageLocated interface {
+	StorageLocation() (share, folder string)
+}
+
+// SetDefaultBranch sets default branch of repository. One in blob storage (gitpod.BlobContainer, on a share with Git
+// pods) has no copy here: a Git pod changes it there, and it is stored once this returns nil.
 func SetDefaultBranch(ctx context.Context, repo Repository, name string) error {
+	if r, ok := repo.(storageLocated); ok && gitpod.BlobContainer != nil {
+		if share, folder := r.StorageLocation(); gitpod.Routed(share) {
+			return gitpod.SetHead(ctx, share, folder, name)
+		}
+	}
 	_, _, err := git.NewCommand(ctx, "symbolic-ref", "HEAD").
 		AddDynamicArguments(git.BranchPrefix + name).
 		RunStdString(&git.RunOpts{Dir: repoPath(repo)})

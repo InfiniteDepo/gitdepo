@@ -500,10 +500,51 @@ func DecodeEnv(encoded string) []string {
 	return env
 }
 
+// headTokenService is the service a token of SetHead names: no git service, so neither takes the other's token.
+const headTokenService = "set-head"
+
+// headVar carries SetHead's branch along with the forwarded variables, so the token covers it.
+const headVar = "GITDEPO_HEAD"
+
+// setHeadTries is how often SetHead asks a pod: a pod that can't be reached may have stored the change already, and
+// setting the same head again changes nothing.
+var setHeadTries, setHeadRetryDelay = 3, time.Second
+
+// SetHead makes branch (which need not exist) the default branch of a repository folder of share in blob storage
+// (BlobContainer), through a Git pod of the share started with --blob. It is stored once this returns nil.
+func SetHead(ctx context.Context, share, folder, branch string) error {
+	if !gitblob.ValidBranch(branch) {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	var err error
+	for try := range setHeadTries {
+		if try > 0 {
+			select {
+			case <-ctx.Done():
+				return errors.Join(ctx.Err(), err)
+			case <-time.After(setHeadRetryDelay):
+			}
+		}
+		var resp *http.Response
+		if resp, err = send(ctx, share, "/head", headTokenService, url.Values{"folder": {folder}}, url.Values{headVar: {branch}}.Encode(), nil); err == nil {
+			resp.Body.Close()
+			return nil
+		}
+		if !errors.Is(err, ErrUnavailable) {
+			return err
+		}
+	}
+	return err
+}
+
 // post sends a git request to share's Git pod at path, with a token for tokenService on q's folder and the
 // forwarded variables of env, and returns its answer once it is 200.
 func post(ctx context.Context, share, path, tokenService string, q url.Values, env []string, stdin io.Reader) (*http.Response, error) {
-	encoded := EncodeEnv(env)
+	return send(ctx, share, path, tokenService, q, EncodeEnv(env), stdin)
+}
+
+// send is post with the variables already encoded.
+func send(ctx context.Context, share, path, tokenService string, q url.Values, encoded string, stdin io.Reader) (*http.Response, error) {
 	if BlobContainer != nil {
 		containerURL, err := BlobContainer(ctx, share, q.Get("folder"))
 		if err != nil {

@@ -90,13 +90,26 @@ func open(containerURL string) (*container.Client, error) {
 	return c, clean(err)
 }
 
-// clean drops the URL a transport error quotes: its query is the SAS.
+// clean drops the URL a transport error quotes (its query is the SAS), and the address and body a storage error
+// quotes.
 func clean(err error) error {
 	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		return fmt.Errorf("blob storage: %s: %w", urlErr.Op, urlErr.Err)
 	}
+	if respErr, ok := errors.AsType[*azcore.ResponseError](err); ok {
+		return storageError{respErr}
+	}
 	return err
 }
+
+// storageError is a storage error that says only its status and code; bloberror.HasCode still finds it.
+type storageError struct{ err *azcore.ResponseError }
+
+func (e storageError) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("blob storage: status %d %s", e.err.StatusCode, e.err.ErrorCode))
+}
+
+func (e storageError) Unwrap() error { return e.err }
 
 // Create makes the container an empty repository; one that is a repository already is an error.
 func Create(ctx context.Context, containerURL, head string) error {
@@ -600,12 +613,8 @@ func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 	p.l.Lock()
 	defer p.l.Unlock()
 	for attempt := range commitAttempts {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return errors.Join(ctx.Err(), err)
-			case <-time.After(time.Duration(min(attempt, 10)) * 10 * time.Millisecond):
-			}
+		if werr := wait(ctx, attempt); werr != nil {
+			return errors.Join(werr, err)
 		}
 		st, etag, lerr := load(ctx, p.c, "")
 		if lerr != nil {
@@ -644,6 +653,59 @@ func (s *Store) commit(ctx context.Context, p *push, lines []string) error {
 		}
 		if !bloberror.HasCode(err, bloberror.ConditionNotMet) {
 			log.Warn("Git blob storage: store the state, try %d: %v", attempt+1, err)
+		}
+	}
+	return fmt.Errorf("the repository is too busy: %w", err)
+}
+
+// wait is the pause before another try of a state change.
+func wait(ctx context.Context, attempt int) error {
+	if attempt == 0 {
+		return nil
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Duration(min(attempt, 10)) * 10 * time.Millisecond):
+		return nil
+	}
+}
+
+// ValidBranch reports whether name can be the default branch: a branch name git allows that is no option, no path
+// and no other ref (HEAD, refs/...). The branch need not exist.
+func ValidBranch(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "-") && !git.IsReservedRefName(name) && git.IsValidRefPattern(name)
+}
+
+// SetHead makes branch the repository's default branch (HEAD). It replaces only the head of the state, on the
+// condition that nobody changed the state meanwhile, as a push does (commit), so a push and this never undo each
+// other. Once it returns nil, the change is stored; each pod's copy follows at its next request (sync).
+func SetHead(ctx context.Context, containerURL, branch string) error {
+	if !ValidBranch(branch) {
+		return fmt.Errorf("invalid branch name %q", branch)
+	}
+	c, err := open(containerURL)
+	if err != nil {
+		return err
+	}
+	head := git.BranchPrefix + branch
+	for attempt := range commitAttempts {
+		if werr := wait(ctx, attempt); werr != nil {
+			return errors.Join(werr, err)
+		}
+		st, etag, lerr := load(ctx, c, "")
+		if lerr != nil {
+			return errors.Join(lerr, err)
+		}
+		if st.Head == head { // also an earlier try whose answer got lost, or that the SDK sent twice
+			return nil
+		}
+		st.Head = head
+		if err = save(ctx, c, st, &blob.ModifiedAccessConditions{IfMatch: &etag}); err == nil {
+			return nil
+		}
+		if !bloberror.HasCode(err, bloberror.ConditionNotMet) {
+			log.Warn("Git blob storage: store the default branch, try %d: %v", attempt+1, err)
 		}
 	}
 	return fmt.Errorf("the repository is too busy: %w", err)
