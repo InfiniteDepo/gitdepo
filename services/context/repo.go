@@ -247,7 +247,9 @@ func (r *Repository) OpenGitRepo(ctx context.Context) (err error) {
 var gitPodPages = []string{"/src/", "/raw/", "/media/", "/render/", "/tree-list/", "/lastcommit/"}
 
 func isGitPodPage(ctx *Context) bool {
-	if !gitpod.Routed(ctx.Repo.Repository.StorageShare) || ctx.Req.Method != http.MethodGet && ctx.Req.Method != http.MethodHead {
+	// an empty repository has nothing for a pod to read, and its home page asks git whether it still is empty
+	if !gitpod.Routed(ctx.Repo.Repository.StorageShare) || ctx.Repo.Repository.IsEmpty ||
+		ctx.Req.Method != http.MethodGet && ctx.Req.Method != http.MethodHead {
 		return false
 	}
 	rest, ok := strings.CutPrefix(ctx.Link, ctx.Repo.RepoLink)

@@ -1530,6 +1530,10 @@ func TestGitPodOps(t *testing.T) {
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusNotFound)
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/tag/none/README.md"), http.StatusNotFound)
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/raw/blob/"+strings.Repeat("0", 40)), http.StatusNotFound)
+			// a full commit ID is taken as it is: the pod says that no commit has it
+			for _, link := range []string{"/src/commit/", "/raw/commit/", "/tree-list/commit/"} {
+				session.MakeRequest(t, NewRequest(t, "GET", webRepo+link+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
+			}
 			// a feed reads the history, in the repository
 			for _, link := range []string{webRepo + "/src/branch/main", webRepo + "/src/branch/main/README.md"} {
 				feed := session.MakeRequest(t, NewRequest(t, "GET", link).SetHeader("Accept", "application/rss+xml"), http.StatusOK)
@@ -1598,8 +1602,10 @@ func TestGitPodOps(t *testing.T) {
 				}
 			}
 
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/commit/"+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
 			// what the database doesn't know is found in the repository: without it, there is no such page
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
+			takeOps()
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

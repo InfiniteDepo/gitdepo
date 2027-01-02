@@ -327,13 +327,13 @@ The largest rise at p95 with a pod is 8 ms (a text with one commit ID in the lar
 
 ### File pages without the repository open
 
-Every page of a repository used to start by opening the repository on the main instance (`RepoAssignment`), whoever read its files afterwards. For a repository on a routed share, a `GET` or `HEAD` of the pages a Git pod reads no longer does: the home page and the paths under `/src/`, `/raw/`, `/media/`, `/render/`, `/tree-list/` and `/lastcommit/` (`isGitPodPage`, `ctx.Repo.NoGitRepo`). Every other request, and every request with Git pods off or for a share that isn't routed, opens the repository as before.
+Every page of a repository used to start by opening the repository on the main instance (`RepoAssignment`), whoever read its files afterwards. For a repository on a routed share, a `GET` or `HEAD` of the pages a Git pod reads no longer does: the home page and the paths under `/src/`, `/raw/`, `/media/`, `/render/`, `/tree-list/` and `/lastcommit/` (`isGitPodPage`, `ctx.Repo.NoGitRepo`). Every other request, a request for an empty repository, and every request with Git pods off or for a share that isn't routed, opens the repository as before.
 
 **The commit of the page** comes from the database:
 
 - the default branch and a `/branch/` path from the `branch` table, which a push updates before it ends;
 - a `/tag/` path from the `release` table (the tag's exact name, not a draft);
-- a `/commit/` path with a full ID is that ID.
+- a `/commit/` path with a full ID is that ID; if no commit has it, the page's read says so and the answer is the 404 it was.
 
 What the database doesn't know is found in the repository, which the main instance then opens as before, so the answer is the same, a 404 included: an abbreviated commit ID, `HEAD`, a renamed branch, a legacy URL without the kind of ref, a tag the database has no row for, a name that isn't there. Two things can differ for a moment: the database learns of a pushed tag just after the push, so a tag that was moved can still show its earlier commit, and a branch changed on disk behind gitdepo's back shows the commit of its row until the next push or sync.
 
