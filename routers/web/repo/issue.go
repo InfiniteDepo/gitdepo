@@ -1586,7 +1586,9 @@ func ViewIssue(ctx *context.Context) {
 	// one question for all texts of the page, so that rendering each of them asks nothing
 	texts := []string{issue.Title, issue.Content}
 	for _, c := range issue.Comments {
-		texts = append(texts, c.Content)
+		if c.Type == issues_model.CommentTypeComment || c.Type.HasContentSupport() { // the others hold data, not a text
+			texts = append(texts, c.Content)
+		}
 	}
 	markup.PrefetchCommitLinks(ctx, ctx.Repo.Repository.ID, texts...)
 	issue.RenderedContent, err = markdown.RenderString(&markup.RenderContext{

@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"forgejo.org/models"
 	audit_model "forgejo.org/models/audit"
@@ -1114,6 +1115,30 @@ func TestGitPodOps(t *testing.T) {
 				}
 				assert.NotContains(t, got, missing[:8], link)
 			}
+
+			// a pull request with a push after it was opened and no commit ID in its texts asks nothing: the push
+			// comment's content is data with the pushed commits' IDs, not a text
+			for _, message := range []string{"a plain change", "one more plain change"} {
+				opts := &api.CreateFileOptions{
+					FileOptions:   api.FileOptions{BranchName: "main", NewBranchName: "links-plain", Message: message},
+					ContentBase64: base64.StdEncoding.EncodeToString([]byte(message)),
+				}
+				if message != "a plain change" {
+					opts.BranchName, opts.NewBranchName = "links-plain", ""
+				}
+				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/"+url.PathEscape(message+".txt"), opts).AddTokenAuth(token), http.StatusCreated)
+				if message == "a plain change" {
+					DecodeJSON(t, MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/pulls", &api.CreatePullRequestOption{Head: "links-plain", Base: "main", Title: "Plain"}).AddTokenAuth(token), http.StatusCreated), &pull)
+				}
+			}
+			plain := fmt.Sprintf("%s/pulls/%d", webRepo, pull.Index)
+			require.Eventually(t, func() bool { // the push comment is written after the push
+				return strings.Contains(session.MakeRequest(t, NewRequest(t, "GET", plain), http.StatusOK).Body.String(), "one more plain change")
+			}, 10*time.Second, 100*time.Millisecond)
+			noCache()
+			takeOps()
+			assert.Empty(t, get(plain))
+			assert.NotContains(t, taken(), "objects ")
 
 			// permissions come first: nothing is asked for someone who can't see the page, with or without the cache
 			anonymous := emptyTestSession(t)
