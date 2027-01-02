@@ -73,15 +73,20 @@ func TestGitPodOps(t *testing.T) {
 		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
 		var mu sync.Mutex
 		var ops []string
+		var counts int // views asked with the number of commits
 		handler := gitpod.Handler(share, nil)
+		inPod := func(serve func()) { serve() } // replaced to give the pod a repository the main instance doesn't have
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/op" {
 				v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
 				mu.Lock()
 				ops = append(ops, v.Get("op")+" "+v.Get("format")+v.Get("type"))
+				if v.Get("count") == "1" {
+					counts++
+				}
 				mu.Unlock()
 			}
-			handler.ServeHTTP(w, r)
+			inPod(func() { handler.ServeHTTP(w, r) })
 		}))
 		defer pod.Close()
 		defer test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })()
@@ -716,6 +721,9 @@ func TestGitPodOps(t *testing.T) {
 
 			t.Run("a push keeps the view of the root of a big repository", func(t *testing.T) {
 				defer test.MockVariableValue(&setting.CacheService.LastCommit.CommitsCount, 1)()
+				// as in an installation, whose cache keeps the number of commits a push counts: the home page then asks
+				// nobody for it (the test ini keeps nothing, and the page would ask for the view again, with the number)
+				defer test.MockVariableValue(&setting.CacheService.TTL, time.Hour)()
 				noCache()
 				takeOps()
 				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/pushed.txt", &api.CreateFileOptions{
@@ -1495,6 +1503,148 @@ func TestGitPodOps(t *testing.T) {
 			assert.Contains(t, get(webRepo+"/issues/new/choose"), "Added later")
 			assert.Empty(t, kube.scaled(), "not woken")
 			assert.Empty(t, takeOps(), "read in the main instance")
+		})
+
+		t.Run("file pages without the repository on the main instance", func(t *testing.T) {
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/tags", &api.CreateTagOption{TagName: "v1/final", Target: "main"}).AddTokenAuth(writeToken), http.StatusCreated)
+			head, err := gitRepo.GetBranchCommitID("main")
+			require.NoError(t, err)
+			var readme api.ContentsResponse
+			DecodeJSON(t, MakeRequest(t, NewRequest(t, "GET", apiRepo+"/contents/README.md").AddTokenAuth(token), http.StatusOK), &readme)
+
+			pages := []string{
+				webRepo, webRepo + "/src/branch/main", webRepo + "/src/branch/main/dir", webRepo + "/src/branch/main/README.md",
+				webRepo + "/src/tag/v1/final/README.md", webRepo + "/src/commit/" + head + "/README.md",
+				webRepo + "/raw/branch/main/README.md", webRepo + "/raw/tag/v1/final/README.md", webRepo + "/raw/commit/" + head + "/README.md",
+				webRepo + "/media/branch/main/README.md", webRepo + "/raw/blob/" + readme.SHA, webRepo + "/media/blob/" + readme.SHA,
+				webRepo + "/render/branch/main/README.md", webRepo + "/tree-list/branch/main", webRepo + "/lastcommit/" + head + "/dir",
+			}
+			// what a page shows apart from what differs between two requests for it
+			perRequest := regexp.MustCompile(`(?s)<footer.*|csrf[^\n]*|data-(?:url|id|seconds)="[^"]*"`)
+			view := func(link string) string {
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), http.StatusOK)
+				return perRequest.ReplaceAllString(resp.Body.String(), "")
+			}
+			with := map[string]string{}
+			for _, link := range pages {
+				with[link] = view(link) // this also keeps the number of commits, which the main instance counts (#812)
+			}
+
+			// the refs the database doesn't have are found in the repository
+			short := view(webRepo + "/src/commit/" + head[:10] + "/README.md")
+			assert.Contains(t, short, "README.md")
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusNotFound)
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/tag/none/README.md"), http.StatusNotFound)
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/raw/blob/"+strings.Repeat("0", 40)), http.StatusNotFound)
+			// a full commit ID is taken as it is: the pod says that no commit has it
+			for _, link := range []string{"/src/commit/", "/raw/commit/", "/tree-list/commit/"} {
+				session.MakeRequest(t, NewRequest(t, "GET", webRepo+link+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
+			}
+			// an empty repository has nothing for the pod to read: its page is made as before
+			_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "void", GroupID: group.ID, IsPrivate: true})
+			require.NoError(t, err)
+			takeOps()
+			assert.Contains(t, view("/"+org3.Name+"/opspod/void"), "empty-repo-guide")
+			assert.Empty(t, takeOps())
+			// a feed reads the history, in the repository
+			for _, link := range []string{webRepo + "/src/branch/main", webRepo + "/src/branch/main/README.md"} {
+				feed := session.MakeRequest(t, NewRequest(t, "GET", link).SetHeader("Accept", "application/rss+xml"), http.StatusOK)
+				assert.Contains(t, feed.Body.String(), "<rss", link)
+			}
+
+			// no pod that answers, a pod that dies midway, a pod that sleeps and pods off: the same pages
+			kube := &scaleKube{}
+			restoreKube := test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))
+			for name, set := range map[string]func() func(){
+				"pod down": func() func() {
+					return test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				},
+				"pod dies": func() func() {
+					dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: 30}, r)
+					}))
+					restore := test.MockVariableValue(&gitpod.Address, func(string) string { return dying.URL })
+					return func() { restore(); dying.Close() }
+				},
+				"pod sleeps": func() func() {
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+					require.NoError(t, err)
+					return func() {
+						_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+						require.NoError(t, err)
+					}
+				},
+				"pods off": func() func() { return test.MockVariableValue(&setting.GitPods.Enabled, false) },
+			} {
+				restore := set()
+				require.NoError(t, cache.GetCache().Flush())
+				takeOps()
+				for _, link := range pages {
+					assert.Equal(t, with[link], view(link), "%s: %s", name, link)
+				}
+				if name == "pod sleeps" || name == "pods off" {
+					assert.Empty(t, takeOps(), name)
+				}
+				restore()
+			}
+			assert.Empty(t, kube.scaled(), "not woken")
+			restoreKube()
+			takeOps()
+
+			commits, err := git.CommitsCount(ctx, git.CommitsCountOptions{RepoPath: repo.RepoPath(), Revision: []string{head}})
+			require.NoError(t, err)
+			assert.Contains(t, with[webRepo], fmt.Sprintf("<b>%d</b>", commits))
+			// the pod has the repository only while it answers, the main instance never
+			away := repo.RepoPath() + ".pod"
+			require.NoError(t, os.Rename(repo.RepoPath(), away))
+			inPod = func(serve func()) {
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+				defer func() { require.NoError(t, os.Rename(repo.RepoPath(), away)) }()
+				serve()
+			}
+			defer func() {
+				inPod = func(serve func()) { serve() }
+				require.NoError(t, os.Rename(away, repo.RepoPath()))
+			}()
+			for _, fill := range []bool{true, false} {
+				if !fill {
+					require.NoError(t, cache.GetCache().Flush())
+				}
+				for _, link := range pages {
+					takeOps()
+					assert.Equal(t, with[link], view(link), "%s (filled cache: %v)", link, fill)
+					assert.LessOrEqual(t, len(takeOps()), 2, link) // the page, and the settings files once they are no longer kept
+				}
+			}
+
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/commit/"+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
+			// The number of commits on the home page: the pod counts it with the view when the main instance doesn't have
+			// it, which then keeps it; from a push on it has it, and nobody counts.
+			takeCounts := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				n := counts
+				counts = 0
+				return n
+			}
+			restoreTTL := test.MockVariableValue(&setting.CacheService.TTL, time.Hour)
+			require.NoError(t, cache.GetCache().Flush())
+			takeCounts()
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Equal(t, 1, takeCounts())
+			require.NoError(t, cache.GetCache().Flush())
+			kept, err := cache.GetInt64(repo.GetCommitsCountCacheKey("main", true), func() (int64, error) { return commits, nil })
+			require.NoError(t, err)
+			assert.Equal(t, commits, kept)
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Zero(t, takeCounts())
+			restoreTTL()
+
+			// what the database doesn't know is found in the repository: without it, there is no such page
+			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
+			takeOps()
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

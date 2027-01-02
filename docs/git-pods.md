@@ -325,6 +325,46 @@ A pasted log, measured the same way in the repository with 60,000 commits, with 
 
 The largest rise at p95 with a pod is 8 ms (a text with one commit ID in the large repository, empty cache, two calls); the issue page is faster in every column, since its 51 texts no longer each open the repository. Most of what is left of the issue page with an empty cache is git looking for the about 120 different words, of which 100 are no objects (about 2 ms each: a word git doesn't find makes it look at the pack folder again); that time is the pod's now.
 
+### File pages without the repository open
+
+Every page of a repository used to start by opening the repository on the main instance (`RepoAssignment`), whoever read its files afterwards. For a repository on a routed share, a `GET` or `HEAD` of the pages a Git pod reads no longer does: the home page and the paths under `/src/`, `/raw/`, `/media/`, `/render/`, `/tree-list/` and `/lastcommit/` (`isGitPodPage`, `ctx.Repo.NoGitRepo`). Every other request, a request for an empty repository, and every request with Git pods off or for a share that isn't routed, opens the repository as before.
+
+**The commit of the page** comes from the database:
+
+- the default branch and a `/branch/` path from the `branch` table, which a push updates before it ends;
+- a `/tag/` path from the `release` table (the tag's exact name, not a draft);
+- a `/commit/` path with a full ID is that ID; if no commit has it, the page's read says so and the answer is the 404 it was.
+
+What the database doesn't know is found in the repository, which the main instance then opens as before, so the answer is the same, a 404 included: an abbreviated commit ID, `HEAD`, a renamed branch, a legacy URL without the kind of ref, a tag the database has no row for, a name that isn't there. Two things can differ for a moment: the database learns of a pushed tag just after the push, so a tag that was moved can still show its earlier commit, and a branch changed on disk behind gitdepo's back shows the commit of its row until the next push or sync.
+
+**What else these pages took from the open repository:**
+
+- The number of commits on the home page. A push counts it and the cache keeps it (`[cache] ITEM_TTL`), as before, so a page usually has it. A page that finds none asks the pod to count with the root's view (`count` of the `view` operation, `View.Commits`), still in one call, and keeps the number. A view kept without the number is read again then. When the main instance reads the view itself, it counts as before.
+- A file by its blob ID (`/raw/blob/<id>`, `/media/blob/<id>`): one `blob` operation with the size first (`files_service.OpenBlob`), for every repository.
+- The commit in the request's context has only its ID. A reader that needs more opens the repository with `ctx.Repo.OpenGitRepo`: the feed of a branch or a file does (history is #812).
+- The check that the `branch` table still matches the repository (owners and admins, on the home page) is skipped: the page took its commit from that table.
+
+A page that runs this way doesn't notice that a repository is missing on disk ("broken"); its read fails instead.
+
+With no ready pod, a pod that fails or one that sleeps, each reader opens the repository for its own read, so the page is the same and no share is woken.
+
+Whole requests, p50 / p95 in ms, before → after, with 2 ms added to each call to the pod, in a repository with one commit and in one with 60,000 commits, with the cache keeping the number of commits as an installation's does (`[cache] ITEM_TTL`). "Settings kept" is the state after a push that didn't change the settings files: only the page's own read is new.
+
+| Page | Pods off, empty cache | Pods off, warm | Pod, empty cache | Calls | Pod, settings kept | Calls | Pod, warm | Calls |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: home | 38 / 51 → 39 / 44 | 36 / 42 → 36 / 44 | 63 / 69 → 50 / 59 | 2 | 49 / 62 → 35 / 46 | 1 | 33 / 40 → 19 / 21 | 1 |
+| 60,000 commits: home (100 folders) | 1359 / 1386 → 1356 / 1378 | 78 / 94 → 82 / 92 | 1393 / 1408 → 1378 / 1391 | 2 | 1375 / 1415 → 1360 / 1377 | 1 | 40 / 47 → 26 / 30 | 1 |
+| 60,000 commits: folder of 100 files | 1075 / 1149 → 1084 / 1122 | 63 / 79 → 66 / 76 | 1106 / 1127 → 813 / 853 | 2 | 1088 / 1126 → 797 / 825 | 1 | 49 / 60 → 33 / 42 | 1 |
+| One commit: file | 41 / 45 → 40 / 44 | 38 / 48 → 37 / 43 | 64 / 77 → 44 / 47 | 2 | 49 / 55 → 30 / 38 | 1 | 36 / 46 → 19 / 21 | 1 |
+| 60,000 commits: file changed often | 501 / 514 → 495 / 516 | 34 / 37 → 34 / 38 | 525 / 545 → 226 / 235 | 2 | 512 / 530 → 212 / 220 | 1 | 35 / 39 → 19 / 27 | 1 |
+| 60,000 commits: the same file by commit ID | 503 / 532 → 491 / 507 | 31 / 35 → 30 / 33 | 531 / 560 → 225 / 236 | 2 | 518 / 539 → 212 / 220 | 1 | 32 / 41 → 19 / 20 | 1 |
+| One commit: raw file | 27 / 29 → 28 / 30 | 25 / 26 → 26 / 29 | 49 / 51 → 33 / 35 | 2 | 34 / 41 → 18 / 20 | 1 | 25 / 27 → 11 / 21 | 1 |
+| 60,000 commits: raw file | 483 / 498 → 487 / 497 | 205 / 214 → 206 / 214 | 508 / 523 → 215 / 221 | 2 | 492 / 508 → 200 / 207 | 1 | 26 / 28 → 11 / 12 | 1 |
+| 60,000 commits: raw blob by ID | 298 / 310 → 300 / 312 | 20 / 23 → 21 / 24 | 310 / 317 → 26 / 29 | 1 → 2 | 293 / 306 → 11 / 12 | 0 → 1 | 17 / 19 → 11 / 12 | 0 → 1 |
+| 60,000 commits: find-file list (30,100 files) | 616 / 637 → 628 / 636 | 344 / 353 → 346 / 362 | 642 / 657 → 342 / 358 | 2 | 622 / 642 → 337 / 347 | 1 | 352 / 367 → 332 / 353 | 1 |
+
+No page is slower, with pods or without. With a warm pod a page saves what opening the repository took, 6 to 16 ms. With an empty cache a file, raw file or file list no longer waits about 300 ms for the main instance to count the commits of the page's commit, which only the home page shows; the home page's count moved into the pod's one call. The second call with an empty cache is the page's call for the settings files, as before. A blob by its ID was read by the main instance before and is one call now.
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:
