@@ -306,21 +306,28 @@ const (
 // kept in the cache, for readers of every language, so the next request for it only asks the pod for that content. A
 // pod that fails midway makes the main instance read the rest, or all of it, itself.
 func OpenView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full bool) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false, false)
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, full, false, false, false)
+}
+
+// OpenCountedView is OpenView of the root for a page that shows the number of commits and has no repository to count
+// them in: a Git pod that reads the view counts them with it (View.Commits). It is 0 when the main instance read the
+// view itself, which can then count as well.
+func OpenCountedView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, lang string) (*View, error) {
+	return openView(ctx, repo, gitRepo, commitID, "", lang, false, false, false, true)
 }
 
 // OpenLightView is OpenView for a light view (see git.Repository.GetView): a folder's entries and README without the
 // last commit of any entry, which costs the same whatever the length of the history.
 func OpenLightView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, lang, false, false, true)
+	return openView(ctx, repo, gitRepo, commitID, treePath, lang, false, false, true, false)
 }
 
 // openDetailedView is OpenView for a detailed view (see git.Repository.GetView), which is what the API shows of a path.
 func openDetailedView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath string) (*View, error) {
-	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true, false)
+	return openView(ctx, repo, gitRepo, commitID, treePath, "", true, true, false, false)
 }
 
-func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed, light bool) (*View, error) {
+func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, commitID, treePath, lang string, full, detailed, light, count bool) (*View, error) {
 	if !gitpod.ValidLanguage(lang) {
 		lang = ""
 	}
@@ -360,7 +367,8 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 	conn := cache.GetCache()
 	if conn != nil {
 		if cached, ok := conn.Get(key).(string); ok {
-			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil && usable(view) {
+			// a view kept without the number of commits this reader asks for is read again, with it
+			if view, err := git.DecodeView(gitRepo, []byte(cached)); err == nil && usable(view) && (!count || view.Commits > 0) {
 				v := newView(view)
 				v.open = func() (io.ReadCloser, error) {
 					return resumed(v, runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpBlob, Commit: v.contentID})), nil
@@ -370,7 +378,7 @@ func openView(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		}
 	}
 
-	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed, Light: light})
+	body := runFileOp(ctx, repo, gitRepo, gitpod.Op{Name: gitpod.OpView, Commit: commitID, Path: treePath, Lang: lang, Full: full, Detail: detailed, Light: light, Count: count})
 	view, encoded, err := git.ReadView(gitRepo, body.r)
 	if err == nil && !usable(view) {
 		err = errors.New("a view without the details asked for")
@@ -523,7 +531,7 @@ func startFileOp(ctx context.Context, repo *repo_model.Repository, gitRepo *git.
 				}
 				return gitRepo.WriteBlob(op.Commit, w)
 			case gitpod.OpView:
-				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
+				return gitRepo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, op.Count, w)
 			case gitpod.OpTree:
 				return gitRepo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 			case gitpod.OpObjects:

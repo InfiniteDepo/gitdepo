@@ -210,6 +210,15 @@ func (r *Repository) GetCommitsCount(ctx context.Context) (int64, error) {
 	if r.Commit == nil {
 		return 0, nil
 	}
+	return cache.GetInt64(r.commitsCountKey(), func() (int64, error) {
+		if err := r.OpenGitRepo(ctx); err != nil { // a count that isn't kept is read here
+			return 0, err
+		}
+		return r.Commit.CommitsCount()
+	})
+}
+
+func (r *Repository) commitsCountKey() string {
 	var contextName string
 	if r.IsViewBranch {
 		contextName = r.BranchName
@@ -218,12 +227,24 @@ func (r *Repository) GetCommitsCount(ctx context.Context) (int64, error) {
 	} else {
 		contextName = r.CommitID
 	}
-	return cache.GetInt64(r.Repository.GetCommitsCountCacheKey(contextName, r.IsViewBranch || r.IsViewTag), func() (int64, error) {
-		if err := r.OpenGitRepo(ctx); err != nil { // a count that isn't kept is read here
-			return 0, err
-		}
-		return r.Commit.CommitsCount()
-	})
+	return r.Repository.GetCommitsCountCacheKey(contextName, r.IsViewBranch || r.IsViewTag)
+}
+
+var errCountNotKept = errors.New("the number of commits isn't kept")
+
+// KeptCommitsCount returns the commit count of the current view if the cache has it, which it does from a push on
+// for as long as GetCommitsCount keeps it: a page without the repository then needs nobody to count.
+func (r *Repository) KeptCommitsCount() (int64, bool) {
+	n, err := cache.GetInt64(r.commitsCountKey(), func() (int64, error) { return 0, errCountNotKept })
+	return n, err == nil
+}
+
+// KeepCommitsCount keeps n, which a Git pod counted, as the commit count of the current view, as GetCommitsCount
+// does with its own.
+func (r *Repository) KeepCommitsCount(n int64) {
+	if _, err := cache.GetInt64(r.commitsCountKey(), func() (int64, error) { return n, nil }); err != nil {
+		log.Error("Unable to keep the number of commits of %-v: %v", r.Repository, err)
+	}
 }
 
 // OpenGitRepo opens the repository for a request that was left without it (NoGitRepo) and loads the commit in view

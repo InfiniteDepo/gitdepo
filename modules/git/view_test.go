@@ -134,7 +134,7 @@ func TestView(t *testing.T) {
 	repo, head := newViewRepo(t)
 	read := func(t *testing.T, treePath, lang string) (*View, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, false, false, &out))
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, lang, true, false, false, false, &out))
 		r := bufio.NewReader(&out)
 		view, encoded, err := ReadView(repo, r)
 		require.NoError(t, err)
@@ -168,24 +168,21 @@ func TestView(t *testing.T) {
 		assert.Equal(t, head, view.Latest)
 		assert.Equal(t, "second\n\nwith a body\n", view.Commit(view.Latest).CommitMessage)
 
-		// the root comes with the number of commits, for the home page of a reader without the repository; no other
-		// view counts them
+		// the number of commits comes only when asked for, for the home page of a reader without the repository
+		assert.Zero(t, view.Commits)
 		commit, err := repo.GetCommit(head)
 		require.NoError(t, err)
 		count, err := commit.CommitsCount()
 		require.NoError(t, err)
-		assert.Equal(t, count, view.Commits)
+		var out bytes.Buffer
+		require.NoError(t, repo.WriteView(t.Context(), head, "", "", false, false, false, true, &out))
+		counted, encoded, err := ReadView(repo, bufio.NewReader(&out))
+		require.NoError(t, err)
 		assert.Positive(t, count)
-		for _, other := range []struct {
-			path            string
-			detailed, light bool
-		}{{"docs", false, false}, {"", true, false}, {"", false, true}} {
-			var out bytes.Buffer
-			require.NoError(t, repo.WriteView(t.Context(), head, other.path, "", false, other.detailed, other.light, &out))
-			view, _, err := ReadView(repo, bufio.NewReader(&out))
-			require.NoError(t, err)
-			assert.Zero(t, view.Commits, other)
-		}
+		assert.Equal(t, count, counted.Commits)
+		again, err := DecodeView(repo, encoded) // as the main instance keeps it
+		require.NoError(t, err)
+		assert.Equal(t, count, again.Commits)
 
 		var names, icons []string
 		entries := map[string]*ViewEntry{}
@@ -309,7 +306,7 @@ func TestDetailedView(t *testing.T) {
 	require.NoError(t, err)
 	read := func(t *testing.T, treePath string) (*View, string) {
 		var out bytes.Buffer
-		require.NoError(t, repo.WriteView(t.Context(), head, treePath, "en-US", false, true, false, &out))
+		require.NoError(t, repo.WriteView(t.Context(), head, treePath, "en-US", false, true, false, false, &out))
 		r := bufio.NewReader(&out)
 		view, _, err := ReadView(repo, r)
 		require.NoError(t, err)
@@ -600,7 +597,7 @@ func TestLightView(t *testing.T) {
 
 	// the same entries and READMEs, and no commit at all
 	var out bytes.Buffer
-	require.NoError(t, repo.WriteView(t.Context(), head, "", "en-US", false, false, true, &out))
+	require.NoError(t, repo.WriteView(t.Context(), head, "", "en-US", false, false, true, false, &out))
 	r := bufio.NewReader(&out)
 	light, _, err := ReadView(repo, r)
 	require.NoError(t, err)

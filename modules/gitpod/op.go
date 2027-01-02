@@ -55,6 +55,7 @@ type Op struct {
 	Sorted bool     // OpTree: folders first, then files, each by name, instead of git's order
 	Files  bool     // OpTree: only the paths of the files below it, at any depth
 	Light  bool     // OpView: a light view (git.Repository.GetView), without the last commits of a folder's entries
+	Count  bool     // OpView of the root: with the number of commits in the history of Commit
 	Detail bool     // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int      // OpTree: how many entries to leave out at the start; OpPaths: how many paths found
 	Limit  int      // OpTree: how many entries at most; OpPaths: the size up to which a file comes with its content, 0 for any
@@ -138,6 +139,9 @@ func (op Op) encode() string {
 	if op.Light {
 		v.Set("light", "1")
 	}
+	if op.Count {
+		v.Set("count", "1")
+	}
 	if op.Detail {
 		v.Set("detail", "1")
 	}
@@ -194,6 +198,7 @@ func (op Op) Valid() bool {
 		return false
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree || op.Light && (op.Name != OpView || op.Full || op.Detail) ||
+		op.Count && (op.Name != OpView || op.Path != "" || op.Light || op.Detail) ||
 		op.Detail && op.Name != OpView && op.Name != OpBlob && op.Name != OpFile || (op.Skip != 0 || op.Limit != 0) && op.Name != OpTree && op.Name != OpPaths ||
 		(len(op.Exts) > 0 || op.Fold != 0) && op.Name != OpPaths || len(op.Paths) > 0 && op.Name != OpPaths && op.Name != OpObjects && op.Name != OpLockables {
 		return false
@@ -252,7 +257,7 @@ func decodeOp(encoded string) (Op, error) {
 			return Op{}, fmt.Errorf("repeated %q", k)
 		}
 	}
-	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Light: v.Get("light") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
+	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Light: v.Get("light") == "1", Count: v.Get("count") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
 	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
@@ -526,7 +531,7 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		}
 		return repo.WriteBlob(op.Commit, w)
 	case OpView:
-		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, w)
+		return repo.WriteView(ctx, op.Commit, op.Path, op.Lang, op.Full, op.Detail, op.Light, op.Count, w)
 	case OpTree:
 		return repo.WriteTreeList(op.Commit, op.Path, op.Full, op.Files, op.Sorted, op.Skip, op.Limit, w)
 	case OpPaths:

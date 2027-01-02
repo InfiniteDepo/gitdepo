@@ -348,6 +348,25 @@ A page that runs this way doesn't notice that a repository is missing on disk ("
 
 With no ready pod, a pod that fails or one that sleeps, each reader opens the repository for its own read, so the page is the same and no share is woken.
 
+Whole requests, p50 / p95 in ms, before → after, with 2 ms added to each call to the pod, in a repository with one commit and in one with 60,000 commits. "Settings kept" is the state after a push that didn't change the settings files: only the page's own read is new.
+
+| Page | Pods off, warm | Pod, empty cache | Calls | Pod, settings kept | Calls | Pod, warm | Calls |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: home | 39 / 44 → 38 / 41 | 64 / 75 → 49 / 62 | 2 | 49 / 59 → 35 / 47 | 1 | 37 / 46 → 19 / 21 | 1 |
+| 60,000 commits: home (100 folders) | 367 / 418 → 365 / 380 | 1396 / 1449 → 1376 / 1394 | 2 | 1382 / 1436 → 1365 / 1384 | 1 | 329 / 383 → 27 / 29 | 1 |
+| 60,000 commits: folder of 100 files | 346 / 364 → 350 / 362 | 1106 / 1136 → 807 / 839 | 2 | 1091 / 1130 → 789 / 828 | 1 | 334 / 342 → 34 / 48 | 1 |
+| One commit: file | 41 / 45 → 43 / 48 | 63 / 75 → 47 / 55 | 2 | 49 / 61 → 32 / 40 | 1 | 39 / 42 → 21 / 27 | 1 |
+| 60,000 commits: file changed often | 318 / 331 → 319 / 331 | 529 / 548 → 231 / 250 | 2 | 515 / 533 → 215 / 221 | 1 | 319 / 331 → 20 / 25 | 1 |
+| 60,000 commits: the same file by commit ID | 314 / 324 → 311 / 325 | 527 / 557 → 228 / 238 | 2 | 510 / 567 → 213 / 226 | 1 | 316 / 327 → 20 / 21 | 1 |
+| One commit: raw file | 29 / 34 → 30 / 33 | 54 / 63 → 35 / 40 | 2 | 37 / 43 → 20 / 22 | 1 | 30 / 34 → 12 / 19 | 1 |
+| 60,000 commits: raw file | 489 / 498 → 484 / 498 | 513 / 525 → 213 / 220 | 2 | 499 / 513 → 198 / 203 | 1 | 309 / 324 → 12 / 12 | 1 |
+| 60,000 commits: raw blob by ID | 299 / 314 → 301 / 312 | 310 / 327 → 26 / 32 | 1 → 2 | 296 / 308 → 11 / 12 | 0 → 1 | 295 / 309 → 11 / 13 | 0 → 1 |
+| 60,000 commits: find-file list (30,100 files) | 629 / 685 → 627 / 637 | 651 / 681 → 350 / 361 | 2 | 635 / 661 → 338 / 352 | 1 | 632 / 665 → 337 / 353 | 1 |
+
+No page is slower, with pods or without. The second call with an empty cache is the page's call for the settings files, as before. A blob by its ID was read by the main instance before and is one call now.
+
+About 300 ms of each "before" in the repository with 60,000 commits is the main instance counting the commits of the page's commit, which it did for every page with the repository open and no longer does for these. The test setup doesn't keep that number in the cache; an installation does (`[cache] ITEM_TTL`, 16 hours by default), so there the difference with a warm cache is what opening the repository took, a few milliseconds, and the 300 ms are saved once per commit and page kind.
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:

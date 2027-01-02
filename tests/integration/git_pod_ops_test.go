@@ -73,6 +73,7 @@ func TestGitPodOps(t *testing.T) {
 		defer test.MockVariableValue(&setting.GitPods.TokenKey, strings.Repeat("t", 32))()
 		var mu sync.Mutex
 		var ops []string
+		var counts int // views asked with the number of commits
 		handler := gitpod.Handler(share)
 		inPod := func(serve func()) { serve() } // replaced to give the pod a repository the main instance doesn't have
 		pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +81,9 @@ func TestGitPodOps(t *testing.T) {
 				v, _ := url.ParseQuery(r.Header.Get("Gitdepo-Op"))
 				mu.Lock()
 				ops = append(ops, v.Get("op")+" "+v.Get("format")+v.Get("type"))
+				if v.Get("count") == "1" {
+					counts++
+				}
 				mu.Unlock()
 			}
 			inPod(func() { handler.ServeHTTP(w, r) })
@@ -717,6 +721,9 @@ func TestGitPodOps(t *testing.T) {
 
 			t.Run("a push keeps the view of the root of a big repository", func(t *testing.T) {
 				defer test.MockVariableValue(&setting.CacheService.LastCommit.CommitsCount, 1)()
+				// as in an installation, whose cache keeps the number of commits a push counts: the home page then asks
+				// nobody for it (the test ini keeps nothing, and the page would ask for the view again, with the number)
+				defer test.MockVariableValue(&setting.CacheService.TTL, time.Hour)()
 				noCache()
 				takeOps()
 				MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/contents/pushed.txt", &api.CreateFileOptions{
@@ -1534,6 +1541,12 @@ func TestGitPodOps(t *testing.T) {
 			for _, link := range []string{"/src/commit/", "/raw/commit/", "/tree-list/commit/"} {
 				session.MakeRequest(t, NewRequest(t, "GET", webRepo+link+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
 			}
+			// an empty repository has nothing for the pod to read: its page is made as before
+			_, err = repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{Name: "void", GroupID: group.ID, IsPrivate: true})
+			require.NoError(t, err)
+			takeOps()
+			assert.Contains(t, view("/"+org3.Name+"/opspod/void"), "empty-repo-guide")
+			assert.Empty(t, takeOps())
 			// a feed reads the history, in the repository
 			for _, link := range []string{webRepo + "/src/branch/main", webRepo + "/src/branch/main/README.md"} {
 				feed := session.MakeRequest(t, NewRequest(t, "GET", link).SetHeader("Accept", "application/rss+xml"), http.StatusOK)
@@ -1579,6 +1592,9 @@ func TestGitPodOps(t *testing.T) {
 			restoreKube()
 			takeOps()
 
+			commits, err := git.CommitsCount(ctx, git.CommitsCountOptions{RepoPath: repo.RepoPath(), Revision: []string{head}})
+			require.NoError(t, err)
+			assert.Contains(t, with[webRepo], fmt.Sprintf("<b>%d</b>", commits))
 			// the pod has the repository only while it answers, the main instance never
 			away := repo.RepoPath() + ".pod"
 			require.NoError(t, os.Rename(repo.RepoPath(), away))
@@ -1603,6 +1619,29 @@ func TestGitPodOps(t *testing.T) {
 			}
 
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/commit/"+strings.Repeat("1", 40)+"/README.md"), http.StatusNotFound)
+			// The number of commits on the home page: the pod counts it with the view when the main instance doesn't have
+			// it, which then keeps it; from a push on it has it, and nobody counts.
+			takeCounts := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				n := counts
+				counts = 0
+				return n
+			}
+			restoreTTL := test.MockVariableValue(&setting.CacheService.TTL, time.Hour)
+			require.NoError(t, cache.GetCache().Flush())
+			takeCounts()
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Equal(t, 1, takeCounts())
+			require.NoError(t, cache.GetCache().Flush())
+			kept, err := cache.GetInt64(repo.GetCommitsCountCacheKey("main", true), func() (int64, error) { return commits, nil })
+			require.NoError(t, err)
+			assert.Equal(t, commits, kept)
+			assert.Equal(t, with[webRepo], view(webRepo))
+			assert.Zero(t, takeCounts())
+			restoreTTL()
+
 			// what the database doesn't know is found in the repository: without it, there is no such page
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
 			takeOps()

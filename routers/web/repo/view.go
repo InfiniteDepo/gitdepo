@@ -959,21 +959,34 @@ func renderHomeCode(ctx *context.Context) {
 	}
 
 	// What the page shows of the path the user is looking at.
-	view, err := files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), false)
+	// The root shows the number of commits, and a page that runs without the repository has nobody here to count
+	// them: it is the number kept since the last push, or the Git pod counts it with the view.
+	counted, kept := ctx.Repo.NoGitRepo && ctx.Repo.TreePath == "", false
+	if counted {
+		ctx.Repo.CommitsCount, kept = ctx.Repo.KeptCommitsCount()
+	}
+	var view *files_service.View
+	var err error
+	if counted && !kept {
+		view, err = files_service.OpenCountedView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Locale.Language())
+	} else {
+		view, err = files_service.OpenView(ctx, ctx.Repo.Repository, ctx.Repo.GitRepo, ctx.Repo.CommitID, ctx.Repo.TreePath, ctx.Locale.Language(), false)
+	}
 	if err != nil {
 		HandleGitError(ctx, "OpenView", err)
 		return
 	}
 	defer view.Close()
 
-	if ctx.Repo.NoGitRepo && ctx.Repo.TreePath == "" && ctx.Repo.CommitsCount == 0 {
-		// the page runs without the repository, so its Git pod counted the commits with the view
-		if ctx.Repo.CommitsCount = view.Commits; ctx.Repo.CommitsCount == 0 { // a view read here, or kept from before views had the number
-			if ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount(ctx); err != nil {
-				ctx.ServerError("GetCommitsCount", err)
-				return
-			}
+	if counted && !kept {
+		if ctx.Repo.CommitsCount = view.Commits; view.Commits > 0 {
+			ctx.Repo.KeepCommitsCount(view.Commits)
+		} else if ctx.Repo.CommitsCount, err = ctx.Repo.GetCommitsCount(ctx); err != nil { // the view was read here
+			ctx.ServerError("GetCommitsCount", err)
+			return
 		}
+	}
+	if counted {
 		ctx.Data["CommitsCount"] = ctx.Repo.CommitsCount
 	}
 
