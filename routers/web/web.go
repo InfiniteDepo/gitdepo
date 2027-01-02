@@ -2350,7 +2350,7 @@ func registerRoutes(m *web.Route) {
 	}, reqSignIn)
 
 	m.Post("/-/announcements/{id}/dismiss", user.DismissAnnouncement)
-	m.Get("/-/file-preview", misc.FilePreview)
+	m.Get("/-/file-preview", ignSignIn, misc.FilePreview) // the same middleware as the repository pages
 
 	if setting.API.EnableSwagger {
 		m.Get("/swagger.v1.json", SwaggerV1Json)

@@ -13,8 +13,10 @@ export async function toggleFilePreview(button) {
     let html = '';
     try {
       const resp = await GET(`${appSubUrl}/-/file-preview?${params}`);
-      if (resp.ok) html = await resp.text();
-    } catch {} // shown as a file that can't be shown
+      // anything but the box itself (a refusal, a redirect to the sign-in page) is shown as a file that can't be shown
+      if (resp.ok && !resp.redirected) html = await resp.text();
+      if (!html.startsWith('<div class="file-preview-box"')) html = '';
+    } catch {}
     button.removeAttribute('aria-busy');
     if (html) {
       button.insertAdjacentHTML('afterend', html);

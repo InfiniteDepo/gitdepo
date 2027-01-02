@@ -35,7 +35,13 @@ test('the first click loads the box, later clicks only hide and show it', async 
 });
 
 test('a refusal and a failed request show the same short text, as text', async () => {
-  for (const answer of [() => Promise.resolve({ok: false, text: () => Promise.resolve('<b>secret</b>')}), () => Promise.reject(new Error('offline'))]) {
+  for (const answer of [
+    () => Promise.resolve({ok: false, text: () => Promise.resolve('<b>secret</b>')}),
+    () => Promise.reject(new Error('offline')),
+    // a redirect that fetch followed, such as to the sign-in page, and a page that isn't the box
+    () => Promise.resolve({ok: true, redirected: true, text: () => Promise.resolve('<div class="file-preview-box">login</div>')}),
+    () => Promise.resolve({ok: true, text: () => Promise.resolve('<html><form>Sign in</form></html>')}),
+  ]) {
     GET.mockReset();
     GET.mockImplementation(answer);
     const button = setup();

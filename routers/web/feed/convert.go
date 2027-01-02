@@ -364,7 +364,8 @@ func releasesToFeedItems(ctx *context.Context, releases repo_model.ReleaseList) 
 			Links: markup.Links{
 				Base: rel.Repo.Link(),
 			},
-			Metas: metas,
+			Metas:          metas,
+			NoFilePreviews: true,
 		}, rel.Note)
 		if err != nil {
 			return nil, err
