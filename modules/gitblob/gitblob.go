@@ -399,6 +399,8 @@ func localRefs(ctx context.Context, dir string) (map[string]string, error) {
 }
 
 func setRefs(ctx context.Context, dir string, st *state) error {
+	// not the request's: a killed update-ref leaves its lock files, and every later request of the copy fails on them
+	ctx = context.WithoutCancel(ctx)
 	have, err := localRefs(ctx, dir)
 	if err != nil {
 		return err
