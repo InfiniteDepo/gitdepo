@@ -45,6 +45,7 @@ import (
 	"forgejo.org/services/gitpods"
 	org_service "forgejo.org/services/org"
 	repo_service "forgejo.org/services/repository"
+	files_service "forgejo.org/services/repository/files"
 
 	"github.com/PuerkitoBio/goquery"
 	"github.com/stretchr/testify/assert"
@@ -1645,6 +1646,223 @@ func TestGitPodOps(t *testing.T) {
 			// what the database doesn't know is found in the repository: without it, there is no such page
 			session.MakeRequest(t, NewRequest(t, "GET", webRepo+"/src/branch/none/README.md"), http.StatusInternalServerError)
 			takeOps()
+		})
+
+		t.Run("blame", func(t *testing.T) {
+			// a history with what a blame has to show as before: a rename, .git-blame-ignore-revs that works and one
+			// that doesn't, CRLF, a very long line, binary and empty files, an LFS pointer, a symbolic link, a
+			// submodule, a folder and an author whose name isn't UTF-8
+			index := filepath.Join(t.TempDir(), "index")
+			plumb := func(stdin, author string, args ...string) string {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = gitRepo.Path
+				cmd.Stdin = strings.NewReader(stdin)
+				cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index, "GIT_AUTHOR_NAME="+author, "GIT_AUTHOR_EMAIL=blame@example.com",
+					"GIT_COMMITTER_NAME=c", "GIT_COMMITTER_EMAIL=c@example.com")
+				out, err := cmd.Output()
+				require.NoError(t, err, args)
+				return strings.TrimSpace(string(out))
+			}
+			commit := func(author, message, parent string, files ...string) string {
+				for i := 0; i < len(files); i += 3 {
+					if files[i] == "-" {
+						plumb("0 "+strings.Repeat("0", 40)+"\t"+files[i+1]+"\n", author, "update-index", "--index-info")
+						continue
+					}
+					id := files[i+2]
+					if files[i] != "160000" {
+						id = plumb(files[i+2], author, "hash-object", "-w", "--stdin")
+					}
+					plumb("", author, "update-index", "--add", "--cacheinfo", files[i]+","+id+","+files[i+1])
+				}
+				args := []string{"commit-tree", plumb("", author, "write-tree")}
+				if parent != "" {
+					args = append(args, "-p", parent)
+				}
+				return plumb(message, author, args...)
+			}
+			plumb("", "a", "read-tree", "--empty")
+			c1 := commit("Andr\xe9", "first\n\nwith a body\n", "",
+				"100644", "old.txt", "one\ntwo\nthree\n",
+				"100644", "crlf.txt", "a\r\nb\r\n",
+				"100644", "long.txt", strings.Repeat("x", 10000)+"\nshort\n",
+				"100644", "image.png", "\x89PNG\r\n\x1a\n"+strings.Repeat("\x00", 200),
+				"100644", "empty", "",
+				"100644", "lfs.txt", "version https://git-lfs.github.com/spec/v1\noid sha256:"+strings.Repeat("a", 64)+"\nsize 12\n",
+				"100644", "dir/inner.txt", "inner\n",
+				"100644", ".gitattributes", "crlf.txt linguist-language=Go\n",
+				"120000", "link", "old.txt",
+				"160000", "sub", sha)
+			c2 := commit("b", "second", c1, "-", "old.txt", "", "100644", "new.txt", "one\nTWO\nthree\n", "100644", "crlf.txt", "a\r\nB\r\n")
+			c3 := commit("b", "ignore", c2, "100644", ".git-blame-ignore-revs", c2+"\n")
+			c4 := commit("b", "faulty", c3, "100644", ".git-blame-ignore-revs", "not a rev\n")
+			tag := plumb("object "+c2+"\ntype commit\ntag blamed\ntagger t <t@example.com> 1700000000 +0000\n\nblamed\n", "a", "mktag")
+			tree := plumb("", "a", "rev-parse", c2+"^{tree}")
+			blob := plumb("", "a", "rev-parse", c2+":new.txt")
+
+			repo256, err := repo_service.CreateRepository(ctx, user2, org3, repo_service.CreateRepoOptions{
+				Name: "api256", Readme: "Default", AutoInit: true, DefaultBranch: "main", GroupID: group.ID, IsPrivate: true, ObjectFormatName: "sha256",
+			})
+			require.NoError(t, err)
+			require.Equal(t, share, repo256.StorageShare)
+
+			web := func(c, p string) string { return webRepo + "/blame/commit/" + c + "/" + p }
+			apiBlame := func(p, query string) string { return "api:" + apiRepo + "/blame/" + p + "?" + query }
+			links := []string{
+				web(c2, "new.txt"), web(c3, "new.txt"), web(c3, "new.txt?bypass-blame-ignore=true"), web(c4, "new.txt"), web(c1, "old.txt"),
+				web(c2, "crlf.txt"), web(c1, "long.txt"), web(c1, "image.png"), web(c1, "empty"), web(c1, "lfs.txt"), web(c1, "link"),
+				web(c1, "sub"), web(c1, "dir"), web(c1, "none"), web(tag, "new.txt"), web(c2[:10], "new.txt"),
+				webRepo + "256/blame/branch/main/README.md",
+				apiBlame("new.txt", "ref="+c2), apiBlame("new.txt", "ref="+c4), apiBlame("crlf.txt", "ref="+c2),
+				apiBlame("long.txt", "ref="+c1), apiBlame("image.png", "ref="+c1), apiBlame("empty", "ref="+c1), apiBlame("lfs.txt", "ref="+c1),
+				apiBlame("link", "ref="+c1), apiBlame("sub", "ref="+c1), apiBlame("dir", "ref="+c1), apiBlame("none", "ref="+c1),
+				apiBlame("new.txt", "ref="+tag), apiBlame("new.txt", "ref="+c2+"&from=2&to=2"), apiBlame("new.txt", "ref="+c2+"&from=3&to=9"),
+				apiBlame("new.txt", "ref="+c2+"&from=4"), apiBlame("new.txt", "ref="+c2+"&from=x"), apiBlame("none", "ref="+c2+"&from=x"),
+				"api:/api/v1/repos/" + org3.Name + "/opspod/api256/-/blame/README.md?",
+			}
+			// a tree, a blob and an annotated tag where a commit is expected are looked up on the main instance, which
+			// asks nothing of a pod when it finds no commit
+			noCall := []string{web(tree, "new.txt"), web(blob, "new.txt"), apiBlame("new.txt", "ref="+tree), apiBlame("new.txt", "ref="+blob)}
+			links = append(links, noCall...)
+
+			// what the page and the API answer, apart from what differs between two requests
+			get := func(link string) string {
+				if apiLink, ok := strings.CutPrefix(link, "api:"); ok {
+					resp := MakeRequest(t, NewRequest(t, "GET", apiLink).AddTokenAuth(token), NoExpectedStatus)
+					return fmt.Sprint(resp.Code, " ", resp.Body.String())
+				}
+				resp := session.MakeRequest(t, NewRequest(t, "GET", link), NoExpectedStatus)
+				if resp.Code != http.StatusOK {
+					return fmt.Sprint(resp.Code)
+				}
+				var page strings.Builder
+				NewHTMLParser(t, resp.Body).Find(".page-content .ui.message, .non-diff-file-content").Each(func(_ int, s *goquery.Selection) {
+					html, err := goquery.OuterHtml(s)
+					require.NoError(t, err)
+					page.WriteString(html)
+				})
+				require.NotZero(t, page.Len(), link)
+				return page.String()
+			}
+			blames := func() []string {
+				var got []string
+				for _, op := range takeOps() {
+					if op != "paths " { // the settings files of the page, with an empty cache
+						got = append(got, op)
+					}
+				}
+				return got
+			}
+			dying := func(after int) func() {
+				pod := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(&dyingWriter{ResponseWriter: w, left: after}, r)
+				}))
+				restore := test.MockVariableValue(&gitpod.Address, func(string) string { return pod.URL })
+				return func() { restore(); pod.Close() }
+			}
+			takeOps()
+			for _, link := range links {
+				restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+				want := get(link)
+				restore()
+				require.Empty(t, takeOps(), link)
+
+				assert.Equal(t, want, get(link), "with a pod: %s", link)
+				if slices.Contains(noCall, link) {
+					assert.Empty(t, blames(), link)
+				} else {
+					assert.Equal(t, []string{"blame "}, blames(), "one call to the pod: %s", link)
+				}
+
+				restore = test.MockVariableValue(&gitpod.Address, func(string) string { return "http://127.0.0.1:1" })
+				assert.Equal(t, want, get(link), "pod down: %s", link)
+				restore()
+				for _, after := range []int{20, 600, 5000} {
+					restore = dying(after)
+					assert.Equal(t, want, get(link), "pod dies after %d bytes: %s", after, link)
+					restore()
+				}
+				takeOps()
+			}
+
+			// what the page must show, from the pod as from the main instance
+			for link, content := range map[string]string{
+				web(c2, "new.txt"):  "/blame/commit/" + c1 + "/old.txt", // the commit before, under its old name
+				web(c3, "new.txt"):  "?bypass-blame-ignore=true",
+				web(c4, "new.txt"):  "ui error message",
+				web(c1, "long.txt"): strings.Repeat("x", 4000),
+				web(c2, "crlf.txt"): `<span class="nx">B</span>`, // highlighted as Go, by its attribute
+				web(c1, "old.txt"):  "with a body",
+				web(c1, "dir"):      "404",
+				apiBlame("new.txt", "ref="+c2+"&from=2&to=2"):                          `"lines":["TWO"]`,
+				apiBlame("crlf.txt", "ref="+c2):                                        `"B\r"`,
+				apiBlame("new.txt", "ref="+c2+"&from=4"):                               "past the end",
+				apiBlame("none", "ref="+c2+"&from=x"):                                  "404",
+				apiBlame("link", "ref="+c1):                                            "not a file",
+				apiBlame("long.txt", "ref="+c1):                                        `"name":"Andr`,
+				"api:/api/v1/repos/" + org3.Name + "/opspod/api256/-/blame/README.md?": `"total_lines":`,
+			} {
+				assert.Contains(t, get(link), content, link)
+			}
+			takeOps()
+
+			t.Run("too large", func(t *testing.T) {
+				defer test.MockVariableValue(&setting.UI.MaxDisplayFileSize, 5)()
+				for _, link := range []string{web(c2, "new.txt"), apiBlame("new.txt", "ref="+c2)} {
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					assert.Regexp(t, "(?i)too large", want)
+					assert.Equal(t, want, get(link), link)
+					assert.Equal(t, []string{"blame "}, blames(), link)
+				}
+			})
+
+			t.Run("IDs of other objects where a commit is expected", func(t *testing.T) {
+				for _, id := range []string{tree, blob, tag, c2} {
+					opts := git.BlameOptions{MaxSize: 1 << 20}
+					pod, podErr := files_service.Blame(ctx, repo, gitRepo, id, "new.txt", opts)
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					here, hereErr := files_service.Blame(ctx, repo, gitRepo, id, "new.txt", opts)
+					restore()
+					assert.Equal(t, hereErr == nil, podErr == nil, id)
+					assert.Equal(t, git.IsErrNotExist(hereErr), git.IsErrNotExist(podErr), "%s: %v, %v", id, hereErr, podErr)
+					if hereErr == nil {
+						assert.Equal(t, here.Porcelain, pod.Porcelain, id)
+					}
+				}
+				takeOps()
+			})
+
+			t.Run("permissions before the pod", func(t *testing.T) {
+				reader := loginUser(t, "user5")
+				readerToken := getTokenForLoggedInUser(t, reader, auth_model.AccessTokenScopeReadRepository)
+				MakeRequest(t, NewRequest(t, "GET", web(c2, "new.txt")), http.StatusNotFound)
+				reader.MakeRequest(t, NewRequest(t, "GET", web(c2, "new.txt")), http.StatusNotFound)
+				// a member who reads only the issues (after the first subtest) is refused, anyone else doesn't see it
+				resp := MakeRequest(t, NewRequest(t, "GET", apiRepo+"/blame/new.txt?ref="+c2).AddTokenAuth(readerToken), NoExpectedStatus)
+				assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, resp.Code)
+				assert.Empty(t, blames())
+			})
+
+			t.Run("a page never wakes the pods", func(t *testing.T) {
+				kube := &scaleKube{}
+				defer test.MockVariableValue(&gitpods.Kube, gitpods.Client(kube))()
+				_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodScaledToZero, repo_model.GitPodReady)
+				require.NoError(t, err)
+				defer func() {
+					_, err := repo_model.SetGitPodState(ctx, share, repo_model.GitPodReady, repo_model.GitPodScaledToZero)
+					require.NoError(t, err)
+				}()
+				for _, link := range []string{web(c2, "new.txt"), apiBlame("new.txt", "ref="+c2)} {
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					assert.Equal(t, want, get(link), link)
+				}
+				assert.Empty(t, kube.scaled(), "not woken")
+				assert.Empty(t, blames(), "blamed in the main instance")
+			})
 		})
 
 		t.Run("pod down: the main instance runs it", func(t *testing.T) {

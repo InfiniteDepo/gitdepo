@@ -7,7 +7,6 @@ import (
 	stdctx "context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"strconv"
@@ -135,38 +134,49 @@ func GetBlame(ctx *context.APIContext) {
 		ctx.NotFound()
 		return
 	}
-	entry, err := commit.GetTreeEntryByPath(treePath)
-	if err != nil {
-		ctx.NotFoundOrServerError("GetTreeEntryByPath", git.IsErrNotExist, err)
+	from, to, rangeErr := blameRange(ctx)
+	opts := git.BlameOptions{NoIgnoreRevs: true, MaxSize: setting.UI.MaxDisplayFileSize, From: from, To: to}
+	if rangeErr != "" {
+		opts.From, opts.To = 1, 0 // only what the path is: its errors come first
+	}
+	b, err := files_service.Blame(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit.ID.String(), treePath, opts)
+	if git.IsErrNotExist(err) {
+		ctx.NotFoundOrServerError("Blame", git.IsErrNotExist, err)
 		return
 	}
-	if !entry.IsRegular() && !entry.IsExecutable() {
+	if err != nil {
+		historyError(ctx, ctx, "Blame", err)
+		return
+	}
+	if b.Mode != git.EntryModeBlob && b.Mode != git.EntryModeExec {
 		ctx.Error(http.StatusUnprocessableEntity, "", "not a file")
 		return
 	}
-	if entry.Size() >= setting.UI.MaxDisplayFileSize {
+	if b.Size >= setting.UI.MaxDisplayFileSize {
 		ctx.Error(http.StatusUnprocessableEntity, "", "the file is too large to blame")
 		return
 	}
-	total, err := countLines(entry.Blob())
-	if err != nil {
-		ctx.ServerError("countLines", err)
+	if rangeErr != "" {
+		ctx.Error(http.StatusUnprocessableEntity, "", rangeErr)
 		return
 	}
-
-	from, to, ok := blameRange(ctx, total)
-	if !ok {
+	total := b.TotalLines
+	if total == 0 && from == 1 {
+		to = 0
+	} else if from > total {
+		ctx.Error(http.StatusUnprocessableEntity, "", fmt.Sprintf("from is past the end of the file (%d lines)", total))
 		return
 	}
+	to = min(to, total)
 	result := &api.Blame{SHA: commit.ID.String(), Path: treePath, TotalLines: total, From: from, To: to, Ranges: []*api.BlameRange{}, Commits: []*api.BlameCommit{}}
 	if total == 0 {
 		ctx.JSON(http.StatusOK, result)
 		return
 	}
 
-	lines, commits, err := git.BlameLines(ctx, ctx.Repo().GitRepo.Path, commit.ID.String(), treePath, from, to)
+	lines, commits, err := b.Lines()
 	if err != nil {
-		historyError(ctx, ctx, "BlameLines", err)
+		ctx.ServerError("Blame.Lines", err)
 		return
 	}
 	for _, l := range lines {
@@ -192,14 +202,14 @@ func GetBlame(ctx *context.APIContext) {
 	ctx.JSON(http.StatusOK, result)
 }
 
-// blameRange reads from and to and checks them against the file's length (an empty file has only line 1 to 0).
-func blameRange(ctx *context.APIContext, total int) (from, to int, ok bool) {
+// blameRange reads from and to, or says what is wrong with them. They are checked against the file's length after
+// (an empty file has only line 1 to 0).
+func blameRange(ctx *context.APIContext) (from, to int, problem string) {
 	from = 1
 	if s := ctx.FormString("from"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 1 {
-			ctx.Error(http.StatusUnprocessableEntity, "", "from must be a line number (1 or more)")
-			return 0, 0, false
+			return 0, 0, "from must be a line number (1 or more)"
 		}
 		from = n
 	}
@@ -207,50 +217,11 @@ func blameRange(ctx *context.APIContext, total int) (from, to int, ok bool) {
 	if s := ctx.FormString("to"); s != "" {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < from {
-			ctx.Error(http.StatusUnprocessableEntity, "", "to must be a line number not before from")
-			return 0, 0, false
+			return 0, 0, "to must be a line number not before from"
 		}
 		to = min(n, to)
 	}
-	if total == 0 && from == 1 {
-		return 1, 0, true
-	}
-	if from > total {
-		ctx.Error(http.StatusUnprocessableEntity, "", fmt.Sprintf("from is past the end of the file (%d lines)", total))
-		return 0, 0, false
-	}
-	return from, min(to, total), true
-}
-
-func countLines(blob *git.Blob) (int, error) {
-	r, err := blob.DataAsync()
-	if err != nil {
-		return 0, err
-	}
-	defer r.Close()
-	buf := make([]byte, 32*1024)
-	lines, last := 0, byte('\n')
-	for {
-		n, err := r.Read(buf)
-		for _, b := range buf[:n] {
-			if b == '\n' {
-				lines++
-			}
-		}
-		if n > 0 {
-			last = buf[n-1]
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return 0, err
-		}
-	}
-	if last != '\n' {
-		lines++ // a last line without a newline
-	}
-	return lines, nil
+	return from, to, ""
 }
 
 func blameUser(name, email string, unix int64, tz string) *api.CommitUser {

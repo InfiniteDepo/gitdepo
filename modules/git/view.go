@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -324,44 +325,16 @@ func (repo *Repository) WriteView(ctx context.Context, commitID, treePath, lang 
 		}
 	}
 	if len(view.commits) > 0 {
-		view.Raw = make(map[string][]byte, len(view.commits))
-		if err := repo.WithCatFileBatch(ctx, func(batch io.Writer, reader *bufio.Reader) error {
-			for id := range view.commits {
-				if _, err := batch.Write([]byte(id + "\n")); err != nil {
-					return err
-				}
-				_, typ, size, err := ReadBatchLine(reader)
-				if err != nil {
-					return err
-				}
-				raw := make([]byte, size)
-				if _, err := io.ReadFull(reader, raw); err != nil {
-					return err
-				}
-				if _, err := reader.Discard(1); err != nil {
-					return err
-				}
-				if typ != "commit" {
-					return fmt.Errorf("unexpected type %s of commit %s", typ, id)
-				}
-				if id != view.Latest {
-					raw = listedCommit(raw)
-				}
-				view.Raw[id] = raw
-			}
-			return nil
-		}); err != nil {
+		if view.Raw, err = repo.rawCommits(ctx, slices.Collect(maps.Keys(view.commits))); err != nil {
 			return err
 		}
+		for id, raw := range view.Raw {
+			if id != view.Latest {
+				view.Raw[id] = listedCommit(raw)
+			}
+		}
 	}
-	var encoded bytes.Buffer
-	if err := gob.NewEncoder(&encoded).Encode(view); err != nil {
-		return err
-	}
-	if _, err := fmt.Fprintf(w, "%d\n", encoded.Len()); err != nil {
-		return err
-	}
-	if _, err := w.Write(encoded.Bytes()); err != nil {
+	if err := writeSized(w, view); err != nil {
 		return err
 	}
 	if id := view.ContentID(lang); id != "" {
@@ -387,26 +360,91 @@ func listedCommit(raw []byte) []byte {
 // ReadView reads the View at the start of WriteView's output, and returns it with its encoded form for DecodeView.
 // The commits belong to repo, which may be nil.
 func ReadView(repo *Repository, r *bufio.Reader) (*View, []byte, error) {
+	encoded, err := readSized(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	view, err := DecodeView(repo, encoded)
+	return view, encoded, err
+}
+
+// rawCommits returns the commits of ids as git stores them.
+func (repo *Repository) rawCommits(ctx context.Context, ids []string) (map[string][]byte, error) {
+	raws := make(map[string][]byte, len(ids))
+	return raws, repo.WithCatFileBatch(ctx, func(batch io.Writer, reader *bufio.Reader) error {
+		for _, id := range ids {
+			if _, err := batch.Write([]byte(id + "\n")); err != nil {
+				return err
+			}
+			_, typ, size, err := ReadBatchLine(reader)
+			if err != nil {
+				return err
+			}
+			raw := make([]byte, size)
+			if _, err := io.ReadFull(reader, raw); err != nil {
+				return err
+			}
+			if _, err := reader.Discard(1); err != nil {
+				return err
+			}
+			if typ != "commit" {
+				return fmt.Errorf("unexpected type %s of commit %s", typ, id)
+			}
+			raws[id] = raw
+		}
+		return nil
+	})
+}
+
+// decodeCommits returns the commits of rawCommits, which belong to repo (it may be nil).
+func decodeCommits(repo *Repository, raws map[string][]byte) (map[string]*Commit, error) {
+	commits := make(map[string]*Commit, len(raws))
+	for id, raw := range raws {
+		objectID, err := NewIDFromString(id)
+		if err != nil {
+			return nil, err
+		}
+		if commits[id], err = CommitFromReader(repo, objectID, bytes.NewReader(raw)); err != nil {
+			return nil, err
+		}
+	}
+	return commits, nil
+}
+
+// writeSized writes v encoded with gob to w, behind the length of that on a line.
+func writeSized(w io.Writer, v any) error {
+	var encoded bytes.Buffer
+	if err := gob.NewEncoder(&encoded).Encode(v); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "%d\n", encoded.Len()); err != nil {
+		return err
+	}
+	_, err := w.Write(encoded.Bytes())
+	return err
+}
+
+// readSized reads what writeSized wrote, all of it.
+func readSized(r *bufio.Reader) ([]byte, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, nil, err
+		return nil, err
 	}
 	size, err := strconv.ParseUint(strings.TrimSuffix(line, "\n"), 10, 31)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	encoded, err := io.ReadAll(io.LimitReader(r, int64(size)))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if uint64(len(encoded)) != size {
-		return nil, nil, io.ErrUnexpectedEOF
+		return nil, io.ErrUnexpectedEOF
 	}
-	view, err := DecodeView(repo, encoded)
-	return view, encoded, err
+	return encoded, nil
 }
 
 // DecodeView returns the View of its encoded form. The commits belong to repo, which may be nil.
@@ -419,15 +457,9 @@ func DecodeView(repo *Repository, encoded []byte) (*View, error) {
 	if view.Kind == ViewFile && view.File == nil {
 		return nil, errors.New("the view of a file without the file: written by an older version")
 	}
-	view.commits = make(map[string]*Commit, len(view.Raw))
-	for id, raw := range view.Raw {
-		objectID, err := NewIDFromString(id)
-		if err != nil {
-			return nil, err
-		}
-		if view.commits[id], err = CommitFromReader(repo, objectID, bytes.NewReader(raw)); err != nil {
-			return nil, err
-		}
+	var err error
+	if view.commits, err = decodeCommits(repo, view.Raw); err != nil {
+		return nil, err
 	}
 	view.Raw = nil
 	return view, nil

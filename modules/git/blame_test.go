@@ -40,23 +40,14 @@ func TestReadingBlameOutput(t *testing.T) {
 		}
 
 		for _, bypass := range []bool{false, true} {
-			blameReader, err := CreateBlameReader(ctx, Sha1ObjectFormat, "./tests/repos/repo5_pulls", commit, "README.md", bypass)
+			b, err := repo.GetBlame(ctx, commit.ID.String(), "README.md", BlameOptions{NoIgnoreRevs: bypass, MaxSize: 1 << 20})
 			require.NoError(t, err)
-			assert.NotNil(t, blameReader)
-			defer blameReader.Close()
 
-			assert.False(t, blameReader.UsesIgnoreRevs())
+			assert.False(t, b.UsesIgnoreRevs)
 
-			for _, part := range parts {
-				actualPart, err := blameReader.NextPart()
-				require.NoError(t, err)
-				assert.Equal(t, part, actualPart)
-			}
-
-			// make sure all parts have been read
-			actualPart, err := blameReader.NextPart()
-			assert.Nil(t, actualPart)
+			actualParts, err := b.Parts()
 			require.NoError(t, err)
+			assert.Equal(t, parts, actualParts)
 		}
 	})
 
@@ -119,29 +110,18 @@ func TestReadingBlameOutput(t *testing.T) {
 			},
 		}
 
-		objectFormat, err := repo.GetObjectFormat()
-		require.NoError(t, err)
 		for _, c := range cases {
 			commit, err := repo.GetCommit(c.CommitID)
 			require.NoError(t, err)
 
-			blameReader, err := CreateBlameReader(ctx, objectFormat, "./tests/repos/repo6_blame", commit, "blame.txt", c.Bypass)
+			b, err := repo.GetBlame(ctx, commit.ID.String(), "blame.txt", BlameOptions{NoIgnoreRevs: c.Bypass, MaxSize: 1 << 20})
 			require.NoError(t, err)
-			assert.NotNil(t, blameReader)
-			defer blameReader.Close()
 
-			assert.Equal(t, c.UsesIgnoreRevs, blameReader.UsesIgnoreRevs())
+			assert.Equal(t, c.UsesIgnoreRevs, b.UsesIgnoreRevs)
 
-			for _, part := range c.Parts {
-				actualPart, err := blameReader.NextPart()
-				require.NoError(t, err)
-				assert.Equal(t, part, actualPart)
-			}
-
-			// make sure all parts have been read
-			actualPart, err := blameReader.NextPart()
-			assert.Nil(t, actualPart)
+			actualParts, err := b.Parts()
 			require.NoError(t, err)
+			assert.Equal(t, c.Parts, actualParts)
 		}
 	})
 }

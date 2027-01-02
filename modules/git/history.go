@@ -131,18 +131,6 @@ type BlameCommitInfo struct {
 	Boundary      bool
 }
 
-// BlameLines blames the lines from..to (1-based, inclusive) of file at commitID, without .git-blame-ignore-revs.
-// Commits are returned in the order they first appear.
-func BlameLines(ctx context.Context, repoPath, commitID, file string, from, to int) ([]BlameLine, []*BlameCommitInfo, error) {
-	stdout, _, err := NewCommandContextNoGlobals(ctx, "blame", "--porcelain").AddOptionFormat("-L%d,%d", from, to).
-		AddDynamicArguments(commitID).AddDashesAndList(file).
-		RunStdBytes(&RunOpts{Dir: repoPath, Timeout: HistoryTimeout})
-	if err != nil {
-		return nil, nil, err
-	}
-	return parseBlamePorcelain(stdout)
-}
-
 func parseBlamePorcelain(out []byte) ([]BlameLine, []*BlameCommitInfo, error) {
 	var (
 		lines   []BlameLine
