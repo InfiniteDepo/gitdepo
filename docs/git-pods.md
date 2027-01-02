@@ -339,7 +339,7 @@ What the database doesn't know is found in the repository, which the main instan
 
 **What else these pages took from the open repository:**
 
-- The number of commits on the home page. The pod counts them with the root's view (`View.Commits`), so the page still makes one call, and the number is kept with the view. When the main instance reads the view itself, or has one kept from before views had the number, it counts as before.
+- The number of commits on the home page. A push counts it and the cache keeps it (`[cache] ITEM_TTL`), as before, so a page usually has it. A page that finds none asks the pod to count with the root's view (`count` of the `view` operation, `View.Commits`), still in one call, and keeps the number. A view kept without the number is read again then. When the main instance reads the view itself, it counts as before.
 - A file by its blob ID (`/raw/blob/<id>`, `/media/blob/<id>`): one `blob` operation with the size first (`files_service.OpenBlob`), for every repository.
 - The commit in the request's context has only its ID. A reader that needs more opens the repository with `ctx.Repo.OpenGitRepo`: the feed of a branch or a file does (history is #812).
 - The check that the `branch` table still matches the repository (owners and admins, on the home page) is skipped: the page took its commit from that table.
@@ -348,24 +348,22 @@ A page that runs this way doesn't notice that a repository is missing on disk ("
 
 With no ready pod, a pod that fails or one that sleeps, each reader opens the repository for its own read, so the page is the same and no share is woken.
 
-Whole requests, p50 / p95 in ms, before → after, with 2 ms added to each call to the pod, in a repository with one commit and in one with 60,000 commits. "Settings kept" is the state after a push that didn't change the settings files: only the page's own read is new.
+Whole requests, p50 / p95 in ms, before → after, with 2 ms added to each call to the pod, in a repository with one commit and in one with 60,000 commits, with the cache keeping the number of commits as an installation's does (`[cache] ITEM_TTL`). "Settings kept" is the state after a push that didn't change the settings files: only the page's own read is new.
 
-| Page | Pods off, warm | Pod, empty cache | Calls | Pod, settings kept | Calls | Pod, warm | Calls |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| One commit: home | 39 / 44 → 38 / 41 | 64 / 75 → 49 / 62 | 2 | 49 / 59 → 35 / 47 | 1 | 37 / 46 → 19 / 21 | 1 |
-| 60,000 commits: home (100 folders) | 367 / 418 → 365 / 380 | 1396 / 1449 → 1376 / 1394 | 2 | 1382 / 1436 → 1365 / 1384 | 1 | 329 / 383 → 27 / 29 | 1 |
-| 60,000 commits: folder of 100 files | 346 / 364 → 350 / 362 | 1106 / 1136 → 807 / 839 | 2 | 1091 / 1130 → 789 / 828 | 1 | 334 / 342 → 34 / 48 | 1 |
-| One commit: file | 41 / 45 → 43 / 48 | 63 / 75 → 47 / 55 | 2 | 49 / 61 → 32 / 40 | 1 | 39 / 42 → 21 / 27 | 1 |
-| 60,000 commits: file changed often | 318 / 331 → 319 / 331 | 529 / 548 → 231 / 250 | 2 | 515 / 533 → 215 / 221 | 1 | 319 / 331 → 20 / 25 | 1 |
-| 60,000 commits: the same file by commit ID | 314 / 324 → 311 / 325 | 527 / 557 → 228 / 238 | 2 | 510 / 567 → 213 / 226 | 1 | 316 / 327 → 20 / 21 | 1 |
-| One commit: raw file | 29 / 34 → 30 / 33 | 54 / 63 → 35 / 40 | 2 | 37 / 43 → 20 / 22 | 1 | 30 / 34 → 12 / 19 | 1 |
-| 60,000 commits: raw file | 489 / 498 → 484 / 498 | 513 / 525 → 213 / 220 | 2 | 499 / 513 → 198 / 203 | 1 | 309 / 324 → 12 / 12 | 1 |
-| 60,000 commits: raw blob by ID | 299 / 314 → 301 / 312 | 310 / 327 → 26 / 32 | 1 → 2 | 296 / 308 → 11 / 12 | 0 → 1 | 295 / 309 → 11 / 13 | 0 → 1 |
-| 60,000 commits: find-file list (30,100 files) | 629 / 685 → 627 / 637 | 651 / 681 → 350 / 361 | 2 | 635 / 661 → 338 / 352 | 1 | 632 / 665 → 337 / 353 | 1 |
+| Page | Pods off, empty cache | Pods off, warm | Pod, empty cache | Calls | Pod, settings kept | Calls | Pod, warm | Calls |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| One commit: home | 38 / 51 → 39 / 44 | 36 / 42 → 36 / 44 | 63 / 69 → 50 / 59 | 2 | 49 / 62 → 35 / 46 | 1 | 33 / 40 → 19 / 21 | 1 |
+| 60,000 commits: home (100 folders) | 1359 / 1386 → 1356 / 1378 | 78 / 94 → 82 / 92 | 1393 / 1408 → 1378 / 1391 | 2 | 1375 / 1415 → 1360 / 1377 | 1 | 40 / 47 → 26 / 30 | 1 |
+| 60,000 commits: folder of 100 files | 1075 / 1149 → 1084 / 1122 | 63 / 79 → 66 / 76 | 1106 / 1127 → 813 / 853 | 2 | 1088 / 1126 → 797 / 825 | 1 | 49 / 60 → 33 / 42 | 1 |
+| One commit: file | 41 / 45 → 40 / 44 | 38 / 48 → 37 / 43 | 64 / 77 → 44 / 47 | 2 | 49 / 55 → 30 / 38 | 1 | 36 / 46 → 19 / 21 | 1 |
+| 60,000 commits: file changed often | 501 / 514 → 495 / 516 | 34 / 37 → 34 / 38 | 525 / 545 → 226 / 235 | 2 | 512 / 530 → 212 / 220 | 1 | 35 / 39 → 19 / 27 | 1 |
+| 60,000 commits: the same file by commit ID | 503 / 532 → 491 / 507 | 31 / 35 → 30 / 33 | 531 / 560 → 225 / 236 | 2 | 518 / 539 → 212 / 220 | 1 | 32 / 41 → 19 / 20 | 1 |
+| One commit: raw file | 27 / 29 → 28 / 30 | 25 / 26 → 26 / 29 | 49 / 51 → 33 / 35 | 2 | 34 / 41 → 18 / 20 | 1 | 25 / 27 → 11 / 21 | 1 |
+| 60,000 commits: raw file | 483 / 498 → 487 / 497 | 205 / 214 → 206 / 214 | 508 / 523 → 215 / 221 | 2 | 492 / 508 → 200 / 207 | 1 | 26 / 28 → 11 / 12 | 1 |
+| 60,000 commits: raw blob by ID | 298 / 310 → 300 / 312 | 20 / 23 → 21 / 24 | 310 / 317 → 26 / 29 | 1 → 2 | 293 / 306 → 11 / 12 | 0 → 1 | 17 / 19 → 11 / 12 | 0 → 1 |
+| 60,000 commits: find-file list (30,100 files) | 616 / 637 → 628 / 636 | 344 / 353 → 346 / 362 | 642 / 657 → 342 / 358 | 2 | 622 / 642 → 337 / 347 | 1 | 352 / 367 → 332 / 353 | 1 |
 
-No page is slower, with pods or without. The second call with an empty cache is the page's call for the settings files, as before. A blob by its ID was read by the main instance before and is one call now.
-
-About 300 ms of each "before" in the repository with 60,000 commits is the main instance counting the commits of the page's commit, which it did for every page with the repository open and no longer does for these. The test setup doesn't keep that number in the cache; an installation does (`[cache] ITEM_TTL`, 16 hours by default), so there the difference with a warm cache is what opening the repository took, a few milliseconds, and the 300 ms are saved once per commit and page kind.
+No page is slower, with pods or without. With a warm pod a page saves what opening the repository took, 6 to 16 ms. With an empty cache a file, raw file or file list no longer waits about 300 ms for the main instance to count the commits of the page's commit, which only the home page shows; the home page's count moved into the pod's one call. The second call with an empty cache is the page's call for the settings files, as before. A blob by its ID was read by the main instance before and is one call now.
 
 ### Checks of a push
 
