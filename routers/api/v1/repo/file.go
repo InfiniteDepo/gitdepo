@@ -19,7 +19,6 @@ import (
 	repo_model "forgejo.org/models/repo"
 	"forgejo.org/models/unit"
 	"forgejo.org/modules/git"
-	"forgejo.org/modules/gitrepo"
 	"forgejo.org/modules/httpcache"
 	"forgejo.org/modules/lfs"
 	"forgejo.org/modules/setting"
@@ -262,16 +261,6 @@ func GetArchive(ctx *context.APIContext) {
 	//   "404":
 	//     "$ref": "#/responses/notFound"
 
-	if ctx.Repo().GitRepo == nil {
-		gitRepo, err := gitrepo.OpenRepository(ctx, ctx.Repo().Repository)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "OpenRepository", err)
-			return
-		}
-		ctx.Repo().GitRepo = gitRepo
-		defer gitRepo.Close()
-	}
-
 	archiveDownload(ctx)
 }
 
@@ -283,7 +272,7 @@ func archiveDownload(ctx *context.APIContext) {
 		return
 	}
 
-	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo().Repository.ID, ctx.Repo().GitRepo, strings.TrimSuffix(uri, ext), tp)
+	aReq, err := archiver_service.NewRequest(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, strings.TrimSuffix(uri, ext), tp)
 	if err != nil {
 		if archiver_service.IsUnknownArchiveFormatError(err) {
 			// Unreachable because archiver_service.ParseFileName performs the same check
@@ -403,7 +392,9 @@ func GetEditorconfig(ctx *context.APIContext) {
 
 	ec, _, err := ctx.Repo().GetEditorconfig(ctx, ctx.Repo().Commit)
 	if err != nil {
-		if git.IsErrNotExist(err) {
+		if missing := (git.ErrNotExist{}); errors.As(err, &missing) && missing.ID != "" {
+			ctx.NotFound() // no commit has the ID of the request: what the lookup of a ref answers
+		} else if git.IsErrNotExist(err) {
 			ctx.NotFound(err)
 		} else {
 			ctx.Error(http.StatusInternalServerError, "GetEditorconfig", err)
