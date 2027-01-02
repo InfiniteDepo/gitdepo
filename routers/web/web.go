@@ -2350,6 +2350,7 @@ func registerRoutes(m *web.Route) {
 	}, reqSignIn)
 
 	m.Post("/-/announcements/{id}/dismiss", user.DismissAnnouncement)
+	m.Get("/-/file-preview", misc.FilePreview)
 
 	if setting.API.EnableSwagger {
 		m.Get("/swagger.v1.json", SwaggerV1Json)

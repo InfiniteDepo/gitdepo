@@ -21,6 +21,10 @@ import (
 func ProcessorHelper() *markup.ProcessorHelper {
 	return &markup.ProcessorHelper{
 		ElementDir: "auto", // set dir="auto" for necessary (eg: <p>, <h?>, etc) tags
+		FilePreviewButtons: func(ctx context.Context) bool {
+			_, ok := ctx.(*app_context.Context)
+			return ok
+		},
 		RepoObjectsExist: func(ctx context.Context, repoID int64, ids []string) map[string]bool {
 			// the repository of the text's own page: whoever may read the text sees its commit links, as before
 			r, err := cache.GetWithContextCache(ctx, "render_repository", repoID, func() (*repo.Repository, error) {
