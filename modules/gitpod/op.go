@@ -92,14 +92,18 @@ const maxCommitQuery = 1024
 
 // CommitsOp is the operation that lists the commits opts ask for.
 func CommitsOp(opts git.CommitListOptions) Op {
-	return Op{Name: OpCommits, Commit: opts.Commit, Base: opts.Not, Path: opts.Path, Follow: opts.Follow, Skip: opts.Skip, Limit: opts.Limit, Count: opts.Count,
-		History: opts.History, Renames: opts.Renames, Stat: opts.Stat, Files: opts.Files, Query: opts.Query, All: opts.All, Links: opts.Links}
+	return Op{
+		Name: OpCommits, Commit: opts.Commit, Base: opts.Not, Path: opts.Path, Follow: opts.Follow, Skip: opts.Skip, Limit: opts.Limit, Count: opts.Count,
+		History: opts.History, Renames: opts.Renames, Stat: opts.Stat, Files: opts.Files, Query: opts.Query, All: opts.All, Links: opts.Links,
+	}
 }
 
 // CommitListOptions are the options of an OpCommits.
 func (op Op) CommitListOptions() git.CommitListOptions {
-	return git.CommitListOptions{Commit: op.Commit, Not: op.Base, Path: op.Path, Follow: op.Follow, Skip: op.Skip, Limit: op.Limit, Count: op.Count,
-		History: op.History, Renames: op.Renames, Stat: op.Stat, Files: op.Files, Query: op.Query, All: op.All, Links: op.Links}
+	return git.CommitListOptions{
+		Commit: op.Commit, Not: op.Base, Path: op.Path, Follow: op.Follow, Skip: op.Skip, Limit: op.Limit, Count: op.Count,
+		History: op.History, Renames: op.Renames, Stat: op.Stat, Files: op.Files, Query: op.Query, All: op.All, Links: op.Links,
+	}
 }
 
 // BlameOptions are the options of an OpBlame.
