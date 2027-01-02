@@ -108,6 +108,8 @@ a pod whose `emptyDir` outgrows its `sizeLimit`.
 - Creating the accounts and containers, issuing the SAS, moving existing repositories in, and the Helm chart.
 - Renaming a branch, also the default one: apart from changing `head`, every step still reads or changes the
   repository on the main instance's disk (#802).
+- Changing the default branch doesn't wake a share whose pods are scaled to zero: it fails until something else, such
+  as a push, has woken them. It also fails if no pod answers in three tries, although the last one may have stored it.
 - Merging small packs: each push adds one, so a busy repository gets slower until something repacks it, and nothing
   removes unused packs.
 - A SAS must outlive the request that carries it: a long push needs one that is valid long enough.
