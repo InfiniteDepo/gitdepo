@@ -61,6 +61,11 @@ func TestOpValid(t *testing.T) {
 		BlameOp(sha, "a/--output=x", git.BlameOptions{MaxSize: 8 << 20}),
 		BlameOp(sha, "a", git.BlameOptions{NoIgnoreRevs: true, MaxSize: 1, From: 3, To: 1002}),
 		BlameOp(sha, "a", git.BlameOptions{NoIgnoreRevs: true, MaxSize: 1, From: 1}), // only what the path is
+		CommitsOp(git.CommitListOptions{Commit: sha, Limit: 50}),
+		CommitsOp(git.CommitListOptions{Commit: sha, Skip: 1 << 30, Limit: 1000, Count: true, History: true, Links: true}),
+		CommitsOp(git.CommitListOptions{Commit: sha, Not: sha, Path: "a/--output=x", Limit: 1, Count: true, Renames: true, Stat: true, Files: true}),
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: "a", Follow: true, Skip: 3, Limit: 2, Stat: true, Files: true}),
+		CommitsOp(git.CommitListOptions{Commit: sha, Query: "--all author:x & op=blob \xff", All: true, History: true, Links: true}),
 	} {
 		assert.True(t, op.Valid(), "%+v", op)
 		got, err := decodeOp(op.encode())
@@ -177,6 +182,35 @@ func TestOpValid(t *testing.T) {
 		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Lang: "en"},  // the same
 		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Limit: 1},    // the same
 		{Name: OpBlame, Commit: sha, Path: "a", MaxSize: 1, Paths: []string{"a", ""}},
+		CommitsOp(git.CommitListOptions{Commit: sha}),                                                 // no page size
+		CommitsOp(git.CommitListOptions{Commit: sha, Limit: maxListedCommits + 1}),                    // too many
+		CommitsOp(git.CommitListOptions{Commit: sha, Skip: -1, Limit: 1}),                             // no page
+		CommitsOp(git.CommitListOptions{Commit: "main", Limit: 1}),                                    // no commit ID
+		CommitsOp(git.CommitListOptions{Commit: "--all", Limit: 1}),                                   // the same
+		CommitsOp(git.CommitListOptions{Commit: sha, Not: "main", Limit: 1}),                          // the same
+		CommitsOp(git.CommitListOptions{Commit: sha, Not: "--all", Limit: 1}),                         // the same
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: "../a", Limit: 1}),                         // no path of a tree
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: "a/", Limit: 1}),                           // the same
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: ":(glob)**", Limit: 1}),                    // a pattern
+		CommitsOp(git.CommitListOptions{Commit: sha, Follow: true, Limit: 1}),                         // no file to follow
+		CommitsOp(git.CommitListOptions{Commit: sha, Renames: true, Limit: 1}),                        // no file that was renamed
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: "a", Follow: true, Not: sha, Limit: 1}),    // not what following takes
+		CommitsOp(git.CommitListOptions{Commit: sha, Path: "a", Follow: true, Count: true, Limit: 1}), // the same
+		CommitsOp(git.CommitListOptions{Commit: sha, All: true, Limit: 1}),                            // only a search looks at all branches
+		CommitsOp(git.CommitListOptions{Commit: sha, Query: "a", Limit: 1}),                           // a search has no pages
+		CommitsOp(git.CommitListOptions{Commit: sha, Query: "a", Path: "a"}),                          // and no path
+		CommitsOp(git.CommitListOptions{Commit: sha, Query: "a\x00b"}),                                // no text
+		CommitsOp(git.CommitListOptions{Commit: sha, Query: strings.Repeat("a", maxCommitQuery+1)}),   // too long
+		{Name: OpCommits, Commit: sha, Limit: 1, Full: true},                                          // no argument of another operation
+		{Name: OpCommits, Commit: sha, Limit: 1, Paths: []string{"a"}},                                // the same
+		{Name: OpCommits, Commit: sha, Limit: 1, Lang: "en"},                                          // the same
+		{Name: OpView, Commit: sha, History: true},                                                    // no argument of a commit list elsewhere
+		{Name: OpView, Commit: sha, Query: "a"},
+		{Name: OpTree, Commit: sha, Limit: 1, Follow: true},
+		{Name: OpBlob, Commit: sha, Links: true},
+		{Name: OpFile, Commit: sha, Path: "a", Stat: true},
+		{Name: OpFile, Commit: sha, Path: "a", Renames: true},
+		{Name: OpBlob, Commit: sha, All: true},
 		{Name: OpFile, Commit: sha, Path: "a", NoIgnoreRevs: true}, // no argument of blame elsewhere
 		{Name: OpView, Commit: sha, MaxSize: 1},
 		{Name: OpTree, Commit: sha, Limit: 1, From: 1, To: 2},

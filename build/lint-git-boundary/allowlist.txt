@@ -108,7 +108,7 @@ routers/api/v1/repo.DeleteGitHook	1	#816
 routers/api/v1/repo.DownloadCommitDiffOrPatch[fallback]	1	#804
 routers/api/v1/repo.EditBranchProtection	2	#816
 routers/api/v1/repo.EditGitHook	1	#816
-routers/api/v1/repo.GetAllCommits	9	#812
+routers/api/v1/repo.GetAllCommits	5	#812	the commit of a `sha` or `not` the database doesn't know (a short ID, a ref that is no branch or tag)
 routers/api/v1/repo.GetAnnotatedTag	2	#812
 routers/api/v1/repo.GetBranch	2	#812
 routers/api/v1/repo.GetCommitAncestry	1	#812
@@ -130,7 +130,6 @@ routers/api/v1/repo.SubmitPullReview	1	#814
 routers/api/v1/repo.findEntryForFile	2	#818	a wiki page by name
 routers/api/v1/repo.findWikiRepoCommit	2	#818
 routers/api/v1/repo.getCommit	1	#812
-routers/api/v1/repo.getFollowedCommits	1	#812
 routers/api/v1/repo.getNote	2	#812
 routers/api/v1/repo.getWikiPage	2	#818
 routers/api/v1/repo.grepSearchCode	2	#815
@@ -161,14 +160,12 @@ routers/web/repo.CherryPick	1	#817
 routers/web/repo.CherryPickPost	3	#817
 routers/web/repo.CleanUpPullRequest	4	#816
 routers/web/repo.CommitInfoCache	1	#812	the commit count of the default branch, for the release pages
-routers/web/repo.Commits	1	#812
 routers/web/repo.CompareDiff	2	#813
 routers/web/repo.DeleteFilePost	1	#817
 routers/web/repo.Dependencies	1	#815
 routers/web/repo.Diff	4	#813
 routers/web/repo.DiffPreviewPost	1	#813
 routers/web/repo.ExcerptBlob	2	#813
-routers/web/repo.FileHistory	4	#812
 routers/web/repo.GetClosestParentWithFiles	2	#817
 routers/web/repo.GetInfoRefs	1	#804	git over HTTP of a repository without a ready pod
 routers/web/repo.GetMergedBaseCommitID	8	#814
@@ -187,7 +184,6 @@ routers/web/repo.RawDiff	1	#813
 routers/web/repo.RawDiff[fallback]	1	#804
 routers/web/repo.RenderNewCodeCommentForm	1	#814
 routers/web/repo.Search	1	#815
-routers/web/repo.SearchCommits	1	#812
 routers/web/repo.SnippetInfoRefs	2	#818
 routers/web/repo.UploadFilePost	3	#817
 routers/web/repo.ViewIssue	3	#814
@@ -590,7 +586,7 @@ services/repository/files.localRepo	1	#804	opens the repository for a caller wit
 services/repository/files.objectID	1	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 services/repository/files.openContents	4	#812	looks up a ref the database doesn't know (an abbreviated ID, HEAD, a full ref name, an expression) in the repository
 services/repository/files.openView	1	#804	a folder or file of a repository without a ready pod, or whose pod failed midway
-services/repository/files.startFileOp[fallback]	8	#804
+services/repository/files.startFileOp[fallback]	9	#804
 services/repository/gitgraph.GetCommitGraph	3	#812
 services/repository/gitgraph.Graph.LoadAndProcessCommits	1	#812
 services/secretpurge.Purge	1	#803

@@ -40,13 +40,14 @@ const (
 	OpLockables = "lockables" // git.Repository.WriteLockables: of each of Paths in Commit, whether it is a file and lockable
 	OpPullDiff  = "pull-diff" // git.Repository.GetDiffOrPatch from Base to refs/pull/<Pull>/head, Type diff, binary or patch
 	OpBlame     = "blame"     // git.Repository.WriteBlame of Path in Commit
+	OpCommits   = "commits"   // git.Repository.WriteCommitList: Limit commits after Skip of the history of Commit (see CommitsOp), or those Query finds
 )
 
 // Op is one typed operation on a repository folder of a share.
 type Op struct {
 	Name   string
 	Commit string   // a commit ID, full or abbreviated (OpArchive, OpBundle, OpRawDiff)
-	Base   string   // a commit ID (OpPullDiff)
+	Base   string   // a commit ID (OpPullDiff); OpCommits: a commit whose history is left out
 	Pull   int64    // a pull request index (OpPullDiff)
 	Format string   // zip or tar.gz (OpArchive)
 	Type   string   // diff or patch (OpRawDiff); diff, binary or patch (OpPullDiff)
@@ -54,9 +55,9 @@ type Op struct {
 	Lang   string   // the language to prefer for a README, such as en-US (OpView)
 	Full   bool     // OpView: look for the last commit of every entry, however long it takes; OpTree: with the entries of its folders
 	Sorted bool     // OpTree: folders first, then files, each by name, instead of git's order
-	Files  bool     // OpTree: only the paths of the files below it, at any depth
+	Files  bool     // OpTree: only the paths of the files below it, at any depth; OpCommits: with the files each commit changed
 	Light  bool     // OpView: a light view (git.Repository.GetView), without the last commits of a folder's entries
-	Count  bool     // OpView of the root: with the number of commits in the history of Commit
+	Count  bool     // OpView of the root: with the number of commits in the history of Commit; OpCommits: with how many commits the list has in all
 	Detail bool     // OpView: a detailed view (git.Repository.GetView); OpBlob: the size on a line before the content
 	Skip   int      // OpTree: how many entries to leave out at the start; OpPaths: how many paths found
 	Limit  int      // OpTree: how many entries at most; OpPaths: the size up to which a file comes with its content, 0 for any
@@ -64,6 +65,14 @@ type Op struct {
 	Exts   []string // OpPaths: the entries of a folder found whose names end in one of these come too
 	Fold   int      // OpPaths: in the first Fold groups the last name of a path matches in any case
 	Prefix bool     // OpArchive: setting.Repository.PrefixArchiveFiles of the main instance
+
+	History bool   // OpCommits: with the number of commits in the history of Commit
+	Follow  bool   // OpCommits: the history of the file Path across its renames
+	Renames bool   // OpCommits: with the renames in the oldest commit listed
+	Stat    bool   // OpCommits: with the lines each commit added and removed
+	Links   bool   // OpCommits: with the words of the commits' messages that are IDs of objects
+	Query   string // OpCommits: a search in the commits (git.NewSearchCommitsOptions) instead of a page of the history
+	All     bool   // OpCommits: the search looks in every ref
 
 	NoIgnoreRevs bool  // OpBlame: without .git-blame-ignore-revs
 	MaxSize      int64 // OpBlame: the size from which a file isn't blamed
@@ -73,6 +82,28 @@ type Op struct {
 // BlameOp is the operation that blames treePath in commit.
 func BlameOp(commit, treePath string, opts git.BlameOptions) Op {
 	return Op{Name: OpBlame, Commit: commit, Path: treePath, NoIgnoreRevs: opts.NoIgnoreRevs, MaxSize: opts.MaxSize, From: opts.From, To: opts.To}
+}
+
+// maxListedCommits is how many commits one operation lists at most.
+const maxListedCommits = 1000
+
+// maxCommitQuery is how long the search of an OpCommits can be.
+const maxCommitQuery = 1024
+
+// CommitsOp is the operation that lists the commits opts ask for.
+func CommitsOp(opts git.CommitListOptions) Op {
+	return Op{
+		Name: OpCommits, Commit: opts.Commit, Base: opts.Not, Path: opts.Path, Follow: opts.Follow, Skip: opts.Skip, Limit: opts.Limit, Count: opts.Count,
+		History: opts.History, Renames: opts.Renames, Stat: opts.Stat, Files: opts.Files, Query: opts.Query, All: opts.All, Links: opts.Links,
+	}
+}
+
+// CommitListOptions are the options of an OpCommits.
+func (op Op) CommitListOptions() git.CommitListOptions {
+	return git.CommitListOptions{
+		Commit: op.Commit, Not: op.Base, Path: op.Path, Follow: op.Follow, Skip: op.Skip, Limit: op.Limit, Count: op.Count,
+		History: op.History, Renames: op.Renames, Stat: op.Stat, Files: op.Files, Query: op.Query, All: op.All, Links: op.Links,
+	}
 }
 
 // BlameOptions are the options of an OpBlame.
@@ -190,6 +221,12 @@ func (op Op) encode() string {
 	if op.NoIgnoreRevs {
 		v.Set("noignorerevs", "1")
 	}
+	for k, on := range map[string]bool{"history": op.History, "follow": op.Follow, "renames": op.Renames, "stat": op.Stat, "links": op.Links, "all": op.All} {
+		if on {
+			v.Set(k, "1")
+		}
+	}
+	set("query", op.Query)
 	if op.MaxSize != 0 {
 		v.Set("maxsize", strconv.FormatInt(op.MaxSize, 10))
 	}
@@ -221,9 +258,25 @@ var (
 
 // Valid reports whether op names a known operation with exactly the arguments it takes, each well-formed.
 func (op Op) Valid() bool {
-	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree && op.Name != OpBlame || (op.Files || op.Sorted) && op.Name != OpTree ||
-		(op.NoIgnoreRevs || op.MaxSize != 0 || op.From != 0 || op.To != 0) && op.Name != OpBlame {
+	if op.Path != "" && op.Name != OpFile && op.Name != OpView && op.Name != OpTree && op.Name != OpBlame && op.Name != OpCommits ||
+		op.Files && op.Name != OpTree && op.Name != OpCommits || op.Sorted && op.Name != OpTree ||
+		(op.NoIgnoreRevs || op.MaxSize != 0 || op.From != 0 || op.To != 0) && op.Name != OpBlame ||
+		(op.History || op.Follow || op.Renames || op.Stat || op.Links || op.All || op.Query != "") && op.Name != OpCommits {
 		return false
+	}
+	if op.Name == OpCommits {
+		if !commitID.MatchString(op.Commit) || op.Pull != 0 || op.Format != "" || op.Type != "" || op.Prefix || op.Lang != "" || op.Full || op.Light || op.Detail || op.Sorted ||
+			len(op.Paths) > 0 || len(op.Exts) > 0 || op.Fold != 0 {
+			return false
+		}
+		if op.Query != "" { // a search: no page, no path
+			return len(op.Query) <= maxCommitQuery && !strings.ContainsRune(op.Query, 0) && op.Base == "" && op.Path == "" && op.Skip == 0 && op.Limit == 0 &&
+				!op.Count && !op.Follow && !op.Renames
+		}
+		// Path is a pathspec, as it always was (`*.txt` lists the commits of every such file); one with magic
+		// (`:(glob)`, `:!`) is not taken, so the main instance lists those itself.
+		return !op.All && (op.Base == "" || commitID.MatchString(op.Base)) && (op.Path == "" || validPath(op.Path) && op.Path[0] != ':') && op.Skip >= 0 && op.Limit > 0 && op.Limit <= maxListedCommits &&
+			(op.Path != "" || !op.Follow && !op.Renames) && !(op.Follow && (op.Base != "" || op.Count || op.Renames))
 	}
 	if op.Lang != "" && op.Name != OpView || op.Full && op.Name != OpView && op.Name != OpTree || op.Light && (op.Name != OpView || op.Full || op.Detail) ||
 		op.Count && (op.Name != OpView || op.Path != "" || op.Light || op.Detail) ||
@@ -290,6 +343,8 @@ func decodeOp(encoded string) (Op, error) {
 	}
 	op := Op{Name: v.Get("op"), Commit: v.Get("commit"), Base: v.Get("base"), Format: v.Get("format"), Type: v.Get("type"), Path: v.Get("path"), Lang: v.Get("lang"), Prefix: v.Get("prefix") == "1", Full: v.Get("full") == "1", Detail: v.Get("detail") == "1", Light: v.Get("light") == "1", Count: v.Get("count") == "1", Files: v.Get("files") == "1", Sorted: v.Get("sorted") == "1", Paths: v["paths"], Exts: v["exts"]}
 	op.NoIgnoreRevs = v.Get("noignorerevs") == "1"
+	op.History = v.Get("history") == "1"
+	op.Follow, op.Renames, op.Stat, op.Links, op.All, op.Query = v.Get("follow") == "1", v.Get("renames") == "1", v.Get("stat") == "1", v.Get("links") == "1", v.Get("all") == "1", v.Get("query")
 	for k, n := range map[string]*int{"skip": &op.Skip, "limit": &op.Limit, "fold": &op.Fold, "from": &op.From, "to": &op.To} {
 		if s := v.Get(k); s != "" {
 			if *n, err = strconv.Atoi(s); err != nil {
@@ -576,6 +631,8 @@ func runOp(ctx context.Context, repo *git.Repository, op Op, w io.Writer) error 
 		return repo.WriteLockables(op.Commit, op.Paths, w)
 	case OpBlame:
 		return repo.WriteBlame(ctx, op.Commit, op.Path, op.BlameOptions(), w)
+	case OpCommits:
+		return repo.WriteCommitList(ctx, op.CommitListOptions(), w)
 	case OpPullDiff:
 		return repo.GetDiffOrPatch(op.Base, fmt.Sprintf("refs/pull/%d/head", op.Pull), w, op.Type == "patch", op.Type == "binary")
 	}

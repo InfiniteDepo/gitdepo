@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 
+	git_model "forgejo.org/models/git"
 	issues_model "forgejo.org/models/issues"
 	user_model "forgejo.org/models/user"
 	"forgejo.org/modules/git"
@@ -19,6 +20,7 @@ import (
 	"forgejo.org/routers/api/v1/utils"
 	"forgejo.org/services/context"
 	"forgejo.org/services/convert"
+	files_service "forgejo.org/services/repository/files"
 )
 
 // GetSingleCommit get a commit via sha
@@ -175,102 +177,85 @@ func GetAllCommits(ctx *context.APIContext) {
 	path := ctx.FormString("path")
 	not := ctx.FormString("not")
 
-	var (
-		commitsCountTotal int64
-		commits           []*git.Commit
-		err               error
-	)
-
 	if path != "" && ctx.FormBool("follow") {
 		getFollowedCommits(ctx, sha, path, not, listOptions.Page, listOptions.PageSize)
 		return
 	}
 
-	if len(path) == 0 {
+	// the commits of sha and not: from the database for a repository a Git pod reads, else from the repository
+	refs := [2]string{sha, not}
+	if sha == "" {
+		refs[0] = ctx.Repo().Repository.DefaultBranch
+	}
+	ids, known := commitIDsFromDatabase(ctx, refs[:])
+	if !known {
+		if err := ctx.Repo().OpenGitRepo(ctx); err != nil {
+			ctx.ServerError("OpenGitRepo", err)
+			return
+		}
+		gitRepo := ctx.Repo().GitRepo
 		var baseCommit *git.Commit
-		if len(sha) == 0 {
-			// no sha supplied - use default branch
-			head, err := ctx.Repo().GitRepo.GetHEADBranch()
+		var err error
+		switch {
+		case path != "":
+			if baseCommit, err = gitRepo.GetCommit(refs[0]); err != nil {
+				ctx.NotFoundOrServerError("GetCommit", git.IsErrNotExist, err)
+				return
+			}
+		case sha == "":
+			head, err := gitRepo.GetHEADBranch()
 			if err != nil {
 				ctx.Error(http.StatusInternalServerError, "GetHEADBranch", err)
 				return
 			}
-
-			baseCommit, err = ctx.Repo().GitRepo.GetBranchCommit(head.Name)
-			if err != nil {
+			if baseCommit, err = gitRepo.GetBranchCommit(head.Name); err != nil {
 				ctx.Error(http.StatusInternalServerError, "GetCommit", err)
 				return
 			}
-		} else {
-			// get commit specified by sha
-			baseCommit, err = ctx.Repo().GitRepo.GetCommit(sha)
-			if err != nil {
+		default:
+			if baseCommit, err = gitRepo.GetCommit(sha); err != nil {
 				ctx.NotFoundOrServerError("GetCommit", git.IsErrNotExist, err)
 				return
 			}
 		}
-
-		// Total commit count
-		commitsCountTotal, err = git.CommitsCount(ctx.Repo().GitRepo.Ctx, git.CommitsCountOptions{
-			RepoPath: ctx.Repo().GitRepo.Path,
-			Not:      not,
-			Revision: []string{baseCommit.ID.String()},
-		})
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "GetCommitsCount", err)
-			return
+		ids[0] = baseCommit.ID.String()
+		// a full ID goes to git as it is, as it always did: git leaves one that is no commit's out of nothing
+		if ids[1] = not; not != "" && !git.ObjectFormatFromName(ctx.Repo().Repository.ObjectFormatName).IsValid(not) {
+			notCommit, err := gitRepo.GetCommit(not)
+			if err != nil {
+				if path != "" {
+					ctx.Error(http.StatusInternalServerError, "FileCommitsCount", err)
+				} else {
+					ctx.Error(http.StatusInternalServerError, "GetCommitsCount", err)
+				}
+				return
+			}
+			ids[1] = notCommit.ID.String()
 		}
+	}
 
-		// Query commits
-		commits, err = baseCommit.CommitsByRange(listOptions.Page, listOptions.PageSize, not)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "CommitsByRange", err)
-			return
-		}
-	} else {
-		if len(sha) == 0 {
-			sha = ctx.Repo().Repository.DefaultBranch
-		}
-
-		commitsCountTotal, err = git.CommitsCount(ctx,
-			git.CommitsCountOptions{
-				RepoPath: ctx.Repo().GitRepo.Path,
-				Not:      not,
-				Revision: []string{sha},
-				RelPath:  []string{path},
-			})
-
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "FileCommitsCount", err)
-			return
-		} else if commitsCountTotal == 0 {
-			ctx.NotFound("FileCommitsCount", nil)
-			return
-		}
-
-		commits, err = ctx.Repo().GitRepo.CommitsByFileAndRange(
-			git.CommitsByFileAndRangeOptions{
-				Revision: sha,
-				File:     path,
-				Not:      not,
-				Page:     listOptions.Page,
-				PageSize: listOptions.PageSize,
-			},
-		)
-		if err != nil {
-			ctx.Error(http.StatusInternalServerError, "CommitsByFileAndRange", err)
-			return
-		}
+	toCommitOpts := convert.ParseCommitOptions(ctx)
+	list, err := files_service.CommitList(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, git.CommitListOptions{
+		Commit: ids[0], Not: ids[1], Path: path, Skip: (listOptions.Page - 1) * listOptions.PageSize, Limit: listOptions.PageSize, Count: true,
+		Stat: toCommitOpts.Stat, Files: toCommitOpts.Files,
+	})
+	if err != nil {
+		ctx.NotFoundOrServerError("CommitList", git.IsErrNotExist, err) // not found: a full ID that no commit has
+		return
+	}
+	commitsCountTotal, commits := list.Total, list.Commits()
+	if path != "" && commitsCountTotal == 0 {
+		ctx.NotFound("FileCommitsCount", nil)
+		return
 	}
 
 	pageCount := int(math.Ceil(float64(commitsCountTotal) / float64(listOptions.PageSize)))
 	userCache := make(map[string]*user_model.User)
 	apiCommits := make([]*api.Commit, len(commits))
 
-	for i, commit := range commits {
+	for i := range commits {
 		// Create json struct
-		apiCommits[i], err = convert.ToCommit(ctx, ctx.Repo().Repository, ctx.Repo().GitRepo, commit, userCache, convert.ParseCommitOptions(ctx))
-		if err != nil {
+		if apiCommits[i], err = convert.ToListedCommit(ctx, ctx.Repo().Repository, list, i, userCache, toCommitOpts.Verification); err != nil {
 			ctx.Error(http.StatusInternalServerError, "toCommit", err)
 			return
 		}
@@ -288,6 +273,24 @@ func GetAllCommits(ctx *context.APIContext) {
 	ctx.AppendAccessControlExposeHeaders("X-Page", "X-PerPage", "X-Total", "X-PageCount", "X-HasMore")
 
 	ctx.JSON(http.StatusOK, &apiCommits)
+}
+
+// commitIDsFromDatabase returns the commits that refs name ("" stays ""), for a request that runs without the
+// repository open, and whether the database knows all of them (see git_model.RefCommitID).
+func commitIDsFromDatabase(ctx *context.APIContext, refs []string) ([2]string, bool) {
+	var ids [2]string
+	if repo := ctx.Repo(); !repo.NoGitRepo || repo.GitRepo != nil {
+		return ids, false
+	}
+	for i, ref := range refs {
+		if ref == "" {
+			continue
+		}
+		if ids[i], _ = git_model.RefCommitID(ctx, ctx.Repo().Repository, ref); ids[i] == "" {
+			return ids, false
+		}
+	}
+	return ids, true
 }
 
 // DownloadCommitDiffOrPatch render a commit's raw diff or patch
