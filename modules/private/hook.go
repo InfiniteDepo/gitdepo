@@ -173,6 +173,25 @@ func HookBlobCommit(ctx context.Context, push string, updates []string) Response
 	return extra
 }
 
+// HookBlobPrepareRoute is where a Git pod takes HookBlobPrepare on its own socket.
+const HookBlobPrepareRoute = "POST /api/internal/git-blob/{push}/prepare"
+
+// HookBlobPrepareOptions are the ref updates of a push (lines of "<old> <new> <ref>") and git's quarantine directory of
+// its objects (GIT_QUARANTINE_PATH).
+type HookBlobPrepareOptions struct {
+	Updates    []string
+	Quarantine string
+}
+
+// HookBlobPrepare uploads the objects of a push that the main instance accepted to blob storage, before git locks its
+// refs; HookBlobCommit then only stores the ref updates.
+func HookBlobPrepare(ctx context.Context, push string, opts HookBlobPrepareOptions) ResponseExtra {
+	req := newInternalRequest(ctx, "/api/internal/git-blob/"+url.PathEscape(push)+"/prepare", "POST", opts)
+	req.SetReadWriteTimeout(time.Hour) // the upload of a large push
+	_, extra := requestJSONResp(req, &Response{})
+	return extra
+}
+
 // HookPostReceive updates services and users
 func HookPostReceive(ctx context.Context, repoID int64, opts HookOptions) (*HookPostReceiveResult, ResponseExtra) {
 	reqURL := fmt.Sprintf("/api/internal/hook/post-receive/%d", repoID)

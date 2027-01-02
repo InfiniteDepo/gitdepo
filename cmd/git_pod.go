@@ -89,6 +89,7 @@ func runGitPod(ctx context.Context, c *cli.Command) error {
 		mux := http.NewServeMux()
 		mux.Handle("/", relay)
 		mux.HandleFunc(private.HookBlobCommitRoute, blobs.ServeHook)
+		mux.HandleFunc(private.HookBlobPrepareRoute, blobs.ServePrepare)
 		relay = mux
 	}
 	// the hooks refuse to run without the repository root, which a pod has only when its share is mounted inside it
