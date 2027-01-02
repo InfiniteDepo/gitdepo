@@ -165,7 +165,7 @@ func OpenFile(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 // operation; one that fails before the blob's size came makes the main instance read it.
 func OpenBlob(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Repository, id, name string) (*File, error) {
 	op := gitpod.Op{Name: gitpod.OpBlob, Commit: id, Detail: true}
-	for _, inPod := range []bool{true, false} {
+	for inPod := true; ; inPod = false {
 		body := startFileOp(ctx, repo, gitRepo, op, inPod)
 		f := &File{Name: name, body: body}
 		_, err := fmt.Fscanf(body.r, "%s %d\n", &f.ID, &f.Size)
@@ -178,7 +178,6 @@ func OpenBlob(ctx context.Context, repo *repo_model.Repository, gitRepo *git.Rep
 		}
 		log.Error("The blob %s of %-v is read here, its Git pod failed: %v", id, repo, err)
 	}
-	return nil, nil // not reached
 }
 
 // maxCachedPreview is the size up to which the file of a preview is kept in the cache, with its content.
