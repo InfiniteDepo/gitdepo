@@ -443,15 +443,16 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 	defer cancel()
 
 	// the commit of a branch or a tag of a repository on a routed share comes from the database; anything else
-	// from the repository
-	ref, sha, found := ctx.FormTrim("ref"), "", true
+	// from the repository, which is opened for that lookup
+	ref, sha := ctx.FormTrim("ref"), ""
 	if ref == "" {
 		ref = repo.DefaultBranch
 	}
 	if gitpod.Routed(repo.StorageShare) {
-		var kind git.ObjectType
-		sha, kind = git_model.RefCommitID(ctx, repo, ref)
-		found = kind != git.ObjectCommit // nobody looked up an ID the request gave in full
+		// not an ID the request gave in full: the answer names the commit, and the ID may be an annotated tag's
+		if id, kind := git_model.RefCommitID(ctx, repo, ref); kind != git.ObjectCommit {
+			sha = id
+		}
 	}
 	if sha == "" {
 		gitRepo, err := gitrepo.OpenRepository(gitCtx, repo)
@@ -466,7 +467,7 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 		if commit == nil {
 			return
 		}
-		sha, found = commit.ID.String(), true
+		sha = commit.ID.String()
 	}
 
 	result := &api.FileContentsBatch{SHA: sha, Files: make([]*api.FileContentsItem, 0, len(paths))}
@@ -486,16 +487,12 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 			item.Error = "invalid_path"
 			continue
 		}
-		read, err := files_service.GetBatchContents(gitCtx, repo, treePath, sha, found, budget)
+		read, err := files_service.GetBatchContents(gitCtx, repo, treePath, sha, budget)
 		if err != nil {
 			switch {
 			case models.IsErrFilenameInvalid(err):
 				item.Error = "invalid_path"
 			case git.IsErrNotExist(err) && gitCtx.Err() == nil:
-				if missing := (git.ErrNotExist{}); errors.As(err, &missing) && missing.ID == sha {
-					ctx.NotFound() // no commit has the ID the request gave
-					return
-				}
 				item.Error = "not_found"
 			default:
 				historyError(ctx, gitCtx, "GetBatchContents", err)
@@ -503,7 +500,6 @@ func GetFileContentsBatch(ctx *context.APIContext) {
 			}
 			continue
 		}
-		found = true
 		budget -= read.Charged
 		item.Contents, item.ContentOmitted = read.Contents, read.Omitted
 		item.Entries, item.EntriesTruncated = read.Entries, read.Truncated

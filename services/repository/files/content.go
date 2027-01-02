@@ -95,11 +95,11 @@ type BatchContents struct {
 }
 
 // GetBatchContents reads treePath at a commit for a batch: as GetContents, with the content of a file only if its
-// size is at most budget, and with the entries of a folder; found tells that the caller looked the commit up, which
-// an ID that a request gave in full isn't. The caller has checked permissions. For a repository
+// size is at most budget, and with the entries of a folder. commitID is the ID of a commit the caller looked up. The
+// caller has checked permissions. For a repository
 // on a routed share its Git pod reads the path with one operation.
-func GetBatchContents(ctx context.Context, repo *repo_model.Repository, treePath, commitID string, found bool, budget int64) (*BatchContents, error) {
-	c, err := openContents(ctx, repo, treePath, commitID, found, true)
+func GetBatchContents(ctx context.Context, repo *repo_model.Repository, treePath, commitID string, budget int64) (*BatchContents, error) {
+	c, err := openContents(ctx, repo, treePath, commitID, true, true)
 	if err != nil {
 		return nil, err
 	}

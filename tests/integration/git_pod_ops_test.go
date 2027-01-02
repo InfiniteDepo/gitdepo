@@ -1669,21 +1669,24 @@ func TestGitPodOps(t *testing.T) {
 			// the requests whose commit the database knows, with the operations of each
 			calls := map[string]int{
 				"/raw/README.md": 1, "/raw/README.md?ref=main": 1, "/raw/README.md?ref=v1/final": 1, "/raw/README.md?ref=" + head: 1,
-				"/raw/main/README.md": 1, "/raw/v1/final/README.md": 1, "/raw/" + head + "/README.md": 1, "/raw/HEAD/README.md": 1,
+				"/raw/main/README.md": 1, "/raw/v1/final/README.md": 1, "/raw/HEAD/README.md": 1,
 				"/raw/dir/none.txt": 1, "/media/README.md?ref=main": 1, "/editorconfig/tabs.go?ref=main": 1,
 				"/contents": 1, "/contents/README.md?ref=main": 1, "/contents/dir?ref=v1/final": 1, "/contents/README.md?ref=" + head: 1,
 				"/git/trees/main?recursive=true": 1, "/git/trees/" + head: 1, "/git/blobs/" + readme.SHA: 1, "/git/blobs?shas=" + readme.SHA: 1,
 				"/file-contents?path=README.md&path=dir&path=none": 3, "/file-contents?path=README.md&ref=v1/final": 1,
-				"/file-contents?path=dir&ref=" + head: 1,
 				// a full commit ID is taken as it is: the pod says that no commit has it
 				"/raw/README.md?ref=" + strings.Repeat("1", 40): 1, "/contents/README.md?ref=" + strings.Repeat("1", 40): 2,
-				"/git/trees/" + strings.Repeat("1", 40): 1, "/file-contents?path=README.md&ref=" + strings.Repeat("1", 40): 2,
+				"/git/trees/" + strings.Repeat("1", 40):                1,
 				"/editorconfig/tabs.go?ref=" + strings.Repeat("1", 40): 1,
 				// a path that isn't in a commit given by its ID: one more operation tells that the commit exists
-				"/contents/none?ref=" + head: 2, "/file-contents?path=none&path=nil&path=README.md&ref=" + head: 4,
+				"/contents/none?ref=" + head: 2,
 			}
-			// the refs the database doesn't have are found in the repository
+			// the refs the database doesn't have are found in the repository, and so is a commit ID where the answer
+			// names the commit (the ID may be an annotated tag's) or where the path may start with it
 			unknown := []string{
+				"/file-contents?path=dir&ref=" + head, "/file-contents?path=none&path=nil&path=README.md&ref=" + head,
+				"/file-contents?path=README.md&ref=" + strings.Repeat("1", 40), "/raw/" + head + "/README.md",
+				"/raw/" + strings.Repeat("1", 40) + "/README.md",
 				"/raw/README.md?ref=" + head[:10], "/raw/README.md?ref=none", "/raw/README.md?ref=main~0", "/contents/README.md?ref=" + head[:10],
 				"/contents/README.md?ref=none", "/contents/README.md?ref=refs/heads/main", "/git/trees/" + head[:10], "/git/trees/none",
 				"/file-contents?path=README.md&ref=" + head[:10], "/file-contents?path=README.md&ref=none",
@@ -1710,6 +1713,45 @@ func TestGitPodOps(t *testing.T) {
 			for _, link := range []string{"/archive/main.zip", "/archive/v1/final.tar.gz", "/archive/" + head[:10] + ".zip", "/zipball/main"} {
 				archives[link] = get(link)
 				assert.Equal(t, "200", archives[link][:3], link)
+			}
+
+			// an ID of something else than a commit where a commit is expected: the answer of the lookup, as with pods off
+			writeToken := getTokenForLoggedInUser(t, session, auth_model.AccessTokenScopeWriteRepository)
+			MakeRequest(t, NewRequestWithJSON(t, "POST", apiRepo+"/tags", &api.CreateTagOption{TagName: "annotated", Target: "main", Message: "with a message"}).AddTokenAuth(writeToken), http.StatusCreated)
+			tagID, _, err := git.NewCommand(ctx, "rev-parse", "refs/tags/annotated").RunStdString(&git.RunOpts{Dir: repo.RepoPath()})
+			require.NoError(t, err)
+			tagID = strings.TrimSpace(tagID)
+			require.NotEqual(t, head, tagID)
+			headCommit, err := gitRepo.GetCommit(head)
+			require.NoError(t, err)
+			page := func(link string) string {
+				resp := session.MakeRequest(t, NewRequest(t, "GET", webRepo+link), NoExpectedStatus)
+				return fmt.Sprintf("%d %s", resp.Code, regexp.MustCompile(`(?s)<footer.*|csrf[^\n]*|data-(?:url|id|seconds)="[^"]*"`).ReplaceAllString(resp.Body.String(), ""))
+			}
+			for _, id := range []string{headCommit.Tree.ID.String(), readme.SHA, tagID} {
+				for _, link := range []string{
+					"/raw/README.md?ref=" + id, "/raw/" + id + "/README.md", "/media/README.md?ref=" + id, "/editorconfig/tabs.go?ref=" + id,
+					"/contents?ref=" + id, "/contents/README.md?ref=" + id, "/contents/none?ref=" + id, "/git/trees/" + id,
+					"/file-contents?path=README.md&ref=" + id, "/file-contents?path=none&ref=" + id,
+				} {
+					require.NoError(t, cache.GetCache().Flush())
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := get(link)
+					restore()
+					require.NoError(t, cache.GetCache().Flush())
+					assert.Equal(t, want, get(link), link)
+				}
+				for _, link := range []string{
+					"/src/commit/" + id, "/src/commit/" + id + "/README.md", "/src/commit/" + id + "/dir", "/raw/commit/" + id + "/README.md",
+					"/media/commit/" + id + "/README.md", "/render/commit/" + id + "/README.md", "/tree-list/commit/" + id, "/lastcommit/" + id + "/dir",
+				} {
+					require.NoError(t, cache.GetCache().Flush())
+					restore := test.MockVariableValue(&setting.GitPods.Enabled, false)
+					want := page(link)
+					restore()
+					require.NoError(t, cache.GetCache().Flush())
+					assert.Equal(t, want, page(link), link)
+				}
 			}
 
 			// permissions before the database's commit, the pod and the cache, which the requests above filled: nobody

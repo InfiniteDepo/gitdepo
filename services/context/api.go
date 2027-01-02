@@ -608,7 +608,8 @@ func RepoRefForAPI(next http.Handler) http.Handler {
 
 		if repo := ctx.Repo(); repo.NoGitRepo && repo.GitRepo == nil {
 			// the commit from the database; what it doesn't know is found in the repository, as before
-			id, treePath := "", ctx.Params("*")
+			var id string
+			treePath := ctx.Params("*")
 			if ref := ctx.FormTrim("ref"); ref != "" {
 				id, _ = git_model.RefCommitID(ctx, repo.Repository, ref)
 			} else {
