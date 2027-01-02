@@ -325,6 +325,29 @@ A pasted log, measured the same way in the repository with 60,000 commits, with 
 
 The largest rise at p95 with a pod is 8 ms (a text with one commit ID in the large repository, empty cache, two calls); the issue page is faster in every column, since its 51 texts no longer each open the repository. Most of what is left of the issue page with an empty cache is git looking for the about 120 different words, of which 100 are no objects (about 2 ms each: a word git doesn't find makes it look at the pack folder again); that time is the pod's now.
 
+### File pages without the repository open
+
+Every page of a repository used to start by opening the repository on the main instance (`RepoAssignment`), whoever read its files afterwards. For a repository on a routed share, a `GET` or `HEAD` of the pages a Git pod reads no longer does: the home page and the paths under `/src/`, `/raw/`, `/media/`, `/render/`, `/tree-list/` and `/lastcommit/` (`isGitPodPage`, `ctx.Repo.NoGitRepo`). Every other request, and every request with Git pods off or for a share that isn't routed, opens the repository as before.
+
+**The commit of the page** comes from the database:
+
+- the default branch and a `/branch/` path from the `branch` table, which a push updates before it ends;
+- a `/tag/` path from the `release` table (the tag's exact name, not a draft);
+- a `/commit/` path with a full ID is that ID.
+
+What the database doesn't know is found in the repository, which the main instance then opens as before, so the answer is the same, a 404 included: an abbreviated commit ID, `HEAD`, a renamed branch, a legacy URL without the kind of ref, a tag the database has no row for, a name that isn't there. Two things can differ for a moment: the database learns of a pushed tag just after the push, so a tag that was moved can still show its earlier commit, and a branch changed on disk behind gitdepo's back shows the commit of its row until the next push or sync.
+
+**What else these pages took from the open repository:**
+
+- The number of commits on the home page. The pod counts them with the root's view (`View.Commits`), so the page still makes one call, and the number is kept with the view. When the main instance reads the view itself, or has one kept from before views had the number, it counts as before.
+- A file by its blob ID (`/raw/blob/<id>`, `/media/blob/<id>`): one `blob` operation with the size first (`files_service.OpenBlob`), for every repository.
+- The commit in the request's context has only its ID. A reader that needs more opens the repository with `ctx.Repo.OpenGitRepo`: the feed of a branch or a file does (history is #812).
+- The check that the `branch` table still matches the repository (owners and admins, on the home page) is skipped: the page took its commit from that table.
+
+A page that runs this way doesn't notice that a repository is missing on disk ("broken"); its read fails instead.
+
+With no ready pod, a pod that fails or one that sleeps, each reader opens the repository for its own read, so the page is the same and no share is woken.
+
 ### Checks of a push
 
 The checks of a push need the pushed commits, which are in the quarantine of `receive-pack`, next to the hook: in the Git pod. With `[git_pods] PUSH_FACTS = true` the main instance decides without reading them itself:
