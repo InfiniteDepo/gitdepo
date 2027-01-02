@@ -120,7 +120,11 @@ func serveGit(w http.ResponseWriter, r *http.Request, share string, used *usedTo
 		if !git.IsErrCanceledOrKilled(err) {
 			log.Error("Git pod %s: %s in %s: %v - %s", share, service, folder, err, stderr.String())
 		}
-		w.Header().Set(errorTrailer, "git failed")
+		reason := "git failed"
+		if blobs != nil && strings.Contains(stderr.String(), gitblob.ErrRefMoved.Error()) {
+			reason = gitblob.ErrRefMoved.Error() // Run tells the client
+		}
+		w.Header().Set(errorTrailer, reason)
 	}
 }
 

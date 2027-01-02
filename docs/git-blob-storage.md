@@ -69,6 +69,14 @@ Not built yet; the rules the provisioning is to follow:
   the pod replaces `state.json` on the condition that its ETag hasn't changed. If it has, the pod reads it again: a push
   to another branch goes on, a push to the same branch is refused and the client fetches first. Only then does git
   change the pod's copy and tell the client. A ref update that `pre-receive` didn't see gets its pack uploaded then.
+- **A push that fails after its answer has begun:** git sends keepalives while a push takes longer than its
+  `receive.keepAlive` (5 seconds) to store, so the answer is under way when the push loses to another pod's, storing
+  it fails or the pod dies, and git then ends it without its report. The main instance ends it as git's protocol
+  expects: an error in the side band (an `ERR` line for a client without one) and a flush, after filling up a packet
+  that git stopped in the middle of. The client stops at once with "the branch or tag was changed by another push:
+  fetch first, then push again", or "the push was interrupted and may not be stored: fetch, then push again". Over
+  SSH, git's end closes the session, and the client sees the reason on stderr. An answer that git completed is never
+  changed.
 - **A pod that dies** before `state.json` is replaced has changed nothing; an unused pack may stay in the container. One
   that dies after has stored the push, although its client saw an error: fetching shows it. A starting pod empties its
   directory, since a killed git leaves lock files.
@@ -93,9 +101,6 @@ a pod whose `emptyDir` outgrows its `sizeLimit`.
 - Changing the default branch (git runs no hook for it).
 - Merging small packs: each push adds one, so a busy repository gets slower until something repacks it, and nothing
   removes unused packs.
-- A push that takes longer than git's `receive.keepAlive` (5 seconds) to store and then loses to another pod's push is
-  refused, but its client can wait forever: the answer has begun and then ends cut short. This has to be solved before a
-  site uses blob storage.
 - A SAS must outlive the request that carries it: a long push needs one that is valid long enough.
 - Tests against Azure itself, and any measurement of speed.
 
@@ -107,7 +112,8 @@ LFS isn't affected: its objects are in the `[lfs]` storage, which can be Azure B
 [Azurite](https://github.com/Azure/Azurite) (skipped without `TEST_AZURITE_URL`). The pods reach Azurite through a
 proxy of the test, which kills a pod (with its git and hooks) at a chosen request: before its pack is uploaded, before
 `state.json` is replaced, and after that but before the client is answered. It also cuts downloads and answers off,
-and holds a pack upload back or fails it.
+and holds a pack upload back or fails it. `TestBlobPodsSlowPushFails` holds a push back past git's `receive.keepAlive`
+and lets it fail in each of these ways, over HTTP and (through `ext::` remotes) as over SSH.
 `modules/gitblob` has unit tests that need no Azurite.
 
 ```sh

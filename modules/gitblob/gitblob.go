@@ -64,7 +64,7 @@ var (
 var ErrCacheFull = errors.New("no room in the pod's repository cache")
 
 // ErrRefMoved is a push that lost to another one of the same ref.
-var ErrRefMoved = errors.New("the branch or tag was changed by another push: fetch first")
+var ErrRefMoved = errors.New("the branch or tag was changed by another push: fetch first, then push again")
 
 // state is the content of a repository's state blob.
 type state struct {
