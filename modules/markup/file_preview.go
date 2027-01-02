@@ -6,6 +6,7 @@ package markup
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"html/template"
 	"io"
 	"net/url"
@@ -38,31 +39,65 @@ type FilePreview struct {
 	isTruncated bool
 }
 
-func NewFilePreviews(ctx *RenderContext, node *html.Node, locale translation.Locale) []*FilePreview {
-	if setting.FilePreviewMaxLines == 0 {
-		// Feature is disabled
-		return nil
-	}
-
-	mAll := filePreviewPattern.FindAllStringSubmatchIndex(node.Data, -1)
-	if mAll == nil {
-		return nil
-	}
-
-	result := make([]*FilePreview, 0)
-
-	for _, m := range mAll {
-		if slices.Contains(m, -1) {
-			continue
-		}
-
-		preview := newFilePreview(ctx, node, locale, m)
-		if preview != nil {
-			result = append(result, preview)
+// FilePreviewLinks returns the start and end of each link to lines of a file of this instance in text: the links a
+// reader can ask the code box for. It reads nothing, so it can't say whether the file exists.
+func FilePreviewLinks(text string) [][2]int {
+	var links [][2]int
+	for _, m := range filePreviewPattern.FindAllStringSubmatchIndex(text, -1) {
+		if !slices.Contains(m, -1) && strings.HasPrefix(text[m[0]:m[1]], setting.AppURL) {
+			if n := strings.Count(strings.TrimSuffix(strings.TrimPrefix(text[m[0]:m[3]], setting.AppURL), "/"), "/"); n == 1 || n == 2 {
+				links = append(links, [2]int{m[0], m[1]})
+			}
 		}
 	}
+	return links
+}
 
-	return result
+// filePreviewButton is the button after a link to lines of a file, which loads and shows the code box of the link.
+func filePreviewButton(ctx *RenderContext, link string, locale translation.Locale) *html.Node {
+	button := &html.Node{
+		Type: html.ElementNode,
+		Data: atom.Button.String(),
+		Attr: []html.Attribute{
+			{Key: "type", Val: "button"},
+			{Key: "class", Val: "file-preview-toggle ui mini basic button"},
+			{Key: "aria-expanded", Val: "false"},
+			{Key: "data-link", Val: link},
+			{Key: "data-context", Val: path.Join(ctx.Metas["user"], ctx.Metas["group"], ctx.Metas["repo"])},
+			{Key: "data-show-text", Val: locale.TrString("markup.filepreview.show")},
+			{Key: "data-hide-text", Val: locale.TrString("markup.filepreview.hide")},
+			{Key: "data-error-text", Val: locale.TrString("markup.filepreview.unavailable")},
+		},
+	}
+	button.AppendChild(&html.Node{Type: html.TextNode, Data: locale.TrString("markup.filepreview.show")})
+	return button
+}
+
+// RenderFilePreview returns the code box of link, a link to lines of a file of this instance, for a text of the
+// repository named by context ("owner/repo" or "owner/project/repo"; the box names another repository). It is false
+// when there is nothing to show: no such link, file or lines, or a reader who may not read the code, which
+// ProcessorHelper.GetRepoFileBlob decides.
+func RenderFilePreview(ctx context.Context, link, context string, locale translation.Locale) (template.HTML, bool) {
+	m := filePreviewPattern.FindStringSubmatchIndex(link)
+	if setting.FilePreviewMaxLines == 0 || m == nil || slices.Contains(m, -1) || m[0] != 0 || m[1] != len(link) || DefaultProcessorHelper.GetRepoFileBlob == nil {
+		return "", false
+	}
+	metas := map[string]string{}
+	if seg := strings.Split(context, "/"); len(seg) == 2 {
+		metas["user"], metas["repo"] = seg[0], seg[1]
+	} else if len(seg) == 3 {
+		metas["user"], metas["group"], metas["repo"] = seg[0], seg[1], seg[2]
+	}
+	preview := newFilePreview(&RenderContext{Ctx: ctx, Metas: metas}, &html.Node{Type: html.TextNode, Data: link}, locale, m)
+	if preview == nil {
+		return "", false
+	}
+	var out bytes.Buffer
+	if err := html.Render(&out, preview.CreateHTML(locale)); err != nil {
+		log.Error("Unable to render a file preview: %v", err)
+		return "", false
+	}
+	return template.HTML(Sanitize(out.String())), true // as the text it is shown in
 }
 
 func newFilePreview(ctx *RenderContext, node *html.Node, locale translation.Locale, m []int) *FilePreview {

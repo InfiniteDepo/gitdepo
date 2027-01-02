@@ -48,6 +48,7 @@ func showUserFeed(ctx *context.Context, formatType string) {
 		Metas: map[string]string{
 			"user": ctx.ContextUser.GetDisplayName(),
 		},
+		NoFilePreviews: true,
 	}, ctx.ContextUser.Description)
 	if err != nil {
 		ctx.ServerError("RenderString", err)

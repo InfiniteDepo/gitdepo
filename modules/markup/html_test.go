@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -897,7 +899,8 @@ func TestRender_FilePreview(t *testing.T) {
 
 	defer test.MockVariableValue(&setting.AppURL, markup.TestAppURL)()
 	markup.Init(&markup.ProcessorHelper{
-		RepoObjectsExist: objectsExist,
+		RepoObjectsExist:   objectsExist,
+		FilePreviewButtons: func(context.Context) bool { return true },
 		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			if ownerName == "sub" { // an app sub-URL prefix reads as owner/project/repo, which does not exist
 				return nil, errors.New("repository does not exist")
@@ -919,6 +922,21 @@ func TestRender_FilePreview(t *testing.T) {
 	sha := "190d9492934af498c3f669d6a2431dc5459e5b20"
 	commitFilePreview := util.URLJoin(markup.TestRepoURL, "src", "commit", sha, "path", "to", "file.go") + "#L2-L3"
 
+	// the box a reader gets who asks for the code of a link; "" when there is none
+	testBox := func(link, expected string, metas map[string]string) {
+		box, ok := markup.RenderFilePreview(git.DefaultContext, link, path.Join(metas["user"], metas["group"], metas["repo"]), translation.NewLocale("en-US"))
+		assert.Equal(t, expected != "", ok)
+		assert.Equal(t, expected, string(box))
+	}
+	// the button after a link, which rendering adds without reading anything
+	button := func(link string) string {
+		return `<button type="button" class="file-preview-toggle ui mini basic button" aria-expanded="false" data-link="` + html.EscapeString(link) + `" data-context="gogits/gogs"` +
+			` data-show-text="Show code" data-hide-text="Hide code" data-error-text="This code can&#39;t be shown.">Show code</button>`
+	}
+	shown := func(link, text string) string {
+		return `<a href="` + link + `" rel="nofollow"><code>` + text + `</code></a>`
+	}
+	short := "190d949293/path/to/file.go (L2-L3)"
 	testRender := func(input, expected string, metas map[string]string) {
 		buffer, err := markup.RenderString(&markup.RenderContext{
 			Ctx:          git.DefaultContext,
@@ -933,10 +951,9 @@ func TestRender_FilePreview(t *testing.T) {
 	}
 
 	t.Run("single", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFilePreview,
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
@@ -959,17 +976,15 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 	})
 
 	t.Run("cross-repo", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFilePreview,
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/" rel="nofollow">gogits/gogs</a> – `+
@@ -993,8 +1008,7 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			map[string]string{
 				"user": "gogits",
 				"repo": "gogs2",
@@ -1002,10 +1016,9 @@ func TestRender_FilePreview(t *testing.T) {
 		)
 	})
 	t.Run("single-line", func(t *testing.T) {
-		testRender(
+		testBox(
 			util.URLJoin(markup.TestRepoURL, "src", "commit", "4c1aaf56bcb9f39dcf65f3f250726850aed13cd6", "single-line.txt")+"#L1",
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/" rel="nofollow">gogits/gogs</a> – `+
@@ -1025,8 +1038,7 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			map[string]string{
 				"user": "gogits",
 				"repo": "gogs2",
@@ -1039,17 +1051,16 @@ func TestRender_FilePreview(t *testing.T) {
 
 		testRender(
 			urlWithSub,
-			`<p><a href="http://localhost:3000/sub/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" rel="nofollow"><code>localhost:3000/sub/gogits/gogs@190d949293/path/to/file.go (L2-L3)</code></a></p>`,
+			`<p>`+shown(urlWithSub, "localhost:3000/sub/gogits/gogs@190d949293/path/to/file.go (L2-L3)")+button(urlWithSub)+`</p>`, // reads as a repository in a project: rendering doesn't look
 			localMetas,
 		)
 
 		defer test.MockVariableValue(&setting.AppURL, markup.TestAppURL+"sub/")()
 		defer test.MockVariableValue(&setting.AppSubURL, "/sub")()
 
-		testRender(
+		testBox(
 			urlWithSub,
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/sub/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
@@ -1072,39 +1083,13 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 
 		testRender(
 			"first without sub "+commitFilePreview+" second "+urlWithSub,
-			`<p>first without sub <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" rel="nofollow"><code>localhost:3000/gogits/gogs@190d949293/path/to/file.go (L2-L3)</code></a> second </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/sub/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/sub/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p></p>`,
+			`<p>first without sub `+shown(commitFilePreview, "localhost:3000/gogits/gogs@190d949293/path/to/file.go (L2-L3)")+` second `+shown(urlWithSub, short)+button(urlWithSub)+`</p>`,
 			localMetas,
 		)
 	})
@@ -1112,138 +1097,13 @@ func TestRender_FilePreview(t *testing.T) {
 	t.Run("multiples", func(t *testing.T) {
 		testRender(
 			"first "+commitFilePreview+" second "+commitFilePreview,
-			`<p>first </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p> second </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p></p>`,
+			`<p>first `+shown(commitFilePreview, short)+button(commitFilePreview)+` second `+shown(commitFilePreview, short)+button(commitFilePreview)+`</p>`,
 			localMetas,
 		)
 
 		testRender(
 			"first "+commitFilePreview+" second "+commitFilePreview+" third "+commitFilePreview,
-			`<p>first </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p> second </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p> third </p>`+
-				`<div class="file-preview-box">`+
-				`<div class="header">`+
-				`<div>`+
-				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
-				`</div>`+
-				`<span class="text grey">`+
-				`Lines 2 to 3 in <a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20" class="text black" rel="nofollow">190d949</a>`+
-				`</span>`+
-				`</div>`+
-				`<div class="ui table">`+
-				`<table class="file-preview">`+
-				`<tbody>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="2"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">B</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`<tr>`+
-				`<td class="lines-num"><span data-line-number="3"></span></td>`+
-				`<td class="lines-code chroma"><code class="code-inner"><span class="nx">C</span>`+"<span class=\"w\">\n</span>"+`</code></td>`+
-				`</tr>`+
-				`</tbody>`+
-				`</table>`+
-				`</div>`+
-				`</div>`+
-				`<p></p>`,
+			`<p>first `+shown(commitFilePreview, short)+button(commitFilePreview)+` second `+shown(commitFilePreview, short)+button(commitFilePreview)+` third `+shown(commitFilePreview, short)+button(commitFilePreview)+`</p>`,
 			localMetas,
 		)
 	})
@@ -1251,10 +1111,9 @@ func TestRender_FilePreview(t *testing.T) {
 	commitFileURL := util.URLJoin(markup.TestRepoURL, "src", "commit", "c9913120ed2c1e27c1d7752ecdb7a504dc7cf6be", "path", "to", "file.md")
 
 	t.Run("rendered file with ?display=source", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFileURL+"?display=source"+"#L1-L2",
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/src/commit/c9913120ed2c1e27c1d7752ecdb7a504dc7cf6be/path/to/file.md?display=source#L1-L2" class="muted" rel="nofollow">path/to/file.md</a>`+
@@ -1277,17 +1136,15 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 	})
 
 	t.Run("rendered file without ?display=source", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFileURL+"#L1-L2",
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/src/commit/c9913120ed2c1e27c1d7752ecdb7a504dc7cf6be/path/to/file.md?display=source#L1-L2" class="muted" rel="nofollow">path/to/file.md</a>`+
@@ -1310,17 +1167,15 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 	})
 
 	t.Run("rendered file with lines L1-2 instead of L1-L2", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFileURL+"#L1-2",
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/src/commit/c9913120ed2c1e27c1d7752ecdb7a504dc7cf6be/path/to/file.md?display=source#L1-2" class="muted" rel="nofollow">path/to/file.md</a>`+
@@ -1343,8 +1198,7 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 	})
@@ -1352,10 +1206,9 @@ func TestRender_FilePreview(t *testing.T) {
 	commitFileURL = util.URLJoin(markup.TestRepoURL, "src", "commit", "190d9492934af498c3f669d6a2431dc5459e5b20", "path", "to", "file.go")
 
 	t.Run("normal file with ?display=source", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFileURL+"?display=source"+"#L2-L3",
-			`<p></p>`+
-				`<div class="file-preview-box">`+
+			`<div class="file-preview-box">`+
 				`<div class="header">`+
 				`<div>`+
 				`<a href="http://localhost:3000/gogits/gogs/src/commit/190d9492934af498c3f669d6a2431dc5459e5b20/path/to/file.go?display=source#L2-L3" class="muted" rel="nofollow">path/to/file.go</a>`+
@@ -1378,8 +1231,7 @@ func TestRender_FilePreview(t *testing.T) {
 				`</tbody>`+
 				`</table>`+
 				`</div>`+
-				`</div>`+
-				`<p></p>`,
+				`</div>`,
 			localMetas,
 		)
 	})
@@ -1407,11 +1259,12 @@ func TestRender_FilePreview(t *testing.T) {
 		`</div>` +
 		`</div>`
 	linkRendered := `<a href="` + commitFileURLFirstLine + `" rel="nofollow"><code>eeb243c339/path/to/file #.txt (L1)</code></a>`
+	linkButton := button(commitFileURLFirstLine)
 
 	t.Run("file with strange characters in name", func(t *testing.T) {
-		testRender(
+		testBox(
 			commitFileURLFirstLine,
-			`<p></p>`+filePreviewBox+`<p></p>`,
+			filePreviewBox,
 			localMetas,
 		)
 	})
@@ -1419,9 +1272,7 @@ func TestRender_FilePreview(t *testing.T) {
 	t.Run("file preview with stuff before and after", func(t *testing.T) {
 		testRender(
 			":frog: before"+commitFileURLFirstLine+" :frog: after",
-			`<p><span class="emoji" aria-label="frog" data-alias="frog">🐸</span> before</p>`+
-				filePreviewBox+
-				`<p> <span class="emoji" aria-label="frog" data-alias="frog">🐸</span> after</p>`,
+			`<p><span class="emoji" aria-label="frog" data-alias="frog">🐸</span> before`+linkRendered+linkButton+` <span class="emoji" aria-label="frog" data-alias="frog">🐸</span> after</p>`,
 			localMetas,
 		)
 	})
@@ -1431,9 +1282,9 @@ func TestRender_FilePreview(t *testing.T) {
 			"<div>"+commitFileURLFirstLine+"</div>\n"+
 				"<ul><li>"+commitFileURLFirstLine+"</li></ul>\n"+
 				"<details><summary>"+commitFileURLFirstLine+"</summary>"+commitFileURLFirstLine+"</details>",
-			`<div>`+filePreviewBox+`</div>`+"\n"+
-				`<ul><li>`+filePreviewBox+`</li></ul>`+"\n"+
-				`<details><summary>`+linkRendered+`</summary>`+filePreviewBox+`</details>`,
+			`<div>`+linkRendered+linkButton+`</div>`+"\n"+
+				`<ul><li>`+linkRendered+linkButton+`</li></ul>`+"\n"+
+				`<details><summary>`+linkRendered+`</summary>`+linkRendered+linkButton+`</details>`,
 			localMetas,
 		)
 	})
@@ -1441,9 +1292,7 @@ func TestRender_FilePreview(t *testing.T) {
 	t.Run("file preview in <span>, <em> and <strong> environments", func(t *testing.T) {
 		testRender(
 			"<div><span>"+commitFileURLFirstLine+"</span> <em>"+commitFileURLFirstLine+"</em> <strong>"+commitFileURLFirstLine+"</strong></div>",
-			`<div><span></span>`+filePreviewBox+`<span></span> `+
-				`<em></em>`+filePreviewBox+`<em></em> `+
-				`<strong></strong>`+filePreviewBox+`<strong></strong></div>`,
+			`<div><span>`+linkRendered+linkButton+`</span> <em>`+linkRendered+linkButton+`</em> <strong>`+linkRendered+linkButton+`</strong></div>`,
 			localMetas,
 		)
 	})
@@ -1461,7 +1310,7 @@ func TestRender_FilePreview(t *testing.T) {
 	t.Run("file previews followed by new line", func(t *testing.T) {
 		testRender(
 			commitFileURLFirstLine+"\nand\n"+commitFileURLFirstLine,
-			"<p></p>"+filePreviewBox+"<p><br/>\nand<br/>\n</p>"+filePreviewBox+"<p></p>",
+			"<p>"+linkRendered+linkButton+"<br/>\nand<br/>\n"+linkRendered+linkButton+"</p>",
 			localMetas,
 		)
 	})
@@ -1469,7 +1318,7 @@ func TestRender_FilePreview(t *testing.T) {
 	t.Run("file previews followed by new line in div", func(t *testing.T) {
 		testRender(
 			"<div>"+commitFileURLFirstLine+"\nand\n"+commitFileURLFirstLine+"</div>",
-			"<div>"+filePreviewBox+"\nand\n"+filePreviewBox+"</div>",
+			"<div>"+linkRendered+linkButton+"\nand\n"+linkRendered+linkButton+"</div>",
 			localMetas,
 		)
 	})
@@ -1562,7 +1411,8 @@ func TestRender_FilePreviewProject(t *testing.T) {
 
 	var asked []string
 	markup.Init(&markup.ProcessorHelper{
-		RepoObjectsExist: objectsExist,
+		RepoObjectsExist:   objectsExist,
+		FilePreviewButtons: func(context.Context) bool { return true },
 		GetRepoFileBlob: func(ctx context.Context, ownerName, groupName, repoName, commitSha, filePath string, language *string) (io.ReadCloser, error) {
 			asked = append(asked, ownerName+"|"+groupName+"|"+repoName)
 			if groupName == "secret" { // the helper refuses a viewer who can't read the code
@@ -1579,28 +1429,57 @@ func TestRender_FilePreviewProject(t *testing.T) {
 		},
 	})
 
-	render := func(projPath string) string {
+	// the text as rendered, which asks nothing, and the box a reader gets who asks for the code
+	render := func(projPath string) (text, box string) {
 		input := util.URLJoin(markup.TestAppURL, projPath, "src", "commit", "190d9492934af498c3f669d6a2431dc5459e5b20", "path", "to", "file.go") + "#L2-L3"
 		buffer, err := markup.RenderString(&markup.RenderContext{
 			Ctx: git.DefaultContext, RelativePath: ".md", Metas: localMetas, Links: markup.Links{Base: markup.TestRepoURL},
 		}, input)
 		require.NoError(t, err)
-		return buffer
+		assert.NotContains(t, buffer, "file-preview-box")
+		require.Empty(t, asked, "rendering reads nothing")
+		got, ok := markup.RenderFilePreview(git.DefaultContext, input, "gogits/gogs", translation.NewLocale("en-US"))
+		assert.Equal(t, got != "", ok)
+		return buffer, string(got)
 	}
 
-	out := render("org3/proj/leaf")
-	assert.Contains(t, out, "file-preview-box")
-	assert.Contains(t, out, ">org3/proj/leaf</a>")
+	text, box := render("org3/proj/leaf")
+	assert.Contains(t, text, `class="file-preview-toggle`)
+	assert.Contains(t, box, "file-preview-box")
+	assert.Contains(t, box, ">org3/proj/leaf</a>")
 	assert.Equal(t, []string{"org3|proj|leaf"}, asked)
 
 	asked = nil
-	out = render("org3/secret/leaf") // a stranger on a private project repository: no preview, nothing leaks
-	assert.NotContains(t, out, "file-preview-box")
+	text, box = render("org3/secret/leaf") // a stranger on a private project repository: the same button, no box, nothing leaks
+	assert.Contains(t, text, `class="file-preview-toggle`)
+	assert.Empty(t, box)
 	assert.Equal(t, []string{"org3|secret|leaf"}, asked)
 
 	asked = nil
-	assert.NotContains(t, render("org3/a/b/c"), "file-preview-box")
+	text, box = render("org3/a/b/c")
+	assert.NotContains(t, text, "file-preview-toggle")
+	assert.Empty(t, box)
 	assert.Empty(t, asked, "four segments never reach the helper")
+
+	// no button where no script runs, or with previews off
+	link := util.URLJoin(markup.TestAppURL, "org3/proj/leaf", "src", "commit", "190d9492934af498c3f669d6a2431dc5459e5b20", "path", "to", "file.go") + "#L2-L3"
+	plain := func(ctx *markup.RenderContext) {
+		ctx.Ctx, ctx.RelativePath, ctx.Metas, ctx.Links = git.DefaultContext, ".md", localMetas, markup.Links{Base: markup.TestRepoURL}
+		buffer, err := markup.RenderString(ctx, link)
+		require.NoError(t, err)
+		assert.Contains(t, buffer, `<a href="`+link+`"`)
+		assert.NotContains(t, buffer, "<button")
+	}
+	plain(&markup.RenderContext{NoFilePreviews: true})
+	func() {
+		defer test.MockVariableValue(&setting.FilePreviewMaxLines, 0)()
+		plain(&markup.RenderContext{})
+		_, ok := markup.RenderFilePreview(git.DefaultContext, link, "gogits/gogs", translation.NewLocale("en-US"))
+		assert.False(t, ok)
+	}()
+	markup.Init(&markup.ProcessorHelper{RepoObjectsExist: objectsExist, FilePreviewButtons: func(context.Context) bool { return false }})
+	plain(&markup.RenderContext{})
+	assert.Empty(t, asked)
 }
 
 // Only the words that can become a link are asked for: not those in code and links, and once for the text.

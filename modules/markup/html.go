@@ -1255,11 +1255,25 @@ func comparePatternProcessor(ctx *RenderContext, node *html.Node) {
 	}
 }
 
+// filePreviewPatternProcessor puts a button after each link to lines of a file of this instance, which loads the
+// code box of the link when a reader asks for it. Rendering reads nothing for it: no repository, pod or cache.
 func filePreviewPatternProcessor(ctx *RenderContext, node *html.Node) {
 	if ctx.Metas == nil || ctx.Metas["user"] == "" || ctx.Metas["repo"] == "" {
 		return
 	}
-	if DefaultProcessorHelper.GetRepoFileBlob == nil {
+	if setting.FilePreviewMaxLines == 0 || ctx.NoFilePreviews || DefaultProcessorHelper.FilePreviewButtons == nil || !DefaultProcessorHelper.FilePreviewButtons(ctx.Ctx) {
+		return
+	}
+	if node.Parent == nil || node.Parent.Type != html.ElementNode {
+		return
+	}
+	switch node.Parent.Data {
+	case "div", "li", "td", "th", "details", "p", "span", "em", "strong":
+	default:
+		return
+	}
+	links := FilePreviewLinks(node.Data)
+	if len(links) == 0 {
 		return
 	}
 
@@ -1271,58 +1285,16 @@ func filePreviewPatternProcessor(ctx *RenderContext, node *html.Node) {
 		}
 	}
 
-	next := node.NextSibling
-	for node != nil && node != next {
-		if node.Parent == nil || node.Parent.Type != html.ElementNode {
-			node = node.NextSibling
-			continue
-		}
-		previews := NewFilePreviews(ctx, node, locale)
-		if previews == nil {
-			node = node.NextSibling
-			continue
-		}
-		offset := 0
-		for _, preview := range previews {
-			previewNode := preview.CreateHTML(locale)
-
-			// Specialized version of replaceContent, so the parent paragraph element is not destroyed from our div
-			before := node.Data[:(preview.start - offset)]
-			after := node.Data[(preview.end - offset):]
-			afterTextNode := &html.Node{
-				Type: html.TextNode,
-				Data: after,
-			}
-			matched := true
-			switch node.Parent.Data {
-			case "div", "li", "td", "th", "details":
-				nextSibling := node.NextSibling
-				node.Parent.InsertBefore(previewNode, nextSibling)
-				node.Parent.InsertBefore(afterTextNode, nextSibling)
-			case "p", "span", "em", "strong":
-				nextParentSibling := node.Parent.NextSibling
-				node.Parent.Parent.InsertBefore(previewNode, nextParentSibling)
-				afterNode := &html.Node{
-					Type: html.ElementNode,
-					Data: node.Parent.Data,
-					Attr: node.Parent.Attr,
-				}
-				afterNode.AppendChild(afterTextNode)
-				node.Parent.Parent.InsertBefore(afterNode, nextParentSibling)
-				for sibling := node.NextSibling; sibling != nil; sibling = node.NextSibling {
-					sibling.Parent.RemoveChild(sibling)
-					afterNode.AppendChild(sibling)
-				}
-			default:
-				matched = false
-			}
-			if matched {
-				offset = preview.end
-				node.Data = before
-				node = afterTextNode
-			}
-		}
-		node = node.NextSibling
+	// The link stays text for the processors after this one, which make it a link; what follows the button is a
+	// text node of its own, which is processed after this one.
+	end := links[0][1]
+	button := filePreviewButton(ctx, node.Data[links[0][0]:end], locale)
+	after := node.Data[end:]
+	node.Data = node.Data[:end]
+	nextSibling := node.NextSibling
+	node.Parent.InsertBefore(button, nextSibling)
+	if after != "" {
+		node.Parent.InsertBefore(&html.Node{Type: html.TextNode, Data: after}, nextSibling)
 	}
 }
 

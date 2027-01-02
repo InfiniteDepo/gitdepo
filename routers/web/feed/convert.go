@@ -68,8 +68,9 @@ func renderMarkdown(ctx *context.Context, act *activities_model.Action, content 
 		Links: markup.Links{
 			Base: act.GetRepoLink(ctx),
 		},
-		Type:  markdown.MarkupName,
-		Metas: metas,
+		Type:           markdown.MarkupName,
+		Metas:          metas,
+		NoFilePreviews: true,
 	}
 	markdown, err := markdown.RenderString(markdownCtx, content)
 	if err != nil {
@@ -363,7 +364,8 @@ func releasesToFeedItems(ctx *context.Context, releases repo_model.ReleaseList) 
 			Links: markup.Links{
 				Base: rel.Repo.Link(),
 			},
-			Metas: metas,
+			Metas:          metas,
+			NoFilePreviews: true,
 		}, rel.Note)
 		if err != nil {
 			return nil, err
